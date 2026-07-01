@@ -1,0 +1,47 @@
+# =============================================================================
+# 능동형 제조 AI 플랫폼 v4 — Python 의존성
+# =============================================================================
+# 설치: pip install -r requirements.txt
+# GPU 버전 PyTorch가 필요하면: pip install torch --index-url https://download.pytorch.org/whl/cu121
+# =============================================================================
+
+# --- 데이터 처리 ---
+pandas>=2.0
+numpy>=1.24
+
+# --- Kafka ---
+confluent-kafka>=2.3
+
+# --- 머신러닝 (앙상블 모델) ---
+lightgbm>=4.0
+xgboost>=2.0
+catboost>=1.2
+scikit-learn>=1.3
+torch>=2.1                      # 1D-CNN 앙상블 컴포넌트
+joblib>=1.3                     # .pkl 모델 로딩
+shap>=0.44                      # 예측 해석 (SHAP Top3)
+optuna>=3.5                     # 하이퍼파라미터 튜닝 (학습 시에만 사용)
+
+# --- 데이터베이스 ---
+psycopg2-binary>=2.9
+sqlalchemy>=2.0
+
+# --- API 서버 ---
+fastapi>=0.110
+uvicorn[standard]>=0.27
+
+# --- 대시보드 ---
+streamlit>=1.32
+
+# --- RAG / Vector DB (팀원 C, D) ---
+faiss-cpu>=1.7
+langchain>=0.1
+langchain-community>=0.0.20
+sentence-transformers>=2.3
+
+# --- LLM (팀원 C, D) ---
+openai>=1.10
+
+# --- 유틸리티 ---
+python-dotenv>=1.0
+pydantic>=2.5
