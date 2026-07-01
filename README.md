@@ -171,4 +171,3 @@ AITCH는 총 5인의 팀원이 **스쿼드(Squad)** 체제로 병렬 협업합�
 ## 🏆 기여 및 라이선스
 
 본 프로젝트는 SK HYNIX · T ACADEMY ASAC 과정을 통해 개발되었습니다.
-문의: SK하이닉스 M&T Data Science 팀
