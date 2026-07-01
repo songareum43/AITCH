@@ -1,0 +1,155 @@
+# AITCH (AI + ETCH) — 프로젝트 헌법
+
+> 이 문서는 AITCH 프로젝트의 **불변 원칙**을 정의합니다.
+> 모든 코드 리뷰(로컬 Claude Code, PR 자동 리뷰)는 이 문서를 기준으로 판단합니다.
+> 이 문서의 변경은 반드시 PM/PO 승인이 필요합니다.
+
+---
+
+## 1. 불변 원칙 (Constitution)
+
+### 1-1. Human-in-the-Loop 필수
+- **Recipe 변경, R2R 보정, 장비 정비 권고는 반드시 엔지니어 승인을 거쳐야 한다.**
+- AI Agent가 직접 Recipe 파라미터를 변경하는 코드는 절대 허용하지 않는다.
+- 모든 조치안은 `Pending` → `Approved` / `Rejected` 상태머신을 통과해야 한다.
+- 위반 시: PR 즉시 차단.
+
+### 1-2. fdc.alert 단일 토픽 원칙
+- 팀원 B가 발행하는 `fdc.alert` 토픽은 **유일한 이상 경보 채널**이다.
+- 팀원 C(R2R)와 D(Manual)는 반드시 `fdc.alert`를 **병렬 구독**하여 동시에 리포트를 생성한다.
+- `fdc.alert`를 우회하여 직접 Agent를 호출하는 경로는 금지한다.
+
+### 1-3. 데이터 누수(Leakage) 완전 차단
+- **미래 정보로 과거를 예측하는 코드는 절대 허용하지 않는다.**
+- LOT 단위 타겟 정보 누수 금지: `C65`(타겟)를 Feature로 사용하거나, LOT 평균에 타겟 정보가 섞이는 것을 금지한다.
+- 학습/검증 분할은 반드시 **Wafer ID(C64) 기준 그룹 분할**을 사용한다.
+- 위반 시: PR 즉시 차단.
+
+### 1-4. Supervisor Agent 통합 구조
+- 팀원 C와 D가 각각 생성한 리포트는 **반드시 Supervisor Agent(PM/PO 개발)를 통해 통합**된다.
+- 개별 Agent가 독립적으로 엔지니어에게 직접 승인 요청을 보내는 것은 금지한다.
+- 최종 추천(Recommendation)은 Supervisor가 생성한다.
+
+---
+
+## 2. Kafka 토픽 & JSON 스키마 계약 (Domain Contract)
+
+> 상세 명세: `docs/API_Contract_명세서.md` 참조
+
+### 2-1. 토픽 계약
+| 토픽 | 발행자 | 구독자 | 변경 금지 필드 |
+|---|---|---|---|
+| `fdc.raw` | 시뮬레이터 | A, B | `wafer_id`, `chamber_id`, `step`, `timestamp` |
+| `fdc.prediction` | 팀원 A | Dashboard | `wafer_id`, `c65_predicted`, `drift_score`, `shap_top3` |
+| `fdc.alert` | 팀원 B | C, D (병렬) | `wafer_id`, `chamber_id`, `rule_id`, `severity`, `context_score` |
+
+### 2-2. 스키마 변경 규칙
+- 기존 필드의 **이름 변경 및 삭제는 금지**한다. (하위 호환성)
+- 새 필드 추가는 가능하되, 반드시 PR에 사유를 명시하고 **소비자 측 팀원의 리뷰 승인**을 받아야 한다.
+- 스키마 변경 시 `docs/API_Contract_명세서.md`를 **동시에 업데이트**해야 한다. 코드만 바꾸고 문서를 방치하면 리뷰에서 차단한다.
+
+---
+
+## 3. 아키텍처 규칙 (Architecture Rules)
+
+### 3-1. 디렉토리 소유권
+| 디렉토리 | 소유자 | 타 팀원 수정 시 |
+|---|---|---|
+| `src/simulator/` | PM/PO | PM 승인 필수 |
+| `src/agent_a_mlops/` | 팀원 A | A 리뷰 필수 |
+| `src/agent_b_spc/` | 팀원 B | B 리뷰 필수 |
+| `src/agent_c_r2r/` | 팀원 C | C 리뷰 필수 |
+| `src/agent_d_manual/` | 팀원 D | D 리뷰 필수 |
+| `db/init.sql` | PM/PO | PM 승인 필수 |
+| `docs/` | PM/PO | PM 승인 필수 |
+
+### 3-2. DB 테이블 규칙
+- `db/init.sql`에 정의된 6개 테이블의 **컬럼명 및 타입 변경은 PM 승인 필수**이다.
+- 새 테이블 추가는 가능하되, PR에 사유를 명시한다.
+- 컬럼 추가(ALTER)는 가능하되, 기존 컬럼 삭제/이름 변경은 금지한다.
+
+### 3-3. 모델 로딩 규칙
+- 팀원 A는 `models/` 디렉토리의 `.joblib` / `.pth` 파일을 **joblib.load() / torch.load()로 로드**하여 추론한다.
+- 모델을 직접 학습(fit)하는 코드는 `src/agent_a_mlops/` 내에서 **CT 재학습 플래그 조건 하에서만** 허용한다.
+- 모델 재학습 시 반드시 `models/CHANGELOG.md`에 버전, RMSE, 변경 사유를 기록한다.
+
+---
+
+## 4. 버전 관리 규칙 (Versioning Convention)
+
+### 4-1. 모델 버전
+```
+models/
+├── v1/                    ← 초기 모델 (PM/PO 제작, RMSE 76.12)
+│   ├── realistic_lgbm_fold_0.joblib
+│   └── ...
+├── v2/                    ← CT 재학습 모델 (팀원 A, 추후)
+│   └── ...
+└── CHANGELOG.md           ← 버전 이력 추적
+```
+- 기존 모델을 **덮어쓰지 않는다**. 새 버전은 새 디렉토리(`v1/`, `v2/`, ...)에 저장한다.
+- `CHANGELOG.md`에 반드시 기록: 버전, 날짜, 담당자, RMSE, 변경 사유, 사용한 피처 수.
+
+### 4-2. FAISS 벡터 인덱스 버전
+- 팀원 C, D가 생성하는 FAISS 인덱스 파일도 동일 규칙 적용.
+- 임베딩 모델을 교체하거나 청킹 방식을 변경하면 새 버전으로 저장하고 CHANGELOG에 기록.
+
+### 4-3. 문서-코드 동기화
+- 코드를 변경하면 관련 문서(`docs/`)도 **같은 PR에서** 업데이트해야 한다.
+- 코드만 바꾸고 문서를 방치하는 PR은 리뷰에서 차단한다.
+
+---
+
+## 5. Git & PR 규칙 (Collaboration Rules)
+
+### 5-1. 브랜치 전략
+```
+main                       ← 보호 브랜치 (직접 push 금지)
+├── feat/agent-a-consumer  ← 기능 개발
+├── feat/agent-b-nelson    ← 기능 개발
+├── fix/kafka-timeout      ← 버그 수정
+├── docs/update-rnr        ← 문서 수정
+└── exp/lstm-baseline      ← 실험 (머지 안 할 수도 있음)
+```
+
+### 5-2. 브랜치 네이밍 규칙
+| 접두사 | 용도 | 예시 |
+|---|---|---|
+| `feat/` | 새 기능 개발 | `feat/agent-c-ewma-controller` |
+| `fix/` | 버그 수정 | `fix/drift-score-nan` |
+| `docs/` | 문서 수정 | `docs/update-api-contract` |
+| `exp/` | 실험 (머지 불확실) | `exp/transformer-baseline` |
+| `refactor/` | 리팩토링 | `refactor/consumer-async` |
+
+### 5-3. PR 규칙
+- `main` 브랜치에 직접 push 금지. 반드시 **PR → 리뷰 → 머지**.
+- PR 제목: `[팀원X] 간결한 변경 설명` (예: `[팀원A] Kafka Consumer 실시간 추론 파이프라인 구현`)
+- 최소 1인 이상 리뷰 승인 필수.
+- CI(CodeRabbit + Claude) 리뷰 통과 필수.
+
+### 5-4. 커밋 메시지 컨벤션
+```
+feat: Nelson Rule N1~N4 구현
+fix: Drift Score NaN 예외 처리
+docs: API Contract 명세서 fdc.alert 필드 추가
+refactor: Consumer 비동기 처리 전환
+test: SPC 단위 테스트 추가
+```
+
+---
+
+## 6. 코드 품질 규칙 (Code Quality)
+
+### 6-1. 공통
+- 모든 함수에 **docstring** 작성 (최소 한 줄 설명).
+- 하드코딩된 매직 넘버 금지. 상수는 파일 상단 또는 `.env`에 정의.
+- `print()` 디버깅 금지. `logging` 모듈 사용.
+
+### 6-2. Kafka Consumer/Producer
+- Consumer는 반드시 **graceful shutdown** (SIGINT/SIGTERM 핸들링)을 구현한다.
+- 메시지 역직렬화 실패 시 해당 메시지를 **스킵하고 로그를 남긴다** (전체 파이프라인이 죽지 않아야 함).
+
+### 6-3. LLM/RAG (팀원 C, D)
+- LLM API 호출은 반드시 **try-except**로 감싸고, 실패 시 fallback 메시지를 반환한다.
+- LLM 응답은 반드시 **JSON 포맷을 강제**하고, 파싱 실패 시 재시도(최대 2회)한다.
+- 프롬프트에 "반드시 JSON으로 응답하세요" + 예시를 포함한다.

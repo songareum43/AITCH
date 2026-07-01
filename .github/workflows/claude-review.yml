@@ -1,0 +1,58 @@
+name: Claude AI Code Review
+
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'db/**'
+      - 'docker-compose.yml'
+      - 'docs/API_Contract_*.md'
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  claude-review:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Get PR diff
+        id: diff
+        run: |
+          git diff origin/${{ github.base_ref }}...origin/${{ github.head_ref }} -- src/ db/ docker-compose.yml docs/API_Contract_*.md > pr_diff.txt
+          echo "diff_size=$(wc -c < pr_diff.txt)" >> $GITHUB_OUTPUT
+
+      - name: Claude Review
+        if: steps.diff.outputs.diff_size > 0
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          DIFF=$(cat pr_diff.txt | head -c 50000)
+          CLAUDE_MD=$(cat CLAUDE.md | head -c 20000)
+
+          RESPONSE=$(curl -s https://api.anthropic.com/v1/messages \
+            -H "content-type: application/json" \
+            -H "x-api-key: $ANTHROPIC_API_KEY" \
+            -H "anthropic-version: 2023-06-01" \
+            -d "{
+              \"model\": \"claude-sonnet-4-20250514\",
+              \"max_tokens\": 4096,
+              \"messages\": [{
+                \"role\": \"user\",
+                \"content\": \"당신은 AITCH(반도체 Etch 공정 AI 플랫폼) 프로젝트의 시니어 코드 리뷰어입니다.\\n\\n아래 CLAUDE.md(프로젝트 헌법)을 기준으로 PR diff를 리뷰해주세요.\\n\\n## 리뷰 기준 (CLAUDE.md)\\n${CLAUDE_MD}\\n\\n## PR Diff\\n\`\`\`diff\\n${DIFF}\\n\`\`\`\\n\\n## 리뷰 출력 형식\\n1. **헌법 위반 사항** (있으면 BLOCKER로 표시)\\n2. **스키마/Contract 변경 감지** (docs 동시 업데이트 여부)\\n3. **코드 품질 이슈** (버그, 예외 처리 누락 등)\\n4. **개선 제안** (선택사항)\\n\\n한국어로 작성해주세요.\"
+              }]
+            }")
+
+          REVIEW=$(echo "$RESPONSE" | python3 -c "import sys,json; print(json.load(sys.stdin)['content'][0]['text'])" 2>/dev/null || echo "Claude 리뷰를 가져오지 못했습니다.")
+
+          # Post review as PR comment
+          curl -s -X POST \
+            -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
+            -H "Accept: application/vnd.github.v3+json" \
+            "https://api.github.com/repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" \
+            -d "{\"body\": \"## 🤖 Claude AI 코드 리뷰\\n\\n${REVIEW}\"}"
