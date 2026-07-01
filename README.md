@@ -147,10 +147,31 @@ AITCH/
 ├── 📂 experiments/        # ML 탐색/Ablation/Optuna 실험 스크립트 아카이브
 ├── 📂 references/         # SK하이닉스 공정 참고 문헌 및 발표 슬라이드 보관함
 │
+├── .coderabbit.yaml       # CodeRabbit 자동 코드 리뷰 지침
+├── CLAUDE.md              # ★ [프로젝트 헌법] 불변 원칙 및 AI 리뷰 판단 기준
 ├── docker-compose.yml     # Kafka + DB 인프라 구성
 ├── requirements.txt       # Python 패키지 목록
 └── README.md              # 프로젝트 가이드
 ```
+
+---
+
+## 🤖 AI 자동 코드 리뷰 및 SDD 협업 체계
+
+AITCH는 5인의 병렬 개발 시 발생할 수 있는 스키마 파편화와 아키텍처 드리프트를 방지하기 위해 **2중 AI 코드 리뷰 시스템**을 작동합니다.
+
+1. **`CLAUDE.md` (프로젝트 헌법)**:
+   - Human-in-the-Loop 필수 (직접 제어 금지)
+   - `fdc.alert` 단일 토픽 병렬 구독 원칙
+   - 데이터 누수(Leakage) 완전 차단
+   - Kafka/DB JSON Contract 엄수
+2. **자동 PR 코드 리뷰 봇**:
+   - **CodeRabbit (Free Tier)**: 모든 PR 생성 시 문법 버그, 예외 처리 누락, 일반 코드 위생 검사
+   - **Claude GitHub Actions (`.github/workflows/claude-review.yml`)**: 핵심 코드(`src/`, `db/`) 변경 시 `CLAUDE.md` 헌법 위반 여부 및 스키마 일치성 집중 검토
+3. **모델 버전 관리 (`models/CHANGELOG.md`)**:
+   - PM/PO가 제작한 실무형 앙상블 가중치(`v1`, RMSE 76.12) 이력 관리 및 추후 팀원별 파생 산출물(FAISS 인덱스 등) 추적
+
+> 📌 **팀원 개발 컨벤션**: `main` 브랜치 직접 Push는 금지되며, 반드시 `feat/*` 브랜치에서 PR(`Pull Request`) 생성 후 AI 리뷰 봇과 조장의 검토를 통과해야 머지할 수 있습니다.
 
 ---
 
