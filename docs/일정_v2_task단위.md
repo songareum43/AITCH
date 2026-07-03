@@ -1,101 +1,101 @@
 # 일정 v2 — Task 단위 상세 (4인 체제, ~8/19)
 
 > 2026-07-03 작성. 종료(발표): **8/19(수) 예상**. 잔여 약 6.5주.
-> 표기: 담당-주차-순번 (예: B4-2 = 팀원 B, W4, 2번 task). 담당: A=김민지, B=송아름, C=신은비, P=PM 윤준호. ⛓ = 선행 의존성, ✅ = 완료 기준(DoD).
-> **마일스톤**: M1 알람 관통(W5末) → M2 승인 루프 관통·시나리오1 알파(W6末) → M3 시나리오2 관통·컨테이너화(W7末) → M4 E2E 통합(W8末) → **Code Freeze 8/13(목)** → 발표 8/19.
+> 표기: 담당-주차-순번 (예: B3-2 = 팀원 B, W3, 2번 task). 담당: A=김민지, B=송아름, C=신은비, P=PM 윤준호. ⛓ = 선행 의존성, ✅ = 완료 기준(DoD).
+> **마일스톤**: M1 알람 관통(W4末) → M2 승인 루프 관통·시나리오1 알파(W5末) → M3 시나리오2 관통·컨테이너화(W6末) → M4 E2E 통합(W7末) → **Code Freeze 8/13(목)** → 발표 8/19.
 
 ---
 
-## W3 (6/29~7/5) — 진행 중
+## W2 (6/29~7/5) — 진행 중
 
 | ID | 담당 | Task | ✅ 완료 기준 |
 |----|------|------|------------|
-| A3-1 | A | EDA 심화 분석 (데이터 사전 v3 기반 — Step×Window 구조, C42 과도/정착 분리 검증) | EDA 노트북 + Feature 후보 목록 공유 |
-| A3-2 | A | 모델링 개선 실험 (v1 RMSE 76.12 대비 — window 분리 feature 효과 측정) | 실험 결과 표 (M1 지표 방향성) |
-| B3-1 | B | EDA 심화 — 센서별 실력치 초기값 산출 검증 (Chamber×Recipe×Step×Window 통계) | 초기 실력치 테이블 초안 |
-| C3-1 | C | RAG 구축 (진행 중) — Qdrant 전환 착수, 매뉴얼 청킹 재점검 | Qdrant 로컬 기동 + 기존 임베딩 이관 계획 |
-| P3-1 | PM | 문서 세트 확정 (기획서 v4.4·RnR v2·일정 v2·데이터 사전 v3) 팀 공유 + 헌법 합의 | 팀 리뷰 승인 |
-| P3-2 | PM | `fdc.correction`·`is_qual` 스키마 확정 배포 (헌법 2-2 소비자 리뷰) | API_Contract 명세서 갱신 |
+| A2-1 | A | EDA 심화 분석 (데이터 사전 v3 기반 — Step×Window 구조, C42 과도/정착 분리 검증) | EDA 노트북 + Feature 후보 목록 공유 |
+| A2-2 | A | 모델링 개선 실험 (v1 RMSE 76.12 대비 — window 분리 feature 효과 측정) | 실험 결과 표 (M1 지표 방향성) |
+| B2-1 | B | EDA 심화 — 센서별 실력치 초기값 산출 검증 (Chamber×Recipe×Step×Window 통계) | 초기 실력치 테이블 초안 |
+| C2-1 | C | RAG 구축 (진행 중) — Qdrant 전환 착수, 매뉴얼 청킹 재점검 | Qdrant 로컬 기동 + 기존 임베딩 이관 계획 |
+| P2-1 | PM | 문서 세트 확정 (기획서 v4.4·RnR v2·일정 v2·데이터 사전 v3) 팀 공유 + 헌법 합의 | 팀 리뷰 승인 |
+| P2-2 | PM | `fdc.correction`·`is_qual` 스키마 확정 배포 (헌법 2-2 소비자 리뷰) | API_Contract 명세서 갱신 |
 
-## W4 (7/6~7/12) — 코어 착수
-
-| ID | 담당 | Task | ⛓ | ✅ |
-|----|------|------|----|----|
-| A4-1 | A | 추론 파이프라인 실시간화: fdc.raw 구독 → wafer 버퍼 → Step×Window Feature → 추론 → fdc.prediction 발행 | P3-2 | 라이브 스트림에서 wafer당 예측 1건 발행 |
-| A4-2 | A | SHAP Top-3 + `spc_flags` 병렬 채널 구현 (순위 개입 금지 — 헌법 3-3) | A4-1 | prediction 페이로드 검증 |
-| A4-3 | A | AE Drift/Anomaly Score 산출 연동 | A4-1 | 스코어가 fdc.alert 입력으로 공급 |
-| B4-1 | B | Nelson N1~N8 전체 구현 + **Window 단위 집계**(C42 기반 2윈도우) | B3-1 | 유닛테스트 8/8 룰 통과 |
-| B4-2 | B | spc_violations·tttm_comparisons DB 적재 | B4-1 | 라이브 적재 확인 |
-| C4-1 | C | Qdrant 마이그레이션 완료 + 4종 KB 컬렉션 생성 (payload 스키마: equipment/chamber/sensor/rule_id/PM근접) | C3-1 | 필터+벡터 검색 쿼리 동작 |
-| C4-2 | C | Cold Start 시딩 — 공개 매뉴얼(수집 완료분) + 시뮬레이션 사례 적재 (**사례 데이터 생성은 PM 제공** — 부하 보정) | C4-1, P4-1 | KB별 최소 문서 수 확보 |
-| P4-1 | PM | 시뮬레이터 확장 1차: 멀티챔버 복제(오프셋+노이즈) + 시나리오 주입기(YAML) | P3-2 | drift 시나리오 1개 주입 → B의 알람 발생 |
-| P4-2 | PM | React 스캐폴드 + FastAPI Gateway 뼈대 + WebSocket/SSE 채널 | — | S0 레이아웃 + /health 연동 |
-
-## W5 (7/13~7/19) — 알람 파이프라인 관통 ★M1
+## W3 (7/6~7/12) — 코어 착수
 
 | ID | 담당 | Task | ⛓ | ✅ |
 |----|------|------|----|----|
-| A5-1 | A | 예측 결과 DB 적재 + FastAPI 조회 엔드포인트 + 멀티챔버 병렬화 | A4-1 | S1 데이터 소스 제공 |
-| A5-2 | A | CT① 채점 파이프라인 뼈대 (실측 Y 대조 → RMSE 로그) | A4-1 | 채점 리포트 자동 생성 |
-| B5-1 | B | Context Score + **단일 fdc.alert 발행** | B4-1 | alert 페이로드 계약 검증 |
-| P5-3 | PM | **Incident 그룹핑 백엔드** (chamber+시간창 → incident_id, 병합 규칙) ★B에서 이관 | B5-1 | alarm storm 시나리오에서 Incident 1건 |
-| B5-2 | B | TTTM: fleet median 참조 + 역방향 룰(다수 동시 이탈 → 참조 의심 플래그) | P4-1 | multi_chamber 시나리오 검증 |
-| B5-3 | B | **실력치 엔진 1차**: EWMA 재산정(4축 단위) + 재설정 폭 상한 | B3-1 | 재산정안 산출 API |
-| C5-1 | C | fdc.alert 구독 + **병렬 tool 2종** 뼈대 (실력치 리포트: B5-3 API 호출 / 정비 리포트: Error Manual RAG) | B5-1, C4-1 | alert 1건 → 리포트 2건 생성 |
-| C5-2 | C | Evidence Card 포맷 + JSON 강제·재시도 (헌법 6-3) | C5-1 | 스키마 검증 통과율 측정 |
-| P5-1 | PM | LangGraph 상태머신 (interrupt + Postgres 체크포인터) + approval_records 연동 | — | Pending 생성→resume 동작 |
-| P5-2 | PM | React S1(모니터링)·S2(SPC 차트 — 실력치 오버레이) | A5-1, B4-2 | 라이브 차트 렌더 |
+| A3-1 | A | 추론 파이프라인 실시간화: fdc.raw 구독 → wafer 버퍼 → Step×Window Feature → 추론 → fdc.prediction 발행 | P2-2 | 라이브 스트림에서 wafer당 예측 1건 발행 |
+| A3-2 | A | SHAP Top-3 + `spc_flags` 병렬 채널 구현 (순위 개입 금지 — 헌법 3-3) | A3-1 | prediction 페이로드 검증 |
+| A3-3 | A | AE Drift/Anomaly Score 산출 연동 | A3-1 | 스코어가 fdc.alert 입력으로 공급 |
+| B3-1 | B | Nelson N1~N8 전체 구현 + **Window 단위 집계**(C42 기반 2윈도우) | B2-1 | 유닛테스트 8/8 룰 통과 |
+| B3-2 | B | spc_violations·tttm_comparisons DB 적재 | B3-1 | 라이브 적재 확인 |
+| C3-1 | C | Qdrant 마이그레이션 완료 + 4종 KB 컬렉션 생성 (payload 스키마: equipment/chamber/sensor/rule_id/PM근접) | C2-1 | 필터+벡터 검색 쿼리 동작 |
+| C3-2 | C | Cold Start 시딩 — 공개 매뉴얼(수집 완료분) + 시뮬레이션 사례 적재 (**사례 데이터 생성은 PM 제공** — 부하 보정) | C3-1, P3-1 | KB별 최소 문서 수 확보 |
+| P3-1 | PM | 시뮬레이터 확장 1차: 멀티챔버 복제(오프셋+노이즈) + 시나리오 주입기(YAML) | P2-2 | drift 시나리오 1개 주입 → B의 알람 발생 |
+| P3-2 | PM | React 스캐폴드 + FastAPI Gateway 뼈대 + WebSocket/SSE 채널 | — | S0 레이아웃 + /health 연동 |
 
-## W6 (7/20~7/26) — 승인 루프 관통, 시나리오 1 알파 ★M2
-
-| ID | 담당 | Task | ⛓ | ✅ |
-|----|------|------|----|----|
-| A6-1 | A | CT① champion–challenger 평가 + MLflow 버전 관리 (배포 게이트) | A5-2 | challenger 탈락/승격 자동 판정 |
-| A6-2 | A | AE 재학습 잡 (CT② — Qual 데이터 입력, 승인 트리거 대기 형태) | A4-3 | 수동 트리거로 재학습 완료 |
-| B6-1 | B | 실력치 엔진 완성: 섀도 평가 + **fdc.correction 구독 → 한계 즉시 갱신** | B5-3, P3-2 | 승인→한계 갱신→차트 반영 E2E |
-| B6-2 | B | Qual 지표 중 TTTM 갭·Nelson 산출부 | B5-2 | API로 2지표 제공 |
-| A6-3 | A | **Qual 4지표 취합** (AE·C65 자체 + B의 2지표) → S7 판정 데이터 공급 ★B에서 이관 | A6-2, B6-2 | qual 시나리오 입력 시 4지표 통합 출력 |
-| C6-1 | C | Root Cause Analysis (spc_violations + Process KB 결합 추론) | C5-1 | 원인 후보+근거 출력 |
-| C6-2 | C | 병렬 tool 2종 → Supervisor 입력 규격 확정 + 환각 제어 튜닝 | C5-2 | 스키마 검증 통과 |
-| C6-3 | C | **Supervisor Agent 판단 로직** — 3지선다 + 두 옵션 순위 + Approval Brief 통합 ★PM에서 이관 (헌법 1-4 개정) | C6-2 | Brief 1건 생성 (두 옵션+순위+근거) |
-| P6-1 | PM | LangGraph 그래프에 C의 Supervisor 노드 탑재 + 승인 API (approve/modify/reject/escalate) 완성 | P5-1, C6-3 | **시나리오 1 알파: 주입→알람→Brief→승인→실력치 반영 관통** |
-| P6-2 | PM | React S3(승인 큐)·S4(Brief)·S5(수정 승인 모달) | P6-1 | 화면에서 승인 실행 |
-| P6-3 | PM | 시뮬레이터 확장 2차: QUAL 모드 + qual_pass/fail 시나리오 | P4-1 | is_qual wafer 발행 |
-
-## W7 (7/27~8/2) — 시나리오 2 관통 + 컨테이너화 ★M3
+## W4 (7/13~7/19) — 알람 파이프라인 관통 ★M1
 
 | ID | 담당 | Task | ⛓ | ✅ |
 |----|------|------|----|----|
-| A7-1 | A | CT② 승인 연동 완성 (S7 승인 → AE 재학습 → 모델 교체) | A6-2, P7-2 | 시나리오 2 내 재학습 동작 |
-| A7-2 | A | Dockerfile + Consumer 멱등 처리 + 예외 핸들링 | A5-1 | 재시작 시 중복 Incident 0건 |
-| B7-1 | B | Qual 통과 시 실력치 재산정 + golden trace 스냅샷 저장 | B6-1 | 시나리오 2 연동 |
-| B7-2 | B | Dockerfile + 장시간 스트리밍 안정화 | — | 24h 무중단 테스트 착수 |
-| C7-1 | C | Disposition 권고 로직 (wafer별 SCRAP/RELEASE + 근거) | C6-1 | S6 데이터 공급 |
-| C7-2 | C | 비동기(asyncio) 최적화 + LLM 실패 예외 처리 + Dockerfile | C5-1 | slow-path 지연 목표 내 |
-| P7-1 | PM | Incident lifecycle 백엔드 (verifying→closed/reopened) + 타임아웃 정책 | P6-1 | reopen 시나리오 동작 |
-| P7-2 | PM | React S6(Disposition)·S7(Qual) + **시나리오 2 관통** | P6-3, B6-2 | 주입→Qual 화면→승인→재학습+재산정 E2E |
-| P7-3 | PM | S11(시뮬레이터 패널) 1차 — 시나리오 리스트+실행 | P6-3 | 화면에서 시나리오 발동 |
+| A4-1 | A | 예측 결과 DB 적재 + FastAPI 조회 엔드포인트 + 멀티챔버 병렬화 | A3-1 | S1 데이터 소스 제공 |
+| A4-2 | A | CT① 채점 파이프라인 뼈대 (실측 Y 대조 → RMSE 로그) | A3-1 | 채점 리포트 자동 생성 |
+| B4-1 | B | Context Score + **단일 fdc.alert 발행** | B3-1 | alert 페이로드 계약 검증 |
+| P4-3 | PM | **Incident 그룹핑 백엔드** (chamber+시간창 → incident_id, 병합 규칙) ★B에서 이관 | B4-1 | alarm storm 시나리오에서 Incident 1건 |
+| B4-2 | B | TTTM: fleet median 참조 + 역방향 룰(다수 동시 이탈 → 참조 의심 플래그) | P3-1 | multi_chamber 시나리오 검증 |
+| B4-3 | B | **실력치 엔진 1차**: EWMA 재산정(4축 단위) + 재설정 폭 상한 | B2-1 | 재산정안 산출 API |
+| C4-1 | C | fdc.alert 구독 + **병렬 tool 2종** 뼈대 (실력치 리포트: B4-3 API 호출 / 정비 리포트: Error Manual RAG) | B4-1, C3-1 | alert 1건 → 리포트 2건 생성 |
+| C4-2 | C | Evidence Card 포맷 + JSON 강제·재시도 (헌법 6-3) | C4-1 | 스키마 검증 통과율 측정 |
+| P4-1 | PM | LangGraph 상태머신 (interrupt + Postgres 체크포인터) + approval_records 연동 | — | Pending 생성→resume 동작 |
+| P4-2 | PM | React S1(모니터링)·S2(SPC 차트 — 실력치 오버레이) | A4-1, B3-2 | 라이브 차트 렌더 |
 
-## W8 (8/3~8/9) — E2E 통합 ★M4
+## W5 (7/20~7/26) — 승인 루프 관통, 시나리오 1 알파 ★M2
+
+| ID | 담당 | Task | ⛓ | ✅ |
+|----|------|------|----|----|
+| A5-1 | A | CT① champion–challenger 평가 + MLflow 버전 관리 (배포 게이트) | A4-2 | challenger 탈락/승격 자동 판정 |
+| A5-2 | A | AE 재학습 잡 (CT② — Qual 데이터 입력, 승인 트리거 대기 형태) | A3-3 | 수동 트리거로 재학습 완료 |
+| B5-1 | B | 실력치 엔진 완성: 섀도 평가 + **fdc.correction 구독 → 한계 즉시 갱신** | B4-3, P2-2 | 승인→한계 갱신→차트 반영 E2E |
+| B5-2 | B | Qual 지표 중 TTTM 갭·Nelson 산출부 | B4-2 | API로 2지표 제공 |
+| A5-3 | A | **Qual 4지표 취합** (AE·C65 자체 + B의 2지표) → S7 판정 데이터 공급 ★B에서 이관 | A5-2, B5-2 | qual 시나리오 입력 시 4지표 통합 출력 |
+| C5-1 | C | Root Cause Analysis (spc_violations + Process KB 결합 추론) | C4-1 | 원인 후보+근거 출력 |
+| C5-2 | C | 병렬 tool 2종 → Supervisor 입력 규격 확정 + 환각 제어 튜닝 | C4-2 | 스키마 검증 통과 |
+| C5-3 | C | **Supervisor Agent 판단 로직** — 3지선다 + 두 옵션 순위 + Approval Brief 통합 ★PM에서 이관 (헌법 1-4 개정) | C5-2 | Brief 1건 생성 (두 옵션+순위+근거) |
+| P5-1 | PM | LangGraph 그래프에 C의 Supervisor 노드 탑재 + 승인 API (approve/modify/reject/escalate) 완성 | P4-1, C5-3 | **시나리오 1 알파: 주입→알람→Brief→승인→실력치 반영 관통** |
+| P5-2 | PM | React S3(승인 큐)·S4(Brief)·S5(수정 승인 모달) | P5-1 | 화면에서 승인 실행 |
+| P5-3 | PM | 시뮬레이터 확장 2차: QUAL 모드 + qual_pass/fail 시나리오 | P3-1 | is_qual wafer 발행 |
+
+## W6 (7/27~8/2) — 시나리오 2 관통 + 컨테이너화 ★M3
+
+| ID | 담당 | Task | ⛓ | ✅ |
+|----|------|------|----|----|
+| A6-1 | A | CT② 승인 연동 완성 (S7 승인 → AE 재학습 → 모델 교체) | A5-2, P6-2 | 시나리오 2 내 재학습 동작 |
+| A6-2 | A | Dockerfile + Consumer 멱등 처리 + 예외 핸들링 | A4-1 | 재시작 시 중복 Incident 0건 |
+| B6-1 | B | Qual 통과 시 실력치 재산정 + golden trace 스냅샷 저장 | B5-1 | 시나리오 2 연동 |
+| B6-2 | B | Dockerfile + 장시간 스트리밍 안정화 | — | 24h 무중단 테스트 착수 |
+| C6-1 | C | Disposition 권고 로직 (wafer별 SCRAP/RELEASE + 근거) | C5-1 | S6 데이터 공급 |
+| C6-2 | C | 비동기(asyncio) 최적화 + LLM 실패 예외 처리 + Dockerfile | C4-1 | slow-path 지연 목표 내 |
+| P6-1 | PM | Incident lifecycle 백엔드 (verifying→closed/reopened) + 타임아웃 정책 | P5-1 | reopen 시나리오 동작 |
+| P6-2 | PM | React S6(Disposition)·S7(Qual) + **시나리오 2 관통** | P5-3, B5-2 | 주입→Qual 화면→승인→재학습+재산정 E2E |
+| P6-3 | PM | S11(시뮬레이터 패널) 1차 — 시나리오 리스트+실행 | P5-3 | 화면에서 시나리오 발동 |
+
+## W7 (8/3~8/9) — E2E 통합 ★M4
 
 | ID | 담당 | Task | ✅ |
 |----|------|------|----|
-| ALL8-1 | 전원 | **E2E 빅뱅 통합**: docker-compose 전체 기동, 시나리오 라이브러리 전 항목(drift/qual×2/spike/storm/multi-chamber) 실행 | Scorecard 전 항목 산출 |
-| ALL8-2 | 전원 | 버그 픽스 스프린트 (M12 라우팅 커버리지 100% / M13 중복 승인 0건 달성) | Tier 1 지표 측정표 |
-| P8-1 | PM | Scorecard 뷰(S11 탭) + 지표 자동 채점 | 정답 대조표 생성 |
-| P8-2 | PM | (여유 시) S8 KPI·S9 자연어 질의 — **미착수여도 실패 아님** | — |
-| A8-1 | A | 24h+ 스트리밍 OOM/타임아웃 디버깅 | 무중단 통과 |
-| C8-1 | C | 엣지 케이스 LLM 예외 (유사 사례 0건, KB 미커버 알람) | 예외 시 서비스 무중단 |
+| ALL7-1 | 전원 | **E2E 빅뱅 통합**: docker-compose 전체 기동, 시나리오 라이브러리 전 항목(drift/qual×2/spike/storm/multi-chamber) 실행 | Scorecard 전 항목 산출 |
+| ALL7-2 | 전원 | 버그 픽스 스프린트 (M12 라우팅 커버리지 100% / M13 중복 승인 0건 달성) | Tier 1 지표 측정표 |
+| P7-1 | PM | Scorecard 뷰(S11 탭) + 지표 자동 채점 | 정답 대조표 생성 |
+| P7-2 | PM | (여유 시) S8 KPI·S9 자연어 질의 — **미착수여도 실패 아님** | — |
+| A7-1 | A | 24h+ 스트리밍 OOM/타임아웃 디버깅 | 무중단 통과 |
+| C7-1 | C | 엣지 케이스 LLM 예외 (유사 사례 0건, KB 미커버 알람) | 예외 시 서비스 무중단 |
 
-## W9 (8/10~8/16) — 폴리싱 & Freeze
+## W8 (8/10~8/16) — 폴리싱 & Freeze
 
 | ID | 담당 | Task | ✅ |
 |----|------|------|----|
-| ALL9-1 | 전원 | 시연 리허설 1차 (8/11) → 버그 우선순위 픽스 | 리허설 로그 |
-| P9-1 | PM | UX 폴리싱 + 데모 대본 + PPT 초안 | 대본 v1 |
-| ALL9-2 | 전원 | **Code Freeze 8/13(목)** — 이후 치명 버그만 hotfix | main 태깅 |
-| ALL9-3 | 전원 | 문서화 마감 (아키텍처 다이어그램, 각 모듈 README, CHANGELOG) | 문서-코드 동기화 (헌법 4-3) |
-| ALL9-4 | 전원 | 리허설 2차 (8/14) + PPT 확정 | Dry Run 통과 |
+| ALL8-1 | 전원 | 시연 리허설 1차 (8/11) → 버그 우선순위 픽스 | 리허설 로그 |
+| P8-1 | PM | UX 폴리싱 + 데모 대본 + PPT 초안 | 대본 v1 |
+| ALL8-2 | 전원 | **Code Freeze 8/13(목)** — 이후 치명 버그만 hotfix | main 태깅 |
+| ALL8-3 | 전원 | 문서화 마감 (아키텍처 다이어그램, 각 모듈 README, CHANGELOG) | 문서-코드 동기화 (헌법 4-3) |
+| ALL8-4 | 전원 | 리허설 2차 (8/14) + PPT 확정 | Dry Run 통과 |
 
 ## 최종 주 (8/17~8/19)
 
@@ -110,7 +110,7 @@
 ## 리스크 & 완충 규칙
 
 1. **PM 부하 초과 시**: S8~S10 즉시 포기 → 그래도 초과 시 S11 Scorecard를 화면 대신 노트북 리포트로 대체
-2. **C(신은비, 1인 Agent) 지연 시**: 우선순위 = Supervisor(C6-3) > Evidence Card > Root Cause(C6-1 축소 가능) — Supervisor가 원인 추론 없이 순위만 내도 시연 성립. 그래도 지연 시 Supervisor 구현을 PM이 인수 (게이트 인프라 소유자라 즉시 개입 가능)
-3. **모델 개선(A3-2) 실패 시**: v1(RMSE 76.12) 유지로 진행 — M1은 개선 실험 기록으로 방어
+2. **C(신은비, 1인 Agent) 지연 시**: 우선순위 = Supervisor(C5-3) > Evidence Card > Root Cause(C5-1 축소 가능) — Supervisor가 원인 추론 없이 순위만 내도 시연 성립. 그래도 지연 시 Supervisor 구현을 PM이 인수 (게이트 인프라 소유자라 즉시 개입 가능)
+3. **모델 개선(A2-2) 실패 시**: v1(RMSE 76.12) 유지로 진행 — M1은 개선 실험 기록으로 방어
 4. **주간 게이트**: 매주 금요일 마일스톤 점검 — 2주 연속 지연 항목은 Won't로 강등 (PM 결정)
-5. 멘토 답변 도착 시: 오픈 이슈(참조 방식·관리 단위·λ) 재검토 — W6 이전 도착분만 설계 반영, 이후는 문서 주석 처리
+5. 멘토 답변 도착 시: 오픈 이슈(참조 방식·관리 단위·λ) 재검토 — W5 이전 도착분만 설계 반영, 이후는 문서 주석 처리
