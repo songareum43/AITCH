@@ -7,6 +7,7 @@
 > - 2026-07-02 — 기획서 v4.3(멘토 피드백) 반영: 이상 대응을 Recipe 보정(R2R)에서 FDC 실력치 보정 + 정비 조치 + Wafer Disposition으로 전환. 승인 상태머신 LangGraph 구현 명시. Incident 단위 처리 원칙 및 Vector DB Qdrant 전환(FAISS 대체) 추가.
 > - 2026-07-02 — 기획서 v4.4(팀 리뷰) 반영: SHAP-Nelson 독립 채널 원칙, Pipeline C(판정·기록)/E(원인 추론) 역할 경계, E fast/slow-path 분리, CT 재학습 2종(LightGBM 자동+게이트 / AE Qual 검증+승인) 추가.
 > - 2026-07-03 — 4인 체제 재편(팀원 1인 이탈): 구 C·D 역할을 팀원 C(신은비)가 통합 Agent Service로 겸임(논리적 병렬 Agent 2종 유지), 실력치 재산정 엔진은 팀원 B(송아름) 이관, **Supervisor Agent 판단 로직 개발 주체를 PM/PO → 팀원 C로 변경** (게이트 인프라는 PM/PO 유지).
+> - 2026-07-03 — 멘토 확인 반영: 실력치 재산정 산식 = **rolling mean ± 3σ** (EWMA 폐기), 1-1에 **정기 리캘리브레이션 자동 적용 예외** 신설 (상한 내 + 이력 기록 조건).
 
 ---
 
@@ -15,6 +16,7 @@
 ### 1-1. Human-in-the-Loop 필수
 - **FDC 실력치(관리 기준선) 변경, 장비 정비 권고, wafer/LOT 스크랩·해제 판정은 반드시 엔지니어 승인을 거쳐야 한다.**
 - AI Agent가 승인 없이 실력치(Control Limit)를 직접 변경하는 코드는 절대 허용하지 않는다.
+  - **예외 (2026-07-03 개정, 멘토 확인)**: 무이상 상태의 **정기 리캘리브레이션**(최근 N 표본 rolling mean ± 3σ — 현업 자동 방식)은 ⓐ 변동폭 상한(config) 이내이고 ⓑ `limit_corrections`에 이력 기록(trigger_type='periodic')되는 경우에 한해 자동 적용을 허용한다. 상한 초과 또는 이상 대응 재설정(Incident 경로)은 예외 없이 승인 필수.
 - **Recipe 보정을 통한 이상 대응은 프로젝트 범위에서 제외한다 (v4.3).** Recipe 파라미터를 변경하는 코드는 어떤 경우에도 허용하지 않는다.
 - 모든 조치안은 `Pending` → `Approved` / `Rejected` 상태머신을 통과해야 한다.
   - 상태머신 구현: **LangGraph `interrupt()` + Postgres 체크포인터** (interrupt 중단 상태 = Pending, `Command(resume)` 재개 = Approve/Reject).
@@ -126,7 +128,7 @@ main                       ← 보호 브랜치 (직접 push 금지)
 ### 5-2. 브랜치 네이밍 규칙
 | 접두사 | 용도 | 예시 |
 |---|---|---|
-| `feat/` | 새 기능 개발 | `feat/agent-c-ewma-controller` |
+| `feat/` | 새 기능 개발 | `feat/agent-b-limit-engine` |
 | `fix/` | 버그 수정 | `fix/drift-score-nan` |
 | `docs/` | 문서 수정 | `docs/update-api-contract` |
 | `exp/` | 실험 (머지 불확실) | `exp/transformer-baseline` |

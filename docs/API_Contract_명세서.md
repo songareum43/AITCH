@@ -222,4 +222,47 @@ PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드
   "supervisor_recommendation": {
     "decision_frame": "3지선다",
     "selected": "limit_option",
-    "reason": "PM 직후 + 과�
+    "reason": "PM 직후 + 과거 정상 이동 사례 일치, 진성 열화 증거 부족",
+    "confidence": 0.88
+  },
+  "wafer_disposition": { "held_wafers": ["C64_1"], "recommendation": "RELEASE", "reason": "VM 예측 정상 범위" },
+  "approval_status": "PENDING"
+}
+```
+
+- 승인 액션: `POST /incidents/{id}/decision` `{action: approve|modify|reject|escalate, option, modified_value?, reason?}` → LangGraph `Command(resume)`
+- 승인 시 → **`fdc.correction`에 CorrectionApplied 발행** (limit_version, effective_from 포함) → **B가 구독해 한계 즉시 갱신**
+- **변경 금지 필드** (`fdc.correction`): incident_id, sensor, limit_version, effective_from (헌법 2-1)
+
+## 7. 🔄 [A → 워크플로] CT 트리거·결과 — `fdc.mlops`
+
+v4.2 포맷 유지 + 추가: `ct_type: "ct1_lgbm" | "ct2_ae"`, CT①은 `champion_challenger_result` 필드(승격/탈락), CT②는 `qual_id` 연동 (승인 후에만 실행 — 헌법 3-3).
+
+## 8. 🧪 Qual 판정 데이터 (A 취합 → S7 화면)
+
+```json
+{
+  "qual_id": "QUAL-20260713-SIMCH3-001",
+  "chamber_id": "SIM_CH_3",
+  "wafers": ["Q1","Q2","Q3","Q4","Q5"],
+  "metrics": {
+    "ae_anomaly_mean": 0.14,
+    "tttm_gap_pct": 0.7,
+    "nelson_violations": 0,
+    "c65_within_normal": true
+  },
+  "thresholds": { "ae": 0.2, "tttm_pct": 1.0, "nelson": 0, "c65": "P95" },
+  "proposed_verdict": "PASS",
+  "approval_status": "PENDING"
+}
+```
+
+승인 → CT②(AE 재학습) + 실력치 재산정 + Qual 스냅샷 저장(`qual_snapshots` — TTTM 절대 비교 참조) → `ChamberRequalified`.
+
+---
+
+## 💡 개발 가이드
+
+1. 위 JSON을 더미 `.json`으로 저장해 병렬 개발 → 통합 시 Kafka 구독 한 줄 교체 (v4.2와 동일)
+2. **스키마 변경 절차**: 필드 추가 = PR 사유 + 소비자 리뷰 / 이름 변경·삭제 금지 / 이 문서 동시 갱신 (헌법 2-2)
+3. 매직 넘버 금지 — threshold류는 전부 `config/params.yaml` + `.env` (→ `docs/config_파라미터_합의안_v1.md`)
