@@ -40,7 +40,7 @@
 | B4-1 | B | Context Score + **단일 fdc.alert 발행** | B3-1 | alert 페이로드 계약 검증 |
 | P4-3 | PM | **Incident 그룹핑 백엔드** (chamber+시간창 → incident_id, 병합 규칙) ★B에서 이관 | B4-1 | alarm storm 시나리오에서 Incident 1건 |
 | B4-2 | B | TTTM: fleet median 참조 + 역방향 룰(다수 동시 이탈 → 참조 의심 플래그) | P3-1 | multi_chamber 시나리오 검증 |
-| B4-3 | B | **실력치 엔진 1차**: EWMA 재산정(4축 단위) + 재설정 폭 상한 | B2-1 | 재산정안 산출 API |
+| B4-3 | B | **실력치 엔진 1차**: rolling mean±3σ 재산정 (멘토 확인 산식) + 재설정 폭 상한 + 정기 리캘리브레이션(자동) | B2-1 | 재산정안 산출 API |
 | C4-1 | C | fdc.alert 구독 + **병렬 tool 2종** 뼈대 (실력치 리포트: B4-3 API 호출 / 정비 리포트: Error Manual RAG) | B4-1, C3-1 | alert 1건 → 리포트 2건 생성 |
 | C4-2 | C | Evidence Card 포맷 + JSON 강제·재시도 (헌법 6-3) | C4-1 | 스키마 검증 통과율 측정 |
 | P4-1 | PM | LangGraph 상태머신 (interrupt + Postgres 체크포인터) + approval_records 연동 | — | Pending 생성→resume 동작 |
@@ -68,7 +68,7 @@
 |----|------|------|----|----|
 | A6-1 | A | CT② 승인 연동 완성 (S7 승인 → AE 재학습 → 모델 교체) | A5-2, P6-2 | 시나리오 2 내 재학습 동작 |
 | A6-2 | A | Dockerfile + Consumer 멱등 처리 + 예외 핸들링 | A4-1 | 재시작 시 중복 Incident 0건 |
-| B6-1 | B | Qual 통과 시 실력치 재산정 + golden trace 스냅샷 저장 | B5-1 | 시나리오 2 연동 |
+| B6-1 | B | Qual 통과 시 실력치 재산정 + Qual 스냅샷 저장 | B5-1 | 시나리오 2 연동 |
 | B6-2 | B | Dockerfile + 장시간 스트리밍 안정화 | — | 24h 무중단 테스트 착수 |
 | C6-1 | C | Disposition 권고 로직 (wafer별 SCRAP/RELEASE + 근거) | C5-1 | S6 데이터 공급 |
 | C6-2 | C | 비동기(asyncio) 최적화 + LLM 실패 예외 처리 + Dockerfile | C4-1 | slow-path 지연 목표 내 |

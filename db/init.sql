@@ -5,7 +5,7 @@
 -- [v4.2 → v4.4 개정 — 2026-07-03, PM 승인 (헌법 3-1/3-2)]
 --   · r2r_recommendations 폐기 → limit_corrections (Recipe 보정 → 실력치 재설정)
 --   · 신규: incidents, approval_records, wafer_dispositions, tttm_comparisons,
---           sim_events, golden_snapshots, rag_documents
+--           sim_events, qual_snapshots, rag_documents
 --   · 확장: wafer_predictions(+anomaly/spc_flags/is_qual),
 --           spc_violations(+window/limit_version/alert_id/incident_id),
 --           agent_reports(옵션명 limit_option), ct_decisions(+ct_type/qual)
@@ -109,7 +109,8 @@ CREATE TABLE IF NOT EXISTS limit_corrections (
     ucl_after       FLOAT,
     lcl_after       FLOAT,
     delta_pct       FLOAT,
-    ewma_lambda     FLOAT,
+    trigger_type    VARCHAR(16)   NOT NULL DEFAULT 'incident',  -- incident / qual / periodic (정기 자동 리캘리브레이션 — 멘토 확인)
+    calc_window_n   SMALLINT,                       -- rolling window 표본 수 (mean ± 3σ 산식, EWMA 폐기)
     status          VARCHAR(16)   NOT NULL DEFAULT 'PROPOSED',
     shadow_false_alarm_reduction_pct FLOAT,
     shadow_missed_detection SMALLINT,
@@ -217,8 +218,8 @@ CREATE TABLE IF NOT EXISTS ct_decisions (
     created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
 );
 
--- 12. Golden Trace 스냅샷 — TTTM 보조 참조 (Qual 통과 시 저장) ---------------
-CREATE TABLE IF NOT EXISTS golden_snapshots (
+-- 12. Qual 스냅샷 — TTTM 보조 참조 (Qual 통과 시 저장) ---------------
+CREATE TABLE IF NOT EXISTS qual_snapshots (
     id              BIGSERIAL PRIMARY KEY,
     snapshot_id     VARCHAR(64)   NOT NULL UNIQUE,
     chamber_id      VARCHAR(32)   NOT NULL,

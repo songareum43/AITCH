@@ -39,9 +39,9 @@
 | 영역 | 담당 업무 |
 |------|----------|
 | Nelson Rules | N1~N8 판정 → `spc_violations` 기록. **Window 단위 집계** (과도 C42=1 / 정착 — v4.4 신규) |
-| TTTM | fleet median 기본 + golden trace 스냅샷 보조, 역방향 룰(다수 동시 이탈 → 참조 의심) |
+| TTTM | fleet median 기본 + Qual 스냅샷 보조, 역방향 룰(다수 동시 이탈 → 참조 의심) |
 | Context Score | 심각도 산출 + **단일 `fdc.alert` 발행** (Incident 그룹핑은 PM 백엔드가 수행 — 균형 보정) |
-| **실력치 엔진 ★** | EWMA 재산정(Chamber×Recipe×Step×Window), 재설정 폭 상한, 섀도 평가, **`fdc.correction` 구독 → 한계 즉시 갱신** — *구 팀원 C의 정량 계산 몫. SPC 한계와 동일 도메인이라 B로 이관* |
+| **실력치 엔진 ★** | **rolling mean±3σ 재산정** (멘토 확인 — EWMA 폐기), 2트랙(정기 자동 리캘리브레이션 + 이상 대응 승인), 재설정 폭 상한, 섀도 평가, **`fdc.correction` 구독 → 한계 즉시 갱신** — *SPC 한계와 동일 도메인이라 B로 이관* |
 | Qual 지원 | TTTM 갭·Nelson 산출만 (4지표 **취합·판정 화면 공급은 A** — 균형 보정) |
 
 ### 🤖 조2 — Agent 스쿼드 (팀원 C 신은비, 1인) *현재 RAG 구축 중*
@@ -57,7 +57,7 @@
 | **Supervisor Agent ★** | 3지선다 판정(진짜 이상 / 기준선 노후 / 에스컬레이션) + 두 옵션 순위 + Approval Brief 통합 생성 — PM의 LangGraph 골격에 판단 노드로 탑재 *(헌법 1-4 개정으로 이관)* |
 | 수합 규격 | 병렬 tool 2종 → Supervisor 입력 규격 자체 설계 (자기 완결) |
 
-> **겸임이 성립하는 근거**: C와 D는 "같은 구조(alert 구독 → KB 검색 → 리포트)의 Agent 2개"라 하나의 서비스로 자연 통합되고, v4.4가 이미 "하나의 Agent Service 안에 tools로 구현"을 명시. 유일하게 이질적이던 **정량 계산(EWMA)만 B로 분리**하면 C는 순수 RAG/LLM 트랙이 됨.
+> **겸임이 성립하는 근거**: C와 D는 "같은 구조(alert 구독 → KB 검색 → 리포트)의 Agent 2개"라 하나의 서비스로 자연 통합되고, v4.4가 이미 "하나의 Agent Service 안에 tools로 구현"을 명시. 유일하게 이질적이던 **정량 계산(실력치 재산정)만 B로 분리**하면 C는 순수 RAG/LLM 트랙이 됨.
 
 ---
 

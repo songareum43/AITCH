@@ -75,5 +75,5 @@ CREATE INDEX idx_limit_corrections_key           -- ⑫ 인덱스: idx_<테이�
 | historical_cases | C | case_id | RAG 과거 사례 (is_seed 구분) |
 | rag_documents | C | doc_id | KB 문서 메타 (Qdrant 페어) |
 | ct_decisions | A | ct_id | 재학습 이력 (ct1/ct2) |
-| golden_snapshots | B | snapshot_id | Qual 시점 정상 지문 (TTTM 보조) |
+| qual_snapshots | B | snapshot_id | Qual 시점 정상 지문 (TTTM 보조) |
 | sim_events | PM | event_id | 주입 정답 — **파이프라인 읽기 금지** |

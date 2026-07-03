@@ -54,7 +54,7 @@
 
 > **Agentic Manufacturing Copilot for Etch FDC-SPC-Limit Control Operations**
 
-반도체 Etch 공정의 FDC Trace 데이터를 기반으로 C65 불량을 예측하고, SPC/TTTM으로 이상 원인을 분석하며, EWMA 기반 보정 엔진이 **FDC 실력치(관리 기준선) 재설정안과 정비 조치안**을 산출한다. 이상 판정 wafer는 **HOLD → 스크랩/해제 Disposition**으로 처리한다. 이후 RAG 기반 AI Agent가 과거 유사 사례·공정 매뉴얼·실력치 변경 이력을 검색하여 엔지니어 승인용 근거 리포트를 생성하는 **Human-in-the-Loop 제조 AI 플랫폼**을 구축한다.
+반도체 Etch 공정의 FDC Trace 데이터를 기반으로 C65 불량을 예측하고, SPC/TTTM으로 이상 원인을 분석하며, 보정 엔진이 **FDC 실력치(관리 기준선) 재설정안(rolling mean±3σ)과 정비 조치안**을 산출한다. 이상 판정 wafer는 **HOLD → 스크랩/해제 Disposition**으로 처리한다. 이후 RAG 기반 AI Agent가 과거 유사 사례·공정 매뉴얼·실력치 변경 이력을 검색하여 엔지니어 승인용 근거 리포트를 생성하는 **Human-in-the-Loop 제조 AI 플랫폼**을 구축한다.
 
 v3가 "감지하고, 분석하고, 제어하는" ML 파이프라인 중심이었다면, v4는 **"이상 이벤트를 해석하고, 근거를 수집하고, 조치안을 작성하고, 엔지니어 승인까지 연결하는 지능형 운영 계층"**을 추가한 완전한 제조 AI 플랫폼을 목표로 한다.
 
@@ -113,7 +113,7 @@ Fab-Out 이전 장비에서 초 단위로 측정되는 FDC Trace로 불량을 �
 
 ### Pipeline D · FDC 실력치 보정 Controller (Limit Compensation) *(v4.3 전면 개정)*
 
-- **실력치(Baseline) 보정**: Pipeline B의 Drift 감지 → Pipeline C의 SPC 분석 → 분포 이동이 "정상 상태 변화(PM 후 등)"로 판정되면 **EWMA Filter 기반 실력치(Control Limit) 재산정안** 산출
+- **실력치(Baseline) 보정**: Pipeline B의 Drift 감지 → Pipeline C의 SPC 분석 → 분포 이동이 "정상 상태 변화(PM 후 등)"로 판정되면 **rolling mean±3σ 기반 실력치(Control Limit) 재산정안** 산출 (멘토 확인 산식)
 - **C65 Proxy Metrology** *(v4.4: "Virtual Metrology"에서 명명 변경)*: 현 데이터셋에 Post-Etch CD 실측 라벨이 없으므로, Pipeline A의 C65 예측값을 공정 품질 Proxy로 활용 → **wafer HOLD/스크랩 Disposition 판정 근거**. 향후 CD 실측 확보 시 본격 VM으로 확장
 - **Interlock & Disposition**: 인터락 발생 시 해당 wafer/LOT **HOLD** → 엔지니어 승인 후 **SCRAP(폐기) 또는 RELEASE(해제)** — Etch 이상 wafer는 rework 불가하므로 스크랩이 원칙
 - **Human-in-the-Loop Gate**: 실력치 변경·정비 조치·스크랩 판정은 AI Agent가 권고 → 엔지니어 승인 → 실행
@@ -144,7 +144,7 @@ Etch FDC 센서 데이터
           └─ Incident 그룹핑 (승인 요청은 사건당 1건)
                      ↓ (이진 분기가 아님 — 두 옵션을 항상 병렬 탐색)
         ┌────────────────────────────────────────────────────┐
-        │ 옵션①: Pipeline D — EWMA 실력치 재산정 + 시뮬레이션 │
+        │ 옵션①: Pipeline D — 실력치 재산정(mean±3σ)+시뮬레이션│
         │ 옵션②: 정비 조치안 — Error Manual RAG 검색          │
         └────────────────────────────────────────────────────┘
                      ↓
@@ -191,7 +191,7 @@ Etch FDC 센서 데이터
 
 ### 실력치 보정 Controller
 
-- **EWMA Controller** — FDC 실력치(Control Limit) 재산정 필터
+- **실력치 재산정 엔진** — rolling mean±3σ 리캘리브레이션 (정기 자동 + 이상 대응 승인 2트랙)
 - **Limit Simulation** — 실력치 재설정 시 가성알람 감소율·미탐 위험 추정
 
 ### RAG & AI Agent *(v4 신규)*
@@ -265,7 +265,7 @@ Etch FDC 센서 데이터
 ┌──────────────────────────────┐  ┌───────────────────────────────┐
 │ LAYER 5 · CORRECTION         │  │ LAYER 6 · DECISION SUPPORT    │
 │ (Limit Control) [옵션①]      │  │ — E slow-path (RAG+LLM)       │
-│  실력치 재산정 (EWMA)        │─▶│  Root Cause (Process KB)      │
+│  실력치 재산정 (mean±3σ)     │─▶│  Root Cause (Process KB)      │
 │  Limit Simulation            │  │  옵션② 정비안 (Error Manual)  │
 │  C65 Proxy Metrology         │  │  유사 Case·Limit Log 검색     │
 │  (→ Disposition 근거)        │  │  Evidence Card · CT Advisor   │
@@ -337,11 +337,11 @@ equipment_schema/
 │   ├── equipment_01/           # 설비 1 (Chamber 그룹)
 │   │   ├── sensors.yaml        # RF Power(Vpp/Vdc), Pressure, Gas Flow, DC Bias
 │   │   ├── pm_config.yaml      # PM 주기 4개월, Seasoning 24h
-│   │   └── limit_params.yaml   # 실력치 EWMA λ (MVP: 공통값, override 가능)
+│   │   └── limit_params.yaml   # 실력치 재산정 파라미터 (rolling N, 폭 상한)
 │   └── equipment_02/           # 설비 2
 │       ├── sensors.yaml        # 동일 센서, RF Impedance Baseline 높음
 │       ├── pm_config.yaml      # PM 주기 3개월, Seasoning 48h
-│       └── limit_params.yaml   # 실력치 EWMA λ (장비별 차등은 근거 확보 후 — 오픈 이슈)
+│       └── limit_params.yaml   # 실력치 재산정 파라미터 (장비별 override 가능)
 ├── nelson_config.yaml          # 공통 Nelson Rule 민감도
 └── spc_config.yaml             # 설비별 Control Limit 정의
 ```
@@ -382,7 +382,7 @@ class EtchChamberAdapter(ABC):
     def compute_limit_offset(
         self, spc_alert: SPCAlert, drift_context: DriftContext
     ) -> LimitOffset:
-        """SPC 위반 + Drift Context → 실력치 재산정값 (EWMA Filter 적용)"""
+        """SPC 위반 + Drift Context → 실력치 재산정값 (rolling mean±3σ)"""
         ...
 ```
 
@@ -417,7 +417,11 @@ TTTM Score = Σ |sensor_mean(Chamber_X) - sensor_mean(Reference)| / σ_reference
 Threshold: TTTM Score > 2.0 → Warning, > 3.0 → Critical
 ```
 
-**Reference 선정·재검증** *(v4.4 구체화)*: TTTM 참조는 ① 기본 = **fleet median**(가상 6챔버의 중앙값 — 단일 장애점 제거), ② 보조 = **Qual 통과 시점의 golden trace 스냅샷**(챔버별 인증 시점 지문을 불변 데이터로 저장 — "살아있는 참조 챔버가 함께 drift하는" 문제의 해결. Qual 절차 말미에 스냅샷 저장 단계 추가). 참조 자격 재검증은 이벤트 기반 2종: **PM 발생 → 자격 자동 정지, Qual 통과 시 복귀** / **참조 챔버 자신의 절대 실력치 위반 → 즉시 자격 정지**. 다수 챔버 동시 이탈 시 참조·공통 원인 의심(역방향 룰, 4-5절). 기준 변경 이력은 Correction Log에 기록. *(정기 재선정 주기는 멘토 확인 대기)*
+**TTTM 참조 방식** *(멘토 확인 완료 — 2026-07-03)*: 현업은 특정 golden chamber를 지정하지 않고, **동일 공정을 수행하는 챔버·장비 전체(장비 4~5대, 챔버 ~20대)의 FDC Summary 값을 Box Plot 분포로 비교**하며, 챔버별 실력치가 다르므로 공정 엔지니어가 도메인 지식으로 판단한다. 본 시스템은 이를 그대로 구현한다:
+
+- **주 방법**: 동일 공정 챔버 분포 비교 — Box Plot 시각화(S2), 정량화 지표는 fleet median 대비 편차(TTTM Score). *"엔지니어의 도메인 지식 판단"을 Agent가 근거와 함께 보조하는 것이 본 시스템의 역할*
+- **보조 방법**: 각 챔버의 **Qual 통과 시점 스냅샷 대비 절대 비교** — 전체 챔버가 함께 drift하는 공통 원인 케이스는 상호 비교(Box Plot)로 잡히지 않으므로, 자기 과거 지문 대비 비교가 유일한 감지 수단 (역방향 룰 4-5절의 근거). Qual 판정 "TTTM 갭 < 1%"도 이 스냅샷 기준
+- ~~지정 golden chamber 참조~~ **제거** (멘토 답변 반영 — 현업 방식 아님)
 
 > **참고**: Cp/Cpk(공정능력지수) 산출은 USL/LSL 사양 한계가 데이터에 포함되어 있지 않아 현 데이터셋으로는 한계가 있으므로 MVP 범위에서 제외한다. 향후 실제 Fab 연동 시 Spec Limit이 확보되면 추가 구현 가능하다.
 
@@ -452,7 +456,7 @@ Dashboard에 Qual 결과 요약 제시
 엔지니어 판단:
   ├─ 통과 → 승인 → ① Qual 데이터를 새 '정상' 기준으로 AE 재학습
   │              → ② 동일 데이터로 실력치 재산정 (v4.3 연계)
-  │              → ③ golden trace 스냅샷 저장 (TTTM 보조 참조 갱신 — 3-2절)
+  │              → ③ Qual 스냅샷 저장 (TTTM 보조 참조 갱신 — 3-2절)
   │              → 설비 정상 복귀 (ChamberRequalified)
   └─ 미통과 → 추가 Qual 투입 또는 재정비
 ```
@@ -467,6 +471,17 @@ Dashboard에 Qual 결과 요약 제시
 | C65 예측 | 정상 범위 내 | A | 불량 칩 예측이 비정상적이지 않은지 |
 
 > **핵심**: Qual 검증은 "PM이 잘 됐는가"의 확인 절차이고, 통과 시 Qual 데이터가 AE 재학습의 학습 데이터이자 실력치 재산정의 표본이 된다. 재학습·재산정 여부는 **엔지니어가 최종 승인**한다 (Human-in-the-Loop).
+
+**현업 절차와의 대응** *(멘토 추가 확인 — 2026-07-03)*: 현업의 챔버 이상 대응은 "RTD 배차 제외 → BM(사후 정비) → Sample wafer → 이전 실력치로 계측" 순서이며, 본 시스템과 1:1 대응한다. 또한 현업도 TTTM을 상시 점검하고 챔버별 실력치가 달라 관리선 초과 시 조치한다 — 본 설계와 동일.
+
+| 현업 | 본 시스템 |
+|---|---|
+| RTD(Real-Time Dispatcher) 배차 제외 | 자동 inhibit (Critical 시) |
+| BM (Breakdown Maintenance) | Maintenance Agent 권고 → 승인 → 조치 |
+| Sample wafer 투입 | Qual wafer 5장 (QUAL 모드) |
+| 이전 실력치로 계측 | Qual 4지표를 **기존 기준선 대비** 판정 → 통과 후에야 재산정 |
+
+※ 골든패스(장비 조합 최적화)·dedication·n대화(양산 전개)는 스케줄링/램프업 도메인으로 **범위 외** — 멀티챔버 구성은 "n대화 이후" 상태를 가정.
 
 #### 3-4-1. 구현 방법 — 시뮬레이션 매핑 *(v4.4 신규)*
 
@@ -511,25 +526,30 @@ Dashboard에 Qual 결과 요약 제시
 
 FDC 시스템은 센서마다 "이 Chamber가 평소에 실제로 내는 값의 정상 범위"(= 실력치, 관리 기준선)를 보유하며, 이를 벗어나면 알람/인터락이 발동한다. PM 등으로 Chamber의 정상 상태가 이동하면 실력치가 낡아 **가성알람이 폭증**한다. 이때 조치는 Recipe 변경(금지)이 아니라 ① **실력치 재설정**(장비 정상, 기준만 갱신), ② **정비 조치**(실제 열화), ③ **이상 wafer 스크랩**이다.
 
-실력치 관리 단위는 **Chamber × Recipe × Step × Window** 다 *(v4.4 세분화 — 현업 FDC는 full trace가 아니라 "step 내 시간 윈도우별 summary indicator(mean/max/slope 등)"에 한계를 관리하는 것이 표준 구조)*. MVP는 윈도우 2개로 시작: **과도 구간(Step 4 점화 첫 9초, C42=1)과 정착 구간(C42=0)** — 과도 구간은 출렁이는 게 정상이므로 기준선을 분리하지 않으면 가성알람(점화 때마다 알람) 또는 미탐(과도까지 포용하는 넓은 한계) 중 하나를 강요당한다. *(멘토 확인 대기 항목 — 답변 시 세분화 수준 재검토)*
+실력치 **관리 단위는 Chamber × Recipe × Step** 이다 *(멘토 확인 완료 — 2026-07-03)*. 단, **Window(과도/정착)는 관리 축이 아니라 지표 추출 계층의 처리**다: summary indicator를 산출할 때 Step 4 점화 과도 구간(첫 9초, C42=1)과 정착 구간(C42=0)을 분리해 추출한다 — 과도 구간은 출렁이는 게 정상이므로 분리하지 않으면 가성알람(점화 때마다 알람) 또는 미탐(과도까지 포용하는 넓은 한계) 중 하나를 강요당한다. 현업 FDC도 summary 값을 step 내 안정 구간에서 추출하는 구조라 이와 정합. (DB의 `sensor_window` 컬럼은 "어느 윈도우에서 추출한 지표인가"의 식별자)
 
-### 4-1. 실력치 재산정 (EWMA Baseline Update)
+### 4-1. 실력치 재산정 — 2트랙 (멘토 확인 완료, 2026-07-03)
 
-Pipeline B의 Drift Score + Pipeline C의 Nelson Rule 위반/TTTM 분석 → 분포 이동의 성격 판정 → "정상 상태 변화"로 추정되는 경우 실력치 재산정안 산출.
+**현업 방식 (멘토 답변)**: "타겟과 스펙을 현실화할 때 **이전 3개월의 평균 ± 3σ 기준으로 자동 리캘리브레이션**된다." — 산식은 EWMA(점진 가중)가 아니라 **rolling window 단순 통계 재계산**이며, 정기 갱신은 자동이다. 이를 첫 피드백("이상 대응 재설정은 엔지니어 확인")과 결합하면 성격이 다른 2트랙이 된다:
 
 ```
-Limit_center_new = EWMA_Filter( recent_wafer_stats )     # 최근 정상 wafer 통계 기반
-UCL/LCL_new      = Limit_center_new ± k·σ_recent
-                   ※ Chamber × Recipe × Step × Window 단위로 산출 (4-0)
+공통 산식:  center_new  = mean( 최근 N 표본 )        # rolling window — EWMA 아님 (멘토 확인)
+            UCL/LCL_new = center_new ± 3σ( 최근 N 표본 )
+            ※ Chamber × Recipe × Step 단위 (4-0), 지표는 window(과도/정착)별 추출
 
-발동 조건 = f( drift_score, PM_reset(C33), tttm_score, nelson_rule_pattern )
-안전 장치:
-- 1회 재설정 폭 상한 (예: ±5%) — 진짜 열화를 기준선 이동으로 가리는 것 방지
-- Seasoning 기간(PM 직후 24~48h) 데이터는 재산정 표본에서 제외
-- 재설정 후 섀도 평가 (신규 한계 병행 적용 N wafer) 통과 시 정식 반영
+트랙 ① 정기 리캘리브레이션 (자동 — 현업 방식):
+  - 트리거: 주기적, 무이상 상태에서 배경 실행
+  - 승인: 불요 — 단 ⓐ 변동폭 상한(config) 이내일 때만 자동 적용,
+    ⓑ limit_corrections에 이력 기록 필수(trigger_type='periodic'), ⓒ 상한 초과 시 승인 요청으로 전환
+  - "이전 3개월"의 스케일 환산: 시뮬 환경에서는 최근 N wafer (config)
+
+트랙 ② 이상 대응 재설정 (승인 필수 — 기존 설계 유지):
+  - 트리거: Incident (Nelson/TTTM/Drift 알람) → "기준선 노후" 가설 채택 시
+  - 표본: 의심 윈도우 제외한 최근 정상 wafer
+  - 안전 장치: 1회 재설정 폭 상한 / Seasoning(PM 직후 첫 N wafer) 제외 / 섀도 평가 통과 후 정식 반영
 ```
 
-**갱신 방식** *(v4.4 정정)*: 실력치는 상시 추종이 아니라 **승인된 재산정 시점에만** rolling window 통계로 재계산되며, EWMA는 그 재계산의 가중 방식(최근 데이터 가중)이다. 이 절차는 현업 관행과 정합 — **"챔버 클리닝 완료 후 정상 wafer 로그로 이상 감지 상·하한을 재계산"하는 절차가 특허(US10418289)로 존재**한다.
+트랙 ③으로 **Qual 트리거 재산정**(PM 후 — 3-4절, 승인 필수)까지 합치면 실력치 갱신 경로는 총 3개이며, 모두 동일 산식·동일 이력 테이블(limit_corrections)을 공유한다. 현업 정합 근거: 멘토 답변 + 특허 US10418289("클리닝 후 정상 wafer 로그로 한계 재계산").
 
 ### 4-2. Limit Simulation
 
@@ -807,7 +827,7 @@ AI Agent는 **Tool-Using Agent**로 설계한다. 단순 LLM 답변이 아니라
 
 4. **TTTM Analysis** — Reference Chamber E14_1 대비 RF_Vdc 평균 Scale +4.1%. PM Flag(C33) 12 wafer 전 발생 확인
 
-5. **LimitCorrectionRecommended** — EWMA Controller가 RF_Vdc 실력치 +4.1% 재설정안 산출 (PM 후 정상 이동 가설)
+5. **LimitCorrectionRecommended** — 실력치 엔진이 rolling mean±3σ로 RF_Vdc 실력치 +4.1% 재설정안 산출 (PM 후 정상 이동 가설)
 
 6. **AgentAnalysisRequested** — AI Agent가 이벤트 Context 수집, 팀원 C(실력치)·D(정비) 병렬 분석
 
@@ -1086,7 +1106,7 @@ fdc.mlops         # CT 재학습 권고 및 실행 결과
 
 | 항목 | 근거 |
 |------|------|
-| EWMA 실력치 재산정 Controller — **모니터링 전 센서 대상** (우선 검증: RF_Vdc) | Closed Loop 증명 + 현업 완전성 |
+| 실력치 재산정 엔진 (rolling mean±3σ, 2트랙) — **모니터링 전 센서 대상** (우선 검증: RF_Vdc) | Closed Loop 증명 + 현업 완전성 (멘토 확인 산식) |
 | 신호→조치 라우팅 매트릭스 전체 커버 (N1~N8 × TTTM × Drift) | undefined behavior 제로 |
 | Interlock → 의심 윈도우 계산 → wafer HOLD(LOT 파생) → wafer별 SCRAP/RELEASE | 현업 표준 흐름 반영 |
 | Incident 그룹핑 (승인 요청 사건당 1건) | Alarm Storm 방지 — 현업 수용성 핵심 |
@@ -1142,7 +1162,7 @@ fdc.mlops         # CT 재학습 권고 및 실행 결과
 | 1D-CNN 모델 | LightGBM + SHAP만으로 충분. Trace 형태가 살아있을 때만 의미 |
 | LightGBM + CNN Ensemble | 발표 시 복잡도 증가, 검증 부담 |
 | Hotelling T² / Q-statistics (MSPC) | 논문 수준 완성도. 구현 복잡도 높음 |
-| Bay-Adaptive EWMA (Bay A/B별 λ 차등) | 시뮬레이션 데이터로 근거 확보 필요 |
+| ~~Bay-Adaptive EWMA~~ | 삭제 — 멘토 확인으로 EWMA 자체가 폐기됨 (rolling mean±3σ) |
 | Bay B(구형) 시뮬레이션 데이터 생성 + Bay-Adaptive Control Limits | KL Divergence 검증 Gate 필요 |
 | Multi-Agent 물리적 분리 | 논리적 분리로 충분. 물리 분리는 인프라 부담 |
 | Slack/Teams 알림 연동 | UX 확장. 핵심 기능 아님 |
@@ -1188,7 +1208,7 @@ Phase 1-2 (4주): "Etch FDC로 불량을 예측하고, SPC가 이상을 감지�
   └─ EAL: Schema Registry + Bay A Adapter
 
 Phase 3-4 (4주): "FDC → SPC → 실력치 보정 → Agent가 하나의 Closed Loop로 연결된다"
-  ├─ Pipeline D: EWMA 실력치 재산정 + Disposition + Approval Gate
+  ├─ Pipeline D: 실력치 재산정(mean±3σ) + Disposition + Approval Gate
   ├─ Pipeline E: RAG 검색 + Agent Brief + LangGraph Approval Workflow
   │
   ├─ ★ 시연 시나리오 1 — Drift 전체 Loop (v4.4 확정):
@@ -1292,11 +1312,11 @@ Phase 3-4 (4주): "FDC → SPC → 실력치 보정 → Agent가 하나의 Close
 
 ## 6. 오픈 이슈 & 운영 정책 *(v4.3 신규)*
 
-### 6-1. EWMA λ 장비별 차등 여부
+### 6-1. ~~EWMA λ 장비별 차등~~ → **해소 (멘토 확인 완료, 2026-07-03)**
 
-- 실력치 **baseline 자체는 Chamber × Recipe × Step 단위 분리가 필수** (TTTM의 존재 이유 = Chamber 간 편차)
-- λ(기준선 추종 속도)의 장비별 차등은 **초기에는 공통값 1개** + EAL config(`limit_params.yaml`)로 override 가능한 구조만 유지
-- 차등 값 부여는 실데이터에서 장비별 drift 속도 차이가 관측될 때 근거와 함께 도입 (근거 없는 차등값 금지)
+- 현업 재산정 산식은 EWMA가 아니라 **이전 3개월 rolling mean ± 3σ 자동 리캘리브레이션** — λ 개념 자체가 없어 "장비별 λ 차등" 질문 소멸 (4-1절 2트랙 구조 참조)
+- 실력치 baseline의 Chamber × Recipe × Step 단위 분리는 유지 (멘토 확인)
+- 잔여 결정: rolling window 표본 수 N — "3개월"의 시뮬 스케일 환산 (config A4)
 - ~~선행 확인 필요: 실데이터 내 Equipment 실제 개수~~ **확인 완료**: Chamber 1대(C24)·Recipe 2종(C6) — 챔버 간 편차의 실데이터 근거 없음 → **TTTM·fleet 참조는 시뮬레이터 전담**. 대신 Recipe 축 분리(실력치 Chamber×Recipe×Step)는 실데이터로 실증 가능
 
 ### 6-2. 모델 재학습 주기 — 하이브리드 트리거 + 가드레일
@@ -1362,7 +1382,7 @@ Phase 3-4 (4주): "FDC → SPC → 실력치 보정 → Agent가 하나의 Close
 
 ## 최종 정리
 
-> **반도체 Etch 공정의 FDC Trace 데이터를 기반으로 C65 불량을 예측하고, SPC/TTTM으로 이상 원인을 분석하며, EWMA 기반 보정 엔진이 FDC 실력치 재설정안과 정비 조치안을 산출한다. 이상 wafer는 HOLD → 스크랩/해제 Disposition으로 처리한다. 이후 RAG 기반 AI Agent가 과거 유사 사례·공정 매뉴얼·실력치 변경 이력을 검색하여 엔지니어 승인용 근거 리포트를 생성하는 Human-in-the-Loop 제조 AI 플랫폼을 구축한다.**
+> **반도체 Etch 공정의 FDC Trace 데이터를 기반으로 C65 불량을 예측하고, SPC/TTTM으로 이상 원인을 분석하며, 보정 엔진이 FDC 실력치 재설정안(rolling mean±3σ)과 정비 조치안을 산출한다. 이상 wafer는 HOLD → 스크랩/해제 Disposition으로 처리한다. 이후 RAG 기반 AI Agent가 과거 유사 사례·공정 매뉴얼·실력치 변경 이력을 검색하여 엔지니어 승인용 근거 리포트를 생성하는 Human-in-the-Loop 제조 AI 플랫폼을 구축한다.**
 
 이 시나리오는 **인터락 → 분석 → 근거 검색 → 실력치/정비 조치 제안 → 승인 → 조치 저장 → 재학습**까지 보여주는 Agentic Closed Loop이다.
 
