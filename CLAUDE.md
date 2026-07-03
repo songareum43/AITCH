@@ -164,3 +164,36 @@ test: SPC 단위 테스트 추가
 - LLM API 호출은 반드시 **try-except**로 감싸고, 실패 시 fallback 메시지를 반환한다.
 - LLM 응답은 반드시 **JSON 포맷을 강제**하고, 파싱 실패 시 재시도(최대 2회)한다.
 - 프롬프트에 "반드시 JSON으로 응답하세요" + 예시를 포함한다.
+
+### 6-4. 네이밍 컨벤션 (Naming Convention) *(2026-07-03 추가)*
+
+**Python**
+- 변수·함수: `snake_case` / 클래스: `PascalCase` / 상수: `UPPER_SNAKE_CASE` / 모듈·패키지: `snake_case`
+- 비공개 내부 함수: `_leading_underscore`
+
+**Kafka**
+- 토픽: `fdc.<domain>` 소문자 점 표기 (예: `fdc.correction`) — 신규 토픽도 동일
+- Event Type: `PascalCase` (예: `LimitCorrectionRecommended`, `ChamberRequalified`)
+- Consumer Group: `consumer-group-<역할>` 케밥 표기
+
+**DB (PostgreSQL)**
+- 테이블: `snake_case` 복수형 (예: `limit_corrections`, `wafer_dispositions`)
+- 컬럼: `snake_case`, PK는 `<entity>_id`, 타임스탬프는 `*_at` (예: `created_at`, `approved_at`), 불리언은 `is_*`
+- 인덱스: `idx_<table>_<cols>`
+
+**JSON (API/이벤트 페이로드)**
+- 필드: `snake_case` (API Contract 준수 — camelCase 금지)
+- 업무 ID 포맷: `<PREFIX>-<YYYYMMDD>-<CHAMBER>-<SEQ>` — PREFIX 고정: `ALERT` `INC` `LIM` `MNT` `SUP` `QUAL` `CT` `CASE` `MAN`
+- 버전 표기: `v1`, `v2` ... (limit_version, 모델, Qdrant 컬렉션 공통)
+
+**센서 명칭 원칙 (중요)**
+- **코드·DB·Kafka에서는 C코드(C11 등)를 그대로 사용**한다. 발표용 이름(DC_Bias 등)은 표시 계층(대시보드·리포트·프롬프트)에서만 변환하며, 매핑의 단일 소스는 `docs/데이터_사전_v1.md`(및 그로부터 생성되는 `config/sensor_map.yaml`)다. 코드에 발표용 이름을 하드코딩하면 리뷰에서 차단한다.
+
+**React / TypeScript**
+- 컴포넌트: `PascalCase` (파일도 `ApprovalBrief.tsx`) / hooks: `useXxx` / 함수·변수: `camelCase` / 화면 라우트: 화면 정의서 ID 주석 병기 (`/incidents` ← S3)
+
+**Config**
+- `config/params.yaml` 키: `snake_case`, 환경변수: `UPPER_SNAKE_CASE` (`.env`)
+- 매직 넘버는 전부 params.yaml — 근거는 `docs/config_파라미터_합의안_v1.md`
+
+**Git**: 브랜치·커밋은 5-2·5-4 참조 (기존 규칙 유지).
