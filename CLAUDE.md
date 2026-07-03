@@ -3,20 +3,27 @@
 > 이 문서는 AITCH 프로젝트의 **불변 원칙**을 정의합니다.
 > 모든 코드 리뷰(로컬 Claude Code, PR 자동 리뷰)는 이 문서를 기준으로 판단합니다.
 > 이 문서의 변경은 반드시 PM/PO 승인이 필요합니다.
+> **개정 이력**:
+> - 2026-07-02 — 기획서 v4.3(멘토 피드백) 반영: 이상 대응을 Recipe 보정(R2R)에서 FDC 실력치 보정 + 정비 조치 + Wafer Disposition으로 전환. 승인 상태머신 LangGraph 구현 명시. Incident 단위 처리 원칙 및 Vector DB Qdrant 전환(FAISS 대체) 추가.
+> - 2026-07-02 — 기획서 v4.4(팀 리뷰) 반영: SHAP-Nelson 독립 채널 원칙, Pipeline C(판정·기록)/E(원인 추론) 역할 경계, E fast/slow-path 분리, CT 재학습 2종(LightGBM 자동+게이트 / AE Qual 검증+승인) 추가.
+> - 2026-07-03 — 4인 체제 재편(팀원 1인 이탈): 구 C·D 역할을 팀원 C(신은비)가 통합 Agent Service로 겸임(논리적 병렬 Agent 2종 유지), 실력치 재산정 엔진은 팀원 B(송아름) 이관, **Supervisor Agent 판단 로직 개발 주체를 PM/PO → 팀원 C로 변경** (게이트 인프라는 PM/PO 유지).
 
 ---
 
 ## 1. 불변 원칙 (Constitution)
 
 ### 1-1. Human-in-the-Loop 필수
-- **Recipe 변경, R2R 보정, 장비 정비 권고는 반드시 엔지니어 승인을 거쳐야 한다.**
-- AI Agent가 직접 Recipe 파라미터를 변경하는 코드는 절대 허용하지 않는다.
+- **FDC 실력치(관리 기준선) 변경, 장비 정비 권고, wafer/LOT 스크랩·해제 판정은 반드시 엔지니어 승인을 거쳐야 한다.**
+- AI Agent가 승인 없이 실력치(Control Limit)를 직접 변경하는 코드는 절대 허용하지 않는다.
+- **Recipe 보정을 통한 이상 대응은 프로젝트 범위에서 제외한다 (v4.3).** Recipe 파라미터를 변경하는 코드는 어떤 경우에도 허용하지 않는다.
 - 모든 조치안은 `Pending` → `Approved` / `Rejected` 상태머신을 통과해야 한다.
+  - 상태머신 구현: **LangGraph `interrupt()` + Postgres 체크포인터** (interrupt 중단 상태 = Pending, `Command(resume)` 재개 = Approve/Reject).
+  - 단, `approval_records` 테이블 기록은 체크포인터로 대체할 수 없다. interrupt 시 Pending row 생성, resume 시 결과·사유 업데이트 필수 (감사 추적 + RAG 학습 자산).
 - 위반 시: PR 즉시 차단.
 
 ### 1-2. fdc.alert 단일 토픽 원칙
 - 팀원 B가 발행하는 `fdc.alert` 토픽은 **유일한 이상 경보 채널**이다.
-- 팀원 C(R2R)와 D(Manual)는 반드시 `fdc.alert`를 **병렬 구독**하여 동시에 리포트를 생성한다.
+- 팀원 C(실력치 보정)와 D(Manual/정비)는 반드시 `fdc.alert`를 **병렬 구독**하여 동시에 리포트를 생성한다.
 - `fdc.alert`를 우회하여 직접 Agent를 호출하는 경로는 금지한다.
 
 ### 1-3. 데이터 누수(Leakage) 완전 차단
@@ -26,9 +33,10 @@
 - 위반 시: PR 즉시 차단.
 
 ### 1-4. Supervisor Agent 통합 구조
-- 팀원 C와 D가 각각 생성한 리포트는 **반드시 Supervisor Agent(PM/PO 개발)를 통해 통합**된다.
-- 개별 Agent가 독립적으로 엔지니어에게 직접 승인 요청을 보내는 것은 금지한다.
-- 최종 추천(Recommendation)은 Supervisor가 생성한다.
+- 팀원 C와 D가 각각 생성한 리포트는 **반드시 Supervisor Agent를 통해 통합**된다. Supervisor의 판단 로직(3지선다·순위·Brief 통합)은 **팀원 C(신은비)가 개발**하고, 승인 게이트 인프라(LangGraph 상태머신·체크포인터·승인 API)는 **PM/PO가 개발**한다 *(2026-07-03 개정 — 4인 체제 재편)*.
+- 개별 Agent가 독립적으로 엔지니어에게 직접 승인 요청을 보내는 것은 금지한다. LangGraph 그래프에서 승인 게이트(`interrupt`)는 **Supervisor 통합 뒤 한 곳만** 둔다.
+- 최종 추천(Recommendation)은 Supervisor가 생성한다. Supervisor의 판단 프레임은 **3지선다**: "진짜 장비 이상(→ 정비 + 스크랩)인가, 기준선 노후(→ 실력치 재설정)인가, 둘 다 아닌가(→ 공정 검토 에스컬레이션 — Recipe 변경안 제시는 여전히 금지, 근거 패키지 전달만)".
+- **Incident 단위 처리 원칙**: 같은 `chamber_id` + 겹치는 시간창의 알람은 하나의 Incident로 그룹핑하며, 승인 요청은 **Incident당 1건**이다 (LangGraph `thread_id` = `incident_id`). 알람 1건마다 승인 요청을 생성하는 코드는 차단한다.
 
 ---
 
@@ -42,6 +50,7 @@
 | `fdc.raw` | 시뮬레이터 | A, B | `wafer_id`, `chamber_id`, `step`, `timestamp` |
 | `fdc.prediction` | 팀원 A | Dashboard | `wafer_id`, `c65_predicted`, `drift_score`, `shap_top3` |
 | `fdc.alert` | 팀원 B | C, D (병렬) | `wafer_id`, `chamber_id`, `rule_id`, `severity`, `context_score` |
+| `fdc.correction` | C(권고) / Supervisor(적용) | **B(한계 갱신)**, Dashboard | `incident_id`, `sensor`, `limit_version`, `effective_from` |
 
 ### 2-2. 스키마 변경 규칙
 - 기존 필드의 **이름 변경 및 삭제는 금지**한다. (하위 호환성)
@@ -58,8 +67,7 @@
 | `src/simulator/` | PM/PO | PM 승인 필수 |
 | `src/agent_a_mlops/` | 팀원 A | A 리뷰 필수 |
 | `src/agent_b_spc/` | 팀원 B | B 리뷰 필수 |
-| `src/agent_c_r2r/` | 팀원 C | C 리뷰 필수 |
-| `src/agent_d_manual/` | 팀원 D | D 리뷰 필수 |
+| `src/agent_service/` | 팀원 C (신은비) | C 리뷰 필수 — *구 `agent_c_r2r`+`agent_d_manual` 통합 (2026-07-03, PM 승인). 통합 Agent Service: 실력치 보정·정비 Agent(tool 2종 병렬) + Supervisor 판단 로직* |
 | `db/init.sql` | PM/PO | PM 승인 필수 |
 | `docs/` | PM/PO | PM 승인 필수 |
 
@@ -68,10 +76,12 @@
 - 새 테이블 추가는 가능하되, PR에 사유를 명시한다.
 - 컬럼 추가(ALTER)는 가능하되, 기존 컬럼 삭제/이름 변경은 금지한다.
 
-### 3-3. 모델 로딩 규칙
+### 3-3. 모델 로딩 및 재학습 규칙
 - 팀원 A는 `models/` 디렉토리의 `.joblib` / `.pth` 파일을 **joblib.load() / torch.load()로 로드**하여 추론한다.
 - 모델을 직접 학습(fit)하는 코드는 `src/agent_a_mlops/` 내에서 **CT 재학습 플래그 조건 하에서만** 허용한다.
 - 모델 재학습 시 반드시 `models/CHANGELOG.md`에 버전, RMSE, 변경 사유를 기록한다.
+- **CT 2종 원칙 (v4.4)**: ① LightGBM 재학습은 자동이되 **champion–challenger 평가 통과 전 배포(모델 교체) 금지**. ② Autoencoder 재학습은 **PM 후 Qual 검증 + 엔지니어 승인 없이 실행 금지**.
+- **SHAP 독립 채널 원칙 (v4.4)**: 룰 기반 로직이 SHAP 기여도 순위를 수정·재정렬하는 코드는 금지한다. Nelson 위반 센서는 별도 `spc_flags` 필드로 병렬 제공한다.
 
 ---
 
@@ -90,9 +100,10 @@ models/
 - 기존 모델을 **덮어쓰지 않는다**. 새 버전은 새 디렉토리(`v1/`, `v2/`, ...)에 저장한다.
 - `CHANGELOG.md`에 반드시 기록: 버전, 날짜, 담당자, RMSE, 변경 사유, 사용한 피처 수.
 
-### 4-2. FAISS 벡터 인덱스 버전
-- 팀원 C, D가 생성하는 FAISS 인덱스 파일도 동일 규칙 적용.
-- 임베딩 모델을 교체하거나 청킹 방식을 변경하면 새 버전으로 저장하고 CHANGELOG에 기록.
+### 4-2. Vector DB(Qdrant) 컬렉션 버전
+- Vector DB는 **Qdrant**를 사용한다 (payload 필터 필요로 FAISS에서 전환 — v4.3).
+- 팀원 C, D가 생성하는 Qdrant 컬렉션도 동일 버전 규칙 적용: 임베딩 모델을 교체하거나 청킹 방식을 변경하면 **새 컬렉션(`cases_v2` 등)으로 생성**하고 CHANGELOG에 기록. 기존 컬렉션 덮어쓰기 금지.
+- 스냅샷으로 백업 후 변경한다.
 
 ### 4-3. 문서-코드 동기화
 - 코드를 변경하면 관련 문서(`docs/`)도 **같은 PR에서** 업데이트해야 한다.
@@ -153,3 +164,36 @@ test: SPC 단위 테스트 추가
 - LLM API 호출은 반드시 **try-except**로 감싸고, 실패 시 fallback 메시지를 반환한다.
 - LLM 응답은 반드시 **JSON 포맷을 강제**하고, 파싱 실패 시 재시도(최대 2회)한다.
 - 프롬프트에 "반드시 JSON으로 응답하세요" + 예시를 포함한다.
+
+### 6-4. 네이밍 컨벤션 (Naming Convention) *(2026-07-03 추가)*
+
+**Python**
+- 변수·함수: `snake_case` / 클래스: `PascalCase` / 상수: `UPPER_SNAKE_CASE` / 모듈·패키지: `snake_case`
+- 비공개 내부 함수: `_leading_underscore`
+
+**Kafka**
+- 토픽: `fdc.<domain>` 소문자 점 표기 (예: `fdc.correction`) — 신규 토픽도 동일
+- Event Type: `PascalCase` (예: `LimitCorrectionRecommended`, `ChamberRequalified`)
+- Consumer Group: `consumer-group-<역할>` 케밥 표기
+
+**DB (PostgreSQL)**
+- 테이블: `snake_case` 복수형 (예: `limit_corrections`, `wafer_dispositions`)
+- 컬럼: `snake_case`, PK는 `<entity>_id`, 타임스탬프는 `*_at` (예: `created_at`, `approved_at`), 불리언은 `is_*`
+- 인덱스: `idx_<table>_<cols>`
+
+**JSON (API/이벤트 페이로드)**
+- 필드: `snake_case` (API Contract 준수 — camelCase 금지)
+- 업무 ID 포맷: `<PREFIX>-<YYYYMMDD>-<CHAMBER>-<SEQ>` — PREFIX 고정: `ALERT` `INC` `LIM` `MNT` `SUP` `QUAL` `CT` `CASE` `MAN`
+- 버전 표기: `v1`, `v2` ... (limit_version, 모델, Qdrant 컬렉션 공통)
+
+**센서 명칭 원칙 (중요)**
+- **코드·DB·Kafka에서는 C코드(C11 등)를 그대로 사용**한다. 발표용 이름(DC_Bias 등)은 표시 계층(대시보드·리포트·프롬프트)에서만 변환하며, 매핑의 단일 소스는 `docs/데이터_사전_v1.md`(및 그로부터 생성되는 `config/sensor_map.yaml`)다. 코드에 발표용 이름을 하드코딩하면 리뷰에서 차단한다.
+
+**React / TypeScript**
+- 컴포넌트: `PascalCase` (파일도 `ApprovalBrief.tsx`) / hooks: `useXxx` / 함수·변수: `camelCase` / 화면 라우트: 화면 정의서 ID 주석 병기 (`/incidents` ← S3)
+
+**Config**
+- `config/params.yaml` 키: `snake_case`, 환경변수: `UPPER_SNAKE_CASE` (`.env`)
+- 매직 넘버는 전부 params.yaml — 근거는 `docs/config_파라미터_합의안_v1.md`
+
+**Git**: 브랜치·커밋은 5-2·5-4 참조 (기존 규칙 유지).

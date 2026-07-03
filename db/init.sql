@@ -1,132 +1,252 @@
 -- =============================================================================
--- 능동형 제조 AI 플랫폼 v4 — PostgreSQL 초기 테이블 스키마
+-- 능동형 제조 AI 플랫폼 v4.4 — PostgreSQL 초기 테이블 스키마
 -- Docker Compose 기동 시 자동 실행됨 (docker-entrypoint-initdb.d)
+--
+-- [v4.2 → v4.4 개정 — 2026-07-03, PM 승인 (헌법 3-1/3-2)]
+--   · r2r_recommendations 폐기 → limit_corrections (Recipe 보정 → 실력치 재설정)
+--   · 신규: incidents, approval_records, wafer_dispositions, tttm_comparisons,
+--           sim_events, golden_snapshots, rag_documents
+--   · 확장: wafer_predictions(+anomaly/spc_flags/is_qual),
+--           spc_violations(+window/limit_version/alert_id/incident_id),
+--           agent_reports(옵션명 limit_option), ct_decisions(+ct_type/qual)
+--   · 네이밍: 헌법 6-4 준수 (snake_case 복수형, *_at, is_*, idx_<table>_<cols>)
+--   · chamber_id: 시뮬레이터가 부여하는 가상 챔버 (SIM_CH_1 ~ SIM_CH_6)
+--   · LangGraph 체크포인터 테이블은 라이브러리가 자체 생성 (별도 스키마 langgraph)
 -- =============================================================================
 
--- ---------------------------------------------------------------------------
--- Pipeline A: Wafer 단위 C65 예측 결과
--- ---------------------------------------------------------------------------
+CREATE SCHEMA IF NOT EXISTS langgraph;
+
+-- 1. Pipeline A: Wafer 단위 C65 예측 결과 -----------------------------------
 CREATE TABLE IF NOT EXISTS wafer_predictions (
     id              BIGSERIAL PRIMARY KEY,
-    wafer_id        VARCHAR(32)   NOT NULL,        -- C64 (예: C64_1)
-    chamber_id      VARCHAR(32),                    -- C6  (예: C6_0)
-    equipment_id    VARCHAR(32),                    -- C14 (예: C14_0)
+    wafer_id        VARCHAR(32)   NOT NULL,
+    lot_id          VARCHAR(32),
+    chamber_id      VARCHAR(32)   NOT NULL,
+    recipe_id       VARCHAR(16),
     predicted_c65   FLOAT         NOT NULL,
     actual_c65      FLOAT,
     drift_score     FLOAT,
-    shap_top3       JSONB,                          -- [{"sensor":"RF_Vdc","contribution":0.58}, ...]
+    anomaly_score   FLOAT,
+    shap_top3       JSONB,
+    spc_flags       JSONB,
+    is_qual         BOOLEAN       NOT NULL DEFAULT FALSE,
+    model_version   VARCHAR(32),
     created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
 );
+CREATE INDEX IF NOT EXISTS idx_wafer_predictions_wafer   ON wafer_predictions (wafer_id);
+CREATE INDEX IF NOT EXISTS idx_wafer_predictions_chamber ON wafer_predictions (chamber_id, created_at);
 
-CREATE INDEX idx_wafer_pred_wafer   ON wafer_predictions (wafer_id);
-CREATE INDEX idx_wafer_pred_chamber ON wafer_predictions (chamber_id);
-CREATE INDEX idx_wafer_pred_time    ON wafer_predictions (created_at);
-
--- ---------------------------------------------------------------------------
--- Pipeline C: SPC 위반 이벤트 (Nelson Rules + TTTM)
--- ---------------------------------------------------------------------------
+-- 2. Pipeline C(SPC): Nelson Rule 위반 (판정·기록) ---------------------------
 CREATE TABLE IF NOT EXISTS spc_violations (
     id              BIGSERIAL PRIMARY KEY,
+    alert_id        VARCHAR(64)   NOT NULL,
+    incident_id     VARCHAR(64),
     chamber_id      VARCHAR(32)   NOT NULL,
-    equipment_id    VARCHAR(32),
-    rule_id         VARCHAR(8)    NOT NULL,         -- N1 ~ N8
-    sensor_id       VARCHAR(64)   NOT NULL,         -- 예: RF_Vdc, Chamber_Pressure
-    severity        VARCHAR(16)   NOT NULL,         -- CRITICAL / WARNING / INFO
+    recipe_id       VARCHAR(16),
+    step            SMALLINT,
+    sensor_window   VARCHAR(16)   NOT NULL DEFAULT 'settled',
+    rule_id         VARCHAR(8)    NOT NULL,
+    sensor_id       VARCHAR(16)   NOT NULL,
+    severity        VARCHAR(16)   NOT NULL,
     current_value   FLOAT,
+    limit_version   VARCHAR(16)   NOT NULL DEFAULT 'v1',
     control_limit_upper FLOAT,
     control_limit_lower FLOAT,
-    context_score   FLOAT,                          -- 이상 심각도 가중치
-    tttm_score      FLOAT,
-    tttm_reference  VARCHAR(32),                    -- 기준 Chamber ID
+    context_score   FLOAT,
     description     TEXT,
     created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
 );
+CREATE INDEX IF NOT EXISTS idx_spc_violations_chamber  ON spc_violations (chamber_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_spc_violations_incident ON spc_violations (incident_id);
 
-CREATE INDEX idx_spc_chamber ON spc_violations (chamber_id);
-CREATE INDEX idx_spc_rule    ON spc_violations (rule_id);
-CREATE INDEX idx_spc_time    ON spc_violations (created_at);
-
--- ---------------------------------------------------------------------------
--- Pipeline D: R2R 보정 권고
--- ---------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS r2r_recommendations (
+-- 3. Pipeline C(SPC): TTTM 비교 ---------------------------------------------
+CREATE TABLE IF NOT EXISTS tttm_comparisons (
     id              BIGSERIAL PRIMARY KEY,
     chamber_id      VARCHAR(32)   NOT NULL,
-    equipment_id    VARCHAR(32),
-    trigger_rule    VARCHAR(8),                     -- 보정을 유발한 Nelson Rule
-    param_name      VARCHAR(64)   NOT NULL,         -- 예: rf_bias_power
-    current_value   FLOAT,
-    proposed_value  FLOAT,
-    delta_pct       FLOAT,
-    ewma_lambda     FLOAT         DEFAULT 0.3,
-    predicted_effect TEXT,
-    historical_success_rate FLOAT,
+    reference_type  VARCHAR(32)   NOT NULL DEFAULT 'fleet_median',
+    reference_id    VARCHAR(64),
+    tttm_score      FLOAT         NOT NULL,
+    top_gap_sensor  VARCHAR(16),
+    gap_pct         FLOAT,
+    is_reference_suspect BOOLEAN  NOT NULL DEFAULT FALSE,
     created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
 );
+CREATE INDEX IF NOT EXISTS idx_tttm_comparisons_chamber ON tttm_comparisons (chamber_id, created_at);
 
--- ---------------------------------------------------------------------------
--- Pipeline E: Agent 리포트 (v4 신규)
--- ---------------------------------------------------------------------------
+-- 4. Incident — 알람 그룹핑 단위 (승인은 Incident당 1건, 헌법 1-4) -----------
+CREATE TABLE IF NOT EXISTS incidents (
+    id              BIGSERIAL PRIMARY KEY,
+    incident_id     VARCHAR(64)   NOT NULL UNIQUE,
+    chamber_id      VARCHAR(32)   NOT NULL,
+    lifecycle       VARCHAR(16)   NOT NULL DEFAULT 'open',
+    severity_max    VARCHAR(16),
+    priority_score  FLOAT,
+    suspect_window_start VARCHAR(32),
+    suspect_window_end   VARCHAR(32),
+    claimed_by      VARCHAR(64),
+    reopen_count    SMALLINT      NOT NULL DEFAULT 0,
+    is_escalated    BOOLEAN       NOT NULL DEFAULT FALSE,
+    created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
+    closed_at       TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_incidents_lifecycle ON incidents (lifecycle, priority_score DESC);
+
+-- 5. Pipeline D(B 소유): 실력치 재설정 이력 (구 r2r_recommendations 대체) ----
+CREATE TABLE IF NOT EXISTS limit_corrections (
+    id              BIGSERIAL PRIMARY KEY,
+    correction_id   VARCHAR(64)   NOT NULL UNIQUE,
+    incident_id     VARCHAR(64),
+    qual_id         VARCHAR(64),
+    chamber_id      VARCHAR(32)   NOT NULL,
+    recipe_id       VARCHAR(16)   NOT NULL,
+    step            SMALLINT      NOT NULL,
+    sensor_window   VARCHAR(16)   NOT NULL DEFAULT 'settled',
+    sensor_id       VARCHAR(16)   NOT NULL,
+    limit_version_before VARCHAR(16) NOT NULL,
+    limit_version_after  VARCHAR(16),
+    center_before   FLOAT,
+    center_after    FLOAT,
+    ucl_after       FLOAT,
+    lcl_after       FLOAT,
+    delta_pct       FLOAT,
+    ewma_lambda     FLOAT,
+    status          VARCHAR(16)   NOT NULL DEFAULT 'PROPOSED',
+    shadow_false_alarm_reduction_pct FLOAT,
+    shadow_missed_detection SMALLINT,
+    effective_from  TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_limit_corrections_key ON limit_corrections (chamber_id, recipe_id, step, sensor_window, sensor_id);
+
+-- 6. Wafer Disposition — 인터락/HOLD/스크랩 ----------------------------------
+CREATE TABLE IF NOT EXISTS wafer_dispositions (
+    id              BIGSERIAL PRIMARY KEY,
+    wafer_id        VARCHAR(32)   NOT NULL,
+    lot_id          VARCHAR(32),
+    chamber_id      VARCHAR(32)   NOT NULL,
+    incident_id     VARCHAR(64)   NOT NULL,
+    status          VARCHAR(16)   NOT NULL DEFAULT 'HOLD',
+    hold_reason     TEXT,
+    system_recommendation VARCHAR(16),
+    recommendation_basis  TEXT,
+    decided_by      VARCHAR(64),
+    decided_at      TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_wafer_dispositions_status   ON wafer_dispositions (status, chamber_id);
+CREATE INDEX IF NOT EXISTS idx_wafer_dispositions_incident ON wafer_dispositions (incident_id);
+
+-- 7. Approval Records — 감사 추적 + RAG 학습 자산 (헌법 1-1) -----------------
+CREATE TABLE IF NOT EXISTS approval_records (
+    id              BIGSERIAL PRIMARY KEY,
+    incident_id     VARCHAR(64)   NOT NULL,
+    request_type    VARCHAR(32)   NOT NULL,
+    status          VARCHAR(16)   NOT NULL DEFAULT 'PENDING',
+    selected_option VARCHAR(32),
+    original_value  JSONB,
+    modified_value  JSONB,
+    decision_reason TEXT,
+    approver        VARCHAR(64),
+    approver_role   VARCHAR(32),
+    requested_at    TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
+    decided_at      TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_approval_records_status   ON approval_records (status, requested_at);
+CREATE INDEX IF NOT EXISTS idx_approval_records_incident ON approval_records (incident_id);
+
+-- 8. Agent 리포트 (C 소유 — 병렬 옵션 + Supervisor 판정) ---------------------
 CREATE TABLE IF NOT EXISTS agent_reports (
     id              BIGSERIAL PRIMARY KEY,
+    report_id       VARCHAR(64)   NOT NULL UNIQUE,
+    incident_id     VARCHAR(64)   NOT NULL,
     chamber_id      VARCHAR(32)   NOT NULL,
-    equipment_id    VARCHAR(32),
     severity_score  INT,
-    suspected_root_causes JSONB,                    -- ["RF bias power drift", ...]
-
-    -- 병렬 Agent 옵션
-    r2r_option      JSONB,                          -- {"action":"RF Bias Power -3.5%", ...}
-    manual_option   JSONB,                          -- {"action":"Inspect ESC O-ring", ...}
-
-    -- Supervisor Agent 추천
-    supervisor_recommendation VARCHAR(32),          -- r2r_option / manual_option
+    suspected_root_causes JSONB,
+    limit_option    JSONB,
+    manual_option   JSONB,
+    supervisor_recommendation VARCHAR(32),
     supervisor_reason TEXT,
     supervisor_confidence FLOAT,
-
-    -- 승인 워크플로우 상태
-    approval_status VARCHAR(16)   NOT NULL DEFAULT 'PENDING',  -- PENDING / APPROVED / REJECTED
-    approved_by     VARCHAR(64),
-    rejection_reason TEXT,
-    approved_at     TIMESTAMPTZ,
-
+    disposition_recommendation JSONB,
     created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
 );
+CREATE INDEX IF NOT EXISTS idx_agent_reports_incident ON agent_reports (incident_id);
 
-CREATE INDEX idx_agent_status ON agent_reports (approval_status);
-CREATE INDEX idx_agent_time   ON agent_reports (created_at);
-
--- ---------------------------------------------------------------------------
--- RAG: 과거 사례 (Historical Cases)
--- ---------------------------------------------------------------------------
+-- 9. RAG: 과거 사례 ----------------------------------------------------------
 CREATE TABLE IF NOT EXISTS historical_cases (
     id              BIGSERIAL PRIMARY KEY,
-    case_id         VARCHAR(64)   NOT NULL UNIQUE,  -- CASE-2025-09-ETCH-014
+    case_id         VARCHAR(64)   NOT NULL UNIQUE,
     chamber_id      VARCHAR(32),
-    equipment_id    VARCHAR(32),
     nelson_rule     VARCHAR(8),
-    sensor          VARCHAR(64),
+    sensor_id       VARCHAR(16),
+    action_type     VARCHAR(32),
     action_taken    TEXT,
-    param_delta_pct FLOAT,
-    c65_reduction_pct FLOAT,
-    success         BOOLEAN,
+    delta_pct       FLOAT,
+    outcome_false_alarm_reduction_pct FLOAT,
+    outcome_missed_detection BOOLEAN,
+    is_success      BOOLEAN,
+    is_seed         BOOLEAN       NOT NULL DEFAULT FALSE,
     created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
 );
 
--- ---------------------------------------------------------------------------
--- MLOps: CT(Continuous Training) 재학습 결정
--- ---------------------------------------------------------------------------
+-- 10. RAG: 문서 메타데이터 (Qdrant 페이로드 페어링) --------------------------
+CREATE TABLE IF NOT EXISTS rag_documents (
+    id              BIGSERIAL PRIMARY KEY,
+    doc_id          VARCHAR(64)   NOT NULL UNIQUE,
+    kb_type         VARCHAR(32)   NOT NULL,
+    title           TEXT,
+    source          TEXT,
+    qdrant_collection VARCHAR(64),
+    created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
+);
+
+-- 11. MLOps: CT 재학습 (2종 — 헌법 3-3) --------------------------------------
 CREATE TABLE IF NOT EXISTS ct_decisions (
     id              BIGSERIAL PRIMARY KEY,
-    trigger_reason  VARCHAR(64)   NOT NULL,         -- drift_threshold_exceeded, pm_event
+    ct_id           VARCHAR(64)   NOT NULL UNIQUE,
+    ct_type         VARCHAR(16)   NOT NULL,
+    trigger_reason  VARCHAR(64)   NOT NULL,
+    qual_id         VARCHAR(64),
     drift_score     FLOAT,
     model_version_before VARCHAR(32),
     model_version_after  VARCHAR(32),
+    champion_challenger_result VARCHAR(16),
+    rmse_before     FLOAT,
+    rmse_after      FLOAT,
     retrain_status  VARCHAR(16)   NOT NULL DEFAULT 'PENDING',
     created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
 );
 
--- 완료 메시지
+-- 12. Golden Trace 스냅샷 — TTTM 보조 참조 (Qual 통과 시 저장) ---------------
+CREATE TABLE IF NOT EXISTS golden_snapshots (
+    id              BIGSERIAL PRIMARY KEY,
+    snapshot_id     VARCHAR(64)   NOT NULL UNIQUE,
+    chamber_id      VARCHAR(32)   NOT NULL,
+    qual_id         VARCHAR(64)   NOT NULL,
+    sensor_stats    JSONB         NOT NULL,
+    is_active       BOOLEAN       NOT NULL DEFAULT TRUE,
+    created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
+);
+
+-- 13. 시뮬레이터 Ground Truth (Scorecard 채점 전용) --------------------------
+--     파이프라인(A/B/C 서비스)은 이 테이블을 읽지 않는다 — 답안지 커닝 금지
+CREATE TABLE IF NOT EXISTS sim_events (
+    id              BIGSERIAL PRIMARY KEY,
+    event_id        VARCHAR(64)   NOT NULL UNIQUE,
+    scenario_id     VARCHAR(64)   NOT NULL,
+    chamber_id      VARCHAR(32)   NOT NULL,
+    sensor_id       VARCHAR(16),
+    pattern         VARCHAR(32),
+    magnitude_pct   FLOAT,
+    injected_at     TIMESTAMPTZ   NOT NULL,
+    ground_truth_type VARCHAR(32) NOT NULL,
+    correct_action  VARCHAR(32),
+    correct_disposition VARCHAR(16),
+    c65_effect      VARCHAR(16)   NOT NULL DEFAULT 'none',
+    created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
+);
+
 DO $$
 BEGIN
-    RAISE NOTICE '✅ FDC Platform DB 초기화 완료: 6개 테이블 생성됨';
+    RAISE NOTICE '✅ FDC Platform DB v4.4 초기화 완료: 13개 테이블 + langgraph 스키마';
 END $$;

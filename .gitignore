@@ -54,3 +54,9 @@ catboost_info/
 # Heavy temporary binaries
 pandoc.zip
 pandoc_bin/
+
+# 로컬 전용 보관 (저장소 제외 — 2026-07-03)
+_archive_local/
+images/
+experiments/
+references/
