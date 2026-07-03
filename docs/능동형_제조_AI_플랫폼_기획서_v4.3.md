@@ -1,0 +1,1263 @@
+# 능동형 제조 AI 플랫폼 기획서 v4.3
+
+## Etch FDC Trace 기반 불량 예측 · Smart SPC 이상 감지 · FDC 실력치 능동 보정 · RAG 기반 AI Agent 의사결정 지원 통합 플랫폼
+
+**ASAC · SK HYNIX · T ACADEMY**
+
+**SK하이닉스 / 이주학 TL**
+
+**2026. 07 · Ver 4.3**
+
+> **v4.3 개정 요지 (멘토 피드백 반영)**: 이상 대응 수단을 "Recipe 보정(R2R)"에서 **"FDC 실력치(관리 기준선) 보정 + 정비 조치 + Wafer 스크랩 판정"**으로 전환. 현업에서 이상 대응으로 Recipe를 변경하는 경우는 거의 없으며(공정 변경은 별도 정식 절차), Etch 이상 wafer는 rework이 불가하여 스크랩 처리가 원칙. 승인 상태머신의 LangGraph 구현안, 인터락·Disposition 흐름, 재학습 가드레일을 신규 반영.
+
+---
+
+> **"FDC가 감지하고, SPC/TTTM이 분석하며, 보정 엔진이 실력치 조정과 조치를 제안하고, AI Agent가 근거를 모아 엔지니어의 결정을 돕는다."**
+
+---
+
+## 목차
+
+1. [I. 프로젝트 개요](#i-프로젝트-개요)
+   - 프로젝트 주제명
+   - 프로젝트 수행 배경 (3대 Problem)
+   - 프로젝트 목표 및 수행 내용 (5대 Pipeline)
+   - 데이터 환경 및 요구 사항
+   - 활용 데이터 형태
+2. [II. 상세 구현](#ii-상세-구현)
+   - 전체 아키텍처 (5-Layer Stack)
+   - Equipment Abstraction Layer — 다중 장비 어댑터
+   - Smart SPC 엔진 상세
+   - FDC 실력치 보정 Closed Loop 상세
+   - RAG 기반 Manufacturing Knowledge Layer
+   - AI Agent Decision Support Layer
+   - JSON Event Contract v4
+3. [III. Scope · 로드맵 · 정리](#iii-scope--로드맵--정리)
+   - 서비스 설계 원칙 — "작은 인프라, 완전한 서비스"
+   - 구현 범위 (Must / Should → 즉시 구현 / Could → 확장)
+   - 8주 실행 계획
+   - 기대 효과 및 비즈니스 임팩트
+   - Success Metrics
+   - Risk & Assumptions
+   - 오픈 이슈 & 운영 정책
+   - Competitive Differentiation
+
+---
+
+# I. 프로젝트 개요
+
+## 1. 프로젝트 주제명
+
+**Etch 공정 이상 대응을 위한 RAG 기반 제조 AI Agent 플랫폼**
+
+> **Agentic Manufacturing Copilot for Etch FDC-SPC-Limit Control Operations**
+
+반도체 Etch 공정의 FDC Trace 데이터를 기반으로 C65 불량을 예측하고, SPC/TTTM으로 이상 원인을 분석하며, EWMA 기반 보정 엔진이 **FDC 실력치(관리 기준선) 재설정안과 정비 조치안**을 산출한다. 이상 판정 wafer는 **HOLD → 스크랩/해제 Disposition**으로 처리한다. 이후 RAG 기반 AI Agent가 과거 유사 사례·공정 매뉴얼·실력치 변경 이력을 검색하여 엔지니어 승인용 근거 리포트를 생성하는 **Human-in-the-Loop 제조 AI 플랫폼**을 구축한다.
+
+v3가 "감지하고, 분석하고, 제어하는" ML 파이프라인 중심이었다면, v4는 **"이상 이벤트를 해석하고, 근거를 수집하고, 조치안을 작성하고, 엔지니어 승인까지 연결하는 지능형 운영 계층"**을 추가한 완전한 제조 AI 플랫폼을 목표로 한다.
+
+---
+
+## 2. 프로젝트 수행 배경 — 3대 구조적 Problem
+
+### PROBLEM 01 · ATTACK 지속 — Inline 공정 중 불량 Attack 누적
+
+Wafer Inline 공정은 약 **4개월**이 소요된다. Etch 공정에서 CD(Critical Dimension) 불량이나 Profile 이상이 발생하더라도 Fab-Out까지 추가로 약 **2개월**이 경과되며, 이 기간 동안 원인 Chamber가 방치되어 동일 불량이 연쇄 확산된다. 업계 분석에 따르면, 40k WSPM급 Fab에서 단일 미감지 Excursion이 발생할 경우 **$1M 이상의 WIP 손실**이 단일 이벤트로 발생하며, Excursion 해소 시간을 60일에서 30일로 단축하면 연간 약 **$37M(약 500억 원)**의 매출 손실을 방지할 수 있다 (Industry Analysis, 2023–2025). 특히 3nm 이하 선단 공정에서는 Wafer 단가가 **$15,000~$22,000** 수준까지 상승하여, 불량 Excursion의 재무적 리스크가 기하급수적으로 커지고 있다.
+
+> "The bottleneck is not just the defect itself, but decision latency — the time taken by engineers to identify the root cause." — Industry Analysis, 2024
+
+Etch 공정은 특히 위험하다. Plasma로 패턴을 한 번 잘못 깎으면, 그 Wafer는 되돌릴 수 없다. 그리고 그 사실을 아는 건 수 주에서 수 개월 뒤다. 특히 Chamber가 다수(6대 이상)로 늘어나면, 동일 Recipe로 운영하더라도 Chamber 간 편차가 불량의 또 다른 축이 된다.
+
+### PROBLEM 02 · DATA DRIFT — PM 이후 예측 모델 성능 열화
+
+Fab-Out 이전 장비에서 초 단위로 측정되는 FDC Trace로 불량을 예측할 수 있게 되었으나, Chamber 예방정비(PM, Chamber Cleaning + Part 교체) 이후 센서 분포가 틀어지며 모델 성능이 급격히 열화되는 치명적 문제가 발생한다. Etch의 경우 Chamber Wall 상태, Focus Ring 마모, Showerhead 막힘 등이 PM 전후로 RF Impedance, DC Bias, Gas Flow 패턴을 크게 변화시킨다. PM 주기는 통상 3~4개월로, 20대 Chamber 기준 연간 60~80회의 수동 재학습이 필요하다. AI PoC의 70% 이상이 파일럿 단계에서 정체되는 이유이기도 하다 (Intel Rao Desineni, 2025).
+
+### PROBLEM 03 · EQUIPMENT SILOS — Chamber 간 단절과 공정 수평 확장의 부재
+
+현재 FDC 시스템은 Chamber별로 독립 운영된다. 단일 Etch Chamber의 센서 데이터는 그 Chamber 안에서만 의미를 가질 뿐, 같은 Equipment(설비) 내 다른 Chamber와의 편차를 추적할 수 없다. 또한 이상 발생 시 과거 유사 사례 검색이나 공정 매뉴얼 참조가 수동으로 이루어지며, 엔지니어의 경험과 기억에 의존한다. Chamber 간 편차를 분석하고, Fleet 수준에서 공정 안정성을 통계적으로 모니터링하며, **과거 지식을 자동으로 검색·활용하는 지능형 운영 플랫폼**이 필요하다.
+
+| Problem | 핵심 질문 | v3 대응 | v4 대응 |
+|---------|-----------|---------|---------|
+| **P01** Attack | "Etch 불량을 얼마나 빨리 알 수 있는가?" | Pipeline A + SPC 조기 경보 | Pipeline A + **SPC 조기 경보** + **Agent 기반 즉시 대응 Brief** + **이상 wafer 스크랩 Disposition** |
+| **P02** Drift | "Chamber PM 이후 모델이 무너지면 어떻게 하는가?" | Pipeline B + SPC 패턴 감지 + APC 자동 보정 | Pipeline B + **SPC 패턴 감지** + **FDC 실력치 보정 제안** + **RAG 과거 PM 사례 검색** |
+| **P03** Silos | "Chamber A의 이상이 Chamber B에 어떤 영향을 주는가?" | Pipeline C (Smart SPC) + Pipeline D (보정 Controller) | Pipeline C + D + **Pipeline E (AI Agent + RAG 통합 의사결정 지원)** |
+
+---
+
+## 3. 프로젝트 목표 및 수행 내용 — 5대 Pipeline
+
+실제 반도체 Etch 공정의 Sensor Data를 분석하여, **감지(FDC) → 분석(SPC/TTTM) → 보정·조치(Limit Control + Disposition) → 추론(RAG+Agent) → 학습(CT)** 의 완전한 Human-in-the-Loop Closed Loop를 구현한다.
+
+### Pipeline A · Wafer 단위 — 불량 칩 개수(C65) 정밀 예측
+
+- WF(C64) 단위로 Etch 챔버에서 나온 FDC Trace data를 집약한 Feature 기반 회귀
+- 공정 Step(C7)별 통계·추세 파생 변수 설계 — 특히 RF Power/Reflect, DC Bias, Chamber Pressure 등 Output Parameter의 Step 내 안정성 변화 추적
+- **LightGBM + SHAP** 기반 메인 VM 모델 (설명 가능성 우선)
+- SHAP 기반 Top-3 불량 기여 인자 산출 — 특정 Nelson Rule 위반 시 해당 센서를 SHAP Top-3에 자동 포함
+
+### Pipeline B · Chamber 단위 — Chamber 건전성·이상 감지
+
+- Chamber(C14) 단위 시계열 기반 건전성 추적 — RF Impedance 추세, Gas Flow Consistency, DC Bias Drift
+- PM(Chamber Cleaning + Part 교체) 전·후 분포 변화로 Drift 조기 탐지
+- Autoencoder 또는 통계 기반 Outlier/Anomaly Score 산출 및 경고
+- **TTTM(Tool-to-Tool Matching)**: 동일 설비 내 기준 Chamber 대비 센서 Scale 차이 계산
+
+### Pipeline C · Smart SPC Engine
+
+- **Nelson Rules 자동 감지**: N1~N8 전체를 모든 Chamber 센서와 예측값에 대해 실시간 평가
+- **TTTM 비교 분석**: 동일 설비(Equipment) 내 Chamber 간 편차 분석
+- **Hybrid Architecture**: Tier 1 — Classical SPC (Nelson Rules, Audit Trail) / Tier 2 — AI/ML (Autoencoder sub-sigma drift)
+
+### Pipeline D · FDC 실력치 보정 Controller (Limit Compensation) *(v4.3 전면 개정)*
+
+- **실력치(Baseline) 보정**: Pipeline B의 Drift 감지 → Pipeline C의 SPC 분석 → 분포 이동이 "정상 상태 변화(PM 후 등)"로 판정되면 **EWMA Filter 기반 실력치(Control Limit) 재산정안** 산출
+- **Virtual Metrology**: FDC Trace로 Post-Etch 품질(C65)을 예측 → **wafer HOLD/스크랩 Disposition 판정 근거**로 활용
+- **Interlock & Disposition**: 인터락 발생 시 해당 wafer/LOT **HOLD** → 엔지니어 승인 후 **SCRAP(폐기) 또는 RELEASE(해제)** — Etch 이상 wafer는 rework 불가하므로 스크랩이 원칙
+- **Human-in-the-Loop Gate**: 실력치 변경·정비 조치·스크랩 판정은 AI Agent가 권고 → 엔지니어 승인 → 실행
+- 실력치 보정 시뮬레이션 — 재설정안 적용 시 가성알람 감소율·미탐 위험 사전 추정
+
+> **v4.3 변경 근거**: 현업에서 이상 대응 수단으로 Recipe를 변경하는 경우는 거의 없다. Recipe는 공정 설계의 영역으로 정식 변경 절차를 통해서만 수정되며, 양산 중 임의 변경은 검증된 공정 조건 자체를 흔드는 리스크가 있다. 실질적 조치는 ① 감지 기준선(실력치) 재설정, ② 장비 정비, ③ 이상 wafer 스크랩이다.
+
+### Pipeline E · RAG 기반 AI Agent Decision Support *(v4 신규)*
+
+- **이벤트 기반 자동 분석**: SPC/보정/Drift 이벤트 발생 시 AI Agent가 자동으로 컨텍스트 수집 및 분석
+- **RAG 기반 근거 검색**: 4종 지식베이스(Error Manual / Historical Case / Limit Change Log / Process Knowledge)에서 유사 사례 자동 검색
+- **Evidence Card 기반 근거 제시**: 검색 결과를 구조화된 형태로 엔지니어에게 제공
+- **승인용 Brief 자동 생성**: 원인 후보, 과거 사례, 위험도, 추천 조치를 요약한 Approval Report 생성
+- **CT 재학습 필요성 판단 보조**: Drift, 검증 성능, 불량 데이터 기반 재학습 Trigger 제안
+
+### 전체 Human-in-the-Loop Closed Loop 흐름
+
+```
+Etch FDC 센서 데이터 → Pipeline A (C65 예측 + SHAP)
+         ↓
+   Pipeline B (Drift/Outlier 감지 + TTTM)
+         ↓
+   Pipeline C (Nelson Rules + TTTM 비교)
+         ↓
+   [인터락 발생 시 해당 wafer/LOT → HOLD]
+         ↓
+   Pipeline D (EWMA 실력치 재산정안 + 조치안 산출)
+         ↓
+   Pipeline E (AI Agent)
+     ├─ RAG: 과거 유사 Case 검색
+     ├─ RAG: Error Manual 검색
+     ├─ RAG: Limit Change Log 검색
+     ├─ Evidence Card 생성
+     └─ 승인용 Brief 생성 (실력치 보정안 vs 정비 조치안)
+         ↓
+   엔지니어 승인 → 실력치 반영 / 정비 조치 / wafer 스크랩·해제 판정
+         ↓
+   조치 내용 저장 (approval_records)
+         ↓
+   CT 재학습 → MLflow 모델 버전 갱신 → Pipeline A/B에 새 모델 반영
+```
+
+---
+
+## 4. 데이터 분석을 위한 환경 및 요구 사항
+
+### Data Engineering
+
+- **Kafka** 스트리밍 모사 — 정적 CSV를 multi-topic으로 발행
+- **Airflow** 스케줄링 — 전처리, 학습, SPC 배치, APC 피드백 루프 오케스트레이션
+- **PostgreSQL / TimescaleDB** — 시계열 SPC 데이터 마트, Wafer/Chamber/SPC/APC/Agent Mart
+
+### ML & MLOps
+
+- **LightGBM** — Pipeline A 예측 모델 (SHAP 설명성 우수)
+- **Autoencoder (PyTorch)** — Pipeline B 이상 탐지, Pipeline C sub-sigma drift
+- **Optuna** — 하이퍼파라미터 최적화
+- **MLflow** — 실험 추적, 모델 버전 관리
+
+### Smart SPC
+
+- **Nelson Rules Engine** — Python Custom 구현 (N1~N8 전체)
+- **TTTM 비교 분석** — 기준 Chamber 대비 센서 Scale 차이 계산
+
+### 실력치 보정 Controller
+
+- **EWMA Controller** — FDC 실력치(Control Limit) 재산정 필터
+- **Limit Simulation** — 실력치 재설정 시 가성알람 감소율·미탐 위험 추정
+
+### RAG & AI Agent *(v4 신규)*
+
+- **Qdrant** — Vector DB (유사 Case/Manual 임베딩 검색 + **payload 필터**: equipment/chamber/sensor/rule_id/PM 근접도 조건과 벡터 유사도를 한 쿼리로 처리. FAISS는 메타데이터 필터 부재로 교체 — v4.3)
+- **LangGraph** — Tool-Using Agent 프레임워크 + 승인 상태머신 (interrupt + Postgres 체크포인터)
+- **FastAPI** — Agent Tool API 서빙
+
+### Product Engineering
+
+- **FastAPI** — 추론 + SPC + APC + Agent 통합 API 서빙
+- **Docker Compose** — E2E Demo 환경
+- **Streamlit** — 통합 대시보드 (FDC Predict + SPC Chart + Nelson Rules Viewer + APC Control Panel + Agent Report)
+
+---
+
+## 5. 활용되는 데이터 형태
+
+### Input · 원천 데이터
+
+- SK하이닉스 현장 CSV — train_data.csv (11,939 WF / 123,614 Row), valid_X / test_X (각 1,990 WF)
+- Etch 공정 FDC Trace: 1차원 시계열 센서 데이터 (C6: Chamber ID, C7: Step, C14: Equipment ID, C33: PM Flag 등)
+
+### Output · Data Mart 구성
+
+| Mart | Pipeline | 내용 |
+|------|----------|------|
+| **Wafer Mart** | A | C64 기준 예측 모델 학습용 정제 데이터, SHAP 원인 분석 결과 포함 |
+| **Chamber Mart** | B | C14 기준 시계열 Chamber 열화·PM 추적, Drift Score, TTTM 비교 결과 |
+| **SPC Mart** | C | Nelson Rule 평가 결과, TTTM 비교 결과, SPC Alert 이력 |
+| **Correction Log** | D | 실력치 변경 이력, 보정 파라미터, 승인자, 가성알람 감소 실적, wafer Disposition 이력 |
+| **Agent Mart** *(v4 신규)* | E | Agent 분석 리포트, RAG Evidence Cards, 승인/반려 이력, CT 권고 이력 |
+
+---
+
+# II. 상세 구현
+
+## 1. 전체 아키텍처 — 5-Layer Stack
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                   LAYER 1: DATA                                  │
+│  ┌──────────┐  ┌──────────┐  ┌──────────────┐  ┌────────────┐   │
+│  │ Kafka    │  │ Airflow  │  │ Equipment    │  │ Vector DB  │   │
+│  │ Streaming│  │ Scheduler│  │ Abstraction  │  │ (Qdrant)   │   │
+│  │ (6 Topic)│  │          │  │ Layer (EAL)  │  │            │   │
+│  └──────────┘  └──────────┘  └──────────────┘  └────────────┘   │
+│  ┌────────┐ ┌────────┐ ┌────────┐ ┌──────────┐ ┌────────────┐   │
+│  │Wafer   │ │Chamber │ │SPC     │ │Correction│ │Agent       │   │
+│  │Mart    │ │Mart    │ │Mart    │ │Log       │ │Mart        │   │
+│  └────────┘ └────────┘ └────────┘ └──────────┘ └────────────┘   │
+│                     (PostgreSQL / TimescaleDB)                   │
+└───────────────────────────┬─────────────────────────────────────┘
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                   LAYER 2: PREDICT (FDC)                         │
+│  ┌──────────────────────┐    ┌──────────────────────────┐       │
+│  │ Pipeline A: Wafer    │    │ Pipeline B: Chamber      │       │
+│  │ C65 Regression       │    │ Anomaly + Drift Detection│       │
+│  │ LightGBM + SHAP      │    │ Autoencoder + Drift Score│       │
+│  └──────────────────────┘    └──────────────────────────┘       │
+│              SHAP XAI + Drift Score → Layer 3                    │
+└───────────────────────────┬─────────────────────────────────────┘
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                   LAYER 3: ANALYZE (Smart SPC)                   │
+│  ┌──────────────┐  ┌──────────────────────────────────────┐     │
+│  │ Nelson Rules │  │ TTTM Comparison                      │     │
+│  │ Engine (N1~8)│  │ (Chamber Matching within Equipment)  │     │
+│  └──────────────┘  └──────────────────────────────────────┘     │
+│   Alert Context Scoring · Incident Grouping · Suspect Window     │
+│   (Interlock: wafer HOLD + chamber inhibit)                      │
+└──────────┬───────────────────────────────────┬──────────────────┘
+           ▼ (병렬)                             ▼ (병렬)
+┌──────────────────────────────┐  ┌───────────────────────────────┐
+│ LAYER 4: CORRECTION          │  │ LAYER 5: DECISION SUPPORT     │
+│ (Limit Control)              │  │ (AI Agent + RAG)              │
+│ ┌──────────────────────────┐ │  │ ┌───────────────────────────┐ │
+│ │ Limit Correction (EWMA)  │ │  │ │ Event Interpreter         │ │
+│ │ Limit Simulation         │─┼─▶│ │ Limit Agent ∥ Maint Agent │ │
+│ │ Virtual Metrology        │ │  │ │ RAG Retrieval (4종 KB)    │ │
+│ │  (→ Disposition 근거)    │ │  │ │ CT Decision Advisor       │ │
+│ └──────────────────────────┘ │  │ └────────────┬──────────────┘ │
+└──────────────────────────────┘  │              ▼                │
+                                  │ ┌───────────────────────────┐ │
+                                  │ │ Supervisor Agent (통합)   │ │
+                                  │ └────────────┬──────────────┘ │
+                                  │              ▼                │
+                                  │ ┌───────────────────────────┐ │
+                                  │ │ Approval Gate (interrupt) │ │
+                                  │ └────────────┬──────────────┘ │
+                                  └──────────────┼────────────────┘
+                                                 ▼
+                    엔지니어 승인/수정/반려/에스컬레이션
+                                                 ▼
+        실력치 반영(fdc.correction → Layer 3 한계 갱신) · 정비 조치
+        · wafer SCRAP/RELEASE · CT 재학습 Trigger(→ Layer 2 모델 갱신)
+```
+
+### Layer 간 데이터 흐름
+
+| From → To | 데이터 | 트리거 |
+|-----------|--------|--------|
+| Layer 1 → Layer 2 | 정제된 WF/Chamber Feature | Kafka Consumer (실시간) / Airflow Batch |
+| Layer 2 → Layer 3 | C65 예측값 + SHAP + Drift Score + Anomaly Score | 매 Wafer 처리 완료 시 |
+| Layer 3 → Layer 4 | Nelson Rule 위반 Alert + TTTM Gap | Rule 위반 즉시 / TTTM Score > 2.0 |
+| Layer 3 → Layer 5 | SPC/Drift/Outlier 이벤트 전체 Context | 이벤트 발생 즉시 |
+| Layer 4 → Layer 5 | 실력치 보정안 (LimitCorrectionRecommended) | 재산정값 산출 시 |
+| Layer 5 → 엔지니어 | Approval Brief (Evidence Cards + 추천 조치) | Agent Report 생성 완료 시 (Incident당 1건) |
+| 엔지니어 → FDC/장비 | 실력치 반영 · 정비 조치 · wafer 스크랩/해제 | 승인 완료 시 |
+| **Layer 5 → Layer 3** *(v4.3)* | **승인된 실력치 (`limit_version`, `effective_from`)** — `fdc.correction` 발행, **팀원 B가 구독하여 SPC 한계 즉시 갱신** | CorrectionApplied 시 |
+| Layer 5 → Layer 2 | CT 재학습 Trigger | Drift threshold 초과 시 |
+| Layer 3 → Layer 5 *(v4.3)* | Incident Reopen (조치 후 동일 패턴 재발) | verifying 구간 내 재알람 시 |
+
+---
+
+## 2. Equipment Abstraction Layer (EAL) — 다중 Chamber·공정 어댑터
+
+### 설계 원칙
+
+Applied Materials의 AppliedTwin™ Golden Chamber Model과 Siemens의 Digital Thread 접근법에서 영감을 받은 패턴. 각 Chamber/공정 유형의 특수성을 추상화 계층으로 격리하여, 새로운 Chamber가 추가되어도 Pipeline A~E의 핵심 로직을 수정하지 않고 Schema 등록만으로 통합 가능하게 한다.
+
+### Equipment Schema Registry
+
+```
+equipment_schema/
+├── etch/
+│   ├── equipment_01/           # 설비 1 (Chamber 그룹)
+│   │   ├── sensors.yaml        # RF Power(Vpp/Vdc), Pressure, Gas Flow, DC Bias
+│   │   ├── pm_config.yaml      # PM 주기 4개월, Seasoning 24h
+│   │   └── limit_params.yaml   # 실력치 EWMA λ (MVP: 공통값, override 가능)
+│   └── equipment_02/           # 설비 2
+│       ├── sensors.yaml        # 동일 센서, RF Impedance Baseline 높음
+│       ├── pm_config.yaml      # PM 주기 3개월, Seasoning 48h
+│       └── limit_params.yaml   # 실력치 EWMA λ (장비별 차등은 근거 확보 후 — 오픈 이슈)
+├── nelson_config.yaml          # 공통 Nelson Rule 민감도
+└── spc_config.yaml             # 설비별 Control Limit 정의
+```
+
+### Equipment Adapter Interface
+
+```python
+class EtchChamberAdapter(ABC):
+    """모든 Etch Chamber가 구현하는 표준 인터페이스"""
+
+    chamber_id: str               # "E14_1", "E14_2", ...
+    equipment_type: str = "ETCH"
+
+    # --- Pipeline A/B 용 ---
+    @abstractmethod
+    def extract_features(self, trace: TraceData) -> WaferFeatures:
+        """Raw Etch Trace → 집약 Feature"""
+        ...
+
+    @abstractmethod
+    def get_sensor_metadata(self) -> List[SensorMeta]:
+        """RF Power(Vpp, Vdc), Chamber Pressure, Gas Flow, DC Bias 등"""
+        ...
+
+    # --- Pipeline C 용 ---
+    @abstractmethod
+    def get_spc_config(self) -> SPCConfig:
+        """Etch 핵심 SPC: CD Uniformity Cpk, TTTM 기준 등"""
+        ...
+
+    # --- Pipeline D 용 ---
+    @abstractmethod
+    def get_monitored_limits(self) -> List[LimitParam]:
+        """실력치(관리 기준선) 관리 대상 센서 파라미터"""
+        ...
+
+    @abstractmethod
+    def compute_limit_offset(
+        self, spc_alert: SPCAlert, drift_context: DriftContext
+    ) -> LimitOffset:
+        """SPC 위반 + Drift Context → 실력치 재산정값 (EWMA Filter 적용)"""
+        ...
+```
+
+---
+
+## 3. Smart SPC Engine 상세
+
+### 3-1. Nelson Rules Engine — Etch 특화
+
+8개 Nelson Rule(N1~N8)을 Etch Chamber의 모든 센서(Output Parameter) 및 C65 예측값에 대해 실시간 평가.
+
+| Rule | 조건 | Etch 적용 예 | 심각도 |
+|------|------|-------------|--------|
+| **N1** | 1점 ±3σ 초과 | RF Power 급락 (Arc 발생 가능성), Chamber Pressure 급등 (Leak 의심) | Critical |
+| **N2** | 9점 연속 동일 방향 | Chamber Wall 증착 누적으로 인한 지속적 Impedance 변화 | Warning |
+| **N3** | 6점 연속 증감 | Focus Ring 마모에 따른 DC Bias 점진적 상승 | Warning |
+| **N4** | 14점 연속 증감 반복 | RF Matching Network Oscillation, 온도 제어기 Hunting | Warning |
+| **N5** | 2/3점 ±2σ 초과 | PM 직후 Chamber Seasoning 불충분, Gas MFC Calibration Shift | Warning |
+| **N6** | 4/5점 ±1σ 초과 | Chamber Aging 초기 — Showerhead 막힘, ESC 표면 열화 시작 | Info |
+| **N7** | 15점 ±1σ 이내 | Chamber Mismatch — 여러 Chamber가 동일 Recipe인데 정상 범위가 서로 다름 | Info |
+| **N8** | 8점 ±1σ 밖 | Chamber 간 불균일 — 두 Population(양호/불량 Chamber) 혼재 | Warning |
+
+**구현**: Sliding Window에 대해 Stateless Rule Evaluator. 위반 시 `{chamber_id, sensor_id, rule_id, severity, timestamp, current_value, control_limits}` 형식으로 SPC Mart에 저장하고, 동시에 Pipeline E(AI Agent)에 이벤트 전파.
+
+### 3-2. TTTM (Tool-to-Tool Matching) 비교 분석
+
+동일 설비 내 기준 Chamber 대비 다른 Chamber들의 센서 평균/분산 Scale 차이를 계산. 불량 wafer 그룹에서 차이가 더 크게 나타나는 패턴을 식별.
+
+```
+TTTM Score = Σ |sensor_mean(Chamber_X) - sensor_mean(Reference)| / σ_reference
+
+Threshold: TTTM Score > 2.0 → Warning, > 3.0 → Critical
+```
+
+**Reference Chamber 선정·재검증** *(v4.3 추가)*: 기준 Chamber는 최근 검증 성적(수율·SPC 안정성)이 우수한 Chamber로 선정하며, 기준 Chamber 자체도 drift할 수 있으므로 **주기적(예: PM 사이클마다) 재검증** 대상으로 둔다. 기준 변경 이력은 Correction Log에 기록한다.
+
+> **참고**: Cp/Cpk(공정능력지수) 산출은 USL/LSL 사양 한계가 데이터에 포함되어 있지 않아 현 데이터셋으로는 한계가 있으므로 MVP 범위에서 제외한다. 향후 실제 Fab 연동 시 Spec Limit이 확보되면 추가 구현 가능하다.
+
+### 3-3. Hybrid Architecture: Classical + AI SPC
+
+```
+Tier 1 (Classical SPC)              Tier 2 (AI/ML SPC)
+─────────────────────               ─────────────────────
+• Nelson Rules N1~N8                • Autoencoder Reconstruction Error
+• TTTM Chamber Matching             • Sub-Sigma Drift Detection
+• Shewhart Control Charts           • SHAP으로 Rule 위반 원인 설명
+• Audit Trail                       • Pre-Rule Alert (AI 선제 감지)
+```
+
+---
+
+## 4. FDC 실력치 보정 Controller 상세 *(v4.3 전면 개정)*
+
+### 4-0. 실력치(Baseline)란
+
+FDC 시스템은 센서마다 "이 Chamber가 평소에 실제로 내는 값의 정상 범위"(= 실력치, 관리 기준선)를 보유하며, 이를 벗어나면 알람/인터락이 발동한다. PM 등으로 Chamber의 정상 상태가 이동하면 실력치가 낡아 **가성알람이 폭증**한다. 이때 조치는 Recipe 변경(금지)이 아니라 ① **실력치 재설정**(장비 정상, 기준만 갱신), ② **정비 조치**(실제 열화), ③ **이상 wafer 스크랩**이다. 실력치는 **Chamber × Recipe × Step 단위**로 관리한다.
+
+### 4-1. 실력치 재산정 (EWMA Baseline Update)
+
+Pipeline B의 Drift Score + Pipeline C의 Nelson Rule 위반/TTTM 분석 → 분포 이동의 성격 판정 → "정상 상태 변화"로 추정되는 경우 실력치 재산정안 산출.
+
+```
+Limit_center_new = EWMA_Filter( recent_wafer_stats )     # 최근 정상 wafer 통계 기반
+UCL/LCL_new      = Limit_center_new ± k·σ_recent
+
+발동 조건 = f( drift_score, pm_flag(C33), tttm_score, nelson_rule_pattern )
+안전 장치:
+- 1회 재설정 폭 상한 (예: ±5%) — 진짜 열화를 기준선 이동으로 가리는 것 방지
+- Seasoning 기간(PM 직후 24~48h) 데이터는 재산정 표본에서 제외
+- 재설정 후 섀도 평가 (신규 한계 병행 적용 N wafer) 통과 시 정식 반영
+```
+
+**EWMA Filter**로 기준선이 최근 분포를 점진적으로 추종 — 급격한 재설정으로 인한 감지 공백 방지.
+
+### 4-2. Limit Simulation
+
+실력치 재설정안 적용 시 예상 효과를 사전 추정하여, 엔지니어가 승인 판단 시 참고할 수 있도록 함.
+
+```python
+def simulate_limit_adjustment(
+    current_limits: LimitParams,
+    proposed_offset: LimitOffset,
+    recent_traces: List[TraceStats],
+    historical_outcomes: List[CaseOutcome]
+) -> SimulationResult:
+    """재설정 적용 시 예상 가성알람 감소율, 미탐(true alarm masking) 위험 추정"""
+    ...
+```
+
+### 4-3. Interlock & Wafer Disposition — 의심 윈도우 모델 *(v4.3 신규)*
+
+인터락 발생 시 wafer 처분 흐름. Etch 이상 wafer는 rework이 불가하므로 **스크랩이 원칙**이다.
+
+**인터락의 실제 동작**: 진행 중인 run은 안전 문제(Arc, Pressure 급등 등 hard interlock)가 아닌 한 끝까지 진행시킨다 (Etch 도중 중단 = 해당 wafer 100% 스크랩 + Plasma 비정상 종료로 챔버 손상 위험). 인터락의 실체는 **Chamber inhibit — 해당 챔버에 다음 wafer 투입 차단**이다. FDC Trace는 run 완료 후 집계·분석되므로, 본 시스템이 모사하는 동작은 "처리 중단"이 아니라 **"챔버 투입 차단 + 이미 처리된 wafer 사후 격리"**다.
+
+**의심 윈도우(Suspect Window) 정규화**: "wafer 1장 / 구간 / LOT"은 서로 다른 인터락 종류가 아니라 같은 함수의 다른 출력이다. 모든 alert는 `(chamber_id, window_start, window_end)`를 계산하고, HOLD 대상은 윈도우에서 자동 도출된다.
+
+| 신호 유형 | 윈도우 계산 | HOLD 결과 |
+|---|---|---|
+| N1 단발 (±3σ 1점) | 해당 wafer 1장 | wafer 1장 |
+| N2/N3/N4 추세 | **추세 시작 wafer ~ 현재 (소급)** | 구간 (6~14장+) |
+| N5 (PM 직후 2σ) | PM 시점 ~ 현재 | PM 이후 전체 구간 |
+| Drift/TTTM 지속 | Drift 감지 시작 ~ 현재 | 장기 구간 — 여러 LOT에 걸침 |
+| Critical + 원인 불명 | 마지막 정상 확인 시점 ~ 현재 | 보수적 최대 윈도우 |
+
+**계층별 역할**:
+
+- **Wafer HOLD** = 윈도우 안의 wafer들 (계산 결과)
+- **LOT HOLD** = 결정이 아니라 **파생** — 윈도우 내 wafer가 속한 LOT은 물류(MES) 단위로 자동 hold. 별도 판단 로직 없음
+- **Chamber inhibit** = 윈도우와 무관, **severity로만 결정** (Critical → 즉시 자동, Warning → Supervisor 판단)
+- **SCRAP/RELEASE** = HOLD는 윈도우 단위로 잡되, **판정은 wafer별 개별** (wafer당 $15k~22k — VM 예측·SPC 근거로 25장 중 3장만 버릴지 결정하는 정밀도가 곧 비용 절감)
+
+```
+인터락/Alert 발생 → 의심 윈도우 계산
+    → 윈도우 내 wafer HOLD (+ 소속 LOT 자동 hold)
+    → Critical이면 chamber inhibit (신규 투입 차단)
+    → wafer별 VM 예측(C65) + SPC 근거로 Disposition 권고 생성
+    → 엔지니어 승인
+    → wafer별 SCRAP / RELEASE 개별 판정 + inhibit 해제 여부
+    → Disposition 이력 저장 (wafer_dispositions, incident_id 연결)
+```
+
+### 4-4. Human-in-the-Loop Gate — 멘토 피드백 반영 표준 플로우
+
+```
+인터락/Alert 발생 (fdc.alert)
+    → AI 분석: TTTM·SPC 관점 이상 예측 및 원인 추정
+    → 팀원 C: FDC 실력치 수정 제안 (정량) ┐ 병렬
+    → 팀원 D: 정비 조치사항 제안 (매뉴얼)  ┘
+    → Supervisor Agent 통합 → 승인용 Brief
+    → 엔지니어 확인 → 승인/거절/수정
+    → 조치 실행 (실력치 반영 / 정비 / 스크랩)
+    → 조치 내용 저장 (approval_records)
+    → CT 재학습 Trigger → 모델 갱신
+```
+
+Supervisor의 핵심 판단은 **3지선다**다: ① **진짜 장비 이상인가** (→ 정비 + 스크랩), ② **기준선이 낡은 것인가** (→ 실력치 재설정), ③ **둘 다 아닌가** (→ 공정 검토 에스컬레이션). 두 개의 경쟁 가설을 병렬 분석하고 근거(TTTM, Drift Score, 과거 사례)로 판정하되, 어느 가설도 성립하지 않으면 ③으로 빠진다.
+
+**공정 검토 에스컬레이션 (Process Review Escalation)** *(v4.3 신규)*: 실력치 재설정도 정비로도 해결되지 않는 사건 — 반복 정비에도 재발, 다중 Chamber 동시 열화 등 — 은 공정 조건 자체의 문제일 수 있다. 이 경우 시스템은 Recipe 변경안을 제시하지 **않는다** (Recipe는 공정 조직의 정식 변경 절차 영역 — Won't-have 유지). 대신 **"본 시스템의 조치 범위를 벗어나는 문제"라는 판정 + 근거 패키지**(사건 이력, 시도된 조치와 결과, Evidence Card)를 정리한 에스컬레이션 리포트를 생성하여 공정팀에 전달한다. 이로써 "실력치/정비 둘 다 아닌 경우"의 라우팅 구멍이 메워진다 (정의된 동작 100% 원칙).
+
+**수정 승인(Modify-and-Approve)** *(v4.3)*: 현업 엔지니어는 승인/거절만 하지 않는다 — **제안값을 수정해서 승인**한다 (예: "+4.1%는 과하고 +3.0%로"). 수정 승인 시 원안과 수정값을 모두 `approval_records`에 기록한다. "AI 제안 vs 엔지니어 보정"의 차이 자체가 최고 품질의 학습 데이터가 된다.
+
+### 4-5. 신호→조치 라우팅 매트릭스 *(v4.3 신규)*
+
+조치의 종류는 고정(실력치 재설정 / 정비 / Disposition / inhibit / 모니터링)이며, 룰은 조치를 결정하는 게 아니라 **가설에 가중치를 주는 신호**다. 모든 신호 조합에 정의된 동작이 있어야 한다 (undefined behavior 제로 — 서비스 완전성 원칙).
+
+| 신호 | 패턴 성격 | 초기 가설 기울기 | 자동 동작 (승인 불요) | 승인 요청 |
+|---|---|---|---|---|
+| N1 (±3σ 급변) | 돌발 (Arc, Leak) | 진성 이상 → 정비+스크랩 우세 | 즉시 inhibit + wafer HOLD | O |
+| N2/N3 (연속 추세) | 점진 drift | PM Flag 있으면 실력치, 없으면 정비(마모) | 소급 HOLD | O |
+| N4 (증감 반복) | Oscillation (Matching/Hunting) | 정비 우세 | 소급 HOLD | O |
+| N5 (PM 직후 2σ) | Seasoning 불충분 / 기준선 노후 | 실력치 우세 | PM 이후 구간 HOLD | O |
+| N6 (4/5점 1σ) | Aging 초기 징후 | 모니터링 | 없음 | X (Info 기록만) |
+| N7 (15점 1σ 이내) | Chamber Mismatch | TTTM 분석 연계 | 없음 | X (Info 기록만) |
+| N8 (8점 1σ 밖) | 두 Population 혼재 | TTTM 분석 연계 → 실력치/정비 판단 | 없음 | O (Warning) |
+| TTTM > 2.0 / > 3.0 | 챔버 간 괴리 | 크기·방향·PM 이력에 따라 양쪽 | > 3.0 시 HOLD | O |
+| Drift Score 초과 | 분포 이동 | PM 근접도에 따라 양쪽 | 구간 HOLD | O |
+| **반복 재발 / 다중 Chamber 동시 이상** *(v4.3)* | 조치 무효 — 공정 조건 의심 | **공정 검토 에스컬레이션** (4-4절) | Incident Reopen + HOLD 유지 | O (에스컬레이션 리포트) |
+
+이 표는 코드가 아니라 **라우팅 설정(config)** 으로 구현한다. 룰별 세부 판단("어떤 룰이면 어떤 조치")은 if-else가 아니라 **Historical Case DB 안에 데이터로 축적**되고, Supervisor가 검색된 근거로 가설을 선택한다 — 룰이 늘어나면 코드가 아니라 사례 데이터가 늘어나는 구조.
+
+---
+
+## 5. RAG 기반 Manufacturing Knowledge Layer *(v4 신규)*
+
+### 5-1. RAG 지식베이스 4종 분리
+
+단순 Error Manual RAG를 넘어, **제조 운영 지식베이스**를 4종으로 분리하여 검색 정확도와 설명력을 높인다.
+
+| RAG DB | 내용 | 활용 목적 |
+|--------|------|-----------|
+| **Error Manual DB** | 장비 알람, Trouble Shooting Guide, 조치 매뉴얼 | ErrorOccurred 대응 |
+| **Historical Case DB** | 과거 SPC 위반, Outlier, 실력치 보정·정비 조치 결과 | 유사 Case 검색 |
+| **Limit Change Log DB** | 과거 실력치 변경 이력, 승인자, 가성알람 감소 실적 | 보정안 신뢰도 판단 |
+| **Process Knowledge DB** | Etch 공정 원리, 센서 의미, 파라미터 영향 | 설명 생성 및 원인 추론 |
+
+**Cold Start 시딩** *(v4.3)*: 현업 투입 초기에는 Historical Case DB가 비어 있어 RAG 근거가 빈약하다. 시뮬레이션으로 생성한 이상 시나리오 사례 + 공정 지식 문서(센서 원리, 파라미터 영향)를 **초기 시딩**하여 첫날부터 Evidence Card가 동작하도록 한다. 이후 approval_records 축적으로 실사례가 시딩 사례를 점진 대체한다.
+
+### 5-2. 이벤트 기반 자동 RAG 검색
+
+RAG는 사용자 질문 시뿐 아니라, **이상 이벤트 발생 시 자동으로 검색**한다. 검색은 Incident 단위로 1회 수행하며(6-0절), Qdrant payload 필터(equipment/chamber/sensor/rule_id/PM 근접도)로 후보를 좁힌 뒤 벡터 유사도로 랭킹한다.
+
+```
+SPCViolationDetected / OutlierDetected / LimitCorrectionRecommended
+    ↓
+Agent receives event
+    ↓
+이벤트 Payload 기반 RAG Query 자동 생성
+    ↓
+Historical Case DB 검색 → Error Manual DB 검색 → Limit Change Log 검색
+    ↓
+Evidence Card 생성 → 승인용 Brief 생성
+```
+
+RAG Query는 이벤트 Payload 기반으로 자동 생성한다:
+
+```json
+{
+  "event_type": "SPCViolationDetected",
+  "chamber_id": "E14_3",
+  "equipment_id": "EQ_01",
+  "rule_id": "N3",
+  "sensor": "RF_Vdc",
+  "trend": "6 points increasing",
+  "tttm_reference": "E14_1",
+  "scale_difference_pct": 4.1,
+  "predicted_c65_increase": 12.7
+}
+```
+
+→ Agent가 생성하는 검색 질의 예시:
+
+```
+Bay_A E14_3 RF_Vdc Nelson N3 상승 패턴 유사 사례
+RF_Vdc scale difference 4% Etch CD 불량 관련 조치
+PM 이후 RF_Vdc 실력치 재설정 성공 사례
+```
+
+### 5-3. Evidence Card — 구조화된 근거 제시
+
+RAG 결과를 **Evidence Card** 형태로 구조화하여, "왜 이 조치를 믿어야 하는가"에 답한다.
+
+```json
+{
+  "evidence_card_id": "CASE-2025-09-ETCH-014",
+  "similarity_score": 0.91,
+  "matched_conditions": {
+    "sensor": "RF_Vdc",
+    "nelson_rule": "N3",
+    "scale_difference_pct": 3.8,
+    "equipment_id": "EQ_01"
+  },
+  "historical_action": {
+    "action_type": "limit_correction",
+    "param": "RF_Vdc_limit_center",
+    "delta_pct": +4.0
+  },
+  "outcome": {
+    "false_alarm_reduction_pct": 62.0,
+    "missed_detection": false,
+    "success": true
+  },
+  "source": "Limit Change Log / 2025-09"
+}
+```
+
+---
+
+## 6. AI Agent Decision Support Layer *(v4 신규)*
+
+### 6-0. Incident 단위 처리 — Alarm Storm 방지 *(v4.3 신규)*
+
+현업에서는 하나의 근본 원인(예: PM 후 상태 이동)이 **여러 센서·여러 룰에서 동시에 알람**을 터뜨린다. 알람을 개별 처리하면 엔지니어에게 승인 요청이 10건씩 쌓이는 시스템이 되고, 그런 시스템은 현장에서 외면당한다.
+
+- **그룹핑 규칙**: 같은 `chamber_id` + 겹치는 시간창의 알람들은 하나의 **Incident**로 묶는다 (`incident_id` 부여)
+- **승인 요청은 Incident당 1건**: Agent 분석·RAG 검색·Supervisor Brief·LangGraph thread가 모두 Incident 단위로 생성 (`thread_id` = `incident_id`)
+- Incident 진행 중 동일 chamber에서 추가 알람 발생 시: 새 승인 요청을 만들지 않고 **기존 Incident에 병합**, 의심 윈도우 확장 및 Brief 갱신
+- 개별 알람은 전부 `spc_violations`에 기록 유지 (감사 추적) — 그룹핑은 처리 단위의 문제이지 기록 생략이 아님
+
+**Incident Lifecycle** *(v4.3)*: 승인이 사건의 끝이 아니다. 조치 후 효과 확인까지가 사건의 수명이다.
+
+```
+open → analyzing → pending(승인 대기) → actioned(조치 실행)
+     → verifying(효과 확인: 실력치는 섀도 평가, 정비는 재가동 후 N wafer 관찰)
+     → closed(효과 확인됨)
+     └→ reopened(verifying 중 동일 패턴 재발)
+          → 재발 카운트 증가, 기존 이력 승계
+          → 반복 재발 시 공정 검토 에스컬레이션 (4-4절)
+```
+
+종료 기준(closure criteria)이 없으면 시스템은 "처리됐다"를 판단할 수 없다. verifying 통과 조건은 조치 유형별로 정의한다 (실력치: 섀도 평가 N wafer 미탐 0건 + 가성알람 감소 확인 / 정비: 재가동 후 N wafer 정상 + TTTM 정상 범위 복귀).
+
+**승인 큐 운영** *(v4.3)*: Pending 목록은 ① **우선순위 정렬** — severity × 예상 비용(HOLD 물량) 기준, Critical이 Warning에 묻히지 않게, ② **담당자 지정(claim)** — 사건을 잡은 엔지니어를 기록해 두 명이 동시에 같은 사건을 파는 것 방지, ③ 대시보드 알림(badge) 기본, Slack/Teams 연동은 Could.
+
+### 6-1. Agent 역할 구성
+
+AI Agent는 **Tool-Using Agent**로 설계한다. 단순 LLM 답변이 아니라, 제조 데이터 파이프라인 위에서 행동하는 AI이다.
+
+| Agent (논리적 역할) | 역할 | 입력 | 출력 |
+|---------------------|------|------|------|
+| **Event Interpreter** | Kafka 이벤트 해석 및 Context 점수 부여 | 단일 `fdc.alert` 이벤트 | 이벤트 요약, 심각도(Severity) 점수 |
+| **Limit Correction Agent (팀원 C)** | 이상 발생 시 실력치 보정안 병렬 탐색 (정량 계산) | `fdc.alert` | 실력치 재설정 권고안 및 Evidence Card |
+| **Maintenance Agent (팀원 D)** | 이상 발생 시 수동 정비안 병렬 탐색 | `fdc.alert` | 정비 매뉴얼 권고안 및 Evidence Card |
+| **Supervisor Agent (PM)** | C와 D의 리포트를 병합하여 최종 추천 — "진짜 이상 vs 기준선 노후" 판정 | 실력치 보정안 및 정비 권고안 | 최종 추천(Recommendation) + wafer Disposition 권고가 포함된 Approval Report |
+| **CT Decision Advisor** | 재학습 필요성 판단 | Drift, Valid 성능 | CT Trigger 제안 |
+
+> **MVP 구현 참고**: 실제 구현은 하나의 Agent Service 안에 `tools`로 구현하고, 발표에서는 논리적 Agent 역할로 설명한다.
+
+### 6-2. Agent가 사용할 Tool 목록
+
+| Tool | 기능 | 예시 호출 |
+|------|------|-----------|
+| `get_recent_trace()` | 최근 FDC Trace 조회 | 특정 Chamber의 최근 30 wafer |
+| `get_spc_status()` | Nelson Rule 위반 내역 조회 | N1~N8 평가 결과 |
+| `get_tttm_comparison()` | 기준 Chamber와 센서 Scale 비교 | E14_3 vs E14_1 |
+| `get_shap_top_features()` | 예측 모델의 주요 기여 인자 조회 | C65 예측 Top-3 |
+| `search_similar_cases()` | 과거 유사 사례 검색 (RAG) | RF_Vdc N3 pattern |
+| `search_manual()` | Trouble Shooting 문서 검색 (RAG) | RF bias 관련 매뉴얼 |
+| `simulate_limit_adjustment()` | 실력치 재설정 시 가성알람 변화·미탐 위험 추정 | RF_Vdc 한계 +4% 재설정 |
+| `recommend_disposition()` | VM 예측 기반 wafer 스크랩/해제 권고 | HOLD 중 LOT 판정 |
+| `create_approval_ticket()` | 승인 요청 티켓 생성 | engineer review 필요 |
+
+### 6-3. Agent Report 출력 예시
+
+```json
+  "agent_report": {
+    "incident_id": "INC-20260702-E14_3-001",
+    "severity_score": 85,
+    "suspected_root_causes": ["post-PM chamber condition shift", "focus ring wear (early)"],
+    "parallel_options": {
+      "limit_option": {
+        "action": "RF_Vdc 실력치 +4.1% 재설정 (PM 후 정상 이동 판정)",
+        "evidence_cards": [{"case_id": "CASE-2025-09", "result": "가성알람 62% 감소, 미탐 없음"}],
+        "feasibility": "HIGH (다운타임 없음)"
+      },
+      "manual_option": {
+        "action": "Inspect and replace ESC O-ring",
+        "evidence_cards": [{"manual_id": "MAN-ETCH-004", "result": "Resolves severe impedance drift"}],
+        "feasibility": "LOW (requires downtime)"
+      }
+    },
+    "wafer_disposition": {
+      "held_lot": "LOT_0681",
+      "recommendation": "RELEASE",
+      "reason": "VM 예측 C65 정상 범위 — 가성알람 판정"
+    },
+    "supervisor_recommendation": {
+      "selected_option": "limit_option",
+      "reason": "PM Flag(C33) 직후 + Drift 패턴이 과거 PM 후 정상 이동 사례와 일치. 진성 열화 증거 부족.",
+      "confidence": 0.88
+    }
+  }
+}
+```
+
+### 6-4. AI Agent 능동 개입 시나리오 — 핵심 시나리오
+
+#### 시나리오: RF_Vdc 이상 상승에 대한 Agentic 실력치 보정 승인 지원
+
+1. **SensorDataReceived** — E14_3 Chamber에서 FDC Trace 유입
+
+2. **WaferPredicted** — LightGBM 모델이 C65 증가 가능성 예측, SHAP Top-3: RF_Vdc, Pressure, ESC_Temp
+
+3. **SPCViolationDetected** — RF_Vdc에서 Nelson Rule N3 감지, 6개 wafer 연속 상승 → 해당 wafer **HOLD**
+
+4. **TTTM Analysis** — Reference Chamber E14_1 대비 RF_Vdc 평균 Scale +4.1%. PM Flag(C33) 12 wafer 전 발생 확인
+
+5. **LimitCorrectionRecommended** — EWMA Controller가 RF_Vdc 실력치 +4.1% 재설정안 산출 (PM 후 정상 이동 가설)
+
+6. **AgentAnalysisRequested** — AI Agent가 이벤트 Context 수집, 팀원 C(실력치)·D(정비) 병렬 분석
+
+7. **EvidenceRetrieved** — 과거 유사 Case 3건 검색. 가장 유사한 Case: PM 후 동일 패턴에서 실력치 재설정으로 가성알람 62% 감소, 미탐 없음. 반면 정비(ESC O-ring) Case는 impedance drift가 심각 수준일 때만 유효
+
+8. **AgentReportGenerated** — Supervisor가 "기준선 노후" 가설 채택, HOLD wafer는 VM 예측 정상으로 RELEASE 권고
+
+9. **ApprovalRequested** — 엔지니어에게 승인 요청 (LangGraph interrupt → Pending)
+
+10. **CorrectionApplied 또는 Rejected** — 승인 시 섀도 평가(N wafer) 후 실력치 정식 반영 + CT 재학습 Trigger, 반려 시 사유 저장 후 RAG 학습 데이터로 축적
+
+> **Agent의 대시보드 메시지 예시**:
+>
+> "엔지니어님, E14_3 Chamber의 RF_Vdc에서 Nelson Rule N3(6점 연속 상승 추세)이 감지되었습니다. Reference Chamber E14_1 대비 RF_Vdc가 **4.1% 높으며**, TTTM Score가 경고 수준(2.3)에 도달했습니다. 다만 **12 wafer 전 PM이 수행**되었고, 상승 패턴이 과거 PM 후 정상 이동 사례와 일치합니다.
+>
+> **제안**: RF_Vdc 실력치를 +4.1% 재설정할 것을 권고합니다. 2025-09월 E14_1 Chamber의 동일 패턴에서 실력치 재설정으로 가성알람이 62% 감소했고 미탐은 없었습니다(성공률 92%, 26건 중 24건). HOLD 중인 wafer는 VM 예측이 정상 범위로 **RELEASE**를 권고합니다.
+>
+> **대안**: 진성 열화 가능성 배제를 위해 ESC O-ring 점검(다운타임 필요)도 병기합니다.
+>
+> **SHAP 분석**: C65 예측의 주요 기여 인자는 RF Vdc(58%), Chamber Pressure(27%), ESC_Temp(15%)입니다."
+
+### 6-5. 승인 상태머신 — LangGraph 구현 *(v4.3 신규, 팀원 제안 채택)*
+
+Pending/Approve/Reject 상태머신을 별도 백엔드로 개발하지 않고, **LangGraph의 그래프 정의 + 체크포인터**로 흡수한다.
+
+**핵심 메커니즘**: LangGraph는 노드 실행마다 그래프 상태를 체크포인터에 자동 저장한다. 노드 안에서 `interrupt()`를 호출하면 실행이 멈추고 상태가 저장된 채 리턴된다 — 이 "멈춰서 저장된 상태"가 곧 **Pending**이다. Approve/Reject는 같은 `thread_id`로 `Command(resume={"action": ...})`를 재invoke하는 것이며, 조건부 엣지가 다음 노드로 자동 라우팅한다.
+
+```python
+from langgraph.graph import StateGraph
+from langgraph.checkpoint.postgres import PostgresSaver
+from langgraph.types import interrupt, Command
+
+def merge_reports(state):
+    """Supervisor: C(실력치)·D(정비) 리포트 통합 + Disposition 권고"""
+    ...
+    return {"report": report}
+
+def approval_gate(state):
+    """단일 승인 게이트 (헌법 1-4: 게이트는 Supervisor 뒤 한 곳만)"""
+    decision = interrupt({"type": "approval", "report": state["report"]})
+    return {"decision": decision["action"]}
+
+def apply_correction(state):
+    """승인 시: 실력치 반영 / 정비 조치 기록 / wafer Disposition 확정
+    → approval_records 기록 → CT 재학습 Trigger 발행"""
+    ...
+
+def reject_and_learn(state):
+    """반려 시: 반려 사유 approval_records 기록 → RAG 인덱스 재투입"""
+    ...
+
+graph = StateGraph(State)
+graph.add_node("merge_reports", merge_reports)
+graph.add_node("approval_gate", approval_gate)
+graph.add_node("apply_correction", apply_correction)
+graph.add_node("reject_and_learn", reject_and_learn)
+graph.add_edge("merge_reports", "approval_gate")
+graph.add_conditional_edges(
+    "approval_gate", lambda s: s["decision"],
+    {"approve": "apply_correction", "reject": "reject_and_learn"}
+)
+app = graph.compile(checkpointer=PostgresSaver.from_conn_string(DB_URI))
+```
+
+```python
+# 실행 흐름
+config = {"configurable": {"thread_id": "incident-12345"}}  # thread_id = incident_id
+app.invoke(initial_state, config)                           # approval_gate에서 멈춤 (= Pending)
+# 승인/반려/수정 API 호출 시 같은 thread_id로 재개
+app.invoke(Command(resume={"action": "approve"}), config)   # → apply_correction
+app.invoke(Command(resume={"action": "approve",
+                           "modified_value": +3.0}), config) # 수정 승인 — 원안+수정값 모두 기록
+app.invoke(Command(resume={"action": "reject",
+                           "reason": "..."}), config)        # → reject_and_learn
+```
+
+**설계 원칙 및 제약**:
+
+| 항목 | 결정 |
+|------|------|
+| 체크포인터 | 처음부터 **Postgres 체크포인터** 사용 (docker-compose에 Postgres 이미 존재, SQLite 마이그레이션 불필요) |
+| `approval_records` | 체크포인터가 대체하지 **않는다**. interrupt 시 Pending row 생성, resume 시 결과·사유 업데이트 — 감사 추적 + RAG 학습 자산 + 대시보드 Pending 목록 조회를 모두 이 테이블로 해결 |
+| 게이트 위치 | Supervisor 통합 후 **단일 게이트** (개별 Agent의 직접 승인 요청 금지 — 헌법 1-4) |
+| Kafka 이벤트 | interrupt 시 `ApprovalRequested`, resume 시 `ApprovalCompleted` 발행 유지 (Event Contract 준수) |
+| Pending 타임아웃 | TTL 정책 필요 (예: 24h 무응답 시 재알림/에스컬레이션) |
+| 중복 resume 방어 | resume 전 approval_records 상태 확인 (두 명이 동시 승인 클릭 시 멱등성) |
+| 그래프 버전 변경 | 노드 구조 변경 배포 시 기존 Pending 스레드 resume 불가 가능 — 배포 전 Pending 정리 규칙 필요 |
+
+**결론**: 상태 전이 로직 + 커스텀 백엔드가 LangGraph 그래프 정의와 체크포인터로 흡수되고, DB는 기록·조회 전용으로 단순해진다. 반려 시 `reject_and_learn` 노드가 RAG 재투입까지 이어져 기존의 "반려 피드백 재투입 파이프라인"과 그대로 연결된다.
+
+---
+
+## 7. Kafka Event Contract v4
+
+### Kafka Topic 구성 (6개)
+
+```
+fdc.raw           # 원천 센서 데이터
+fdc.prediction    # VM 예측 결과 + SHAP
+fdc.alert         # SPC 위반, Outlier, Drift 이벤트 (인터락 트리거)
+fdc.correction    # 실력치 보정 권고·적용 결과, wafer Disposition (구 fdc.r2r)
+                  # ★ 팀원 B(SPC)가 구독 — 승인된 실력치(limit_version, effective_from)로 한계 즉시 갱신
+fdc.agent         # Agent 분석 요청/결과, Evidence, Approval
+fdc.mlops         # CT 재학습 권고 및 실행 결과
+```
+
+### 주요 Event Type
+
+| Topic | Event Type | 목적 |
+|-------|------------|------|
+| `fdc.raw` | `SensorDataReceived` | FDC Trace 유입 |
+| `fdc.prediction` | `WaferPredicted` | C65 예측 완료 |
+| `fdc.alert` | `SPCViolationDetected` | Nelson Rule 위반 감지 |
+| `fdc.alert` | `OutlierDetected` | 이상치 감지 |
+| `fdc.alert` | `DriftScoreUpdated` | Drift Score 갱신 |
+| `fdc.correction` | `LimitCorrectionRecommended` | 실력치 재설정안 산출 *(v4.3)* |
+| `fdc.correction` | `CorrectionApplied` | 실력치 반영 완료 *(v4.3)* |
+| `fdc.correction` | `WaferDispositioned` | wafer 스크랩/해제 판정 완료 *(v4.3)* |
+| `fdc.agent` | `AgentAnalysisRequested` | Agent 분석 요청 *(v4)* |
+| `fdc.agent` | `EvidenceRetrieved` | RAG 검색 결과 저장 *(v4)* |
+| `fdc.agent` | `AgentReportGenerated` | Agent 분석 리포트 완료 *(v4)* |
+| `fdc.agent` | `ApprovalRequested` | 엔지니어 승인 요청 *(v4)* |
+| `fdc.agent` | `ApprovalCompleted` | 승인/반려 결과 *(v4)* |
+| `fdc.mlops` | `CTDecisionRecommended` | 재학습 권고 *(v4)* |
+
+### JSON Contract 예시
+
+```json
+{
+  "wafer_info": {
+    "wafer_id": "C64_0681",
+    "chamber_id": "E14_3",
+    "equipment_id": "EQ_01",
+    "equipment_type": "ETCH",
+    "recipe_id": "ETCH_RCP_042"
+  },
+  "prediction": {
+    "c65_score": 1450.5,
+    "risk_level": "CRITICAL",
+    "top_3_causes": [
+      {"sensor": "RF_Vdc", "contribution": 0.58, "nelson_rule": "N3"},
+      {"sensor": "Chamber_Pressure", "contribution": 0.27, "nelson_rule": null},
+      {"sensor": "ESC_Temp", "contribution": 0.15, "nelson_rule": null}
+    ]
+  },
+  "chamber_status": {
+    "is_pm_drift_detected": true,
+    "anomaly_score": 0.88,
+    "days_since_last_pm": 94,
+    "tttm_score": 4.1
+  },
+  "spc_metrics": {
+    "tttm_score": 2.3,
+    "tttm_reference": "E14_1",
+    "active_nelson_rules": [
+      {"rule": "N3", "sensor": "RF_Vdc", "severity": "WARNING", "started_at": "2026-06-24T14:30:00Z"}
+    ]
+  },
+  "correction_recommendation": {
+    "incident_id": "INC-20260702-E14_3-001",
+    "limit_adjustments": [
+      {"sensor": "RF_Vdc", "limit_center_current": 200.0, "limit_center_proposed": 208.2,
+       "ucl_proposed": 214.4, "lcl_proposed": 202.0, "unit": "V", "delta_pct": 4.1,
+       "limit_version": "v2", "effective_from": "2026-07-02T16:00:00Z"}
+    ],
+    "predicted_tttm_after": 1.2,
+    "predicted_false_alarm_reduction_pct": 62.0,
+    "historical_success_rate": 0.92,
+    "requires_approval": true,
+    "recommended_validation": "Shadow evaluation (30 wafers)"
+  },
+  "wafer_disposition": {
+    "held_wafers": ["C64_0681"],
+    "recommendation": "RELEASE",
+    "reason": "VM predicted C65 within normal range"
+  },
+  "agent_report": {
+    "incident_id": "INC-20260702-E14_3-001",
+    "severity_score": 85,
+    "suspected_root_causes": ["post-PM chamber condition shift", "focus ring wear (early)"],
+    "parallel_options": {
+      "limit_option": {
+        "action": "RF_Vdc limit center +4.1% reset",
+        "evidence_cards": [{"case_id": "CASE-2025-09-ETCH-014", "result": "False alarms -62%, no missed detection"}]
+      },
+      "manual_option": {
+        "action": "Inspect ESC O-ring",
+        "evidence_cards": [{"manual_id": "MAN-ETCH-004", "result": "Resolves drift"}]
+      }
+    },
+    "supervisor_recommendation": {
+      "selected_option": "limit_option",
+      "reason": "Post-PM shift pattern matches successful past limit corrections; no evidence of true degradation.",
+      "confidence": 0.88
+    }
+  }
+}
+```
+
+---
+
+## 8. 데이터베이스 설계
+
+### 주요 테이블
+
+| Table | Pipeline | 역할 |
+|-------|----------|------|
+| `wafer_predictions` | A | Wafer별 C65 예측 결과, SHAP Top-3 |
+| `spc_violations` | C | Nelson Rule 위반 이벤트 |
+| `tttm_comparisons` | C | Chamber 간 센서 비교 결과 |
+| `incidents` | E | 알람 그룹핑 단위 — lifecycle 상태(open~closed/reopened), 재발 카운트, LangGraph `thread_id` 매핑, 담당자(claim) *(v4.3 신규)* |
+| `limit_corrections` | D | 실력치 재설정 제안·적용 이력 (`limit_version`, `effective_from` 포함) *(v4.3, 구 r2r_recommendations)* |
+| `wafer_dispositions` | D | wafer HOLD/SCRAP/RELEASE 판정 이력 *(v4.3 신규)* |
+| `approval_records` | E | 엔지니어 승인/반려 이력 — 실력치 변경 감사 추적 포함, LangGraph Pending 목록 조회 겸용 *(v4 신규)* |
+| `historical_cases` | E | 과거 이상 사례 구조화 데이터 *(v4 신규)* |
+| `rag_documents` | E | 매뉴얼/Case 문서 메타데이터 *(v4 신규)* |
+| `agent_reports` | E | Agent가 생성한 분석 리포트 *(v4 신규)* |
+| `ct_decisions` | MLOps | 재학습 권고 및 실행 결과 |
+
+> **핵심**: `approval_records`가 쌓이면 Agent가 "어떤 추천이 승인/반려되었는가, 반려 사유는 무엇인가, 승인 후 실제 개선되었는가"를 학습할 수 있다. Approval Log 자체가 제조 지식 자산이 된다.
+
+---
+
+# III. Scope · 로드맵 · 정리
+
+## 0. 서비스 설계 원칙 — "작은 인프라, 완전한 서비스" *(v4.3 신규)*
+
+본 프로젝트의 목표는 데모용 MVP가 아니라 **현업에 투입 가능한 수준의 서비스**다. "작게"는 규모의 문제고 "제대로"는 완전성의 문제이며, 이 둘을 구분한다.
+
+**작게 유지하는 것 (규모)**: 단일 Kafka 브로커, docker-compose, Streamlit 대시보드, Chamber 6대, LLM 1종 — 이후 인프라만 교체하면 되는 부분.
+
+**타협하지 않는 것 (완전성)**:
+
+1. **정의된 동작 100%** — 모든 신호 조합(N1~N8 × TTTM × Drift)에 라우팅이 정의됨 (4-5절). undefined behavior 제로
+2. **상태머신 완전성** — wafer/chamber/승인의 모든 전이와 엣지 케이스(중복 승인, 대기 중 신규 알람, 반영 실패 롤백) 정의
+3. **Incident 단위 처리** — Alarm Storm에서도 승인 요청은 사건당 1건 (6-0절)
+4. **수정 승인** — 엔지니어가 제안값을 고쳐 승인하는 현업 기본 UX (4-4절)
+5. **안전한 실패** — 판정 불확실 시 보수적 기본값(정비 점검 우선, HOLD 유지), 실력치 재설정 롤백 가능
+6. **완전한 기록** — 모든 알람·판정·승인·수정이 감사 추적 가능
+
+## 1. 구현 범위 정의
+
+**Must + Should = 즉시 구현**, **Could = 확장으로 열어둠**.
+
+### 즉시 구현 (Must + Should)
+
+#### Pipeline A — Wafer 단위 C65 예측
+
+| 항목 | 근거 |
+|------|------|
+| LightGBM + SHAP Top-3 기여 인자 산출 | VM 예측의 핵심. SHAP 설명 가능성 우선 |
+| Optuna 하이퍼파라미터 최적화 | 예측 정확도 확보 |
+| SHAP + Nelson Rule 연계 (Rule 위반 시 자동 SHAP Top-3 포함) | Pipeline C와의 연동으로 분석 Depth 강화 |
+
+#### Pipeline B — Chamber 단위 Drift/Outlier 감지
+
+| 항목 | 근거 |
+|------|------|
+| Autoencoder 기반 Anomaly Detection + Drift Score | PM Drift 감지 핵심 |
+| PM Flag(C33) 기반 트리거 | PM 이벤트 식별 |
+| TTTM 비교: 기준 Chamber 대비 센서 Scale 차이 계산 | Chamber Matching의 기초 |
+
+#### Pipeline C — Smart SPC Engine
+
+| 항목 | 근거 |
+|------|------|
+| Nelson Rules N1~N8 전체 구현 | SPC Engine의 핵심 |
+| TTTM 비교 분석 (Chamber 간 센서 Scale 차이) | Chamber Matching의 기초 |
+| SPC Dashboard (Control Charts + Nelson View) | 시각화 필수 |
+
+#### Pipeline D — FDC 실력치 보정 Controller *(v4.3 개정)*
+
+| 항목 | 근거 |
+|------|------|
+| EWMA 실력치 재산정 Controller — **모니터링 전 센서 대상** (우선 검증: RF_Vdc) | Closed Loop 증명 + 현업 완전성 |
+| 신호→조치 라우팅 매트릭스 전체 커버 (N1~N8 × TTTM × Drift) | undefined behavior 제로 |
+| Interlock → 의심 윈도우 계산 → wafer HOLD(LOT 파생) → wafer별 SCRAP/RELEASE | 현업 표준 흐름 반영 |
+| Incident 그룹핑 (승인 요청 사건당 1건) | Alarm Storm 방지 — 현업 수용성 핵심 |
+| Human-in-the-Loop Approval Gate (LangGraph interrupt) + **수정 승인** | 엔지니어 신뢰 확보 전제 |
+| Limit Simulation (가성알람 감소율·미탐 위험 추정) + 재설정 롤백 | 재설정안 효과 사전 추정 + 안전한 실패 |
+| CT Trigger 이벤트 생성 | 재학습 자동화 연결 |
+
+#### Pipeline E — RAG 기반 AI Agent *(v4 신규)*
+
+| 항목 | 근거 |
+|------|------|
+| Qdrant 기반 Vector DB (payload 필터 + 벡터 검색) | 유사 Case/Manual 검색 인프라 |
+| RAG 기반 유사 Case 검색 | 이벤트 기반 자동 검색 |
+| Historical Case DB 초기 시딩 (Cold Start 대응) | 투입 초기 RAG 근거 확보 — 시뮬레이션 생성 사례 + 공정 지식 문서 |
+| Error Manual RAG | Trouble Shooting 자동 참조 |
+| Agent 기반 승인용 Brief 자동 생성 | Approval Gate의 UX 핵심 |
+| Approval Workflow — LangGraph interrupt + Postgres 체크포인터 (승인/수정/반려 + 사유 기록) | 피드백 축적, 상태머신 코드 최소화 |
+| Incident Lifecycle (open~verifying~closed/reopened) + 승인 큐 운영(우선순위·claim) | 사건 종료 기준 + 현장 운영성 *(v4.3)* |
+| Agent 추천 KPI 대시보드 (채택률/수정률/반려율) | 서비스 신뢰도 실측 + Agent 약점 영역 식별 *(v4.3)* |
+| 엔지니어 자연어 질의 (사건 이력·지식 직접 검색) | Tool API 재사용 — 이벤트 기반 검색의 능동형 보완 *(v4.3)* |
+| Agent Tool API (get_spc_status, search_similar_cases 등) | Tool-Using Agent 동작 |
+
+#### EAL — Equipment Abstraction Layer
+
+| 항목 | 근거 |
+|------|------|
+| Schema Registry 구조 설계 + Bay A 3대 Chamber 등록 | EAL 존재 증명 |
+| `EquipmentAdapter` 인터페이스 정의 및 Bay A Adapter 구현 | 추상화 동작 증명 |
+
+#### MLOps — CT Loop
+
+| 항목 | 근거 |
+|------|------|
+| PM Drift 감지 → Airflow Trigger → 자동 재학습 → MLflow 모델 버전 갱신 | "능동형" 핵심 |
+
+#### Data Engineering
+
+| 항목 | 근거 |
+|------|------|
+| Airflow 기반 전처리 → Mart 적재 | 데이터 파이프라인 기반 |
+| Kafka Producer로 정적 CSV를 초 단위 스트리밍 모사 | 실시간 모사 |
+
+### 확장으로 열어둠 (Could)
+
+향후 시간이 남거나 프로젝트 확장 시 추가할 수 있는 기능.
+
+| 항목 | 이유 |
+|------|------|
+| 1D-CNN 모델 | LightGBM + SHAP만으로 충분. Trace 형태가 살아있을 때만 의미 |
+| LightGBM + CNN Ensemble | 발표 시 복잡도 증가, 검증 부담 |
+| Hotelling T² / Q-statistics (MSPC) | 논문 수준 완성도. 구현 복잡도 높음 |
+| Bay-Adaptive EWMA (Bay A/B별 λ 차등) | 시뮬레이션 데이터로 근거 확보 필요 |
+| Bay B(구형) 시뮬레이션 데이터 생성 + Bay-Adaptive Control Limits | KL Divergence 검증 Gate 필요 |
+| Multi-Agent 물리적 분리 | 논리적 분리로 충분. 물리 분리는 인프라 부담 |
+| Slack/Teams 알림 연동 | UX 확장. 핵심 기능 아님 |
+| 승인 권한 모델(RBAC) — 조치 유형별 승인권자 분리 (실력치 vs 스크랩) | 현업 필수이나 팀 데모 환경에서는 역할 1개로 충분. 스키마에 승인자 role 컬럼만 선반영 *(v4.3)* |
+| LLM 온프레미스/로컬 전환 + 프롬프트 데이터 마스킹 | Fab 데이터 반출 보안 대응. LLM 호출부를 어댑터로 추상화해 교체 가능 구조만 확보 *(v4.3)* |
+| Cross-Bay Chamber Assignment 추천 (Scenario B) | Fleet View 부가 기능 |
+| Kafka → Spark 실시간 파이프라인 | Airflow Micro-Batch로 대체 가능 |
+
+### Won't-have (명시적 배제)
+
+| 항목 | 이유 |
+|------|------|
+| **Recipe 보정을 통한 이상 대응 (R2R Recipe 변경)** | *(v4.3 명시적 제외)* 현업에서 이상 대응으로 Recipe를 변경하는 경우는 거의 없음. Recipe는 공정 설계 영역으로 정식 변경 절차 대상 — 멘토 피드백 반영 |
+| 실제 장비 Recipe 자동 반영 | Fab 현장에서 완전 자동 Recipe 변경은 매우 위험 |
+| 완전 자동 Closed-Loop 제어 | "Human-in-the-Loop 기반 Semi-Closed Loop"가 현실적 |
+| 실력치 자동 반영 (승인 생략) | 진짜 이상을 기준선 이동으로 가릴 위험 — 승인 게이트 필수 |
+| CQRS / Event Sourcing | 아키텍처 복잡도 과도 |
+| Safe RL supervisory layer | 연구 수준. 프로젝트 범위 초과 |
+| LLM이 직접 제어 파라미터를 임의 생성하는 구조 | 안전성 미확보 |
+| Full Fleet Dashboard (10 Chamber+) | 6대면 충분 |
+
+---
+
+## 2. 8주 실행 계획
+
+RAG/Agent를 포함한 5대 Pipeline 구현을 위한 Phase별 Deliverable.
+> **진행 현황:** PM/PO가 Phase 1(기획·인프라·ML 모델링 조기 완료)을 **1주차에 조기 완료**하였으며, 2주차(인프라 연동 및 Consumer 뼈대)도 **완료**되었습니다. 이에 따라 팀원 A의 역할이 '실시간 추론 파이프라인(MLOps)'으로 전환되어 3주차부터 코어 로직에 집중합니다.
+
+| Phase | 기간 | 핵심 Deliverable | 진행 상태 |
+|-------|------|-----------------|-----------|
+| **Phase 1: Data & Baseline** | 1~2주 | FDC CSV 스트리밍, Kafka Topic(6개), DB Schema, 앙상블 모델링(.pkl) 조기 완료, 팀원 A MLOps 추론 뼈대 | ✅ **완료** |
+| **Phase 2: SPC/TTTM Core** | 3~4주 | Autoencoder Drift Detection, Nelson Rules N1~N8, TTTM 비교 API, Context Score 산출 | 🚀 **진행 예정 (3주차 차례)** |
+| **Phase 3: RAG & Agent Layer** | 5~6주 | Qdrant Vector DB + 초기 시딩, 유사 Case/Manual RAG 검색(payload 필터), 병렬 Agent(C, D) Tool API, Incident 그룹핑, Supervisor Agent 뼈대 | 📅 대기 |
+| **Phase 4: 실력치 보정 & E2E Demo** | 7~8주 | Supervisor Agent 로직 완성, LangGraph 승인 상태머신(interrupt + Postgres 체크포인터), 실력치 보정·Disposition E2E 통합, 최종 시연 | 📅 대기 |
+
+### Phase별 핵심 증명 사항
+
+```
+Phase 1-2 (4주): "Etch FDC로 불량을 예측하고, SPC가 이상을 감지할 수 있다"
+  ├─ Pipeline A: C65 Baseline (RMSE, SHAP Top-3)
+  ├─ Pipeline B: Autoencoder Drift Detection + TTTM
+  ├─ Pipeline C: Nelson Rules N1~N8 + TTTM Dashboard
+  └─ EAL: Schema Registry + Bay A Adapter
+
+Phase 3-4 (4주): "FDC → SPC → 실력치 보정 → Agent가 하나의 Closed Loop로 연결된다"
+  ├─ Pipeline D: EWMA 실력치 재산정 (RF_Vdc) + Disposition + Approval Gate
+  ├─ Pipeline E: RAG 검색 + Agent Brief + LangGraph Approval Workflow
+  └─ ★ Core Demo:
+     FDC 예측 → Nelson Rule 위반 → wafer HOLD → TTTM Gap 확인
+     → RAG 유사 Case 검색 → 실력치 재설정 제안 vs 정비 조치 제안
+     → Supervisor 통합 Brief → 엔지니어 승인
+     → 실력치 반영 + wafer RELEASE/SCRAP → CT 재학습 → 피드백 축적
+```
+
+---
+
+## 3. 기대 효과 및 비즈니스 임팩트
+
+### 정량적 기대 효과
+
+| 지표 | As-Is | To-Be | 기대 개선 |
+|------|-------|-------|-----------|
+| **가성 알람 비율** | 70% (FDC Interlock) | AI-SPC 1차 필터링 + **실력치 능동 보정** → 38~46% 감소 | 연간 엔지니어 1,200시간 절감 |
+| **PM 후 모델 복구 시간** | 수동 재학습 + 수동 한계 재설정 3~5일 | 자동 CT + 실력치 보정 제안 → 1일 이내 | Chamber Downtime 60% 감소 |
+| **Blind Attack 기간** | Fab-Out까지 2개월 | SPC 조기 경보 + VM → 2주 이내 감지 | Excursion당 $1M+ 리스크 대폭 감소 |
+| **이상 대응 시간** | 엔지니어 수동 과거 사례 검색 30분+ | Agent RAG 자동 검색 + Brief 생성 → 1분 이내 | 의사결정 속도 30× 향상 |
+| **조치 신뢰도** | 엔지니어 개인 경험 의존 | 과거 성공률 + Evidence Card 기반 정량적 근거 | 승인 의사결정 품질 향상 |
+
+### 기술적 의의
+
+- **FDC → SPC → 실력치 보정 → Agent Closed Loop**의 완전한 오픈소스 레퍼런스
+- **Tool-Using AI Agent** — "말만 하는 AI"가 아니라 제조 데이터 파이프라인 위에서 행동하는 AI
+- **RAG 기반 Manufacturing Knowledge Layer** — 단순 매뉴얼 검색을 넘어 4종 지식베이스 통합 검색
+- **Human-in-the-Loop** — "모든 걸 자동화"가 아닌 "엔지니어의 판단을 데이터로 지원"
+- **Approval Log as Knowledge Asset** — 승인/반려/수정 이력 자체가 Agent 학습 데이터가 되는 선순환 구조
+
+---
+
+## 4. Success Metrics
+
+### Tier 1 — 기술 완성도
+
+| # | 지표 | 측정 방법 | Threshold |
+|---|------|----------|-----------|
+| M1 | C65 예측 정확도 | RMSE (valid_X 기준) | v1 Baseline(RMSE 76.12) 대비 10% 이상 개선 |
+| M2 | PM Drift 감지 속도 | PM 후 Drift Score Threshold 초과 Wafer 수 | 10 Wafer 이내 |
+| M3 | Nelson Rules 평가 성능 | N1~N8 전체 구현 + Latency | 8/8 커버리지, < 1초 |
+| M4 | TTTM 비교 정확도 | Chamber 간 Scale 차이 감지 | Reference 대비 ±3% 이상 차이 감지 |
+| M5 | 실력치 재설정 적절성 *(v4.3)* | 재설정 후 섀도 평가 구간 가성알람 감소율 + 미탐 발생 여부 | 가성알람 35% 이상 감소 & 미탐 0건 |
+| M6 | RAG 검색 정확도 | 유사 Case Top-3 Relevance | Similarity > 0.7인 결과 포함 |
+| M7 | Agent Brief 완성도 | 정보 항목 포함율 | Rule, SHAP, 과거 성공률, 추천 조치 4/4 포함 |
+| M8 | E2E Latency | FDC → Dashboard Alert | < 5초 (스트리밍), < 5분 (CT) |
+| M12 | 라우팅 커버리지 *(v4.3)* | 신호 조합별 정의된 동작 존재 여부 | 100% (undefined behavior 0건) |
+| M13 | Incident 그룹핑 *(v4.3)* | Alarm Storm 시나리오에서 승인 요청 수 | 동일 사건 중복 승인 요청 0건 |
+
+### Tier 2 — 비즈니스 임팩트 (시뮬레이션 기반)
+
+| # | 지표 | Threshold |
+|---|------|-----------|
+| M9 | 가성 알람 감소율 | 35% 이상 감소 |
+| M10 | PM 복구 시간 단축 | 데모에서 CT 완료 5분 이내 |
+| M11 | Agent 의사결정 지원 품질 | Evidence Card + Approval Brief 포함 |
+
+### 성공 판정
+
+- **Green**: Tier 1 9/10 달성 + Tier 2 2/3 달성
+- **Yellow**: Tier 1 7/10 달성 + Tier 2 1/3 달성
+- **Red**: Tier 1 6/10 미만 또는 M1(C65 예측) 미달 또는 M12(라우팅 커버리지) 미달
+
+---
+
+## 5. Risk & Assumptions
+
+### 핵심 가정
+
+| # | 가정 | 깨졌을 때 대안 |
+|---|------|---------------|
+| A1 | Etch 데이터의 센서 패턴(가변 길이 Trace, Step별 통계)을 추출할 수 있다 | Feature Engineering 접근 전환 |
+| A2 | PM Flag(C33)가 데이터에 존재한다 | Changepoint Detection으로 Fallback |
+| A3 | LLM API가 Agent 시나리오의 자연어 추론에 충분하다 | Rule-Based Fallback (템플릿 메시지)로 전환 |
+| A4 | 데이터셋에서 C65(타겟)를 즉시 알 수 있다 — 실제 현장은 검사 후 수 주 지연 *(v4.3 명시)* | 재학습 데이터 구성 시 라벨 지연 시뮬레이션 추가 |
+| A5 | 분포 이동의 "정상/열화" 판정에 필요한 근거(PM Flag, TTTM, 과거 사례)가 확보된다 | 판정 불확실 시 보수적 기본값 = 정비 점검 우선 |
+
+### 핵심 위험
+
+| # | 위험 | 가능성 | 영향도 | 완화 전략 |
+|---|------|--------|--------|----------|
+| R1 | 과적합 — 단일 Chamber/Recipe 데이터로 일반화 실패 | Medium | High | 교차 검증, Regularization 강화 |
+| R2 | PM Drift Threshold 설정 실패 | Medium | High | ROC Curve 기반 최적 Threshold 도출 |
+| R3 | SPC/보정/Agent 통합 복잡도 과다 | Medium | High | JSON Contract 사전 고정 후 병렬 개발 |
+| R4 | RAG 검색 품질 부족 | Medium | Medium | 임베딩 모델 교체, 검색 결과 Reranking 추가 |
+| R5 | LLM API 비용/할당량 초과 | Low | Low | Agent 호출은 Approval Gate에서만 발동, 유사 응답 Cache |
+| R6 | **실력치 과다 상향 → 진짜 이상 미탐(true alarm masking)** *(v4.3 신규)* | Medium | High | 1회 재설정 폭 상한, 섀도 평가 통과 후 반영, 승인 게이트 필수, 미탐 모니터링 지표(M5) |
+
+---
+
+## 6. 오픈 이슈 & 운영 정책 *(v4.3 신규)*
+
+### 6-1. EWMA λ 장비별 차등 여부
+
+- 실력치 **baseline 자체는 Chamber × Recipe × Step 단위 분리가 필수** (TTTM의 존재 이유 = Chamber 간 편차)
+- λ(기준선 추종 속도)의 장비별 차등은 **초기에는 공통값 1개** + EAL config(`limit_params.yaml`)로 override 가능한 구조만 유지
+- 차등 값 부여는 실데이터에서 장비별 drift 속도 차이가 관측될 때 근거와 함께 도입 (근거 없는 차등값 금지)
+- 선행 확인 필요: 실데이터(C14) 내 Equipment 실제 개수
+
+### 6-2. 모델 재학습 주기 — 하이브리드 트리거 + 가드레일
+
+| 구분 | 정책 |
+|------|------|
+| 트리거 (이벤트) | PM Flag(C33) 발생 |
+| 트리거 (Drift) | Drift Score threshold 초과 |
+| 트리거 (성능) | valid RMSE 열화 감지 |
+| 트리거 (정기) | 안전망 — 월 1회 |
+| 가드레일 1 | **최소 데이터 조건**: PM 후 N wafer 축적 시에만 재학습 (Seasoning 기간 데이터 제외) |
+| 가드레일 2 | **쿨다운**: 재학습 간 최소 간격 — drift 오탐으로 인한 재학습 폭주 방지 |
+| 가드레일 3 | **재학습 ≠ 자동 배포**: champion–challenger 평가 통과 시에만 교체, MLflow 버전 + CHANGELOG 기록 |
+| 가드레일 4 | **라벨 지연 가정 명시**: 현장에서는 C65 확보까지 수 주 소요 (A4 참조) |
+
+### 6-3. 운영 견고성
+
+- **Consumer 멱등 처리**: 재시작 시 같은 alert 재소비로 Incident 중복 생성 금지 (incident_id 기준 dedup)
+- **파이프라인 Health 모니터링**: 감시 시스템 자체의 생존 확인 (heartbeat) — 감시가 죽은 걸 아무도 모르는 상황 방지
+- 메시지 역직렬화 실패 시 스킵 + 로그 (헌법 6-2)
+- **데이터 보존 정책** *(v4.3)*: 원시 Trace는 N개월 후 다운샘플(TimescaleDB retention/continuous aggregate), 종료 Incident는 아카이브 테이블로 이관. Evidence·approval_records는 영구 보존 (지식 자산)
+
+### 6-4. 기타
+
+- Reference Chamber 재검증 주기 (3-2절 참조)
+- Pending 승인 건 타임아웃/에스컬레이션 정책 (6-5절 참조)
+- 가성알람 감소율 측정용 ground truth 설계 (시뮬레이션 시나리오에 진성/가성 라벨 내장 필요)
+- 실데이터 내 LOT 매핑 컬럼 존재 여부 확인 (LOT HOLD 파생 구현 전제)
+
+---
+
+## 7. Competitive Differentiation
+
+### 포지셔닝
+
+> **우리는 상용 솔루션과 경쟁하는 것이 아니라, 상용 솔루션이 채우지 못하는 "설명 가능하고 오픈된 Agentic Closed Loop 레퍼런스"라는 빈 공간을 점유한다.**
+
+### 상용 솔루션 대비 차별점
+
+| 기능 영역 | Applied Materials | TensorBlue | 우리 |
+|-----------|-------------------|------------|------|
+| FDC (Fault Detection) | ✅ | ✅ | ✅ |
+| SPC (Statistical) | ✅ | ✅ | ✅ |
+| R2R / APC (Recipe 제어) | ✅ | ✅ | — (v4.3 의도적 제외 — 현업 이상 대응과 불일치) |
+| FDC 실력치 능동 보정 제안 | △ | - | ✅ |
+| RAG Knowledge Layer | - | - | ✅ |
+| Tool-Using AI Agent | △ | - | ✅ |
+| Evidence Card 기반 근거 제시 | - | - | ✅ |
+| Human-in-the-Loop AI | △ | - | ✅ |
+| Approval Log → Agent 학습 | - | - | ✅ |
+| Open Source | - | - | ✅ |
+
+### 핵심 차별화 3가지
+
+1. **RAG 기반 Manufacturing Knowledge Layer**: 상용 솔루션은 Rule-Based Alert(임계값 초과 → Email)이거나 완전 자동화된 APC. 과거 유사 사례·매뉴얼·실력치 변경 이력을 RAG로 자동 검색하여 Evidence Card로 제시하는 시스템은 시장에 없다.
+
+2. **Tool-Using AI Agent**: 단순 LLM 챗봇이 아니라, 제조 데이터 파이프라인의 API를 직접 호출하여 SPC 상태 조회·TTTM 비교·RAG 검색·실력치 시뮬레이션을 수행하는 Agent. "말만 하는 AI"가 아니라 "행동하는 AI".
+
+3. **Approval Log as Knowledge Asset**: 승인/반려/수정 이력이 축적되면서 Agent의 추천 품질이 지속적으로 개선되는 선순환 구조. 어떤 추천이 승인되었는가, 엔지니어는 무엇을 수정했는가, 반려 사유는 무엇인가, 승인 후 실제 개선되었는가를 학습.
+
+---
+
+## 최종 정리
+
+> **반도체 Etch 공정의 FDC Trace 데이터를 기반으로 C65 불량을 예측하고, SPC/TTTM으로 이상 원인을 분석하며, EWMA 기반 보정 엔진이 FDC 실력치 재설정안과 정비 조치안을 산출한다. 이상 wafer는 HOLD → 스크랩/해제 Disposition으로 처리한다. 이후 RAG 기반 AI Agent가 과거 유사 사례·공정 매뉴얼·실력치 변경 이력을 검색하여 엔지니어 승인용 근거 리포트를 생성하는 Human-in-the-Loop 제조 AI 플랫폼을 구축한다.**
+
+이 시나리오는 **인터락 → 분석 → 근거 검색 → 실력치/정비 조치 제안 → 승인 → 조치 저장 → 재학습**까지 보여주는 Agentic Closed Loop이다.
+
+---
+
+### 기술 스택 요약
+
+| 영역 | 기술 |
+|------|------|
+| Streaming | Kafka (6 Topic) |
+| API | FastAPI |
+| Time-series DB | PostgreSQL / TimescaleDB |
+| Vector DB | Qdrant (payload 필터 + 벡터 검색) |
+| ML | LightGBM + SHAP |
+| DL | PyTorch Autoencoder |
+| Workflow | Airflow |
+| Agent Framework | LangGraph (Agent + 승인 상태머신) |
+| Dashboard | Streamlit |
+| Container | Docker Compose |
+| MLOps | MLflow + Optuna |
+
+---
+
+*SK hynix · M&T Data Science · ASAC DE 2기 · Ver 4.3*

@@ -1,352 +1,225 @@
 # 능동형 제조 AI 플랫폼 v4 — 시스템 간 데이터 통신 규약 (API & Event Contract)
 
-**버전**: v4.2 (병렬 Agent + Supervisor 아키텍처 반영)
-**목적**: 팀원 A, B, C, D가 각자의 코드가 완성되기를 기다리지 않고, 이 문서에 정의된 JSON 포맷만 믿고 즉시 병렬 개발을 시작할 수 있도록 합니다.
+**버전**: v4.4 (실력치 보정 체계 + Incident 단위 처리 + 4인 체제 반영 — 2026-07-03 전면 개정)
+**목적**: 팀원 A, B, C가 서로의 코드 완성을 기다리지 않고, 이 문서의 JSON 포맷만 믿고 즉시 병렬 개발을 시작할 수 있도록 한다.
+**v4.2 → v4.4 주요 변경**: ① `fdc.r2r` → **`fdc.correction`** (Recipe 보정 폐기 → 실력치 재설정), ② `fdc.raw`에 **`is_qual`** 필드 추가, ③ prediction에 **`spc_flags`** 독립 채널 추가, ④ **`incident_id`** 도입 (승인은 Incident당 1건), ⑤ 컬럼 의미를 데이터 사전 v3 기준으로 정정 (C11=Vdc 등), ⑥ chamber_id는 **시뮬레이터가 부여하는 가상 챔버**(SIM_CH_1~6).
 
 ---
 
 ## 0. 컬럼 매핑 테이블 (C코드 → 물리적 의미)
 
-실제 CSV는 `C1~C65`로 익명화되어 있습니다. 코드에서는 C코드를 그대로 사용하되, **발표 및 리포트에서는 아래 의미 있는 이름을 사용**합니다.
+> 전체 근거·신뢰도: `docs/데이터_사전_v1.md` (v3) 참조. **v4.2 계약의 컬럼 의미 다수가 정정되었음** — 아래가 최신.
 
 ### 핵심 식별자
 
 | C코드 | 물리적 의미 | 비고 |
 |-------|-----------|------|
-| **C64** | Wafer ID | 11,939개 고유 웨이퍼 |
-| **C6** | Recipe ID | C6_0, C6_1 (2종) |
-| **C7** | Process Step 번호 | 1, 4, 5, 6, 7 (**Step 4가 메인 플라즈마 공정**) |
-| **C14** | Equipment ID | 현 데이터는 C14_0 (1종) |
-| **C33** | PM 경과 카운터 | PM 후 누적 사용 횟수 (1~74) |
-| **C65** | Target (Y값) | Defect Test 후 측정되는 불량 수치. **실시간 스트림에 포함 안 됨** |
+| **C64** | Wafer ID | 기준키 (C38 중복) |
+| **C20** | Lot ID | 기준키 (+C34 FOUP 슬롯 1~25) → LOT HOLD 파생 |
+| **C6** | **Recipe ID** | 2종. ⚠️ Chamber 아님 (v4.2 오류 정정) |
+| **C7** | Step 번호 | 1,4,5,6,7 — **Step 4가 메인 플라즈마** |
+| **C24** | Chamber | 실데이터는 1종 — **가상 챔버는 시뮬레이터가 부여** |
+| **C33** | PM 경과 카운터 | 리셋 = PM 이벤트 |
+| **C42** | Step 4 안정화 플래그 | 1=점화 과도(첫 9초), 0=정착 — **Window 축의 기준** |
+| **C41** | Step 내 경과 시간(초) | = C10 − C39 |
+| **C65** | Target (Y) | Defect Test. **실시간 스트림에 포함 안 됨** |
 
-### 핵심 센서 (Output Parameter — SPC/R2R 대상)
+### 핵심 센서 (판정·발표용 명칭)
 
-| C코드 | 물리적 의미 | 발표용 이름 | SPC 대상 |
-|-------|-----------|-----------|---------|
-| **C1** | RF Power 설정값 (W) | RF_Power | ✅ |
-| **C31** | RF Forward Power 실측 (W) | RF_Forward | ✅ |
-| **C32** | RF Reflected Power (정수) | RF_Reflect | ✅ |
-| **C61** | RF Reflected Power (아날로그) | RF_Reflect_Analog | ✅ |
-| **C62** | RF Vpp (Peak-to-Peak 전압) | RF_Vpp | ✅ |
-| **C63** | RF Load Impedance (Ω) | RF_Impedance | ✅ |
-| **C25** | DC Self-Bias 전압 (V) | DC_Bias | ✅ |
-| **C11** | 챔버 내부 압력 | Chamber_Pressure | ✅ |
-| **C17** | 챔버 온도 (°C) | Chamber_Temp | ✅ |
-| **C48** | Main Gas Flow 실측 (sccm) | Gas_Flow_Actual | ✅ |
-| **C57** | Throttle Valve 개도 (%) | Throttle_Position | ✅ |
+| C코드 | 물리적 의미 (데이터 사전 v3) | 발표용 이름 | SPC 대상 |
+|-------|--------------------------|-----------|---------|
+| **C1** | RF Power 설정값 ✅확정 | RF_Power_Set | 설정값 — 참고용 |
+| **C31** | RF 출력 실측 (Vdc와 -0.978 동행, 단위 미상) | RF_Forward | ✅ |
+| **C32** | RF Reflected (디지털) ✅확정 | RF_Reflect | ✅ |
+| **C61** | RF 음(-)측 피크 전압 후보 (~~Reflected 아날로그~~ 기각) | RF_Vneg | ✅ |
+| **C62** | RF 전극 전압 (Vpp 계열) ✅확정 | RF_Vpp | ✅ |
+| **C11** | **DC Self-Bias 전압 (Vdc)** ✅확정 (~~압력~~ 기각) | DC_Bias | ✅ ★핵심 |
+| **C12** | Step 단위 갱신 Vdc 기준값 | DC_Bias_Ref | 참고용 |
+| **C17 / C9** | 히터·척 온도 / 동일 열 거동 쌍 | Chamber_Temp / Temp_Aux | ✅ |
+| **C15 / C16** | Gas Flow A 실측 / Gas B 변동신호(실측) | Gas_A / Gas_B_Actual | ✅ |
+| **C48** | Main Gas Flow **설정값** (~~실측~~ 반전 정정) | Gas_B_Set | 설정값 |
+| **C4 / C5** | 가스 Setpoint A/B ✅확정 (recipe·step 함수) | Gas_Set_A/B | 설정값 |
+| **C57 / C58** | He Backside 제어/압력 후보 (~~챔버 압력~~ 기각) | He_Valve / He_Pressure | ✅ |
+| **C18 / C27 / C54 / C56** | 매칭 과도편차 ✅ / 잔류편차 / Match 축 위치 | Match_* | 과도 Window만 |
+| **C25** | 베이스라인 드리프트 지표 (노후도 보조) | Baseline_Drift | 참고용 |
+| **C59/C60** | 2채널 교대 판독 (상호배타) — `active=where(C59>1000,C59,C60)` + 채널 플래그로 재구성 | DualCh_Value | 재구성 후 |
+| **C63** | 미상 (step별 운전점 계단 + 상승 드리프트) | Aux_63 | ✅ |
+| **C50** | Step4 종료 이벤트 카운트 (Endpoint 후보) | EndEvent | 참고용 |
 
-### 제거 대상 (모델 Input에서 Drop)
+### Drop (모델 Input 제외 — 20개 + 중복 4개)
 
-전체 NULL(8개): C2, C13, C26, C37, C43, C47, C53, C55
-단일 상수(6개): C3, C8, C19, C44, C45, C51
-단일 ID(4개): C14, C24, C28, C29
-그 외 상수(2개): C21, C30
+- 전체 NULL(8): C2, C13, C26, C37, C43, C47, C53, C55
+- 상수(12): C3, C8, C14, C19, C21, C24, C28, C29, C30, C44, C45, C51
+- 중복 → 기준키만 사용: C36(=C7), C35(=C34), C38(=C64), C40(=C10)
 
 ---
 
 ## Kafka 토픽 구성 (6개)
 
 ```
-fdc.raw           ← PM/PO 시뮬레이터가 발행
-fdc.prediction    ← 팀원 A가 발행
-fdc.alert         ← 팀원 B가 발행 (단일 토픽, C와 D가 동시 구독)
-fdc.r2r           ← 팀원 C가 발행
-fdc.agent         ← PM/PO Supervisor Agent가 발행
-fdc.mlops         ← 팀원 A가 발행 (재학습 트리거)
+fdc.raw           ← 시뮬레이터(PM/PO) 발행 · A, B 구독          [is_qual 필드 추가 — v4.4]
+fdc.prediction    ← 팀원 A 발행 · B, Dashboard 구독
+fdc.alert         ← 팀원 B 발행 (단일 경보 채널) · C(통합 Agent), PM(Incident 그룹핑) 구독
+fdc.correction    ← C(권고) / 승인워크플로(적용) 발행 · B(한계 갱신), Dashboard 구독   [구 fdc.r2r — v4.4 개명]
+fdc.agent         ← 승인 워크플로(PM 인프라 + C의 Supervisor) 발행 · Dashboard 구독
+fdc.mlops         ← 팀원 A 발행 (CT 트리거·결과)
 ```
 
-> **핵심**: `fdc.alert`를 팀원 C와 D가 **서로 다른 Consumer Group**으로 동시에 구독합니다. 같은 Group을 쓰면 한쪽만 받으니 주의!
+### Consumer Group 규칙 (4인 체제)
+
+```
+팀원 A: consumer-group-prediction   → fdc.raw
+팀원 B: consumer-group-spc          → fdc.raw + fdc.prediction + fdc.correction(한계 갱신)
+팀원 C: consumer-group-agent        → fdc.alert  (통합 Agent Service 1개 — 내부에서 tool 2종 병렬 실행)
+PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드)
+```
+
+> v4.2의 "C와 D가 다른 Consumer Group" 규칙은 폐기 — 통합 Agent Service가 한 번 수신해 내부에서 논리적 Agent 2종을 병렬 실행한다 (헌법 1-2의 병렬성은 서비스 내부에서 보장).
 
 ---
 
-## 1. 🏭 [PM/PO → 팀원 A, B] 원천 센서 데이터
+## 1. 🏭 [시뮬레이터 → A, B] 원천 센서 데이터 — `fdc.raw`
 
-* **토픽**: `fdc.raw`
-* **전송 단위**: **Row(Step) 1건씩** (현업 Fab과 동일)
-* **키(Key)**: `wafer_id` (같은 Wafer의 Step이 같은 파티션에 순서대로 도착)
-* **발행 주체**: PM/PO 시뮬레이터 (`kafka_producer.py`)
+- 전송 단위: Row(3초 샘플) 1건 / 키: `wafer_id`
 
 ```json
 {
   "wafer_id": "C64_1",
-  "chamber_id": "C6_0",
-  "equipment_id": "C14_0",
+  "lot_id": "C20_1",
+  "slot_no": 24,
+  "chamber_id": "SIM_CH_3",
   "recipe_id": "C6_0",
   "step": 4,
+  "seq_in_step": 2,
+  "elapsed_in_step": 3.0,
+  "stabilization_flag": 1,
   "pm_count": 24,
-  "timestamp": "2026-07-01T10:00:00.000Z",
-  "sensors": {
-    "C1": 118.0,
-    "C9": 60.481,
-    "C11": -1.0,
-    "C12": -345.0,
-    "C17": 188.0,
-    "C25": -0.062,
-    "C31": 0.0,
-    "C32": 0.0,
-    "C48": 0.0,
-    "C49": -12.0,
-    "C50": 0.0,
-    "C52": 19.0,
-    "C54": 0.0,
-    "C56": 0.0,
-    "C57": 11.0,
-    "C58": 11.99,
-    "C59": 24.0,
-    "C60": 785198.0,
-    "C61": -248.0,
-    "C62": -3664.0,
-    "C63": 201.0
-  }
+  "is_qual": false,
+  "timestamp": "2026-07-13T10:00:00.000Z",
+  "sensors": { "C1": 118.0, "C11": -335.0, "C62": 1809.0, "...": "..." }
 }
 ```
 
-> **주의**: `C65`(Defect Test 결과)는 Fab-out 후 별도 측정이므로 `fdc.raw`에 **포함하지 않음**. 모델 재학습(CT Loop) 시에만 DB에 배치로 적재합니다.
+> ⚠️ `chamber_id`는 시뮬레이터가 부여하는 **가상 챔버**(SIM_CH_1~6). `is_qual=true`는 QUAL 모드 wafer (시뮬레이터 스펙 3절). C65는 스트림에 없음 — CT용 배치 적재만.
+> **변경 금지 필드**: wafer_id, chamber_id, step, timestamp (헌법 2-1)
 
----
+## 2. 🤖 [A → B, Dashboard] 예측 결과 — `fdc.prediction`
 
-## 2. 🤖 [팀원 A → 팀원 B, 대시보드] 예측 결과
-
-* **토픽**: `fdc.prediction`
-* **전송 단위**: Wafer 1장 완료 시 (Step 전체를 모아 Feature 추출 후 예측)
-* **키(Key)**: `wafer_id`
-* **DB 테이블**: `wafer_predictions`
+- 전송 단위: Wafer 완료 시 / 키: `wafer_id` / DB: `wafer_predictions`
 
 ```json
 {
   "wafer_id": "C64_1",
-  "chamber_id": "C6_0",
-  "equipment_id": "C14_0",
+  "chamber_id": "SIM_CH_3",
   "predicted_c65": 715.2,
   "drift_score": 0.85,
   "anomaly_score": 0.12,
   "shap_top3": [
-    {"sensor": "C62", "name": "RF_Vpp", "contribution": 0.58},
-    {"sensor": "C11", "name": "Chamber_Pressure", "contribution": 0.27},
+    {"sensor": "C11", "name": "DC_Bias", "contribution": 0.58},
+    {"sensor": "C62", "name": "RF_Vpp", "contribution": 0.27},
     {"sensor": "C17", "name": "Chamber_Temp", "contribution": 0.15}
   ],
-  "timestamp": "2026-07-01T10:00:10.000Z"
+  "spc_flags": [ {"sensor": "C11", "rule": "N3"} ],
+  "is_qual": false,
+  "timestamp": "2026-07-13T10:00:10.000Z"
 }
 ```
 
----
+> **`spc_flags`는 SHAP과 독립 채널** — SHAP 순위에 룰 개입 금지 (헌법 3-3). 변경 금지 필드: wafer_id, c65_predicted(=predicted_c65), drift_score, shap_top3
 
-## 3. 🚨 [팀원 B → 팀원 C & D 동시] SPC 경보 + Context Score
+## 3. 🚨 [B → C, PM] SPC 경보 — `fdc.alert` (단일 경보 채널)
 
-* **토픽**: `fdc.alert` **(단일 토픽, C와 D가 병렬 수신)**
-* **전송 단위**: 이상 감지 시 즉시
-* **키(Key)**: `chamber_id`
-* **DB 테이블**: `spc_violations`
+- 전송 단위: 위반 즉시 / 키: `chamber_id` / DB: `spc_violations`
 
 ```json
 {
-  "alert_id": "ALERT-20260701-001",
-  "timestamp": "2026-07-01T10:05:00.000Z",
-  "chamber_id": "C6_0",
-  "equipment_id": "C14_0",
-
+  "alert_id": "ALERT-20260713-001",
+  "timestamp": "2026-07-13T10:05:00.000Z",
+  "chamber_id": "SIM_CH_3",
   "violations": [
     {
       "rule_id": "N3",
-      "sensor": "C62",
-      "sensor_name": "RF_Vpp",
+      "sensor": "C11",
+      "sensor_name": "DC_Bias",
+      "window": "settled",
       "severity": "WARNING",
       "description": "6 points continuously increasing",
-      "current_value": -3580.0,
-      "control_limit_upper": -3500.0,
-      "control_limit_lower": -3800.0
+      "current_value": -302.0,
+      "limit_version": "v1",
+      "control_limit_upper": -280.0,
+      "control_limit_lower": -340.0
     }
   ],
-
   "tttm": {
-    "reference_chamber": "C6_1",
+    "reference": "fleet_median",
     "score": 2.3,
-    "top_gap_sensor": "C62",
-    "gap_pct": 4.1
+    "top_gap_sensor": "C11",
+    "gap_pct": 4.1,
+    "reference_suspect": false
   },
-
   "context_score": 72,
-
-  "prediction_context": {
-    "wafer_id": "C64_1",
-    "predicted_c65": 715.2,
-    "shap_top3": ["C62", "C11", "C17"]
-  }
+  "suspect_window": { "start_wafer": "C64_9981", "end_wafer": "C64_1", "basis": "N3 추세 시작점 소급" },
+  "prediction_context": { "wafer_id": "C64_1", "predicted_c65": 715.2, "shap_top3": ["C11","C62","C17"], "spc_flags": [{"sensor":"C11","rule":"N3"}] }
 }
 ```
 
-### Context Score 해석 기준
+- `violations[].window`: `"transient"`(C42=1) / `"settled"` — **Window 축** (v4.4)
+- `tttm.reference_suspect=true`: 다수 챔버 동시 이탈 → 참조/공통 원인 의심 (역방향 룰)
+- Context Score 구간·Agent 가동 조건(< 31 미가동)은 v4.2와 동일
+- **변경 금지 필드**: wafer_id, chamber_id, rule_id, severity, context_score
 
-| 구간 | 의미 | Supervisor 추천 경향 |
-|------|------|---------------------|
-| **0 ~ 30** | 정상 범위 | 모니터링만 (Agent 미가동) |
-| **31 ~ 60** | 주의 (Minor) | R2R 보정 추천 확률 ↑ |
-| **61 ~ 85** | 경고 (Major) | R2R 또는 정비 검토 필요 |
-| **86 ~ 100** | 위험 (Critical) | 수동 정비 추천 확률 ↑ |
+## 4. 🧩 [PM 백엔드] Incident 그룹핑 — DB `incidents`
 
-> **Context Score < 31이면 Agent를 가동하지 않습니다.** 불필요한 LLM API 호출을 줄이기 위함입니다.
+`fdc.alert`를 구독해 같은 `chamber_id` + 겹치는 시간창의 알람을 **Incident 1건**으로 병합. 승인 요청은 Incident당 1건 (헌법 1-4). LangGraph `thread_id` = `incident_id`.
 
----
+```json
+{ "incident_id": "INC-20260713-SIMCH3-001", "chamber_id": "SIM_CH_3", "alert_ids": ["ALERT-...-001","ALERT-...-002"], "lifecycle": "analyzing", "claimed_by": null, "reopen_count": 0 }
+```
 
-## 4. 🔧 [팀원 C → Supervisor] R2R 보정 리포트
+## 5. 🔧 [C 통합 Agent → Supervisor 노드] 병렬 리포트 2종
 
-* **전달 방식**: DB `r2r_recommendations` 테이블에 적재 후 Supervisor가 폴링
-* **토픽**: `fdc.r2r` (로깅 및 이력 보존용 발행)
+- 전달: DB `limit_corrections`(옵션①), `agent_reports`(옵션②) 적재 → 그래프 내 수합 / `fdc.correction`에 권고 로깅
+
+**옵션① 실력치 재설정 리포트** *(구 R2R 리포트 대체 — Recipe 필드 전면 폐기)*
 
 ```json
 {
-  "report_id": "R2R-20260701-001",
-  "alert_id": "ALERT-20260701-001",
-  "chamber_id": "C6_0",
-  "timestamp": "2026-07-01T10:05:08.000Z",
-
-  "r2r_analysis": {
-    "target_param": "C1",
-    "target_param_name": "RF_Power",
-    "current_value": 118.0,
-    "proposed_value": 113.9,
-    "delta_pct": -3.5,
-    "ewma_lambda": 0.3,
-    "predicted_effect": "RF_Vpp scale gap 감소 및 C65 예측값 안정화"
+  "report_id": "LIM-20260713-001",
+  "incident_id": "INC-20260713-SIMCH3-001",
+  "limit_analysis": {
+    "sensor": "C11",
+    "window": "settled",
+    "limit_version_current": "v1",
+    "center_current": -310.0,
+    "center_proposed": -297.3,
+    "delta_pct": 4.1,
+    "engine_source": "B 실력치 엔진 API",
+    "predicted_false_alarm_reduction_pct": 62.0,
+    "shadow_eval_wafers": 30
   },
-
-  "rag_evidence": [
-    {
-      "case_id": "CASE-2025-09-ETCH-014",
-      "similarity": 0.91,
-      "matched_conditions": "C62(RF_Vpp) Nelson N3, gap 3.8%",
-      "action": "RF_Power -3.0%",
-      "result": "C65 18.5% 감소, 성공",
-      "source": "Historical Case DB"
-    }
-  ],
-
-  "feasibility": "HIGH",
+  "rag_evidence": [ { "case_id": "CASE-...", "similarity": 0.91, "action": "실력치 +4.0% 재설정", "result": "가성알람 62% 감소, 미탐 0건", "source": "Limit Change Log DB" } ],
+  "hypothesis": "benign_shift",
   "confidence": 0.88
 }
 ```
 
----
+**옵션② 정비 리포트** — v4.2의 5절 포맷 유지하되 `alert_id` → `incident_id`, `hypothesis: "true_fault"` 필드 추가.
 
-## 5. 🛠️ [팀원 D → Supervisor] 수동 정비 리포트
+## 6. 📑 [Supervisor(C 로직) → 승인 게이트 → Dashboard] 통합 Brief — `fdc.agent`
 
-* **전달 방식**: DB `agent_reports` 테이블에 적재 후 Supervisor가 폴링
-
-```json
-{
-  "report_id": "MNT-20260701-001",
-  "alert_id": "ALERT-20260701-001",
-  "chamber_id": "C6_0",
-  "timestamp": "2026-07-01T10:05:12.000Z",
-
-  "maintenance_analysis": {
-    "suspected_cause": "Focus Ring 마모에 따른 RF Vpp 점진적 상승",
-    "recommended_action": "Focus Ring 육안 검사 및 교체 검토",
-    "estimated_downtime_hours": 8
-  },
-
-  "rag_evidence": [
-    {
-      "manual_id": "MAN-ETCH-004",
-      "section": "3.2 Focus Ring Replacement",
-      "similarity": 0.85,
-      "matched_symptom": "RF_Vpp 점진적 상승 + Nelson N3",
-      "resolution": "Focus Ring 교체 후 RF Vpp 정상 복귀",
-      "source": "Error Manual DB"
-    }
-  ],
-
-  "feasibility": "LOW (장비 정지 필요)",
-  "confidence": 0.79
-}
-```
-
----
-
-## 6. 📑 [PM/PO Supervisor → 대시보드] 최종 통합 리포트
-
-* **토픽**: `fdc.agent`
-* **DB 테이블**: `agent_reports`
-* **트리거**: 팀원 C와 D의 리포트가 **둘 다 DB에 도착한 후** Supervisor Agent가 합쳐서 생성
+- DB: `agent_reports` / 트리거: 두 리포트 수합 완료 시 Supervisor 노드 실행 → `interrupt()` = PENDING
 
 ```json
 {
-  "report_id": "SUP-20260701-001",
-  "alert_id": "ALERT-20260701-001",
-  "chamber_id": "C6_0",
-  "timestamp": "2026-07-01T10:05:15.000Z",
-
+  "report_id": "SUP-20260713-001",
+  "incident_id": "INC-20260713-SIMCH3-001",
   "context_score": 72,
-  "suspected_root_causes": [
-    "RF Vpp drift (Focus Ring 마모 가능성)",
-    "PM 경과 카운터 68/74 — PM 임박"
-  ],
-
+  "suspected_root_causes": ["PM 직후 정상 상태 이동 (C33 리셋 12 wafer 전)"],
   "parallel_options": {
-    "r2r_option": {
-      "report_id": "R2R-20260701-001",
-      "action": "RF Power -3.5% (118W → 113.9W)",
-      "evidence_count": 1,
-      "top_evidence": "CASE-2025-09: 유사 패턴에서 C65 18.5% 감소",
-      "feasibility": "HIGH",
-      "confidence": 0.88
-    },
-    "manual_option": {
-      "report_id": "MNT-20260701-001",
-      "action": "Focus Ring 검사 및 교체 검토",
-      "evidence_count": 1,
-      "top_evidence": "MAN-ETCH-004: Focus Ring 교체 후 RF Vpp 정상 복귀",
-      "feasibility": "LOW (장비 정지 필요)",
-      "confidence": 0.79
-    }
+    "limit_option": { "report_id": "LIM-...", "action": "C11 실력치 +4.1% 재설정", "feasibility": "HIGH (다운타임 없음)", "confidence": 0.88 },
+    "manual_option": { "report_id": "MNT-...", "action": "Focus Ring 검사", "feasibility": "LOW (8h 정지)", "confidence": 0.79 }
   },
-
   "supervisor_recommendation": {
-    "selected_option": "r2r_option",
-    "reason": "Context Score 72 (경고 구간). TTTM gap 4.1%는 과거 R2R 보정 성공 사례와 일치. 장비 정지 없이 보정 가능하므로 R2R 우선 시도를 권고.",
-    "confidence": 0.88
-  },
-
-  "approval_status": "PENDING",
-  "approved_by": null,
-  "rejection_reason": null
-}
-```
-
----
-
-## 7. 🔄 [팀원 A → PM/PO] 재학습 트리거
-
-* **토픽**: `fdc.mlops`
-
-```json
-{
-  "trigger_id": "CT-20260701-001",
-  "timestamp": "2026-07-01T12:00:00.000Z",
-  "trigger_reason": "drift_threshold_exceeded",
-  "drift_score": 0.92,
-  "current_model_version": "lgbm_v1.0",
-  "recommended_action": "retrain_with_recent_500_wafers"
-}
-```
-
----
-
-## 💡 팀원별 개발 가이드
-
-### 개발 순서
-1. 위 JSON 포맷을 `.json` 파일로 저장하여 **더미 데이터**로 사용
-2. 본인의 비즈니스 로직이 더미 데이터로 정상 동작하도록 개발
-3. 통합 테스트(7주차)에서 더미 파일 → Kafka 토픽으로 한 줄만 교체
-
-### Consumer Group 규칙 (중요!)
-```
-팀원 A: consumer-group-prediction     → fdc.raw 구독
-팀원 B: consumer-group-spc            → fdc.raw + fdc.prediction 구독
-팀원 C: consumer-group-r2r-agent      → fdc.alert 구독
-팀원 D: consumer-group-manual-agent   → fdc.alert 구독
-PM/PO:  consumer-group-supervisor     → fdc.r2r + fdc.agent 구독 (DB 폴링도 병행)
-```
-
-> C와 D는 **반드시 다른 Consumer Group**을 사용해야 같은 `fdc.alert` 메시지를 둘 다 받을 수 있습니다.
+    "decision_frame": "3지선다",
+    "selected": "limit_option",
+    "reason": "PM 직후 + 과�
