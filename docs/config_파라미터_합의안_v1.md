@@ -29,6 +29,7 @@
 | B6 | Incident reopen 판정(verifying) | **조치 후 30 wafer 내 동일 센서·룰 재발** | 섀도 표본과 정렬 |
 | B7 | Context Score → Agent 가동 | **≥ 31** (미만은 기록만) | v4.2 계약 유지 — LLM 비용 절감 |
 | B8 | 자동 inhibit 조건 | **severity = Critical (N1, TTTM > 3.0)** | 라우팅 매트릭스와 일치 |
+| B9 | crazy wafer 판정 | **predicted_c65 > train P99 또는 anomaly_score > 3×기준** (1장 spot) | 자동 HOLD → 승인 스크랩. 연속 2장 이상 = Incident 경로 (v4.5) |
 
 ## C. Qual / CT (조정 권한: A 김민지)
 
@@ -36,10 +37,13 @@
 |---|---------|-----------|------|
 | C1 | Qual wafer 수 | **5장** | 팀 리뷰 값 유지 |
 | C2 | Qual 기준 4종 | **AE < 0.2 / TTTM 갭 < 1% / Nelson 0건 / C65 ≤ train P95** | 팀 리뷰 값 + C65 기준만 구체화 |
-| C3 | CT① 최소 신규 데이터 | **신규 실측 500 wafer** | v4.2 계약의 retrain_with_recent_500 유지 |
-| C4 | CT① 쿨다운 | **재학습 간 최소 1,000 wafer 간격** | 재학습 폭주 방지 |
+| C3 | CT① 트리거 | **PM Cycle 종료** (C33=RF time 리셋 감지) | **멘토 확정 시퀀스 (v4.5)** — "Cycle 1개 끝나면 재학습, 3 Cycle 예측" |
+| C4 | CT① 학습 창 | **sliding window — 최근 3개월 상당(과거 K cycle, K=3 시작)** | 멘토: "최소 3달치" |
 | C5 | CT① 승격 기준 (champion–challenger) | **valid RMSE 3% 이상 개선 시에만 교체** | 동률 교체로 인한 불안정 방지 |
 | C6 | AE anomaly threshold (운전 중) | **0.2 (Qual 기준과 동일값에서 출발)** | 일관성 우선, ROC로 재조정 |
+| C7 | Model R2R bias 상한 | **±1.0 × train RMSE** | 초과 격차 = clamp + Incident 신호 (v4.5) |
+| C8 | Model R2R 발동 조건 | **Cycle 초반(PM 후 첫 50 wafer 내) rolling residual > 0.5×RMSE** | 멘토 "PM 초반 급격한 격차" 정량화 — 회의 조정 |
+| C9 | 평가지표 | **RMSE(주) + R²(보조 — 현업 중시)** | ⚠️ 현 R² 비정상 고평가 → 누수 검증 선행 (A 최우선) |
 
 ## D. Agent / LLM (조정 권한: C 신은비)
 
@@ -50,6 +54,9 @@
 | D3 | JSON 파싱 재시도 | **2회** | 헌법 6-3 고정 |
 | D4 | slow-path 목표 지연 | **< 30초** | 비동기라 시연 체감 기준 |
 | D5 | 유사 사례 0건 시 | Evidence 없이 "사례 없음" 명시 리포트 | 환각 방지 — 없는 근거 생성 금지 |
+| D6 | Recipe Tuning delta 상한 | **setpoint의 ±3% / 1회** | 승인돼도 소폭만 — 초과 제안은 에스컬레이션 (v4.5) |
+| D7 | 임베딩 모델 | **Qwen 계열** (bge-m3 대체) | 멘토 조언. PDF/PPT는 페이지 단위 청킹 + Vision LLM |
+| D8 | Historical Case 시딩 목표 | **합성 사례 ≥ 10,000건** | 현업 25만 건·정확도 ~50% — 규모가 품질 (v4.5) |
 
 ## E. 시뮬레이터 / 운영 (조정 권한: PM 윤준호)
 
