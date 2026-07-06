@@ -36,13 +36,14 @@
 | ID | 담당 | Task | ⛓ | ✅ |
 |----|------|------|----|----|
 | A4-1 | A | 예측 결과 DB 적재 + FastAPI 조회 엔드포인트 + 멀티챔버 병렬화 | A3-1 | S1 데이터 소스 제공 |
-| A4-2 | A | CT① 채점 파이프라인 뼈대 (실측 Y 대조 → RMSE 로그) | A3-1 | 채점 리포트 자동 생성 |
+| A4-2 | A | CT① 채점 파이프라인 뼈대 (실측 Y 대조 → RMSE·R² 로그) | A3-1 | 채점 리포트 자동 생성 |
+| A4-3 | A | **Model R2R** (v4.5) — Cycle 초반 residual 추적 → bias 자동 update (상한 clamp + ct_decisions 기록) | A4-2 | bias 보정 동작 + 기록 확인 |
 | B4-1 | B | Context Score + **단일 fdc.alert 발행** | B3-1 | alert 페이로드 계약 검증 |
 | P4-3 | PM | **Incident 그룹핑 백엔드** (chamber+시간창 → incident_id, 병합 규칙) ★B에서 이관 | B4-1 | alarm storm 시나리오에서 Incident 1건 |
 | B4-2 | B | TTTM: fleet median 참조 + 역방향 룰(다수 동시 이탈 → 참조 의심 플래그) | P3-1 | multi_chamber 시나리오 검증 |
 | B4-3 | B | **실력치 엔진 1차**: rolling mean±3σ 재산정 (멘토 확인 산식) + 재설정 폭 상한 + 정기 리캘리브레이션(자동) | B2-1 | 재산정안 산출 API |
 | A3-R | A | **★긴급: R² 검증** — 현 모델 R² 비정상 고평가 → 누수(헌법 1-3) 여부 점검, RMSE+R² 리포트 | — | 검증 리포트 (이번 주) |
-| C4-1 | C | fdc.alert 구독 + **병렬 tool 3종** 뼈대 (v4.5: +Recipe Tuning / 실력치 리포트: B4-3 API 호출 / 정비 리포트: Error Manual RAG) | B4-1, C3-1 | alert 1건 → 리포트 2건 생성 |
+| C4-1 | C | fdc.alert 구독 + **병렬 tool 3종** 뼈대 (v4.5: +Recipe Tuning / 실력치 리포트: B4-3 API 호출 / 정비 리포트: Error Manual RAG) | B4-1, C3-1 | alert 1건 → 리포트 3건 생성 |
 | C4-2 | C | Evidence Card 포맷 + JSON 강제·재시도 (헌법 6-3) | C4-1 | 스키마 검증 통과율 측정 |
 | P4-1 | PM | LangGraph 상태머신 (interrupt + Postgres 체크포인터) + approval_records 연동 | — | Pending 생성→resume 동작 |
 | P4-2 | PM | React S1(모니터링)·S2(SPC 차트 — 실력치 오버레이) | A4-1, B3-2 | 라이브 차트 렌더 |
@@ -51,7 +52,7 @@
 
 | ID | 담당 | Task | ⛓ | ✅ |
 |----|------|------|----|----|
-| A5-1 | A | CT① champion–challenger 평가 + MLflow 버전 관리 (배포 게이트) | A4-2 | challenger 탈락/승격 자동 판정 |
+| A5-1 | A | CT① champion–challenger 평가 + MLflow 버전 관리 — **트리거 = PM Cycle 종료, sliding window (v4.5)** | A4-2 | challenger 탈락/승격 자동 판정 |
 | A5-2 | A | AE 재학습 잡 (CT② — Qual 데이터 입력, 승인 트리거 대기 형태) | A3-3 | 수동 트리거로 재학습 완료 |
 | B5-1 | B | 실력치 엔진 완성: 섀도 평가 + **fdc.correction 구독 → 한계 즉시 갱신** | B4-3, P2-2 | 승인→한계 갱신→차트 반영 E2E |
 | B5-2 | B | Qual 지표 중 TTTM 갭·Nelson 산출부 | B4-2 | API로 2지표 제공 |
@@ -61,7 +62,7 @@
 | C5-3 | C | **Supervisor Agent 판단 로직** — 4지선다 + 세 옵션 순위 + Approval Brief 통합 ★PM에서 이관 (헌법 1-4 개정) | C5-2 | Brief 1건 생성 (두 옵션+순위+근거) |
 | P5-1 | PM | LangGraph 그래프에 C의 Supervisor 노드 탑재 + 승인 API (approve/modify/reject/escalate) 완성 | P4-1, C5-3 | **시나리오 1 알파: 주입→알람→Brief→승인→실력치 반영 관통** |
 | P5-2 | PM | React S3(승인 큐)·S4(Brief)·S5(수정 승인 모달) | P5-1 | 화면에서 승인 실행 |
-| P5-3 | PM | 시뮬레이터 확장 2차: QUAL 모드 + qual_pass/fail 시나리오 | P3-1 | is_qual wafer 발행 |
+| P5-3 | PM | 시뮬레이터 확장 2차: QUAL 모드 + qual_pass/fail 시나리오 | P3-1 | is_qual wafer 발행 + **fdc.correction(recipe) 구독→setpoint 반영 (v4.5)** |
 
 ## W6 (7/27~8/2) — 시나리오 2 관통 + 컨테이너화 ★M3
 
@@ -104,7 +105,7 @@
 |------|------|
 | 8/17(월) | 최종 리허설 (풀 시나리오 2회) + 데모 환경 스냅샷 백업 |
 | 8/18(화) | 예비일 (환경 이슈·발표 자료 미세 수정만) |
-| **8/19(수)** | **최종 발표** — 시나리오 1(Drift→실력치) + 시나리오 2(Qual→재학습) + Scorecard 공개 |
+| **8/19(수)** | **최종 발표** — 시나리오 1(Drift→실력치) + 시나리오 2(Qual→재학습) + 시나리오 3(Recipe R2R Closed Loop, v4.5) + Scorecard 공개 |
 
 ---
 
