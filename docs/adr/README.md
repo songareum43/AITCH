@@ -1,0 +1,27 @@
+# docs/adr/ — ADR·TSR 인덱스
+
+> **ADR**(Architecture Decision Record)과 **TSR**(Trouble Shooting Record)을 통합 관리합니다.
+> 새 문서 작성 시 아래 인덱스에 한 줄 추가하세요. 근거: 헌법 8장.
+
+## 접두사 규칙
+
+| 접두사 | 용도 | 예시 |
+|---|---|---|
+| `ADR-NNNN` | 아키텍처 결정 기록 | fdc.alert 단일 토픽 원칙 채택 이유 |
+| `TSR-NNNN` | 트러블슈팅 기록 | Consumer OOM 원인 및 해결 |
+
+## 인덱스
+
+| 번호 | 제목 | 종류 | Status | 날짜 | 담당 |
+|---|---|---|---|---|---|
+| — | (첫 문서를 기다리는 중) | | | | |
+
+<!-- 새 문서 추가 시 위 표에 한 줄 append -->
+
+## 운영 원칙
+
+- **30분 이상 소요된 디버깅은 TSR 작성 의무** (헌법 8장).
+- TSR 작성: `TSR-0000-템플릿.md` 복사 후 편집. ADR은 Nygard 표준 포맷 (Context / Decision / Consequences).
+- Status `Investigating` → 해결 후 `Resolved` 업데이트 (번호 유지). 다른 원인으로 재발 시 새 TSR 발급 + 기존에 `Superseded by TSR-XXXX` 표기.
+- TSR 작성과 헌법 7장(자주 하는 실수) 한 줄 추가는 세트.
+- 월 1회 팀 회고 때 이 인덱스 리뷰.

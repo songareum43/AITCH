@@ -60,3 +60,6 @@ _archive_local/
 images/
 experiments/
 references/
+
+# 개인 설정 (헌법 8장)
+CLAUDE.local.md

@@ -8,6 +8,7 @@
 > - 2026-07-02 — 기획서 v4.4(팀 리뷰) 반영: SHAP-Nelson 독립 채널 원칙, Pipeline C(판정·기록)/E(원인 추론) 역할 경계, E fast/slow-path 분리, CT 재학습 2종(LightGBM 자동+게이트 / AE Qual 검증+승인) 추가.
 > - 2026-07-03 — 4인 체제 재편(팀원 1인 이탈): 구 C·D 역할을 팀원 C(신은비)가 통합 Agent Service로 겸임(논리적 병렬 Agent 2종 유지), 실력치 재산정 엔진은 팀원 B(송아름) 이관, **Supervisor Agent 판단 로직 개발 주체를 PM/PO → 팀원 C로 변경** (게이트 인프라는 PM/PO 유지).
 > - 2026-07-03 — 멘토 확인 반영: 실력치 재산정 산식 = **rolling mean ± 3σ** (EWMA 폐기), 1-1에 **정기 리캘리브레이션 자동 적용 예외** 신설 (상한 내 + 이력 기록 조건).
+> - 2026-07-06 — 팀원 A 제안 반영 (PM 승인): **dev 통합 브랜치 도입** (main·dev 직접 push 금지, 릴리스 PR 전원 승인), **자주 하는 실수 섹션** 신설 (당사자 1인 승인 머지), **CLAUDE.local.md 개인 설정 분리**, **TSR 트러블슈팅 이력**(docs/adr/) 도입.
 
 ---
 
@@ -115,15 +116,19 @@ models/
 
 ## 5. Git & PR 규칙 (Collaboration Rules)
 
-### 5-1. 브랜치 전략
+### 5-1. 브랜치 전략 — 3계층 *(2026-07-06 개정: dev 통합 브랜치 도입)*
 ```
-main                       ← 보호 브랜치 (직접 push 금지)
-├── feat/agent-a-consumer  ← 기능 개발
-├── feat/agent-b-nelson    ← 기능 개발
-├── fix/kafka-timeout      ← 버그 수정
-├── docs/update-rnr        ← 문서 수정
-└── exp/lstm-baseline      ← 실험 (머지 안 할 수도 있음)
+main                       ← 릴리스 브랜치 (직접 push 금지, 항상 시연 가능 상태)
+└── dev                    ← 통합 브랜치 (직접 push 금지 — main과 동일)
+    ├── feat/agent-a-consumer  ← 기능 개발
+    ├── fix/kafka-timeout      ← 버그 수정
+    ├── docs/update-rnr        ← 문서 수정
+    └── exp/lstm-baseline      ← 실험 (머지 안 할 수도 있음)
+
+흐름:  feat/* ──PR(1인 리뷰+CI)──▶ dev ──릴리스 PR(전원 승인)──▶ main
 ```
+- **main·dev 모두 직접 push 금지.** 모든 변경은 예외 없이 PR을 거친다 (CI 리뷰가 PR에서만 실행되므로 직접 push는 헌법 검증 우회가 됨).
+- `dev → main` 승격은 **마일스톤/릴리스 시점에만** (M1~M4, Code Freeze). 릴리스 PR은 **전원 승인 필수**.
 
 ### 5-2. 브랜치 네이밍 규칙
 | 접두사 | 용도 | 예시 |
@@ -135,7 +140,7 @@ main                       ← 보호 브랜치 (직접 push 금지)
 | `refactor/` | 리팩토링 | `refactor/consumer-async` |
 
 ### 5-3. PR 규칙
-- `main` 브랜치에 직접 push 금지. 반드시 **PR → 리뷰 → 머지**.
+- `main`·`dev` 직접 push 금지. 반드시 **PR → 리뷰 → 머지**. (평시 대상 브랜치는 `dev`)
 - PR 제목: `[팀원X] 간결한 변경 설명` (예: `[팀원A] Kafka Consumer 실시간 추론 파이프라인 구현`)
 - 최소 1인 이상 리뷰 승인 필수.
 - CI(CodeRabbit + Claude) 리뷰 통과 필수.
@@ -199,3 +204,31 @@ test: SPC 단위 테스트 추가
 - 매직 넘버는 전부 params.yaml — 근거는 `docs/config_파라미터_합의안_v1.md`
 
 **Git**: 브랜치·커밋은 5-2·5-4 참조 (기존 규칙 유지).
+
+---
+
+## 7. 자주 하는 실수 (하지 말 것) *(2026-07-06 신설 — 팀원 A 제안)*
+
+> 실수 발견 시 수정 PR과 함께 아래에 방지 규칙 한 줄을 추가한다. 형식: `❌ 실수 → ✅ 올바른 방법`
+> 이 섹션 한정 **당사자 1인 승인으로 머지 가능** (단, 1장 불변 원칙과 충돌하는 항목 금지 · 월 회고 때 일괄 리뷰).
+
+- ❌ Kafka 메시지 역직렬화 예외 미처리 → ✅ try-except 래핑 + 스킵 + 로그 기록 (6-2)
+- ❌ LLM 응답을 regex로 파싱 → ✅ JSON 강제 프롬프트 + json.loads() + 재시도 2회 (6-3)
+- ❌ 모델 재학습 후 CHANGELOG 미기록 → ✅ models/CHANGELOG.md에 버전·RMSE·사유 즉시 기록 (3-3)
+- ❌ fdc.alert 우회하여 Agent 직접 호출 → ✅ 반드시 fdc.alert 토픽 경유 (1-2)
+- ❌ 공용 파일 수정 후 문서 미동기화 → ✅ 코드·문서 같은 PR에서 업데이트 (4-3)
+- ❌ 발표용 센서명(DC_Bias)을 판정 로직에 하드코딩 → ✅ C코드(sensor_id='C11') 사용, 표시 계층만 변환 (6-4)
+
+---
+
+## 8. 개인 설정 & 트러블슈팅 이력 *(2026-07-06 신설 — 팀원 A 제안)*
+
+**개인 설정 분리**
+- 개인 메모·명령·작업 컨텍스트는 `CLAUDE.local.md`에 기록 (git 미추적 — .gitignore 등록).
+- `CLAUDE.local.md.example`을 복사해서 시작. 팀 규약 변경은 이 파일이 아니라 CLAUDE.md PR로.
+
+**트러블슈팅 이력 (TSR)**
+- **30분 이상 소요된 디버깅은 `docs/adr/`에 TSR 작성 의무** (`TSR-NNNN-<kebab-case>.md`, 템플릿 참조).
+- 작성 PR은 당사자 1인 승인으로 머지 가능. `docs/adr/README.md` 인덱스에 한 줄 추가.
+- TSR의 재발 방지 항목 → 7장 실수 한 줄 추가까지 세트로 진행.
+- 아키텍처 결정 기록은 `ADR-NNNN-` 접두사로 같은 디렉토리에 관리.
