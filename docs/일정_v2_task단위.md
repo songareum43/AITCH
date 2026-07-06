@@ -56,8 +56,9 @@
 | A5-2 | A | AE 재학습 잡 (CT② — Qual 데이터 입력, 승인 트리거 대기 형태) | A3-3 | 수동 트리거로 재학습 완료 |
 | B5-1 | B | 실력치 엔진 완성: 섀도 평가 + **fdc.correction 구독 → 한계 즉시 갱신** | B4-3, P2-2 | 승인→한계 갱신→차트 반영 E2E |
 | B5-2 | B | Qual 지표 중 TTTM 갭·Nelson 산출부 | B4-2 | API로 2지표 제공 |
+| B5-3 | B | **Recipe Tuning 정량 엔진** *(v4.5, 회의 합의 필요)*: A의 SHAP 상위 센서 + sensor_map(센서→setpoint) → 과거 데이터 감도 통계로 delta 산출 + 상한(D6) 체크 — 보정 엔진의 Recipe 확장 | B4-3, A3-2 | 튜닝안 산출 API (파라미터·delta·근거 통계) |
 | A5-3 | A | **Qual 4지표 취합** (AE·C65 자체 + B의 2지표) → S7 판정 데이터 공급 ★B에서 이관 | A5-2, B5-2 | qual 시나리오 입력 시 4지표 통합 출력 |
-| C5-1 | C | Root Cause Analysis + **Recipe Tuning 안 산출** (SHAP 방향 + Process KB → 파라미터·delta 제안, 상한 D6) *(v4.5)* | C4-1 | 원인 후보+튜닝안+근거 출력 |
+| C5-1 | C | Root Cause Analysis + **Recipe Tuning 리포트 조립** (파라미터·delta 수치는 **B5-3 API 호출** — 실력치 리포트와 동일 패턴, C는 Process KB 근거+서술만) *(v4.5, 회의 합의 필요)* | C4-1, B5-3 | 원인 후보+튜닝안+근거 출력 |
 | C5-2 | C | 병렬 tool 3종 → Supervisor 입력 규격 확정 + 환각 제어 튜닝 | C4-2 | 스키마 검증 통과 |
 | C5-3 | C | **Supervisor Agent 판단 로직** — 4지선다 + 세 옵션 순위 + Approval Brief 통합 ★PM에서 이관 (헌법 1-4 개정) | C5-2 | Brief 1건 생성 (세 옵션+순위+근거) |
 | P5-1 | PM | LangGraph 그래프에 C의 Supervisor 노드 탑재 + 승인 API (approve/modify/reject/escalate) 완성 | P4-1, C5-3 | **시나리오 1 알파: 주입→알람→Brief→승인→실력치 반영 관통** |

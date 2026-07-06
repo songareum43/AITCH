@@ -42,7 +42,7 @@
 | Nelson Rules | N1~N8 판정 → `spc_violations` 기록. **Window 단위 집계** (과도 C42=1 / 정착 — v4.4 신규) |
 | TTTM | fleet median 기본 + Qual 스냅샷 보조, 역방향 룰(다수 동시 이탈 → 참조 의심) |
 | Context Score | 심각도 산출 + **단일 `fdc.alert` 발행** (Incident 그룹핑은 PM 백엔드가 수행 — 균형 보정) |
-| **실력치 엔진 ★** | **rolling mean±3σ 재산정** (멘토 확인 — EWMA 폐기), 2트랙(정기 자동 리캘리브레이션 + 이상 대응 승인), 재설정 폭 상한, 섀도 평가, **`fdc.correction` 구독 → 한계 즉시 갱신** — *SPC 한계와 동일 도메인이라 B로 이관* |
+| **실력치 엔진 ★** | **rolling mean±3σ 재산정** (멘토 확인 — EWMA 폐기), 2트랙(정기 자동 리캘리브레이션 + 이상 대응 승인), 재설정 폭 상한, 섀도 평가, **Recipe Tuning 정량 엔진(delta 산출 — v4.5, 실력치와 동일한 '수치는 B' 패턴)**, **`fdc.correction` 구독 → 한계 즉시 갱신** — *SPC 한계와 동일 도메인이라 B로 이관* |
 | Qual 지원 | TTTM 갭·Nelson 산출만 (4지표 **취합·판정 화면 공급은 A** — 균형 보정) |
 
 ### 🤖 조2 — Agent 스쿼드 (팀원 C 신은비, 1인) *현재 RAG 구축 중*
@@ -52,7 +52,7 @@
 | 영역 | 담당 업무 |
 |------|----------|
 | **RAG 인프라** | Qdrant 전환(payload 필터), 4종 KB 구축·시딩, **PDF/PPT 페이지 단위 청킹 → Vision LLM → 적재, 임베딩 Qwen 계열 (v4.5 — 멘토 조언)**, Historical Case 합성 시딩 ≥1만 건 (사례 데이터 생성은 PM 시뮬레이터 지원) |
-| **통합 Agent Service** | `fdc.alert` 구독 → **논리적 Agent를 하나의 서비스 내 tools로 병렬 실행 (리포트 3종 — v4.5)**: ① Recipe Tuning Agent(SHAP+Process KB — v4.5 신설), ② Limit Correction Agent(실력치 리포트 — 수치는 B 엔진 API), ③ Maintenance Agent(정비 리포트 — Error Manual RAG) |
+| **통합 Agent Service** | `fdc.alert` 구독 → **논리적 Agent를 하나의 서비스 내 tools로 병렬 실행 (리포트 3종 — v4.5)**: ① Recipe Tuning Agent(수치는 **B의 튜닝 엔진 API**, C는 Process KB 근거+리포트 — v4.5 신설), ② Limit Correction Agent(실력치 리포트 — 수치는 B 엔진 API), ③ Maintenance Agent(정비 리포트 — Error Manual RAG) |
 | 원인 추론 | Root Cause Analysis — spc_violations + Process Knowledge DB 결합 |
 | Evidence Card | 옵션별 근거 카드 + Disposition 권고, JSON 포맷 강제 + 재시도(헌법 6-3), 환각 제어 |
 | **Supervisor Agent ★** | **4지선다** 판정(진짜 이상 / 공정 조건 이탈(Recipe) / 기준선 노후 / 에스컬레이션) + 세 옵션 순위 + Approval Brief 통합 생성 — PM의 LangGraph 골격에 판단 노드로 탑재 *(v4.5: Recipe 옵션 추가)* |

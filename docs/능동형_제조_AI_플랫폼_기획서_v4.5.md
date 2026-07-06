@@ -134,7 +134,7 @@ Fab-Out 이전 장비에서 초 단위로 측정되는 FDC Trace로 불량을 �
 
 - **원인 추론** *(v4.4: E의 존재 이유 명확화)*: Pipeline C가 기록한 위반 사실(`spc_violations`, `tttm_comparisons`)에 **Process Knowledge DB**(Etch 공정 원리, 센서 의미, 파라미터 영향)를 RAG로 결합하여 원인 후보를 추론 (예: "DC Bias에서 N3 위반" + Process Knowledge → "Focus Ring 마모 가능성")
 - **fast-path / slow-path 분리** *(v4.4)*: 심각도 평가·자동 동작(inhibit/HOLD)은 **규칙 기반 동기 경로(sub-second, LLM 미사용)**, RAG 검색·원인 추론·Brief 생성은 **비동기 경로(RAG+LLM)** — 알람 대응 속도와 분석 깊이를 분리
-- **옵션 리포트 3종 병렬 생성** *(v4.5)*: ① Recipe Tuning(SHAP+Process KB), ② 실력치 재설정(수치는 B 엔진 API), ③ 정비(Error Manual RAG) → Supervisor가 4지선다 판정 + 순위
+- **옵션 리포트 3종 병렬 생성** *(v4.5)*: ① Recipe Tuning(**delta 수치는 B의 튜닝 엔진 API**, C는 Process KB 근거+서술), ② 실력치 재설정(수치는 B 엔진 API), ③ 정비(Error Manual RAG) → Supervisor가 4지선다 판정 + 순위. **정량은 B·근거는 C** 패턴을 옵션 전반에 일관 적용
 - **RAG 기반 근거 검색**: 4종 지식베이스(Error Manual / Historical Case / Limit Change Log / Process Knowledge)에서 유사 사례 자동 검색
 - **인제스트 파이프라인** *(v4.5 — 멘토 조언)*: PDF/PPT는 **페이지(장) 단위 청킹 → Vision LLM 해석 → Qdrant 적재**. 임베딩 모델은 **Qwen 계열**(bge-m3 대체). 표기: 공정명·step명 영어, 설명 한글
 - **Historical Case 규모 목표** *(v4.5)*: 엔지니어 실제 조치내역은 확보 불가 → 시뮬레이터 시나리오 기반 **합성 사례 ≥ 10,000건** 시딩 (현업 참고: 25만 건, 정확도 ~50%)
