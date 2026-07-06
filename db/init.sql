@@ -1,6 +1,12 @@
 -- =============================================================================
--- 능동형 제조 AI 플랫폼 v4.4 — PostgreSQL 초기 테이블 스키마
+-- 능동형 제조 AI 플랫폼 v4.5 — PostgreSQL 초기 테이블 스키마
 -- Docker Compose 기동 시 자동 실행됨 (docker-entrypoint-initdb.d)
+--
+-- [v4.4 → v4.5 개정 — 2026-07-07, PM 승인 (헌법 3-1/3-2)]
+--   · 신규: quals (Qual 판정 마스터 — 3개 테이블이 참조하던 qual_id의 부모 테이블 부재 해소)
+--   · wafer_predictions: measured_at 컬럼 추가 — fdc.actual(v4.6 초안) 도착 시
+--     actual_c65와 함께 UPDATE (별도 wafer_actuals 테이블 신설 취소)
+--   · NOTICE 테이블 수 정정 (실제 14개였음 → 15개로)
 --
 -- [v4.2 → v4.4 개정 — 2026-07-03, PM 승인 (헌법 3-1/3-2)]
 --   · r2r_recommendations 폐기 → limit_corrections (Recipe 보정 → 실력치 재설정)
@@ -24,7 +30,8 @@ CREATE TABLE IF NOT EXISTS wafer_predictions (
     chamber_id      VARCHAR(32)   NOT NULL,
     recipe_id       VARCHAR(16),
     predicted_c65   FLOAT         NOT NULL,
-    actual_c65      FLOAT,
+    actual_c65      FLOAT,                              -- fdc.actual 도착 시 UPDATE (label_delay 경과 후) — v4.5
+    measured_at     TIMESTAMPTZ,                        -- 실측(WT) 확보 시점 — v4.5
     drift_score     FLOAT,
     anomaly_score   FLOAT,
     shap_top3       JSONB,
@@ -253,6 +260,25 @@ CREATE TABLE IF NOT EXISTS qual_snapshots (
     created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
 );
 
+-- 12b. Qual 판정 마스터 — PM 후 Qual 5장 검증 결과 (API Contract 8절, S7 화면) — v4.5
+CREATE TABLE IF NOT EXISTS quals (
+    id              BIGSERIAL PRIMARY KEY,
+    qual_id         VARCHAR(64)   NOT NULL UNIQUE,
+    chamber_id      VARCHAR(32)   NOT NULL,
+    wafer_ids       JSONB         NOT NULL,             -- QUAL 모드 5장
+    ae_anomaly_mean FLOAT,
+    tttm_gap_pct    FLOAT,
+    nelson_violations SMALLINT,
+    c65_within_normal BOOLEAN,
+    thresholds      JSONB,                              -- 판정 당시 config C2 스냅샷
+    proposed_verdict VARCHAR(8),                        -- PASS / FAIL
+    approval_status VARCHAR(16)   NOT NULL DEFAULT 'PENDING',
+    approved_by     VARCHAR(64),
+    decided_at      TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_quals_chamber ON quals (chamber_id, created_at);
+
 -- 13. 시뮬레이터 Ground Truth (Scorecard 채점 전용) --------------------------
 --     파이프라인(A/B/C 서비스)은 이 테이블을 읽지 않는다 — 답안지 커닝 금지
 CREATE TABLE IF NOT EXISTS sim_events (
@@ -273,5 +299,5 @@ CREATE TABLE IF NOT EXISTS sim_events (
 
 DO $$
 BEGIN
-    RAISE NOTICE '✅ FDC Platform DB v4.4 초기화 완료: 13개 테이블 + langgraph 스키마';
+    RAISE NOTICE '✅ FDC Platform DB v4.5 초기화 완료: 15개 테이블 + langgraph 스키마';
 END $$;
