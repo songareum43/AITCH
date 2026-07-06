@@ -27,7 +27,7 @@
 | B3-1 | B | Nelson N1~N8 전체 구현 + **Window 단위 집계**(C42 기반 2윈도우) | B2-1 | 유닛테스트 8/8 룰 통과 |
 | B3-2 | B | spc_violations·tttm_comparisons DB 적재 | B3-1 | 라이브 적재 확인 |
 | C3-1 | C | Qdrant 마이그레이션 완료 + 4종 KB 컬렉션 생성 (payload 스키마: equipment/chamber/sensor/rule_id/PM근접) | C2-1 | 필터+벡터 검색 쿼리 동작 |
-| C3-2 | C | Cold Start 시딩 — 공개 매뉴얼(수집 완료분) + 시뮬레이션 사례 적재 (**사례 데이터 생성은 PM 제공** — 부하 보정) | C3-1, P3-1 | KB별 최소 문서 수 확보 |
+| C3-2 | C | Cold Start 시딩 — 공개 매뉴얼(**PDF/PPT 페이지 청킹→Vision LLM, 임베딩 Qwen** — v4.5) + 시뮬레이션 사례 적재 (**사례 생성은 PM 제공**, W6까지 누적 합성 ≥1만 건 목표) | C3-1, P3-1 | KB별 최소 문서 수 확보 |
 | P3-1 | PM | 시뮬레이터 확장 1차: 멀티챔버 복제(오프셋+노이즈) + 시나리오 주입기(YAML) | P2-2 | drift 시나리오 1개 주입 → B의 알람 발생 |
 | P3-2 | PM | React 스캐폴드 + FastAPI Gateway 뼈대 + WebSocket/SSE 채널 | — | S0 레이아웃 + /health 연동 |
 
@@ -57,9 +57,9 @@
 | B5-1 | B | 실력치 엔진 완성: 섀도 평가 + **fdc.correction 구독 → 한계 즉시 갱신** | B4-3, P2-2 | 승인→한계 갱신→차트 반영 E2E |
 | B5-2 | B | Qual 지표 중 TTTM 갭·Nelson 산출부 | B4-2 | API로 2지표 제공 |
 | A5-3 | A | **Qual 4지표 취합** (AE·C65 자체 + B의 2지표) → S7 판정 데이터 공급 ★B에서 이관 | A5-2, B5-2 | qual 시나리오 입력 시 4지표 통합 출력 |
-| C5-1 | C | Root Cause Analysis (spc_violations + Process KB 결합 추론) | C4-1 | 원인 후보+근거 출력 |
+| C5-1 | C | Root Cause Analysis + **Recipe Tuning 안 산출** (SHAP 방향 + Process KB → 파라미터·delta 제안, 상한 D6) *(v4.5)* | C4-1 | 원인 후보+튜닝안+근거 출력 |
 | C5-2 | C | 병렬 tool 3종 → Supervisor 입력 규격 확정 + 환각 제어 튜닝 | C4-2 | 스키마 검증 통과 |
-| C5-3 | C | **Supervisor Agent 판단 로직** — 4지선다 + 세 옵션 순위 + Approval Brief 통합 ★PM에서 이관 (헌법 1-4 개정) | C5-2 | Brief 1건 생성 (두 옵션+순위+근거) |
+| C5-3 | C | **Supervisor Agent 판단 로직** — 4지선다 + 세 옵션 순위 + Approval Brief 통합 ★PM에서 이관 (헌법 1-4 개정) | C5-2 | Brief 1건 생성 (세 옵션+순위+근거) |
 | P5-1 | PM | LangGraph 그래프에 C의 Supervisor 노드 탑재 + 승인 API (approve/modify/reject/escalate) 완성 | P4-1, C5-3 | **시나리오 1 알파: 주입→알람→Brief→승인→실력치 반영 관통** |
 | P5-2 | PM | React S3(승인 큐)·S4(Brief)·S5(수정 승인 모달) | P5-1 | 화면에서 승인 실행 |
 | P5-3 | PM | 시뮬레이터 확장 2차: QUAL 모드 + qual_pass/fail 시나리오 | P3-1 | is_qual wafer 발행 + **fdc.correction(recipe) 구독→setpoint 반영 (v4.5)** |
@@ -77,6 +77,7 @@
 | P6-1 | PM | Incident lifecycle 백엔드 (verifying→closed/reopened) + 타임아웃 정책 | P5-1 | reopen 시나리오 동작 |
 | P6-2 | PM | React S6(Disposition)·S7(Qual) + **시나리오 2 관통** | P5-3, B5-2 | 주입→Qual 화면→승인→재학습+재산정 E2E |
 | P6-3 | PM | S11(시뮬레이터 패널) 1차 — 시나리오 리스트+실행 | P5-3 | 화면에서 시나리오 발동 |
+| P6-4 | PM | **시나리오 3 관통 (Recipe R2R Closed Loop — v4.5)**: 공정 이탈 주입 → C 튜닝안 → 승인 → fdc.correction(recipe) → 시뮬레이터 반영 → 효과 검증(B 섀도 평가 재활용) | P5-3, C5-1, B5-1 | 주입→승인→setpoint 반영→분포 정상화 E2E |
 
 ## W7 (8/3~8/9) — E2E 통합 ★M4
 
@@ -115,4 +116,4 @@
 2. **C(신은비, 1인 Agent) 지연 시**: 우선순위 = Supervisor(C5-3) > Evidence Card > Root Cause(C5-1 축소 가능) — Supervisor가 원인 추론 없이 순위만 내도 시연 성립. 그래도 지연 시 Supervisor 구현을 PM이 인수 (게이트 인프라 소유자라 즉시 개입 가능)
 3. **모델 개선(A2-2) 실패 시**: v1(RMSE 76.12) 유지로 진행 — M1은 개선 실험 기록으로 방어
 4. **주간 게이트**: 매주 금요일 마일스톤 점검 — 2주 연속 지연 항목은 Won't로 강등 (PM 결정)
-5. 멘토 답변 도착 시: 오픈 이슈(참조 방식·관리 단위·λ) 재검토 — W5 이전 도착분만 설계 반영, 이후는 문서 주석 처리
+5. ~~멘토 답변 대기~~ **전 항목 해소 (7/6)**: 참조 방식(Box Plot)·관리 단위(Step)·산식(rolling±3σ)·재학습(Cycle)·R2R(부활) 모두 확정 — 이후 신규 답변은 W5 이전 도착분만 설계 반영
