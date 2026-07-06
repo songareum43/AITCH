@@ -136,8 +136,8 @@ Fab-Out 이전 장비에서 초 단위로 측정되는 FDC Trace로 불량을 �
 - **fast-path / slow-path 분리** *(v4.4)*: 심각도 평가·자동 동작(inhibit/HOLD)은 **규칙 기반 동기 경로(sub-second, LLM 미사용)**, RAG 검색·원인 추론·Brief 생성은 **비동기 경로(RAG+LLM)** — 알람 대응 속도와 분석 깊이를 분리
 - **옵션 리포트 3종 병렬 생성** *(v4.5)*: ① Recipe Tuning(**delta 수치는 B의 튜닝 엔진 API**, C는 Process KB 근거+서술), ② 실력치 재설정(수치는 B 엔진 API), ③ 정비(Error Manual RAG) → Supervisor가 4지선다 판정 + 순위. **정량은 B·근거는 C** 패턴을 옵션 전반에 일관 적용
 - **RAG 기반 근거 검색**: 4종 지식베이스(Error Manual / Historical Case / Limit Change Log / Process Knowledge)에서 유사 사례 자동 검색
-- **인제스트 파이프라인** *(v4.5 — 멘토 조언)*: PDF/PPT는 **페이지(장) 단위 청킹 → Vision LLM 해석 → Qdrant 적재**. 임베딩 모델은 **Qwen 계열**(bge-m3 대체). 표기: 공정명·step명 영어, 설명 한글
-- **Historical Case 규모 목표** *(v4.5)*: 엔지니어 실제 조치내역은 확보 불가 → 시뮬레이터 시나리오 기반 **합성 사례 ≥ 10,000건** 시딩 (현업 참고: 25만 건, 정확도 ~50%)
+- **인제스트 파이프라인** *(v4.5 — 멘토 조언 / 2026-07-06 C 검토 정정)*: PDF/PPT는 **페이지(장) 단위 청킹 → Vision LLM 해석 → Qdrant 적재**. 임베딩 모델은 **기본 BAAI/bge-m3 (dense+sparse 하이브리드)** — "Qwen 계열" 표기는 생성 LLM과 혼동되어 정정 (임베딩 전용 대안 = Qwen3-Embedding, 한국어 후보 KORPatent-BGE는 hit@k 실측 후 결정. config 합의안 D7 · 멘토 재확인 예정). 표기: 공정명·step명 영어, 설명 한글
+- **KB 시딩 규모 목표** *(v4.5 / 2026-07-06 D8 재정의)*: **KB 4종 합산 ≈ 10,000 청크(Qdrant)** — Historical Case 단독 1만이 아님 (멘토 "1만" = KB 전체 청크 수 해석, 재확인 예정). Historical Case는 엔지니어 실제 조치내역 확보 불가 → 시뮬레이터 시나리오 기반 합성 사례로 시딩 (현업 참고: 25만 건, 정확도 ~50%). 4종 배분 비율 미정 · near-duplicate 대량 생성 금지 · provenance 라벨(pm_anchored/domain_case/simulator) 유지
 - **Evidence Card 기반 근거 제시**: 검색 결과를 구조화된 형태로 엔지니어에게 제공
 - **승인용 Brief 자동 생성**: 원인 후보, 과거 사례, 위험도, 추천 조치를 요약한 Approval Report 생성
 - **CT 재학습 필요성 판단 보조**: Drift, 검증 성능, 불량 데이터 기반 재학습 Trigger 제안
@@ -1180,7 +1180,7 @@ fdc.mlops         # CT 재학습 권고 및 실행 결과
 | Multi-Agent 물리적 분리 | 논리적 분리로 충분. 물리 분리는 인프라 부담 |
 | Slack/Teams 알림 연동 | UX 확장. 핵심 기능 아님 |
 | 승인 권한 모델(RBAC) — 조치 유형별 승인권자 분리 (실력치 vs 스크랩) | 현업 필수이나 팀 데모 환경에서는 역할 1개로 충분. 스키마에 승인자 role 컬럼만 선반영 *(v4.3)* |
-| LLM 온프레미스/로컬 전환 + 프롬프트 데이터 마스킹 | Fab 데이터 반출 보안 대응. LLM 호출부를 어댑터로 추상화해 교체 가능 구조만 확보 *(v4.3)* |
+| ~~LLM 온프레미스/로컬 전환~~ → **즉시 구현으로 승격** *(2026-07-06 PM 확정)*: 로컬(오픈소스) LLM을 **AWS GPU 인스턴스에 셀프호스팅** (vLLM, 단일 EC2 + Docker Compose — config 합의안 D9~D22) | 외부 LLM API 미사용. 프롬프트 데이터 마스킹만 확장으로 유지 |
 | Cross-Bay Chamber Assignment 추천 (Scenario B) | Fleet View 부가 기능 |
 | Kafka → Spark 실시간 파이프라인 | Airflow Micro-Batch로 대체 가능 |
 
@@ -1313,7 +1313,7 @@ Phase 3-4 (4주): "FDC → SPC → 실력치 보정 → Agent가 하나의 Close
 |---|------|---------------|
 | A1 | Etch 데이터의 센서 패턴(가변 길이 Trace, Step별 통계)을 추출할 수 있다 | Feature Engineering 접근 전환 |
 | A2 | ~~PM Flag(C33)가 데이터에 존재한다~~ **확인 완료** — C33은 PM 경과 카운터이며 train 내 리셋(PM) 1회 관측 | (해소) |
-| A3 | LLM API가 Agent 시나리오의 자연어 추론에 충분하다 | Rule-Based Fallback (템플릿 메시지)로 전환 |
+| A3 | **로컬 LLM(AWS 셀프호스팅)**이 Agent 시나리오의 자연어 추론·JSON 생성에 충분하다 *(2026-07-06 로컬 확정)* | 모델 교체(D9 대안 2종) 또는 Rule-Based Fallback (템플릿 메시지)로 전환 |
 | A4 | 데이터셋에서 C65(타겟)를 즉시 알 수 있다 — 실제 현장은 검사 후 수 주 지연 *(v4.3 명시)* | 재학습 데이터 구성 시 라벨 지연 시뮬레이션 추가 |
 | A5 | 분포 이동의 "정상/열화" 판정에 필요한 근거(PM Flag, TTTM, 과거 사례)가 확보된다 | 판정 불확실 시 보수적 기본값 = 정비 점검 우선 |
 
@@ -1325,7 +1325,7 @@ Phase 3-4 (4주): "FDC → SPC → 실력치 보정 → Agent가 하나의 Close
 | R2 | PM Drift Threshold 설정 실패 | Medium | High | ROC Curve 기반 최적 Threshold 도출 |
 | R3 | SPC/보정/Agent 통합 복잡도 과다 | Medium | High | JSON Contract 사전 고정 후 병렬 개발 |
 | R4 | RAG 검색 품질 부족 | Medium | Medium | 임베딩 모델 교체, 검색 결과 Reranking 추가 |
-| R5 | LLM API 비용/할당량 초과 | Low | Low | Agent 호출은 Approval Gate에서만 발동, 유사 응답 Cache |
+| R5 | ~~LLM API 비용/할당량~~ → **GPU 인스턴스 비용·VRAM 부족** *(로컬 확정으로 위험 성격 변경)* | Low | Medium | Agent 호출은 Approval Gate에서만 발동, 유사 응답 Cache, 양자화(AWQ/FP8)·인스턴스 조정(D20~D21) |
 | R6 | **실력치 과다 상향 → 진짜 이상 미탐(true alarm masking)** *(v4.3 신규)* | Medium | High | 1회 재설정 폭 상한, 섀도 평가 통과 후 반영, 승인 게이트 필수, 미탐 모니터링 지표(M5) |
 
 ---
