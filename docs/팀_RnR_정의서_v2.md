@@ -15,7 +15,7 @@
 | 영역 | 담당 업무 |
 |------|----------|
 | 총괄 | JSON API Contract·EAL 설계, DB 스키마(v4.4: incidents, limit_corrections, wafer_dispositions, sim_events), 문서 관리 |
-| **시뮬레이터** | 확장 1차(멀티챔버 복제 + 시나리오 주입기) / 2차(QUAL 모드 + 시나리오 라이브러리 + Scorecard) — `docs/시뮬레이터_스펙_v1.md` |
+| **시뮬레이터** | 확장 1차(멀티챔버 복제 + 시나리오 주입기) / 2차(QUAL 모드 + 시나리오 라이브러리 + Scorecard) + **fdc.correction(recipe) 구독 → setpoint 반영 인터페이스 (v4.5)** — `docs/시뮬레이터_스펙_v1.md` |
 | **승인 워크플로 인프라** | LangGraph 그래프 골격 + 상태머신(interrupt + Postgres 체크포인터), 승인 API(`/incidents/{id}/decision`), **Incident 그룹핑 + lifecycle 백엔드** (★B에서 이관). Supervisor **판단 로직은 C 소유** — PM은 그래프에 노드로 탑재·계약 검증 |
 | **React 대시보드** | S0~S7 + S11 (Must 9화면) — `docs/프론트_화면_정의서_v1.md`. S8~S10은 여유 시 |
 | 발표 | 데모 대본, PPT, Dry Run 주관 |
@@ -30,6 +30,7 @@
 |------|----------|
 | 추론 파이프라인 | `fdc.raw` 구독 → wafer 버퍼링 → Step×Window별 Feature 추출 → 앙상블 추론(C65) → SHAP Top-3 + `spc_flags` 병렬 → `fdc.prediction` 발행 |
 | Autoencoder | Drift/Anomaly Score 산출, **CT②**: Qual 데이터 기반 재학습 잡 (승인 트리거 연동) |
+| **Model R2R ★v4.5** | Cycle 초반 Residual 추적 → Bias 자동 update (상한 clamp + ct_decisions 기록, 초과분 Incident 신호). CT①은 **PM Cycle 종료 트리거** + sliding window로 재정의 |
 | **Qual 취합 ★** | Qual 4지표(AE Score·C65는 자체 산출, TTTM·Nelson은 B API) 취합 → S7 판정 데이터 공급 |
 | **CT①** | 실측 Y 채점 → 자동 재학습 → champion–challenger 평가 → MLflow 버전 관리 (배포 게이트 — 헌법 3-3) |
 | 운영 | 멀티챔버 병렬화, Consumer 멱등 처리, Dockerfile |
@@ -50,11 +51,11 @@
 
 | 영역 | 담당 업무 |
 |------|----------|
-| **RAG 인프라** | Qdrant 전환(FAISS 대체 — payload 필터), 4종 KB 구축·시딩 (Error Manual / Historical Case / Limit Change Log / Process Knowledge), Cold Start 시딩 |
-| **통합 Agent Service** | `fdc.alert` 구독 → **논리적 Agent 2종을 하나의 서비스 내 tools로 병렬 실행**: ① Limit Correction Agent(실력치 재설정 리포트 — 수치는 B의 엔진 API 호출, C는 근거 검색+리포트 생성), ② Maintenance Agent(정비 리포트 — Error Manual RAG) |
+| **RAG 인프라** | Qdrant 전환(payload 필터), 4종 KB 구축·시딩, **PDF/PPT 페이지 단위 청킹 → Vision LLM → 적재, 임베딩 Qwen 계열 (v4.5 — 멘토 조언)**, Historical Case 합성 시딩 ≥1만 건 (사례 데이터 생성은 PM 시뮬레이터 지원) |
+| **통합 Agent Service** | `fdc.alert` 구독 → **논리적 Agent를 하나의 서비스 내 tools로 병렬 실행 (리포트 3종 — v4.5)**: ① Recipe Tuning Agent(SHAP+Process KB — v4.5 신설), ② Limit Correction Agent(실력치 리포트 — 수치는 B 엔진 API), ③ Maintenance Agent(정비 리포트 — Error Manual RAG) |
 | 원인 추론 | Root Cause Analysis — spc_violations + Process Knowledge DB 결합 |
 | Evidence Card | 옵션별 근거 카드 + Disposition 권고, JSON 포맷 강제 + 재시도(헌법 6-3), 환각 제어 |
-| **Supervisor Agent ★** | 3지선다 판정(진짜 이상 / 기준선 노후 / 에스컬레이션) + 두 옵션 순위 + Approval Brief 통합 생성 — PM의 LangGraph 골격에 판단 노드로 탑재 *(헌법 1-4 개정으로 이관)* |
+| **Supervisor Agent ★** | **4지선다** 판정(진짜 이상 / 공정 조건 이탈(Recipe) / 기준선 노후 / 에스컬레이션) + 세 옵션 순위 + Approval Brief 통합 생성 — PM의 LangGraph 골격에 판단 노드로 탑재 *(v4.5: Recipe 옵션 추가)* |
 | 수합 규격 | 병렬 tool 2종 → Supervisor 입력 규격 자체 설계 (자기 완결) |
 
 > **겸임이 성립하는 근거**: C와 D는 "같은 구조(alert 구독 → KB 검색 → 리포트)의 Agent 2개"라 하나의 서비스로 자연 통합되고, v4.4가 이미 "하나의 Agent Service 안에 tools로 구현"을 명시. 유일하게 이질적이던 **정량 계산(실력치 재산정)만 B로 분리**하면 C는 순수 RAG/LLM 트랙이 됨.

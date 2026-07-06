@@ -119,6 +119,27 @@ CREATE TABLE IF NOT EXISTS limit_corrections (
 );
 CREATE INDEX IF NOT EXISTS idx_limit_corrections_key ON limit_corrections (chamber_id, recipe_id, step, sensor_window, sensor_id);
 
+-- 5b. Recipe R2R 이력 (v4.5 신설 — 멘토 정정: Recipe 수정도 서비스 포함, 승인 후 적용) --
+CREATE TABLE IF NOT EXISTS recipe_corrections (
+    id              BIGSERIAL PRIMARY KEY,
+    recipe_correction_id VARCHAR(64) NOT NULL UNIQUE,     -- RCP-<YYYYMMDD>-<CHAMBER>-<SEQ>
+    incident_id     VARCHAR(64)   NOT NULL,
+    chamber_id      VARCHAR(32)   NOT NULL,
+    recipe_id       VARCHAR(16)   NOT NULL,
+    step            SMALLINT      NOT NULL,
+    parameter_id    VARCHAR(16)   NOT NULL,               -- 튜닝 대상 setpoint (C코드, 예: 'C1','C4')
+    value_before    FLOAT,
+    value_after     FLOAT,
+    delta_pct       FLOAT,
+    shap_basis      JSONB,                                -- 제안 근거 SHAP 기여
+    rag_evidence    JSONB,                                -- Process KB 근거 요약
+    status          VARCHAR(16)   NOT NULL DEFAULT 'PROPOSED',  -- PROPOSED/APPROVED/REJECTED/APPLIED/VERIFIED
+    verify_result   JSONB,                                -- 적용 후 N wafer 효과 검증
+    applied_at      TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_recipe_corrections_incident ON recipe_corrections (incident_id);
+
 -- 6. Wafer Disposition — 인터락/HOLD/스크랩 ----------------------------------
 CREATE TABLE IF NOT EXISTS wafer_dispositions (
     id              BIGSERIAL PRIMARY KEY,
@@ -163,6 +184,7 @@ CREATE TABLE IF NOT EXISTS agent_reports (
     chamber_id      VARCHAR(32)   NOT NULL,
     severity_score  INT,
     suspected_root_causes JSONB,
+    recipe_option   JSONB,                                -- 옵션① Recipe Tuning 리포트 (v4.5)
     limit_option    JSONB,
     manual_option   JSONB,
     supervisor_recommendation VARCHAR(32),
@@ -205,8 +227,10 @@ CREATE TABLE IF NOT EXISTS rag_documents (
 CREATE TABLE IF NOT EXISTS ct_decisions (
     id              BIGSERIAL PRIMARY KEY,
     ct_id           VARCHAR(64)   NOT NULL UNIQUE,
-    ct_type         VARCHAR(16)   NOT NULL,
-    trigger_reason  VARCHAR(64)   NOT NULL,
+    ct_type         VARCHAR(16)   NOT NULL,               -- ct0_bias(Model R2R) / ct1_lgbm / ct2_ae (v4.5)
+    trigger_reason  VARCHAR(64)   NOT NULL,               -- cycle_end / residual_bias / qual_approved 등
+    residual        FLOAT,                                -- ct0: 실측-예측 격차 (v4.5)
+    bias_applied    FLOAT,                                -- ct0: 적용 bias, 상한 clamp 후 (v4.5)
     qual_id         VARCHAR(64),
     drift_score     FLOAT,
     model_version_before VARCHAR(32),
