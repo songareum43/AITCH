@@ -102,7 +102,7 @@ Fab-Out 이전 장비에서 초 단위로 측정되는 FDC Trace로 불량을 �
 - Chamber 단위(C24 — train은 단일 챔버, 다중 챔버는 시뮬레이터 생성) 시계열 기반 건전성 추적 — Vdc(C11) 추세, Gas Flow Consistency, 열 이력(C17/C9)
 - PM(Chamber Cleaning + Part 교체) 전·후 분포 변화로 Drift 조기 탐지
 - **Autoencoder(PyTorch) 확정** — Reconstruction Error를 Anomaly Score로 산출 및 경고. 통계 기반 Outlier 탐지는 Could로 이동 *(v4.4: 핵심 방법론 미확정("또는") 제거)*
-- **TTTM(Tool-to-Tool Matching)**: 동일 설비 내 기준 Chamber 대비 센서 Scale 차이 계산
+- **TTTM(Tool-to-Tool Matching)**: 동일 공정 챔버 전체 분포(fleet median) 대비 센서 Scale 차이 계산 (지정 기준 챔버 없음 — 멘토 확인)
 
 ### Pipeline C · Smart SPC Engine
 
@@ -187,7 +187,7 @@ Etch FDC 센서 데이터
 ### Smart SPC
 
 - **Nelson Rules Engine** — Python Custom 구현 (N1~N8 전체)
-- **TTTM 비교 분석** — 기준 Chamber 대비 센서 Scale 차이 계산
+- **TTTM 비교 분석** — 동일 공정 챔버 분포(fleet median) 대비 센서 Scale 차이 계산
 
 ### 실력치 보정 Controller
 
@@ -409,7 +409,7 @@ class EtchChamberAdapter(ABC):
 
 ### 3-2. TTTM (Tool-to-Tool Matching) 비교 분석
 
-동일 설비 내 기준 Chamber 대비 다른 Chamber들의 센서 평균/분산 Scale 차이를 계산. 불량 wafer 그룹에서 차이가 더 크게 나타나는 패턴을 식별.
+동일 공정 챔버 전체 분포(fleet median) 대비 각 Chamber의 센서 평균/분산 Scale 차이를 계산. 불량 wafer 그룹에서 차이가 더 크게 나타나는 패턴을 식별.
 
 ```
 TTTM Score = Σ |sensor_mean(Chamber_X) - sensor_mean(Reference)| / σ_reference
@@ -774,7 +774,7 @@ AI Agent는 **Tool-Using Agent**로 설계한다. 단순 LLM 답변이 아니라
 |------|------|-----------|
 | `get_recent_trace()` | 최근 FDC Trace 조회 | 특정 Chamber의 최근 30 wafer |
 | `get_spc_status()` | Nelson Rule 위반 내역 조회 | N1~N8 평가 결과 |
-| `get_tttm_comparison()` | 기준 Chamber와 센서 Scale 비교 | E14_3 vs E14_1 |
+| `get_tttm_comparison()` | fleet 분포 대비 센서 Scale 비교 | SIM_CH_3 vs fleet median |
 | `get_shap_top_features()` | 예측 모델의 주요 기여 인자 조회 | C65 예측 Top-3 |
 | `search_similar_cases()` | 과거 유사 사례 검색 (RAG) | RF_Vdc N3 pattern |
 | `search_manual()` | Trouble Shooting 문서 검색 (RAG) | RF bias 관련 매뉴얼 |
@@ -1092,7 +1092,7 @@ fdc.mlops         # CT 재학습 권고 및 실행 결과
 |------|------|
 | Autoencoder 기반 Anomaly Detection + Drift Score | PM Drift 감지 핵심 |
 | PM 카운터(C33) 리셋 감지 기반 트리거 | PM 이벤트 식별 (C33은 Flag가 아니라 PM 후 누적 카운터 — 리셋 = PM) |
-| TTTM 비교: 기준 Chamber 대비 센서 Scale 차이 계산 | Chamber Matching의 기초 |
+| TTTM 비교: fleet 분포 대비 센서 Scale 차이 계산 | Chamber Matching의 기초 |
 
 #### Pipeline C — Smart SPC Engine
 
