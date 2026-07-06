@@ -56,7 +56,7 @@
 | 원인 추론 | Root Cause Analysis — spc_violations + Process Knowledge DB 결합 |
 | Evidence Card | 옵션별 근거 카드 + Disposition 권고, JSON 포맷 강제 + 재시도(헌법 6-3), 환각 제어 |
 | **Supervisor Agent ★** | **4지선다** 판정(진짜 이상 / 공정 조건 이탈(Recipe) / 기준선 노후 / 에스컬레이션) + 세 옵션 순위 + Approval Brief 통합 생성 — PM의 LangGraph 골격에 판단 노드로 탑재 *(v4.5: Recipe 옵션 추가)* |
-| 수합 규격 | 병렬 tool 2종 → Supervisor 입력 규격 자체 설계 (자기 완결) |
+| 수합 규격 | 병렬 tool 3종 → Supervisor 입력 규격 자체 설계 (자기 완결) |
 
 > **겸임이 성립하는 근거**: C와 D는 "같은 구조(alert 구독 → KB 검색 → 리포트)의 Agent 2개"라 하나의 서비스로 자연 통합되고, v4.4가 이미 "하나의 Agent Service 안에 tools로 구현"을 명시. 유일하게 이질적이던 **정량 계산(실력치 재산정)만 B로 분리**하면 C는 순수 RAG/LLM 트랙이 됨.
 

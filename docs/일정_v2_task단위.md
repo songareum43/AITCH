@@ -42,7 +42,7 @@
 | B4-2 | B | TTTM: fleet median 참조 + 역방향 룰(다수 동시 이탈 → 참조 의심 플래그) | P3-1 | multi_chamber 시나리오 검증 |
 | B4-3 | B | **실력치 엔진 1차**: rolling mean±3σ 재산정 (멘토 확인 산식) + 재설정 폭 상한 + 정기 리캘리브레이션(자동) | B2-1 | 재산정안 산출 API |
 | A3-R | A | **★긴급: R² 검증** — 현 모델 R² 비정상 고평가 → 누수(헌법 1-3) 여부 점검, RMSE+R² 리포트 | — | 검증 리포트 (이번 주) |
-| C4-1 | C | fdc.alert 구독 + **병렬 tool 2종** 뼈대 (실력치 리포트: B4-3 API 호출 / 정비 리포트: Error Manual RAG) | B4-1, C3-1 | alert 1건 → 리포트 2건 생성 |
+| C4-1 | C | fdc.alert 구독 + **병렬 tool 3종** 뼈대 (v4.5: +Recipe Tuning / 실력치 리포트: B4-3 API 호출 / 정비 리포트: Error Manual RAG) | B4-1, C3-1 | alert 1건 → 리포트 2건 생성 |
 | C4-2 | C | Evidence Card 포맷 + JSON 강제·재시도 (헌법 6-3) | C4-1 | 스키마 검증 통과율 측정 |
 | P4-1 | PM | LangGraph 상태머신 (interrupt + Postgres 체크포인터) + approval_records 연동 | — | Pending 생성→resume 동작 |
 | P4-2 | PM | React S1(모니터링)·S2(SPC 차트 — 실력치 오버레이) | A4-1, B3-2 | 라이브 차트 렌더 |
@@ -57,7 +57,7 @@
 | B5-2 | B | Qual 지표 중 TTTM 갭·Nelson 산출부 | B4-2 | API로 2지표 제공 |
 | A5-3 | A | **Qual 4지표 취합** (AE·C65 자체 + B의 2지표) → S7 판정 데이터 공급 ★B에서 이관 | A5-2, B5-2 | qual 시나리오 입력 시 4지표 통합 출력 |
 | C5-1 | C | Root Cause Analysis (spc_violations + Process KB 결합 추론) | C4-1 | 원인 후보+근거 출력 |
-| C5-2 | C | 병렬 tool 2종 → Supervisor 입력 규격 확정 + 환각 제어 튜닝 | C4-2 | 스키마 검증 통과 |
+| C5-2 | C | 병렬 tool 3종 → Supervisor 입력 규격 확정 + 환각 제어 튜닝 | C4-2 | 스키마 검증 통과 |
 | C5-3 | C | **Supervisor Agent 판단 로직** — 4지선다 + 세 옵션 순위 + Approval Brief 통합 ★PM에서 이관 (헌법 1-4 개정) | C5-2 | Brief 1건 생성 (두 옵션+순위+근거) |
 | P5-1 | PM | LangGraph 그래프에 C의 Supervisor 노드 탑재 + 승인 API (approve/modify/reject/escalate) 완성 | P4-1, C5-3 | **시나리오 1 알파: 주입→알람→Brief→승인→실력치 반영 관통** |
 | P5-2 | PM | React S3(승인 큐)·S4(Brief)·S5(수정 승인 모달) | P5-1 | 화면에서 승인 실행 |

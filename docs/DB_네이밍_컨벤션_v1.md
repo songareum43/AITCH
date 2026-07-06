@@ -41,7 +41,7 @@ CREATE INDEX idx_limit_corrections_key           -- ⑫ 인덱스: idx_<테이�
 <PREFIX>-<YYYYMMDD>-<CHAMBER>-<SEQ>        예: INC-20260713-SIMCH3-001
 ```
 
-`ALERT`(B) · `INC`(PM) · `LIM`(B) · `MNT`/`SUP`(C) · `QUAL`/`CT`(A) · `CASE`/`MAN`(C) — 챔버 무관 ID는 CHAMBER 생략 가능 (`CT-20260713-001`)
+`ALERT`(B) · `INC`(PM) · `LIM`(B) · `RCP`(C — v4.5) · `MNT`/`SUP`(C) · `QUAL`/`CT`(A) · `CASE`/`MAN`(C) — 챔버 무관 ID는 CHAMBER 생략 가능 (`CT-20260713-001`)
 
 ## 하지 마세요 (리뷰 차단 5선)
 
@@ -60,7 +60,7 @@ CREATE INDEX idx_limit_corrections_key           -- ⑫ 인덱스: idx_<테이�
 
 ---
 
-## 부록: v4.4 테이블 13개 한눈에
+## 부록: v4.5 테이블 14개 한눈에
 
 | 테이블 | 소유 | 업무키 | 한 줄 설명 |
 |--------|------|--------|-----------|
@@ -69,9 +69,10 @@ CREATE INDEX idx_limit_corrections_key           -- ⑫ 인덱스: idx_<테이�
 | tttm_comparisons | B | — | 챔버 간 편차 + 참조 의심 플래그 |
 | incidents | PM | incident_id | 알람 그룹 = 승인 단위 = LangGraph thread |
 | limit_corrections | B | correction_id | 실력치 재설정 이력 (5축 관리) |
+| recipe_corrections | C/PM | recipe_correction_id | Recipe R2R 이력 — 제안→승인→적용→검증 (v4.5) |
 | wafer_dispositions | PM/C | — | HOLD → SCRAP/RELEASE |
 | approval_records | PM | — | 승인 감사 추적 (원안+수정값) |
-| agent_reports | C | report_id | 옵션 2종 + Supervisor 판정 |
+| agent_reports | C | report_id | 옵션 3종 + Supervisor 4지선다 판정 (v4.5) |
 | historical_cases | C | case_id | RAG 과거 사례 (is_seed 구분) |
 | rag_documents | C | doc_id | KB 문서 메타 (Qdrant 페어) |
 | ct_decisions | A | ct_id | 재학습 이력 (ct1/ct2) |

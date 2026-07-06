@@ -72,7 +72,7 @@ fdc.mlops         ← 팀원 A 발행 (CT 트리거·결과)
 팀원 A: consumer-group-prediction   → fdc.raw
 팀원 B: consumer-group-spc          → fdc.raw + fdc.prediction + fdc.correction(limit만 처리)
 시뮬레이터: consumer-group-simulator → fdc.correction(recipe만 처리 — 승인된 튜닝을 챔버 setpoint에 반영, v4.5)
-팀원 C: consumer-group-agent        → fdc.alert  (통합 Agent Service 1개 — 내부에서 tool 2종 병렬 실행)
+팀원 C: consumer-group-agent        → fdc.alert  (통합 Agent Service 1개 — 내부에서 tool 3종 병렬 실행, v4.5)
 PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드)
 ```
 
@@ -178,7 +178,7 @@ PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드
 { "incident_id": "INC-20260713-SIMCH3-001", "chamber_id": "SIM_CH_3", "alert_ids": ["ALERT-...-001","ALERT-...-002"], "lifecycle": "analyzing", "claimed_by": null, "reopen_count": 0 }
 ```
 
-## 5. 🔧 [C 통합 Agent → Supervisor 노드] 병렬 리포트 2종
+## 5. 🔧 [C 통합 Agent → Supervisor 노드] 병렬 리포트 3종 *(v4.5)*
 
 - 전달: DB `recipe_corrections`(옵션①), `limit_corrections`(옵션②), `agent_reports`(옵션③ 및 통합) 적재 → 그래프 내 수합 / `fdc.correction`에 권고 로깅
 
