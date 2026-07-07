@@ -1,6 +1,6 @@
 # AITCH 모델 & 산출물 버전 이력 (CHANGELOG)
 
-> 모델, FAISS 인덱스 등 핵심 산출물의 버전을 추적합니다.
+> 모델, Qdrant 컬렉션 등 핵심 산출물의 버전을 추적합니다. (v4.5 기준 — FAISS는 Qdrant로 전환)
 > 새 버전 생성 시 반드시 아래 양식에 따라 기록하세요.
 
 ---
@@ -31,11 +31,11 @@
 
 ---
 
-## FAISS 벡터 인덱스
+## Qdrant 컬렉션 (구 FAISS — v4.3에서 전환)
 
 ### (아직 생성되지 않음)
-- 팀원 C: R2R 과거 이력 임베딩 → `faiss_r2r_index/` 예정
-- 팀원 D: 장비 매뉴얼 임베딩 → `faiss_manual_index/` 예정
+- 팀원 C: 4종 KB 컬렉션 (Error Manual / Historical Case / Limit Change Log / Process Knowledge) — 임베딩 Qwen, 페이지 단위 청킹. 컬렉션 버전 규칙: 헌법 4-2
+
 
 ---
 

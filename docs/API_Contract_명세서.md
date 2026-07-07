@@ -1,8 +1,9 @@
 # 능동형 제조 AI 플랫폼 v4 — 시스템 간 데이터 통신 규약 (API & Event Contract)
 
-**버전**: v4.4 (실력치 보정 체계 + Incident 단위 처리 + 4인 체제 반영 — 2026-07-03 전면 개정)
+**버전**: v4.5 (Recipe R2R 부활 + Model R2R + Cycle 기반 CT — 2026-07-06 개정) / **v4.6 초안**: `fdc.actual`(실측 C65 지연 피드백 채널) 신설 — **소비자 A(김민지) 리뷰 대기** (헌법 2-2)
 **목적**: 팀원 A, B, C가 서로의 코드 완성을 기다리지 않고, 이 문서의 JSON 포맷만 믿고 즉시 병렬 개발을 시작할 수 있도록 한다.
 **v4.2 → v4.4 주요 변경**: ① `fdc.r2r` → **`fdc.correction`** (Recipe 보정 폐기 → 실력치 재설정), ② `fdc.raw`에 **`is_qual`** 필드 추가, ③ prediction에 **`spc_flags`** 독립 채널 추가, ④ **`incident_id`** 도입 (승인은 Incident당 1건), ⑤ 컬럼 의미를 데이터 사전 v3 기준으로 정정 (C11=Vdc 등), ⑥ chamber_id는 **시뮬레이터가 부여하는 가상 챔버**(SIM_CH_1~6).
+**v4.4 → v4.5 변경**: ⑦ `fdc.correction`에 **`correction_type`**(limit/recipe) 추가 — recipe면 **시뮬레이터가 구독해 setpoint 반영**, ⑧ Agent 리포트 옵션 3종(Recipe/실력치/정비) + Supervisor 4지선다, ⑨ CT① 트리거 = **PM Cycle 종료**, Model R2R(bias)은 ct_type='ct0_bias'로 기록, ⑩ C33 = **RF time**(리셋=PM).
 
 ---
 
@@ -19,7 +20,7 @@
 | **C6** | **Recipe ID** | 2종. ⚠️ Chamber 아님 (v4.2 오류 정정) |
 | **C7** | Step 번호 | 1,4,5,6,7 — **Step 4가 메인 플라즈마** |
 | **C24** | Chamber | 실데이터는 1종 — **가상 챔버는 시뮬레이터가 부여** |
-| **C33** | PM 경과 카운터 | 리셋 = PM 이벤트 |
+| **C33** | **RF time** (RF 누적 시간 — 멘토 확인 v4.5) | 리셋 = PM 이벤트, PM Cycle 식별 기준 |
 | **C42** | Step 4 안정화 플래그 | 1=점화 과도(첫 9초), 0=정착 — **Window 축의 기준** |
 | **C41** | Step 내 경과 시간(초) | = C10 − C39 |
 | **C65** | Target (Y) | Defect Test. **실시간 스트림에 포함 안 됨** |
@@ -54,23 +55,25 @@
 
 ---
 
-## Kafka 토픽 구성 (6개)
+## Kafka 토픽 구성 (6개 + 초안 1개)
 
 ```
 fdc.raw           ← 시뮬레이터(PM/PO) 발행 · A, B 구독          [is_qual 필드 추가 — v4.4]
 fdc.prediction    ← 팀원 A 발행 · B, Dashboard 구독
 fdc.alert         ← 팀원 B 발행 (단일 경보 채널) · C(통합 Agent), PM(Incident 그룹핑) 구독
-fdc.correction    ← C(권고) / 승인워크플로(적용) 발행 · B(한계 갱신), Dashboard 구독   [구 fdc.r2r — v4.4 개명]
+fdc.correction    ← C(권고) / 승인워크플로(적용) 발행 · B(limit 한계 갱신), 시뮬레이터(recipe 적용), Dashboard 구독   [v4.5: correction_type=limit|recipe]
 fdc.agent         ← 승인 워크플로(PM 인프라 + C의 Supervisor) 발행 · Dashboard 구독
 fdc.mlops         ← 팀원 A 발행 (CT 트리거·결과)
+fdc.actual        ← 시뮬레이터 발행 (label_delay 경과 후) · A 구독 (Model R2R bias·CT① 채점)   [v4.6 초안 — A 리뷰 대기]
 ```
 
 ### Consumer Group 규칙 (4인 체제)
 
 ```
-팀원 A: consumer-group-prediction   → fdc.raw
-팀원 B: consumer-group-spc          → fdc.raw + fdc.prediction + fdc.correction(한계 갱신)
-팀원 C: consumer-group-agent        → fdc.alert  (통합 Agent Service 1개 — 내부에서 tool 2종 병렬 실행)
+팀원 A: consumer-group-prediction   → fdc.raw + fdc.actual(v4.6 초안 — Model R2R·CT 채점용)
+팀원 B: consumer-group-spc          → fdc.raw + fdc.prediction + fdc.correction(limit만 처리)
+시뮬레이터: consumer-group-simulator → fdc.correction(recipe만 처리 — 승인된 튜닝을 챔버 setpoint에 반영, v4.5)
+팀원 C: consumer-group-agent        → fdc.alert  (통합 Agent Service 1개 — 내부에서 tool 3종 병렬 실행, v4.5)
 PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드)
 ```
 
@@ -100,8 +103,29 @@ PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드
 }
 ```
 
-> ⚠️ `chamber_id`는 시뮬레이터가 부여하는 **가상 챔버**(SIM_CH_1~6). `is_qual=true`는 QUAL 모드 wafer (시뮬레이터 스펙 3절). C65는 스트림에 없음 — CT용 배치 적재만.
+> ⚠️ `chamber_id`는 시뮬레이터가 부여하는 **가상 챔버**(SIM_CH_1~6). `is_qual=true`는 QUAL 모드 wafer (시뮬레이터 스펙 3절). C65는 이 스트림에 없음 — 실측은 `fdc.actual`(1-B, label_delay 지연)로만 도착.
 > **변경 금지 필드**: wafer_id, chamber_id, step, timestamp (헌법 2-1)
+
+## 1-B. 🧾 [시뮬레이터 → A] 실측 C65 지연 피드백 — `fdc.actual` *(v4.6 초안 — A 리뷰 대기)*
+
+- 전송 단위: wafer 1건 / 키: `wafer_id` / DB: **`wafer_predictions` UPDATE** (`actual_c65`·`measured_at` — 별도 테이블 신설 취소, 2026-07-07) / 발행 시점: 해당 wafer 처리 후 **label_delay** 경과 시 — E6 비율 정의: `PM_cycle_wafers × (2개월/PM주기)` ≈ 10,200 wafer 상당 (`config/params.yaml`)
+
+```json
+{
+  "wafer_id": "C64_1",
+  "lot_id": "C20_1",
+  "chamber_id": "SIM_CH_3",
+  "actual_c65": 1234,
+  "processed_at": "2026-07-13T10:00:00.000Z",
+  "measured_at": "2026-09-11T09:00:00.000Z",
+  "pm_count": 24,
+  "label_delay_wafers": 10200
+}
+```
+
+> **설계 근거**: fail bit(C65)는 fab out(WT) 후에만 확보 — 실시간 스트림(`fdc.raw`)에 C65 미포함 원칙은 유지하고, 지연 도착만 이 채널로 모사한다. 용도는 ① A의 **Model R2R** rolling residual 갱신 (`ct_type='ct0_bias'`, `ct_decisions` 기록, 상한 = config C7), ② **CT① 재학습** 채점·학습 라벨.
+> ⚠️ **누수 가드 (헌법 1-3)**: `actual_c65`를 예측 Feature로 사용 금지 — bias 보정·채점·재학습 라벨로만 사용. 도착 시점에 이미 처리 완료된 과거 wafer의 라벨이므로 시간 순서상 누수 없음.
+> **변경 금지 필드**: wafer_id, actual_c65, measured_at
 
 ## 2. 🤖 [A → B, Dashboard] 예측 결과 — `fdc.prediction`
 
@@ -176,9 +200,28 @@ PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드
 { "incident_id": "INC-20260713-SIMCH3-001", "chamber_id": "SIM_CH_3", "alert_ids": ["ALERT-...-001","ALERT-...-002"], "lifecycle": "analyzing", "claimed_by": null, "reopen_count": 0 }
 ```
 
-## 5. 🔧 [C 통합 Agent → Supervisor 노드] 병렬 리포트 2종
+## 5. 🔧 [C 통합 Agent → Supervisor 노드] 병렬 리포트 3종 *(v4.5)*
 
-- 전달: DB `limit_corrections`(옵션①), `agent_reports`(옵션②) 적재 → 그래프 내 수합 / `fdc.correction`에 권고 로깅
+- 전달: DB `recipe_corrections`(옵션①), `limit_corrections`(옵션②), `agent_reports`(옵션③ 및 통합) 적재 → 그래프 내 수합 / `fdc.correction`에 권고 로깅
+
+**옵션① Recipe Tuning 리포트** *(v4.5 신설 — SHAP + Process KB 기반)*
+
+```json
+{
+  "report_id": "RCP-20260713-001",
+  "incident_id": "INC-20260713-SIMCH3-001",
+  "recipe_tuning": {
+    "recipe_id": "C6_0", "step": 4,
+    "parameter_id": "C1", "parameter_name": "RF_Power_Set",
+    "value_current": 118.0, "value_proposed": 116.5, "delta_pct": -1.3,
+    "shap_basis": [ {"sensor": "C11", "contribution": 0.58, "direction": "high"} ],
+    "expected_effect": "predicted_c65 -12% (Limit Simulation)"
+  },
+  "rag_evidence": [ { "case_id": "CASE-...", "similarity": 0.88, "source": "Process Knowledge DB" } ],
+  "hypothesis": "process_condition_shift",
+  "confidence": 0.82
+}
+```
 
 **옵션① 실력치 재설정 리포트** *(구 R2R 리포트 대체 — Recipe 필드 전면 폐기)*
 
@@ -220,7 +263,7 @@ PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드
     "manual_option": { "report_id": "MNT-...", "action": "Focus Ring 검사", "feasibility": "LOW (8h 정지)", "confidence": 0.79 }
   },
   "supervisor_recommendation": {
-    "decision_frame": "3지선다",
+    "decision_frame": "4지선다",
     "selected": "limit_option",
     "reason": "PM 직후 + 과거 정상 이동 사례 일치, 진성 열화 증거 부족",
     "confidence": 0.88
@@ -231,8 +274,8 @@ PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드
 ```
 
 - 승인 액션: `POST /incidents/{id}/decision` `{action: approve|modify|reject|escalate, option, modified_value?, reason?}` → LangGraph `Command(resume)`
-- 승인 시 → **`fdc.correction`에 CorrectionApplied 발행** (limit_version, effective_from 포함) → **B가 구독해 한계 즉시 갱신**
-- **변경 금지 필드** (`fdc.correction`): incident_id, sensor, limit_version, effective_from (헌법 2-1)
+- 승인 시 → **`fdc.correction`에 CorrectionApplied 발행** (`correction_type` 포함): limit이면 **B가 한계 즉시 갱신**, recipe면 **시뮬레이터가 setpoint 반영 후 효과 검증 개시** (v4.5)
+- **변경 금지 필드** (`fdc.correction`): incident_id, correction_type, sensor, limit_version, effective_from (헌법 2-1)
 
 ## 7. 🔄 [A → 워크플로] CT 트리거·결과 — `fdc.mlops`
 
