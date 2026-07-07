@@ -135,7 +135,7 @@ Fab-Out 이전 장비에서 초 단위로 측정되는 FDC Trace로 불량을 �
 - **원인 추론** *(v4.4: E의 존재 이유 명확화)*: Pipeline C가 기록한 위반 사실(`spc_violations`, `tttm_comparisons`)에 **Process Knowledge DB**(Etch 공정 원리, 센서 의미, 파라미터 영향)를 RAG로 결합하여 원인 후보를 추론 (예: "DC Bias에서 N3 위반" + Process Knowledge → "Focus Ring 마모 가능성")
 - **fast-path / slow-path 분리** *(v4.4)*: 심각도 평가·자동 동작(inhibit/HOLD)은 **규칙 기반 동기 경로(sub-second, LLM 미사용)**, RAG 검색·원인 추론·Brief 생성은 **비동기 경로(RAG+LLM)** — 알람 대응 속도와 분석 깊이를 분리
 - **옵션 리포트 3종 병렬 생성** *(v4.5)*: ① Recipe Tuning(**delta 수치는 B의 튜닝 엔진 API**, C는 Process KB 근거+서술), ② 실력치 재설정(수치는 B 엔진 API), ③ 정비(Error Manual RAG) → Supervisor가 4지선다 판정 + 순위. **정량은 B·근거는 C** 패턴을 옵션 전반에 일관 적용
-- **RAG 기반 근거 검색**: 4종 지식베이스(Error Manual / Historical Case / Limit Change Log / Process Knowledge)에서 유사 사례 자동 검색
+- **RAG 기반 근거 검색**: **지식베이스 5타입**(Error Manual / Process Knowledge / Historical Case / Limit Change Log / **Recipe R2R 이력** — 2026-07-07 C 제안 채택)에서 유사 사례·이력 자동 검색. 물리 저장은 Qdrant 벡터 3컬렉션 + PostgreSQL 이력 테이블 (5-1절)
 - **인제스트 파이프라인** *(v4.5 — 멘토 조언 / 2026-07-06 C 검토 정정)*: PDF/PPT는 **페이지(장) 단위 청킹 → Vision LLM 해석 → Qdrant 적재**. 임베딩 모델은 **기본 BAAI/bge-m3 (dense+sparse 하이브리드)** — "Qwen 계열" 표기는 생성 LLM과 혼동되어 정정 (임베딩 전용 대안 = Qwen3-Embedding, 한국어 후보 KORPatent-BGE는 hit@k 실측 후 결정. config 합의안 D7 · 멘토 재확인 예정). 표기: 공정명·step명 영어, 설명 한글
 - **KB 시딩 규모 목표** *(v4.5 / 2026-07-06 D8 재정의)*: **KB 4종 합산 ≈ 10,000 청크(Qdrant)** — Historical Case 단독 1만이 아님 (멘토 "1만" = KB 전체 청크 수 해석, 재확인 예정). Historical Case는 엔지니어 실제 조치내역 확보 불가 → 시뮬레이터 시나리오 기반 합성 사례로 시딩 (현업 참고: 25만 건, 정확도 ~50%). 4종 배분 비율 미정 · near-duplicate 대량 생성 금지 · provenance 라벨(pm_anchored/domain_case/simulator) 유지
 - **Evidence Card 기반 근거 제시**: 검색 결과를 구조화된 형태로 엔지니어에게 제공
@@ -655,16 +655,19 @@ Supervisor의 핵심 판단은 **4지선다**다 *(v4.5 — Recipe R2R 부활)*:
 
 ## 5. RAG 기반 Manufacturing Knowledge Layer *(v4 신규)*
 
-### 5-1. RAG 지식베이스 4종 분리
+### 5-1. RAG 지식베이스 5타입 분리 *(2026-07-07 개정 — C 제안 채택: Recipe R2R 부활(v4.5)에 따라 recipe_r2r 이력 타입 추가)*
 
-단순 Error Manual RAG를 넘어, **제조 운영 지식베이스**를 4종으로 분리하여 검색 정확도와 설명력을 높인다.
+단순 Error Manual RAG를 넘어, **제조 운영 지식베이스**를 5타입으로 분리하여 검색 정확도와 설명력을 높인다. kb_type은 논리 분류 라벨이며, **물리 저장·검색은 2원화**한다: 문서·사례형은 Qdrant 벡터(의미 검색), 이력형은 PostgreSQL(정확 필터·통계 — 운영 테이블 겸용).
 
-| RAG DB | 내용 | 활용 목적 |
-|--------|------|-----------|
-| **Error Manual DB** | 장비 알람, Trouble Shooting Guide, 조치 매뉴얼 | ErrorOccurred 대응 |
-| **Historical Case DB** | 과거 SPC 위반, Outlier, 실력치 보정·정비 조치 결과 | 유사 Case 검색 |
-| **Limit Change Log DB** | 과거 실력치 변경 이력, 승인자, 가성알람 감소 실적 | 보정안 신뢰도 판단 |
-| **Process Knowledge DB** | Etch 공정 원리, 센서 의미, 파라미터 영향 | 설명 생성 및 원인 추론 |
+| kb_type | 내용 | 활용 목적 | 물리 저장 |
+|--------|------|-----------|-----------|
+| **error_manual** | 장비 알람, Trouble Shooting Guide, 조치 매뉴얼 | ErrorOccurred 대응 | Qdrant 컬렉션 |
+| **process_knowledge** | Etch 공정 원리, 센서 의미, 파라미터 영향 | 설명 생성 및 원인 추론 | Qdrant 컬렉션 |
+| **historical_case** | 과거 SPC 위반, Outlier, 조치 결과 사례 | 유사 Case 검색 + 성공률 통계 | **양쪽** — Qdrant(서술 유사검색) + PG `historical_cases`(통계) |
+| **limit_change_log** | 과거 실력치 변경 이력, 승인자, 가성알람 감소 실적 | 보정안 신뢰도 판단 | PG `limit_corrections` 겸용 (벡터 없음 — 센서·챔버 정확필터) |
+| **recipe_r2r** *(신규)* | 과거 Recipe setpoint 변경 이력·효과 검증 결과 | Recipe 튜닝안 신뢰도 판단 | PG `recipe_corrections` 겸용 (벡터 없음) |
+
+> Qdrant 컬렉션은 **3개**(error_manual / process_knowledge / historical_case)이며 헌법 4-2에 따라 `_v1` 버전 접미사로 생성한다. Qdrant payload에는 페어링 키(`doc_id` 또는 `case_id`)를 필수 포함하여 PG 메타(`rag_documents`)·통계(`historical_cases`)와 조인 가능해야 한다.
 
 **Cold Start 시딩** *(v4.3)*: 현업 투입 초기에는 Historical Case DB가 비어 있어 RAG 근거가 빈약하다. 시뮬레이션으로 생성한 이상 시나리오 사례 + 공정 지식 문서(센서 원리, 파라미터 영향)를 **초기 시딩**하여 첫날부터 Evidence Card가 동작하도록 한다. 이후 approval_records 축적으로 실사례가 시딩 사례를 점진 대체한다.
 
@@ -1264,7 +1267,7 @@ Phase 3-4 (4주): "FDC → SPC → 실력치 보정 → Agent가 하나의 Close
 
 - **FDC → SPC → 실력치 보정 → Agent Closed Loop**의 완전한 오픈소스 레퍼런스
 - **Tool-Using AI Agent** — "말만 하는 AI"가 아니라 제조 데이터 파이프라인 위에서 행동하는 AI
-- **RAG 기반 Manufacturing Knowledge Layer** — 단순 매뉴얼 검색을 넘어 4종 지식베이스 통합 검색
+- **RAG 기반 Manufacturing Knowledge Layer** — 단순 매뉴얼 검색을 넘어 5타입 지식베이스 통합 검색
 - **Human-in-the-Loop** — "모든 걸 자동화"가 아닌 "엔지니어의 판단을 데이터로 지원"
 - **Approval Log as Knowledge Asset** — 승인/반려/수정 이력 자체가 Agent 학습 데이터가 되는 선순환 구조
 

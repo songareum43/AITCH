@@ -61,7 +61,7 @@ Stack: **Kafka**(6 토픽 + fdc.actual 초안) · **PostgreSQL**(15 테이블) �
 | **PM/PO 윤준호** | 시뮬레이터, LangGraph 승인 인프라, Incident 백엔드, React 대시보드, 문서/계약 |
 | **팀원 A 김민지** | 추론 파이프라인(LightGBM+AE), Model R2R, CT 2종, Qual 취합 |
 | **팀원 B 송아름** | Nelson/TTTM/Context Score, 실력치 엔진(재산정+한계 갱신) |
-| **팀원 C 신은비** | RAG 4종 KB(Qdrant), 통합 Agent(리포트 3종), Supervisor 판단 로직 |
+| **팀원 C 신은비** | RAG KB 5타입(Qdrant 3컬렉션 + PG 이력), 통합 Agent(리포트 3종), Supervisor 판단 로직 |
 
 ---
 

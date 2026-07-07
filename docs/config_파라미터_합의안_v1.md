@@ -62,7 +62,7 @@
 | D5 | 유사 사례 0건 시 | Evidence 없이 "사례 없음" 명시 리포트 | ✅ | 환각 방지 — 없는 근거 생성 금지 |
 | D6 | Recipe Tuning delta 상한 | **setpoint의 ±3% / 1회** | ✅ | 승인돼도 소폭만 — 초과 제안은 에스컬레이션 (v4.5) |
 | D7 | 임베딩 모델 | **기본 BAAI/bge-m3 (dense+sparse 하이브리드)** · 임베딩 전용 대안 = **Qwen3-Embedding** (정확 표기) | 🔄 | "Qwen 계열"은 생성 LLM(Qwen-Instruct)과 혼동 — 임베딩/생성(D9) 분리. 한국어 후보 **KORPatent-BGE**(bge-m3 기반, 특허 특화)는 KB 청크 hit@k 실측 비교 후 채택 결정 (특허 도메인 ↔ 공정 로그 어긋날 수 있음). 기한: cases_v1 시딩 착수 전 (Qdrant 재생성 방지, 헌법 4-2). PDF/PPT 페이지 청킹 + Vision LLM 유지. ⚠️ 기획서 v4.5 "Qwen 계열(bge-m3 대체)" 문구와 상이 — 문서 동기화(헌법 4-3) 필요 |
-| D8 | KB 시딩 목표 | **KB 4종 합산 ≈ 10,000 청크(Qdrant)** — Historical Case 단독 아님 | 🔄 | 멘토의 "1만" = KB 전체 청크 수 해석 (C v2). 결정 포인트: 4종(Error Manual / Historical Case / Limit Change Log / Process Knowledge) **배분 비율 합의**. near-duplicate 대량 생성 금지(D2·D5 환각 가드 무력화 방지), provenance 라벨(pm_anchored / domain_case / simulator) 유지. ⚠️ 기획서 v4.5 "합성 사례 ≥ 1만"과 범위 상이 — 동기화 필요 |
+| D8 | KB 시딩 목표 | **KB 전체 합산 ≈ 10,000 청크** — Historical Case 단독 아님. *(2026-07-07 KB 5타입 체계 채택 — 집계는 벡터 3컬렉션 기준인지 이력 포함인지 C가 확정)* | 🔄 | 멘토의 "1만" = KB 전체 청크 수 해석 (C v2). 결정 포인트: 타입 간 **배분 비율 합의**. near-duplicate 대량 생성 금지(D2·D5 환각 가드 무력화 방지), provenance 라벨(pm_anchored / domain_case / simulator) 유지 |
 
 ### D9~D14 — 생성 LLM 모델·추론/서빙 *(🆕 2026-07-06 C 제안 — 전 항목 미확정)*
 
