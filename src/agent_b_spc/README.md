@@ -10,7 +10,10 @@
 | `initial_limits.py` | **B2-1**: 초기 실력치 테이블 산출 (train PM 리셋 이후 세그먼트 기반) | ✅ |
 | `limits/initial_limits_v1.csv` | 산출된 초기 관리선 148그룹 (limit_version=v1) | ✅ |
 | `limits/initial_limits_v1_meta.json` | 표본 구간·파라미터 메타 | ✅ |
-| `limits/qa_report_v1.md` | 그룹별 QA (표본 수·σ·가성알람 sanity) | ✅ |
+| `limits/qa_report_v1.md` | 그룹별 QA (표본 수·σ·CV·가성알람·한계 폭 sanity) | ✅ |
+| `monitoring_whitelist.py` | **B2-1 보완①**: 센서×step×window 감시 대상 판정 (초안) | ✅ |
+| `limits/monitoring_whitelist_v1.csv` | 그룹별 감시 판정 (**B가 검토·수정할 원본**) | 🔶 초안 |
+| `limits/monitoring_whitelist_v1.md` | 판정 카테고리별 요약 | ✅ |
 | `limits/control_limits_ddl_proposal.sql` | `control_limits` 테이블 DDL **제안** (PM 승인 대기) | 🕐 |
 
 ## 초기 실력치 산출 방법 (B2-1)
@@ -53,6 +56,32 @@
   꺼져있거나 0 근처인 센서(C32 정착 시 반사파≈0 등). 진짜 플라즈마 활성 센서
   (C11 step4 CV 0.16 등)는 무플래그.
 - **C6_1 표본 얇음** — 리셋 이후 93장(step5는 33장). low_n(30) 기준은 넘지만 신뢰도 낮음.
+
+## 보완① — 모니터링 화이트리스트 (센서×step×window 감시 대상)
+
+**목적**: 148그룹을 그대로 Nelson 엔진(B3-1)에 먹이면 꺼진 센서에서 가성알람이 폭증하므로,
+감시 대상을 명시적으로 확정한다. `monitoring_whitelist.py`가 **초안**을 자동 판정하고,
+**B가 `monitoring_whitelist_v1.csv`의 `decision`을 검토·수정해 확정**한다.
+
+**판정 규칙** — "활성도(range 비율)"와 "크기(|center| 비율)"를 **둘 다** 봄:
+```
+EXCLUDE   : σ=0 (상수 — 물리적 OFF). 감시 불가. [자동 확정]
+EXCLUDE?  : activity < 5% 그리고 mag < 10% (준-꺼짐). [제외 제안 — B 검토]
+KEEP*     : 활성이나 false_alarm > 2% (비정규 → 보완②). [감시]
+KEEP      : 활성·정상. [감시]
+```
+> range만 보면 C62/C63처럼 **높은 값에 안정적으로 활성**인 센서(range 작음)가 "꺼짐"으로
+> 오판됨 → 크기 조건을 함께 걸어 해결 (C62 step4·C63 step4 정상 KEEP 확인).
+
+**초안 결과**: KEEP 94 / KEEP\* 17 / EXCLUDE 29 / **EXCLUDE? 8**
+- **감시 대상(KEEP+KEEP\*) 111그룹** / 자동 제외(상수) 29 / 제외 제안 8
+- **EXCLUDE? 8그룹 = C11(Vdc) 비플라즈마 step(1·5·6·7) 전부** — 플라즈마 꺼진 step에서
+  Vdc가 ~−1이라 감시 의미 없음. B가 "제외" 확정하면 됨.
+- KEEP\* 17그룹 = C61·C31·C57·C58·D_VDC_RES 등 → **보완②(관리선 방식)** 대상.
+
+**신규 파라미터**(B 권한 — config 확인 필요): `ACTIVITY_MIN=0.05`, `MAG_MIN=0.10`.
+
+실행: `python -m src.agent_b_spc.monitoring_whitelist`
 
 ## ⚠️ 회의 안건 — D_CH5960(C59/C60 재구성) SPC 적용 여부
 
