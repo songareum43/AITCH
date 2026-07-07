@@ -78,5 +78,6 @@ frontend/dist/
 /oof_predictions.csv
 /prepm_to_postpm_predictions.csv
 /plot_valid_time_drift.py
+/sim_events.jsonl
 frontend/node_modules/
 frontend/dist/
