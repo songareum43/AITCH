@@ -104,6 +104,7 @@ PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드
 ```
 
 > ⚠️ `chamber_id`는 시뮬레이터가 부여하는 **가상 챔버**(SIM_CH_1~6). `is_qual=true`는 QUAL 모드 wafer (시뮬레이터 스펙 3절). C65는 이 스트림에 없음 — 실측은 `fdc.actual`(1-B, label_delay 지연)로만 도착.
+> **wafer_id 접미사 규칙 *(P3-1, 2026-07-07)***: 멀티챔버 복제 시 중복 방지를 위해 원본 wafer_id에 챔버 접미사가 붙는다 — 예: `C64_516_CH_3`. 원본 번호가 필요하면 `_CH_` 앞부분을 취할 것 (소비자 A·B 파싱 주의).
 > **변경 금지 필드**: wafer_id, chamber_id, step, timestamp (헌법 2-1)
 
 ## 1-B. 🧾 [시뮬레이터 → A] 실측 C65 지연 피드백 — `fdc.actual` *(v4.6 초안 — A 리뷰 대기)*
