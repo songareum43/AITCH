@@ -63,3 +63,20 @@ references/
 
 # 개인 설정 (헌법 8장)
 CLAUDE.local.md
+
+# 클라우드 동기화 임시 폴더 (2026-07-07)
+.tmp.driveupload/
+.tmp.drivedownload/
+
+# Frontend (P3-2)
+frontend/node_modules/
+frontend/dist/
+
+# 분석 산출물·로컬 데이터 드롭 (저장소 제외 — 2026-07-07)
+/analysis_*.png
+/analysis_*.md
+/oof_predictions.csv
+/prepm_to_postpm_predictions.csv
+/plot_valid_time_drift.py
+frontend/node_modules/
+frontend/dist/
