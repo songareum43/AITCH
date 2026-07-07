@@ -7,7 +7,7 @@ rolling mean ± 3σ 초기 관리선을 계산한다 (기획서 4-0/4-1, config 
 산출물 (--out-dir, 기본 src/agent_b_spc/limits/):
   - initial_limits_v1.csv   : 초기 실력치 테이블 (limit_version=v1, trigger_type=initial)
   - initial_limits_v1_meta.json : 표본 구간 메타 (리셋 위치, seasoning 제외 등)
-  - qa_report_v1.md         : 그룹별 QA 결과 (표본 수·σ·가성알람율 sanity check)
+  - qa_report_v1.md         : 그룹별 QA 결과 (표본 수·σ·CV·가성알람율·한계 폭 sanity check)
 
 사용법:
     python -m src.agent_b_spc.initial_limits [--data PATH] [--out-dir DIR]
@@ -37,6 +37,7 @@ TRIM_QUANTILE = 0.01          # 그룹 내 극단치 트림 비율 (양쪽 각 1
 MIN_TRIM_N = 100              # 트림을 적용할 최소 표본 수 (이하면 원본 그대로)
 MIN_GROUP_N = 30              # QA: 이보다 표본이 적은 그룹은 low_n 플래그
 FALSE_ALARM_WARN_PCT = 2.0    # QA: 표본 자체 재적용 시 한계 이탈율 경고 기준(%)
+CV_WARN = 0.5                 # QA: 변동계수(σ/|center|) 경고 기준 — 초과 시 한계가 무의미하게 넓음
 INITIAL_LIMIT_VERSION = "v1"  # 네이밍 컨벤션 6-4 (fdc.alert 계약 초기값과 일치)
 
 # SPC 대상 센서 (API_Contract_명세서.md 0절 "SPC 대상 ✅" 기준)
@@ -179,6 +180,13 @@ def compute_limits(summaries: pd.DataFrame) -> pd.DataFrame:
         lcl = mu - K_SIGMA * sigma
         false_alarm_pct = float(((values > ucl) | (values < lcl)).mean() * 100)
 
+        # 분포 형태 진단 — bimodal/비정규 센서는 ±3σ가 깨져 한계가 무의미하게 넓어진다.
+        # (예: D_CH5960 재구성값 — false_alarm이 0이라 high_false_alarm으로는 안 잡힘)
+        s_min = float(np.min(trimmed))
+        s_max = float(np.max(trimmed))
+        crosses_zero = s_min < 0 < s_max
+        cv = abs(sigma / mu) if mu != 0 else float("inf")
+
         flags = []
         if n_raw < MIN_GROUP_N:
             flags.append("low_n")
@@ -186,6 +194,12 @@ def compute_limits(summaries: pd.DataFrame) -> pd.DataFrame:
             flags.append("zero_sigma")
         if false_alarm_pct > FALSE_ALARM_WARN_PCT:
             flags.append("high_false_alarm")
+        # 한쪽 부호 센서인데 ±3σ 밴드가 0(물리적 바닥/천장)을 넘어감 = 정규 가정 붕괴
+        if (s_min >= 0 and lcl < 0) or (s_max <= 0 and ucl > 0):
+            flags.append("wide_limits")
+        # 변동계수 과대 — 0을 걸치지 않는 센서에 한해 (잔차형 0중심 센서 오탐 방지)
+        if not crosses_zero and np.isfinite(cv) and cv > CV_WARN:
+            flags.append("high_cv")
 
         rows.append(
             dict(
@@ -197,6 +211,7 @@ def compute_limits(summaries: pd.DataFrame) -> pd.DataFrame:
                 "sigma": sigma,
                 "ucl": ucl,
                 "lcl": lcl,
+                "cv": round(cv, 4) if np.isfinite(cv) else None,
                 "false_alarm_pct": round(false_alarm_pct, 3),
                 "qa_flags": ";".join(flags),
                 "limit_version": INITIAL_LIMIT_VERSION,
@@ -226,7 +241,7 @@ def write_qa_report(limits: pd.DataFrame, meta: dict, path: Path) -> None:
         "## 플래그 요약",
         "",
     ]
-    for flag in ["low_n", "zero_sigma", "high_false_alarm"]:
+    for flag in ["low_n", "zero_sigma", "high_false_alarm", "wide_limits", "high_cv"]:
         cnt = limits["qa_flags"].str.contains(flag).sum()
         lines.append(f"- `{flag}`: {cnt}건")
     lines += ["", "## 플래그 상세", ""]
@@ -236,7 +251,7 @@ def write_qa_report(limits: pd.DataFrame, meta: dict, path: Path) -> None:
         lines.append(
             flagged[
                 ["recipe_id", "step", "sensor_window", "sensor_id",
-                 "n_wafers", "sigma", "false_alarm_pct", "qa_flags"]
+                 "n_wafers", "center", "sigma", "cv", "false_alarm_pct", "qa_flags"]
             ].to_markdown(index=False)
         )
     path.write_text("\n".join(lines), encoding="utf-8")
