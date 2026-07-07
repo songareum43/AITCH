@@ -81,3 +81,19 @@ frontend/dist/
 /sim_events.jsonl
 frontend/node_modules/
 frontend/dist/
+
+# ── agent_service (R2R) RAG 재생성 캐시 — 커밋 제외 ──
+# 원본 매뉴얼 PDF (저작권/용량, ocr_extract.py로 재수집)
+src/agent_service/rag_kb/error_manual/raw_manuals/*.pdf
+# OCR 페이지 이미지 + 파일 해시 매니페스트 (재생성 가능)
+src/agent_service/rag_kb/error_manual/ocr_cache/
+# 임베딩 증분 매니페스트 (레코드별 텍스트 해시 — 재생성 가능)
+src/agent_service/rag_kb/_shared/embed_manifests/
+# Vision-LLM 크롤러 원본 (대용량·독점 — 드라이브에서 재다운로드)
+src/agent_service/script/vision_pipeline/source_pdfs/manuals/
+src/agent_service/script/vision_pipeline/source_pdfs/slides/
+src/agent_service/script/vision_pipeline/source_pdfs/slides_pdf/
+src/agent_service/script/vision_pipeline/vision_out_test/
+# RAG 소스 크롤러 산출물/내려받은 원본 (재생성 가능)
+src/agent_service/script/rag_sources/error_manual_db/
+src/agent_service/script/rag_sources/process_knowledge_db/

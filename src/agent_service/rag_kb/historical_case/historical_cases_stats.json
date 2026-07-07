@@ -1,0 +1,46 @@
+{
+  "total": 500,
+  "anchor_source": "train_data.csv 실측 추출 (Step4 정착·플라즈마ON)",
+  "by_action": {
+    "maintenance": 265,
+    "limit_correction": 165,
+    "ct_trigger": 45,
+    "monitor": 25
+  },
+  "by_trigger": {
+    "OutlierDetected": 72,
+    "SPCViolationDetected": 250,
+    "DriftScoreUpdated": 143,
+    "TTTM": 35
+  },
+  "by_data_basis": {
+    "domain_case": 321,
+    "pm_anchored": 144,
+    "simulator": 35
+  },
+  "by_archetype": {
+    "A2": 55,
+    "A6": 40,
+    "A1": 90,
+    "A4": 45,
+    "A8": 45,
+    "A7": 30,
+    "A3": 40,
+    "A11": 35,
+    "A9": 25,
+    "A12": 20,
+    "A10": 35,
+    "A5": 40
+  },
+  "by_severity": {
+    "Critical": 120,
+    "Warning": 355,
+    "Info": 25
+  },
+  "outcome_success": {
+    "False": 125,
+    "True": 350,
+    "None": 25
+  },
+  "unique_titles": 92
+}
