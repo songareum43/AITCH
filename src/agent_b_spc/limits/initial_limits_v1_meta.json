@@ -1,0 +1,37 @@
+{
+  "reset_wafer": "C64_9664",
+  "reset_position": 3692,
+  "segment_wafers": 8247,
+  "seasoning_excluded": 10,
+  "sample_wafers": 8237,
+  "sample_period": [
+    "2018-12-24 04:11:02.099999905",
+    "2019-02-08 00:42:35.900000095"
+  ],
+  "k_sigma": 3.0,
+  "rolling_n": 500,
+  "trim_quantile": 0.01,
+  "sensors_settled": [
+    "C11",
+    "C31",
+    "C32",
+    "C61",
+    "C62",
+    "C17",
+    "C9",
+    "C15",
+    "C16",
+    "C57",
+    "C58",
+    "C63",
+    "D_VDC_RES",
+    "D_CH5960"
+  ],
+  "sensors_transient_only": [
+    "C18",
+    "C27",
+    "C54",
+    "C56"
+  ],
+  "limit_version": "v1"
+}
