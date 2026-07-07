@@ -47,21 +47,23 @@ qual:
   pass_c65_max: 1404                    # C2 train P95
 
 ct:
-  ct1_trigger: null                     # C3 ⏸ 보류 — TODO: (안) pm_cycle_end. 멘토 R2R 논의(7/8) 후 확정
-  ct1_window_cycles: null               # C4 ⏸ 보류 — TODO: (안) 3 (최근 3개월 상당 sliding window)
+  ct1_trigger: null                     # C3 ⏸ 보류 — (안) pm_cycle_end. 오늘(7/7) 회의에서 A 모델 결론과 함께 확정
+  ct1_window_cycles: null               # C4 ⏸ 보류 — (안) 3 (최근 3개월 상당 sliding window)
   ct1_promote_min_rmse_gain_pct: 3.0    # C5 champion–challenger 승격 기준
   ae_anomaly_threshold: 0.2             # C6 (Qual 기준과 동일값 출발)
-  model_r2r:
-    bias_max: null                      # C7 ⏸ 보류 — TODO: (안) ±1.0 × train RMSE (초과=clamp+Incident)
-    trigger_rule: null                  # C8 ⏸ 보류 — TODO: 산정 기준 자체가 멘토 논의 대상
-                                        #    (전 사이클 위상 정렬 잔차 vs 당 사이클 후반 잔차 — 7/8 논의)
+  model_r2r:                            # C7·C8 ⏸ 보류 — PM 제안(당 사이클 rolling bias, 검증 완료)은 회의 확정 대기
+    bias_max_rmse_ratio: null           # C7 — (안) 1.0 (|bias| ≤ 1.0×train RMSE clamp, 초과 = Incident)
+    residual_window_n: null             # C8 — (안) 500 (당 사이클 fdc.actual 잔차 rolling mean 창)
+    reset_on_pm: null                   # C8 — (안) true (PM 시 bias=0 리셋)
 
 # --- D. Agent / LLM (C 신은비) --------------------------------------------------
 agent:
   rag_top_k: 5                          # D1 (필터 후)
   similarity_min: 0.7                   # D2 cosine 기준 (D18)
   json_parse_retry: 2                   # D3 [헌법 6-3 고정]
-  slow_path_max_sec: 30                 # D4 (fast/slow 분기 X값은 D4-보조 — B·C 협의 후 추가)
+  slow_path_max_sec: 30                 # D4 slow-path 목표 지연
+  fast_slow_cutoff: 31                  # D4-보조 — 31 = 분기 비활성(가동 건 전부 slow).
+                                        #   W6 storm 시나리오에서 지연 > D4 관측 시 score 분포로 재산정 (B·C)
   no_case_policy: explicit_empty        # D5 유사 사례 0건 → "사례 없음" 명시 (환각 금지)
   recipe_delta_max_pct: 3.0             # D6 setpoint ±3% / 1회 (초과 제안 = 에스컬레이션)
 
