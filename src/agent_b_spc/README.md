@@ -73,10 +73,11 @@ KEEP      : 활성·정상. [감시]
 > range만 보면 C62/C63처럼 **높은 값에 안정적으로 활성**인 센서(range 작음)가 "꺼짐"으로
 > 오판됨 → 크기 조건을 함께 걸어 해결 (C62 step4·C63 step4 정상 KEEP 확인).
 
-**초안 결과**: KEEP 94 / KEEP\* 17 / EXCLUDE 29 / **EXCLUDE? 8**
-- **감시 대상(KEEP+KEEP\*) 111그룹** / 자동 제외(상수) 29 / 제외 제안 8
-- **EXCLUDE? 8그룹 = C11(Vdc) 비플라즈마 step(1·5·6·7) 전부** — 플라즈마 꺼진 step에서
-  Vdc가 ~−1이라 감시 의미 없음. B가 "제외" 확정하면 됨.
+**결과**: KEEP 94 / KEEP\* 17 / EXCLUDE 29 / EXCLUDE? 8 → **감시 대상(KEEP+KEEP\*) 111그룹**
+- **소비 규칙**: B3-1 Nelson 엔진은 `KEEP`·`KEEP*`만 감시. EXCLUDE·EXCLUDE?는 제외.
+- **EXCLUDE? 8그룹 = C11(Vdc) 비플라즈마 step(1·5·6·7) → 제외 확정** (B, 2026-07-07).
+  Vdc는 플라즈마 ON에서만 유효 — 오탐 4~6%가 alert·Incident 오염. **사각지대(예상치 못한
+  점화 등)는 별도 고정임계 규칙으로 대비** → `monitoring_whitelist_v1.md`의 "향후 감시 조건" 참조.
 - KEEP\* 17그룹 = C61·C31·C57·C58·D_VDC_RES 등 → **보완②(관리선 방식)** 대상.
 
 **신규 파라미터**(B 권한 — config 확인 필요): `ACTIVITY_MIN=0.05`, `MAG_MIN=0.10`.

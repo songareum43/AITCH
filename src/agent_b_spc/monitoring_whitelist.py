@@ -43,6 +43,28 @@ MAG_MIN = 0.10                # 센서 최대 |center| 대비 10% 미만 = 값�
 FALSE_ALARM_WARN_PCT = 2.0    # initial_limits와 동일 (비정규 판정)
 
 
+# 제외 그룹의 사각지대 대비 — ±3σ가 아닌 별도 규칙으로, 필요 시 B3-1에 추가한다.
+# (현재 EXCLUDE?는 전부 C11 비플라즈마 step이므로 C11/플라즈마 관점으로 정리)
+FUTURE_CONDITIONS = """## 향후 감시 조건 (제외 그룹 사각지대 대비)
+
+C11 비플라즈마 step 제외로 놓치는 상황은 **±3σ가 아닌 별도 규칙**으로 대비한다. 아래는
+양자화 노이즈에 안 걸리는 **고정 임계·교차검증** 방식이라 오탐 스팸 없이 실질 위험만 잡는다.
+**추가 시점**: 시연 시나리오에 비플라즈마 step 이상이 포함되거나, 운영 중 실제 미탐이 확인될 때.
+**추가 위치**: Nelson 엔진(B3-1)의 별도 규칙 계층 (실력치 ±3σ 관리선과 분리).
+
+| 우선 | 감시 조건 | 규칙(±3σ 아님) | 근거 | 심각도 |
+|---|---|---|---|---|
+| 1 | 예상치 못한 플라즈마 점화 | 비플라즈마 step에서 `C11 < THRESHOLD`(예: −50V) | idle ~−1 vs plasma ~−221 — 중간값이면 이상 점화 | High |
+| 2 | RF 교차검증 (모순 감지) | `C1`(RF power)≈0 인데 `\\|C11\\|` 큼 → 모순 | 플라즈마는 RF와 동행해야 함 (데이터 사전: C11=RF와 −0.978) | High |
+| 3 | idle 바닥값 오프셋 이동 | idle `C11`이 고정밴드(예: −3~0) 밖 | 센서/오프셋 결함 | Low |
+
+- **미정 파라미터**(추가 시 데이터 기반 튜닝 + config 확정): 점화 임계값(−50V 등),
+  RF-off 판정 기준, idle 고정밴드. 전부 `config/params.yaml` 대상.
+- **주의**: 위 조건은 현재 EXCLUDE? = C11 전제. 향후 규칙 변경으로 EXCLUDE? 센서 구성이
+  바뀌면 이 표도 재작성할 것.
+"""
+
+
 def classify(limits: pd.DataFrame) -> pd.DataFrame:
     """실력치 테이블에 모니터링 판정(decision·reason·activity_ratio)을 붙인다."""
     df = limits.copy()
@@ -75,14 +97,24 @@ def write_summary(wl: pd.DataFrame, path: Path) -> None:
     """카테고리별 요약을 markdown으로 저장한다."""
     order = ["KEEP", "KEEP*", "EXCLUDE?", "EXCLUDE"]
     counts = wl["decision"].value_counts()
+    monitored = counts.get("KEEP", 0) + counts.get("KEEP*", 0)
     lines = [
-        "# 모니터링 화이트리스트 v1 (초안)",
+        "# 모니터링 화이트리스트 v1",
         "",
         f"- 생성: {datetime.now(timezone.utc).isoformat()}",
-        f"- 총 {len(wl)}그룹 → **감시(KEEP/KEEP\\*) {counts.get('KEEP',0)+counts.get('KEEP*',0)}** / "
-        f"제외 제안(EXCLUDE?/EXCLUDE) {counts.get('EXCLUDE?',0)+counts.get('EXCLUDE',0)}",
+        f"- 총 {len(wl)}그룹 → **감시(KEEP/KEEP\\*) {monitored}** / "
+        f"제외(EXCLUDE?/EXCLUDE) {counts.get('EXCLUDE?',0)+counts.get('EXCLUDE',0)}",
         "",
-        "> ⚠️ **자동 초안**. 최종 감시 여부는 엔지니어(B)가 확정 — 특히 `EXCLUDE?`(준-꺼짐)는 검토 필수.",
+        "> **소비 규칙**: Nelson 엔진(B3-1)은 `KEEP`·`KEEP*`만 감시한다. "
+        "`EXCLUDE`·`EXCLUDE?`는 감시하지 않는다.",
+        "",
+        "## 결정 기록",
+        "",
+        "- **EXCLUDE?(C11 비플라즈마 step 1·5·6·7, 8그룹) → 제외 확정** (B, 2026-07-07). "
+        "사유: Vdc는 플라즈마 ON에서만 유효 — 비플라즈마 step은 −1~−2 양자화라 ±3σ 무효, "
+        "자기 표본 오탐 4~6%(step1·7)가 `fdc.alert`·Incident를 오염. "
+        "사각지대(예상치 못한 점화)는 아래 '향후 감시 조건'으로 별도 대비.",
+        "- EXCLUDE(상수, 29그룹) → 자동 제외 확정.",
         "",
         "## 판정별 그룹 수",
         "",
@@ -106,6 +138,7 @@ def write_summary(wl: pd.DataFrame, path: Path) -> None:
             ].to_markdown(index=False)
         )
         lines.append("")
+    lines.append(FUTURE_CONDITIONS)
     path.write_text("\n".join(lines), encoding="utf-8")
     logger.info("요약 저장: %s", path)
 
