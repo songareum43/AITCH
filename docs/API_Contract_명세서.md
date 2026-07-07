@@ -107,7 +107,7 @@ PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드
 > **wafer_id 접미사 규칙 *(P3-1, 2026-07-07)***: 멀티챔버 복제 시 중복 방지를 위해 원본 wafer_id에 챔버 접미사가 붙는다 — 예: `C64_516_CH_3`. 원본 번호가 필요하면 `_CH_` 앞부분을 취할 것 (소비자 A·B 파싱 주의).
 > **변경 금지 필드**: wafer_id, chamber_id, step, timestamp (헌법 2-1)
 
-## 1-B. 🧾 [시뮬레이터 → A] 실측 C65 지연 피드백 — `fdc.actual` *(v4.6 — 스키마 확정 2026-07-07 멘토 합의 · 소비자 A 리뷰 대기)*
+## 1-B. 🧾 [시뮬레이터 → A] 실측 C65 지연 피드백 — `fdc.actual` *(v4.6 초안 — 오늘(7/7) 회의의 Model R2R 확정 + 소비자 A 리뷰 후 최종화)*
 
 - 전송 단위: wafer 1건 / 키: `wafer_id` / DB: **`wafer_predictions` UPDATE** (`actual_c65`·`measured_at` — 별도 테이블 신설 취소, 2026-07-07) / 발행 시점: 해당 wafer 처리 후 **label_delay** 경과 시 — E6 비율 정의: `PM_cycle_wafers × (2개월/PM주기)` ≈ 10,200 wafer 상당 (`config/params.yaml`)
 
