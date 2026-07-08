@@ -62,7 +62,7 @@
 
 | 영역 | 담당 업무 |
 |------|----------|
-| **RAG 인프라** | Qdrant 전환(payload 필터), 4종 KB 구축·시딩, **PDF/PPT 페이지 청킹→Vision LLM→적재, 임베딩 Qwen** *(v4.5 멘토 조언)*, Historical Case 합성 시딩 ≥1만 건(생성은 PM 제공) |
+| **RAG 인프라** | Qdrant 전환(payload 필터), **KB 5타입 구축·시딩** *(2026-07-07 — 벡터 3컬렉션 + PG 이력 2종 겸용)*, PDF/PPT 페이지 청킹→Vision LLM→적재 (**파서·임베딩 모델은 C 벤치 후 확정 — D7 위임**), Historical Case 합성 시딩 ≥1만 건(생성은 PM 제공) |
 | **통합 Agent Service** | `fdc.alert` 구독 → **논리적 Agent 3종을 하나의 서비스 내 tools로 병렬 실행** *(v4.5)*: ① Recipe Tuning Agent(수치는 B 튜닝 엔진 API, C는 Process KB 근거+리포트), ② Limit Correction Agent(수치는 B 엔진 API), ③ Maintenance Agent(Error Manual RAG) |
 | 원인 추론 | Root Cause Analysis — spc_violations + Process Knowledge DB 결합 |
 | Evidence Card | 옵션별 근거 카드 + Disposition 권고, JSON 포맷 강제 + 재시도(헌법 6-3), 환각 제어 |

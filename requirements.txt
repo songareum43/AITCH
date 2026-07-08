@@ -45,3 +45,4 @@ openai>=1.10
 # --- 유틸리티 ---
 python-dotenv>=1.0
 pydantic>=2.5
+pyyaml>=6.0                     # config/params.yaml 로딩 (헌법 6-1)

@@ -1,0 +1,109 @@
+# =============================================================================
+# config/params.yaml — 파라미터 단일 소스 (헌법 6-1: 하드코딩·매직 넘버 금지)
+# 근거 문서: docs/config_파라미터_합의안_v1.md (v1.7, 2026-07-07 생성)
+# 규칙:
+#   · 값 변경 = config PR + 사유 필수 (조정 권한자: A절=B송아름 / B절=B(Incident는 PM) /
+#     C절=A김민지 / D절=C신은비 / E절=PM윤준호)
+#   · 미확정 값은 null + TODO 주석 — 코드는 null이면 명시적 에러를 내야 함 (조용한 기본값 금지)
+#   · 키는 snake_case (헌법 6-4)
+# =============================================================================
+
+# --- A. 실력치 엔진 (B 송아름) ------------------------------------------------
+limit_engine:
+  control_limit_k_sigma: 3.0            # A1 [멘토확정] 평균 ± 3σ
+  reset_delta_max_pct: 5.0              # A2 1회 재설정 폭 상한 (정기 자동 적용 한계 겸함)
+  reset_cum_max_pct_per_cycle: 10.0     # A3 PM 사이클 내 누적 상한
+  recalc_method: rolling_mean_3sigma    # A4 [멘토확정] EWMA 폐기
+  rolling_window_n: 500                 # A4 ≈3일치 "최근 구간" (E2 확정 후 재점검)
+  shadow_eval_wafers: 30                # A5 (승인 필요 재설정만 섀도 평가)
+  shadow_pass_missed_detection_max: 0   # A6
+  shadow_pass_false_alarm_reduction_min_pct: 35.0  # A6 (M5 지표 동일)
+  seasoning_exclude_wafers: 10          # A7 PM 후 첫 N wafer 재산정 표본 제외
+  init_sample_rule: settled_after_reset # A8 리셋 이후 + C42=0 정착 구간 (B3-1 산출)
+
+# --- B. SPC / TTTM / Incident (B — Incident 항목은 PM) -------------------------
+spc:
+  tttm_warning: 2.0                     # B1
+  tttm_critical: 3.0                    # B1
+  tttm_reference: fleet_median          # B2 [멘토확정] + 자기 Qual 스냅샷 절대 비교
+  reverse_rule_min_chambers: 4          # B3 동시 이탈 ≥ 4/6 (오탐↑→5, 미탐↑→3 튜닝)
+  drift_score_threshold: 0.7            # B4 초기값 — ROC 재산출 예정. (C6 AE와 별개 신호)
+  context_score_agent_min: 31           # B7 미만은 기록만 (LLM 미가동)
+  auto_inhibit_severity: critical       # B8 N1, TTTM > 3.0
+  crazy_wafer:                          # B9 [데이터확정] 1장 spot → 자동 HOLD → 승인 스크랩
+    predicted_c65_threshold: 1572       #    train P99 (오발동 실측 후 P99.9=상향 재검토)
+    anomaly_score_multiplier: 3.0       #    OR 조건 유지 (미탐 비용 > 오탐 비용)
+
+incident:                               # PM 권한
+  merge_window_wafers: 20               # B5 같은 chamber 병합 창
+  reopen_window_wafers: 30              # B6 verifying 내 동일 센서·룰 재발
+
+# --- C. Qual / CT (A 김민지) ---------------------------------------------------
+qual:
+  wafer_count: 5                        # C1
+  pass_ae_max: 0.2                      # C2
+  pass_tttm_gap_max_pct: 1.0            # C2
+  pass_nelson_violations_max: 0         # C2
+  pass_c65_max: 1404                    # C2 train P95
+
+ct:
+  ct1_trigger: null                     # C3 ⏸ 보류 — (안) pm_cycle_end. 오늘(7/7) 회의에서 A 모델 결론과 함께 확정
+  ct1_window_cycles: null               # C4 ⏸ 보류 — (안) 3 (최근 3개월 상당 sliding window)
+  ct1_promote_min_rmse_gain_pct: 3.0    # C5 champion–challenger 승격 기준
+  ae_anomaly_threshold: 0.2             # C6 (Qual 기준과 동일값 출발)
+  model_r2r:                            # C7·C8 ⏸ 보류 — PM 제안(당 사이클 rolling bias, 검증 완료)은 회의 확정 대기
+    bias_max_rmse_ratio: null           # C7 — (안) 1.0 (|bias| ≤ 1.0×train RMSE clamp, 초과 = Incident)
+    residual_window_n: null             # C8 — (안) 500 (당 사이클 fdc.actual 잔차 rolling mean 창)
+    reset_on_pm: null                   # C8 — (안) true (PM 시 bias=0 리셋)
+
+# --- D. Agent / LLM (C 신은비) --------------------------------------------------
+agent:
+  rag_top_k: 5                          # D1 (필터 후)
+  similarity_min: 0.7                   # D2 cosine 기준 (D18)
+  json_parse_retry: 2                   # D3 [헌법 6-3 고정]
+  slow_path_max_sec: 30                 # D4 slow-path 목표 지연
+  fast_slow_cutoff: 31                  # D4-보조 — 31 = 분기 비활성(가동 건 전부 slow).
+                                        #   W6 storm 시나리오에서 지연 > D4 관측 시 score 분포로 재산정 (B·C)
+  no_case_policy: explicit_empty        # D5 유사 사례 0건 → "사례 없음" 명시 (환각 금지)
+  recipe_delta_max_pct: 3.0             # D6 setpoint ±3% / 1회 (초과 제안 = 에스컬레이션)
+
+llm:                                    # 운용 방침: 로컬 LLM + AWS GPU 셀프호스팅 (외부 API 미사용)
+  embedding_model: null                 # D7 🔄 TODO: C 벤치 후 확정 (기본 후보 BAAI/bge-m3) — cases_v1 시딩 전
+  kb_seed_target_chunks: 10000          # D8 KB 4종 합산 (배분 비율 미정)
+  gen_model: null                       # D9 🆕 TODO: 미니 벤치 후 (후보: Qwen3-30B-A3B Q4 / EXAONE 32B / Gemma 27B)
+  temperature: 0.15                     # D10 (0.1~0.2 — 벤치로 최종화)
+  max_output_tokens: 2000               # D11 (리포트 템플릿 확정 후 재조정)
+  seed: 42                              # D12 시연 재현성
+  serving: vllm_guided_json             # D13 vLLM + guided decoding (스키마 토큰 레벨 강제)
+  call_timeout_sec: 20                  # D14
+  call_retry: 1                         # D14 (D3 파싱 재시도와 별개)
+
+retrieval:
+  chunk_tokens: 400                     # D15 (300~500 — KB 특성 보고 확정)
+  chunk_overlap_pct: 15                 # D15
+  reranker_model: bge-reranker-v2       # D16 (도입 여부 + D4 지연 영향 검토 중)
+  rerank_top_k: 5                       # D16
+  hybrid_dense_weight: 0.7              # D17 dense:sparse = 0.7:0.3 (D7 확정 후)
+  distance_metric: cosine               # D18
+  normalize: true                       # D18
+  qdrant_ef_search: 64                  # D19 (D8 규모 확정 후 조정)
+  qdrant_m: 16                          # D19
+
+# deploy(D20~D22)는 인프라 값이라 .env/compose에서 관리 — 참고: g6e.xlarge 권장, AWQ 4bit 기본
+
+# --- E. 시뮬레이터 / 운영 (PM 윤준호) --------------------------------------------
+simulator:
+  chamber_count: 6                      # E1
+  demo_speedup: 30                      # E2 (3초 → 0.1초)
+  chamber_offset_sigma: 0.5             # E3 실데이터 센서 std 대비 랜덤 오프셋 폭
+  throughput_wafers_per_day: 170        # 근거: train 세그먼트 날짜 (3,692/23일 · 8,247/47일)
+  pm_cycle_months: 4                    # 기본 챔버 PM 주기 (equipment_02는 3 — EAL pm_config에서 오버라이드)
+  label_delay:                          # E6 [비율 정의 — 스케일 불변]
+    months: 2                           #    fail bit(C65)는 fab out 후 확보 가정
+    cycle_ratio_pm4mo: 0.5              #    = 2/4 (PM 4개월 챔버)
+    cycle_ratio_pm3mo: 0.667            #    = 2/3 (PM 3개월 챔버)
+    approx_wafers_fullscale: 10200      #    참고: 170/일 × 60일 (데모 축소 시 비율로 재계산)
+
+operations:
+  pending_timeout_h: 24                 # E4 (데모 모드에서는 비활성)
+  dashboard_poll_sec: 5                 # E5 (푸시 + 폴링)

@@ -1,6 +1,6 @@
 # 능동형 제조 AI 플랫폼 v4 — 시스템 간 데이터 통신 규약 (API & Event Contract)
 
-**버전**: v4.5 (Recipe R2R 부활 + Model R2R + Cycle 기반 CT — 2026-07-06 개정)
+**버전**: v4.5 (Recipe R2R 부활 + Model R2R + Cycle 기반 CT — 2026-07-06 개정) / **v4.6 초안**: `fdc.actual`(실측 C65 지연 피드백 채널) 신설 — **소비자 A(김민지) 리뷰 대기** (헌법 2-2)
 **목적**: 팀원 A, B, C가 서로의 코드 완성을 기다리지 않고, 이 문서의 JSON 포맷만 믿고 즉시 병렬 개발을 시작할 수 있도록 한다.
 **v4.2 → v4.4 주요 변경**: ① `fdc.r2r` → **`fdc.correction`** (Recipe 보정 폐기 → 실력치 재설정), ② `fdc.raw`에 **`is_qual`** 필드 추가, ③ prediction에 **`spc_flags`** 독립 채널 추가, ④ **`incident_id`** 도입 (승인은 Incident당 1건), ⑤ 컬럼 의미를 데이터 사전 v3 기준으로 정정 (C11=Vdc 등), ⑥ chamber_id는 **시뮬레이터가 부여하는 가상 챔버**(SIM_CH_1~6).
 **v4.4 → v4.5 변경**: ⑦ `fdc.correction`에 **`correction_type`**(limit/recipe) 추가 — recipe면 **시뮬레이터가 구독해 setpoint 반영**, ⑧ Agent 리포트 옵션 3종(Recipe/실력치/정비) + Supervisor 4지선다, ⑨ CT① 트리거 = **PM Cycle 종료**, Model R2R(bias)은 ct_type='ct0_bias'로 기록, ⑩ C33 = **RF time**(리셋=PM).
@@ -55,7 +55,7 @@
 
 ---
 
-## Kafka 토픽 구성 (6개)
+## Kafka 토픽 구성 (6개 + 초안 1개)
 
 ```
 fdc.raw           ← 시뮬레이터(PM/PO) 발행 · A, B 구독          [is_qual 필드 추가 — v4.4]
@@ -64,12 +64,13 @@ fdc.alert         ← 팀원 B 발행 (단일 경보 채널) · C(통합 Agent),
 fdc.correction    ← C(권고) / 승인워크플로(적용) 발행 · B(limit 한계 갱신), 시뮬레이터(recipe 적용), Dashboard 구독   [v4.5: correction_type=limit|recipe]
 fdc.agent         ← 승인 워크플로(PM 인프라 + C의 Supervisor) 발행 · Dashboard 구독
 fdc.mlops         ← 팀원 A 발행 (CT 트리거·결과)
+fdc.actual        ← 시뮬레이터 발행 (label_delay 경과 후) · A 구독 (Model R2R bias·CT① 채점)   [v4.6 초안 — A 리뷰 대기]
 ```
 
 ### Consumer Group 규칙 (4인 체제)
 
 ```
-팀원 A: consumer-group-prediction   → fdc.raw
+팀원 A: consumer-group-prediction   → fdc.raw + fdc.actual(v4.6 초안 — Model R2R·CT 채점용)
 팀원 B: consumer-group-spc          → fdc.raw + fdc.prediction + fdc.correction(limit만 처리)
 시뮬레이터: consumer-group-simulator → fdc.correction(recipe만 처리 — 승인된 튜닝을 챔버 setpoint에 반영, v4.5)
 팀원 C: consumer-group-agent        → fdc.alert  (통합 Agent Service 1개 — 내부에서 tool 3종 병렬 실행, v4.5)
@@ -102,8 +103,30 @@ PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드
 }
 ```
 
-> ⚠️ `chamber_id`는 시뮬레이터가 부여하는 **가상 챔버**(SIM_CH_1~6). `is_qual=true`는 QUAL 모드 wafer (시뮬레이터 스펙 3절). C65는 스트림에 없음 — CT용 배치 적재만.
+> ⚠️ `chamber_id`는 시뮬레이터가 부여하는 **가상 챔버**(SIM_CH_1~6). `is_qual=true`는 QUAL 모드 wafer (시뮬레이터 스펙 3절). C65는 이 스트림에 없음 — 실측은 `fdc.actual`(1-B, label_delay 지연)로만 도착.
+> **wafer_id 접미사 규칙 *(P3-1, 2026-07-07)***: 멀티챔버 복제 시 중복 방지를 위해 원본 wafer_id에 챔버 접미사가 붙는다 — 예: `C64_516_CH_3`. 원본 번호가 필요하면 `_CH_` 앞부분을 취할 것 (소비자 A·B 파싱 주의).
 > **변경 금지 필드**: wafer_id, chamber_id, step, timestamp (헌법 2-1)
+
+## 1-B. 🧾 [시뮬레이터 → A] 실측 C65 지연 피드백 — `fdc.actual` *(v4.6 초안 — 오늘(7/7) 회의의 Model R2R 확정 + 소비자 A 리뷰 후 최종화)*
+
+- 전송 단위: wafer 1건 / 키: `wafer_id` / DB: **`wafer_predictions` UPDATE** (`actual_c65`·`measured_at` — 별도 테이블 신설 취소, 2026-07-07) / 발행 시점: 해당 wafer 처리 후 **label_delay** 경과 시 — E6 비율 정의: `PM_cycle_wafers × (2개월/PM주기)` ≈ 10,200 wafer 상당 (`config/params.yaml`)
+
+```json
+{
+  "wafer_id": "C64_1",
+  "lot_id": "C20_1",
+  "chamber_id": "SIM_CH_3",
+  "actual_c65": 1234,
+  "processed_at": "2026-07-13T10:00:00.000Z",
+  "measured_at": "2026-09-11T09:00:00.000Z",
+  "pm_count": 24,
+  "label_delay_wafers": 10200
+}
+```
+
+> **설계 근거**: fail bit(C65)는 fab out(WT) 후에만 확보 — 실시간 스트림(`fdc.raw`)에 C65 미포함 원칙은 유지하고, 지연 도착만 이 채널로 모사한다. 용도는 ① A의 **Model R2R** rolling residual 갱신 (`ct_type='ct0_bias'`, `ct_decisions` 기록, 상한 = config C7), ② **CT① 재학습** 채점·학습 라벨.
+> ⚠️ **누수 가드 (헌법 1-3)**: `actual_c65`를 예측 Feature로 사용 금지 — bias 보정·채점·재학습 라벨로만 사용. 도착 시점에 이미 처리 완료된 과거 wafer의 라벨이므로 시간 순서상 누수 없음.
+> **변경 금지 필드**: wafer_id, actual_c65, measured_at
 
 ## 2. 🤖 [A → B, Dashboard] 예측 결과 — `fdc.prediction`
 
