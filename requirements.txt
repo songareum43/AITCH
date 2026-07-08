@@ -38,7 +38,8 @@ faiss-cpu>=1.7
 langchain>=0.1
 langchain-community>=0.0.20
 sentence-transformers>=2.3
-qdrant-client>=1.9              # Qdrant 벡터 DB 클라이언트 (agent_service RAG 적재·검색)
+qdrant-client>=1.10             # Qdrant 클라이언트 — hybrid query_points/RRF fusion API 필요(>=1.10)
+FlagEmbedding>=1.2              # BAAI/bge-m3 hybrid(dense+sparse lexical weights) 임베딩 — kb_schema.yaml mode=hybrid
 
 # --- 문서 추출 / 크롤링 (agent_service RAG KB 구축) ---
 pytesseract>=0.3.10            # 스캔 매뉴얼 OCR (poppler pdftoppm + tesseract 바이너리 필요)

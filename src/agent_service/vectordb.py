@@ -1,177 +1,234 @@
+# -*- coding: utf-8 -*-
 """
-[공용] Qdrant 벡터 DB 클라이언트 유틸리티 (팀원 C, D 공용)
+[공용] Qdrant 벡터 DB 코어 유틸리티 — kb_schema.yaml 소비형 (agent_service RAG)
+================================================================================
+단일 소스 : rag_kb/kb_schema.yaml (KB 5컬렉션 계약)
+임베딩    : BAAI/bge-m3 hybrid(dense + sparse lexical weights) — FlagEmbedding
+컬렉션명  : <logical>__<model_slug>__<version>  (모델/청킹 교체 = 새 컬렉션 · CLAUDE.md 4-2)
 
-R2R 이력 검색(팀원 C)과 매뉴얼/Reg 검색(팀원 D)이 공통으로 사용하는
-Qdrant 연결, 임베딩 모델 로딩, 컬렉션 생성 함수를 제공합니다.
+무거운 의존성(FlagEmbedding·qdrant_client)은 지연 import 한다 —
+스키마 로딩/레코드 검증 계층은 모델·DB 없이도 단독으로 쓸 수 있어야 하므로.
 """
-
-import hashlib
-import json
+import functools
 import logging
 import os
 import sys
 import uuid
 from pathlib import Path
-from typing import Callable
-
-from qdrant_client import QdrantClient
-from qdrant_client.http.models import Distance, PointStruct, VectorParams
-from sentence_transformers import SentenceTransformer
 
 for _stream in (sys.stdout, sys.stderr):
-    if _stream.encoding and _stream.encoding.lower() != "utf-8":
-        _stream.reconfigure(encoding="utf-8")  # Windows 콘솔(cp949)에서 한글 로그 깨짐 방지 (logging 기본 출력은 stderr)
+    if getattr(_stream, "encoding", None) and _stream.encoding.lower() != "utf-8":
+        try:
+            _stream.reconfigure(encoding="utf-8")  # Windows 콘솔(cp949) 한글 로그 깨짐 방지
+        except Exception:
+            pass
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s │ %(levelname)-7s │ [Common] %(message)s")
-log = logging.getLogger("qdrant-client")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s │ %(levelname)-7s │ [vectordb] %(message)s")
+log = logging.getLogger("vectordb")
 
+SCHEMA_PATH = Path(__file__).resolve().parent / "rag_kb" / "kb_schema.yaml"
+RAG_KB_DIR = Path(__file__).resolve().parent / "rag_kb"
 DEFAULT_QDRANT_URL = "http://localhost:6333"
-# 기본 모델: BAAI/bge-m3 (골든셋 32문항 실측에서 KURE-v1보다 Recall@1/3·MRR 전부 우세 — ADR-001 참조)
-# 비교군: nlpai-lab/KURE-v1 (초기 잠정 후보, 롤백/재검증 대비 계속 병행 유지)
-# 근거: rag_kb/_shared/ADR-001-embedding-model.md (2026-07-03 확정)
-EMBEDDING_MODEL_NAME = os.environ.get("EMBEDDING_MODEL", "BAAI/bge-m3")
-EMBEDDING_MODEL_COMPARISON = os.environ.get("EMBEDDING_MODEL_COMPARISON", "nlpai-lab/KURE-v1")
-EMBEDDING_VECTOR_SIZE = 1024  # 두 모델 모두 bge-m3 계열이라 차원 동일
-
-_embedding_models: dict[str, SentenceTransformer] = {}
-
-EMBED_MANIFEST_DIR = Path(__file__).resolve().parent / "rag_kb" / "_shared" / "embed_manifests"
 
 
-def get_qdrant_client() -> QdrantClient:
-    """환경변수 QDRANT_URL 기준으로 Qdrant 클라이언트를 생성합니다."""
-    url = os.environ.get("QDRANT_URL", DEFAULT_QDRANT_URL)
-    return QdrantClient(url=url)
+# ── 스키마 로딩 ───────────────────────────────────────────────────────────────
+@functools.lru_cache(maxsize=1)
+def load_schema() -> dict:
+    """rag_kb/kb_schema.yaml 을 로드한다 (프로세스당 1회 캐시)."""
+    import yaml
+    with open(SCHEMA_PATH, encoding="utf-8") as f:
+        return yaml.safe_load(f)
 
 
-def get_embedding_model(model_name: str = None) -> SentenceTransformer:
-    """임베딩 모델을 로드합니다 (모델별로 최초 호출 시 1회만 로드 후 재사용).
+def embedding_cfg() -> dict:
+    """embedding 섹션 (mode/model/text_field/registry/qdrant 벡터명)."""
+    return load_schema()["embedding"]
 
-    model_name을 생략하면 기본 모델(EMBEDDING_MODEL_NAME, KURE-v1)을 사용합니다.
-    비교 평가 시에는 EMBEDDING_MODEL_COMPARISON(bge-m3)을 명시적으로 넘기세요.
+
+def is_hybrid() -> bool:
+    return embedding_cfg().get("mode", "dense") == "hybrid"
+
+
+def model_slug(model: str = None) -> str:
+    """모델명 → 컬렉션 물리명 슬러그 (예: 'BAAI/bge-m3' → 'bge_m3')."""
+    model = model or embedding_cfg()["model"]
+    return model.split("/")[-1].replace("-", "_").replace(".", "_").lower()
+
+
+def physical_name(logical: str, model: str = None, version: str = None) -> str:
+    """논리 컬렉션명 → 물리 컬렉션명 (<logical>__<slug>__<version>)."""
+    version = version or load_schema().get("version", "v1")
+    return f"{logical}__{model_slug(model)}__{version}"
+
+
+def model_spec(model: str = None) -> dict:
+    """registry에서 모델별 벡터 스펙(dense_dims/distance/sparse)."""
+    model = model or embedding_cfg()["model"]
+    reg = embedding_cfg()["registry"]
+    if model not in reg:
+        raise KeyError(f"kb_schema.yaml embedding.registry 에 모델 없음: {model}")
+    return reg[model]
+
+
+# ── 레코드 검증 (모델·DB 불필요) ──────────────────────────────────────────────
+def _enum_field_map(logical: str) -> dict:
+    """컬렉션의 (공통+전용) payload 중 type=='enum' 인 필드 → enum 이름 매핑."""
+    schema = load_schema()
+    out = {}
+    for fld, spec in schema.get("common_payload", {}).items():
+        if isinstance(spec, dict) and spec.get("type") == "enum":
+            out[fld] = spec["enum"]
+    coll = schema["collections"][logical]
+    for fld, spec in (coll.get("payload") or {}).items():
+        if isinstance(spec, dict) and spec.get("type") == "enum":
+            out[fld] = spec["enum"]
+    return out
+
+
+def validate_record(logical: str, rec: dict) -> list:
+    """레코드 1건을 kb_schema 계약에 검증한다. 위반 사유 리스트(빈 리스트=통과) 반환.
+
+    검사: ① 공통 payload 14필드 키 존재(값 null 허용), ② kb_type == 컬렉션명,
+          ③ enum 필드 값이 해당 enum 목록 내(null 은 통과).
     """
-    name = model_name or EMBEDDING_MODEL_NAME
-    if name not in _embedding_models:
-        log.info(f"임베딩 모델 로드 중: {name}")
-        _embedding_models[name] = SentenceTransformer(name)
-    return _embedding_models[name]
+    schema = load_schema()
+    errors = []
+    for fld in schema.get("common_payload", {}):
+        if fld not in rec:
+            errors.append(f"공통 필드 누락: {fld}")
+    if rec.get("kb_type") != logical:
+        errors.append(f"kb_type 불일치: {rec.get('kb_type')} != {logical}")
+    enums = schema.get("enums", {})
+    for fld, enum_name in _enum_field_map(logical).items():
+        val = rec.get(fld)
+        if val is not None and val not in enums.get(enum_name, []):
+            errors.append(f"enum 위반 {fld}={val!r} (허용: {enum_name})")
+    return errors
 
 
-def embed_text(text: str, model_name: str = None) -> list[float]:
-    """텍스트를 임베딩하여 1024차원 벡터를 반환합니다 (기본: KURE-v1)."""
-    model = get_embedding_model(model_name)
-    return model.encode(text, normalize_embeddings=True).tolist()
+# ── Qdrant 클라이언트 ─────────────────────────────────────────────────────────
+def get_qdrant_client():
+    """환경변수 QDRANT_URL(기본 localhost:6333) 기준 Qdrant 클라이언트."""
+    from qdrant_client import QdrantClient
+    return QdrantClient(url=os.environ.get("QDRANT_URL", DEFAULT_QDRANT_URL))
 
 
-def collection_name_for(base_name: str, model_name: str = None) -> str:
-    """모델별 컬렉션명을 반환합니다. 기본 모델은 base_name 그대로, 비교 모델은 접미사를 붙입니다."""
-    name = model_name or EMBEDDING_MODEL_NAME
-    if name == EMBEDDING_MODEL_NAME:
-        return base_name
-    suffix = name.split("/")[-1].lower().replace("-", "_").replace(".", "")
-    return f"{base_name}__{suffix}"
+# ── bge-m3 hybrid 임베딩 ──────────────────────────────────────────────────────
+@functools.lru_cache(maxsize=2)
+def _bgem3(model: str):
+    """BGEM3FlagModel 지연 로드 (모델당 1회)."""
+    from FlagEmbedding import BGEM3FlagModel
+    log.info(f"임베딩 모델 로드: {model}")
+    return BGEM3FlagModel(model, use_fp16=True)
 
 
-def ensure_collection(client: QdrantClient, collection_name: str, vector_size: int = EMBEDDING_VECTOR_SIZE) -> None:
-    """컬렉션이 없으면 COSINE distance로 새로 생성합니다 (bge-m3 권장 방식)."""
-    existing = [c.name for c in client.get_collections().collections]
-    if collection_name in existing:
-        log.info(f"컬렉션 이미 존재: {collection_name}")
-        return
+def embed_hybrid(texts, model: str = None) -> list:
+    """텍스트 리스트 → [{'dense': [float×1024], 'sparse': {int: float}}, ...].
 
-    client.create_collection(
-        collection_name=collection_name,
-        vectors_config=VectorParams(size=vector_size, distance=Distance.COSINE),
+    mode=dense 면 sparse 는 빈 dict. mode=hybrid 면 bge-m3 lexical weights 를 sparse 로.
+    """
+    if isinstance(texts, str):
+        texts = [texts]
+    model = model or embedding_cfg()["model"]
+    hybrid = is_hybrid()
+    out = _bgem3(model).encode(
+        list(texts), return_dense=True, return_sparse=hybrid, return_colbert_vecs=False,
     )
-    log.info(f"컬렉션 생성 완료: {collection_name} (dim={vector_size})")
+    dense = [v.tolist() for v in out["dense_vecs"]]
+    if not hybrid:
+        return [{"dense": d, "sparse": {}} for d in dense]
+    sparse = [{int(k): float(w) for k, w in lw.items()} for lw in out["lexical_weights"]]
+    return [{"dense": d, "sparse": s} for d, s in zip(dense, sparse)]
 
 
-def _point_id(collection_name: str, record_id: str) -> str:
-    """collection_name + 레코드 ID로 결정론적 UUID를 만듭니다 (같은 ID 재적재 시 덮어쓰기 위함)."""
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{collection_name}:{record_id}"))
+def _to_sparse_vector(sparse: dict):
+    """{token_id: weight} → qdrant SparseVector."""
+    from qdrant_client.models import SparseVector
+    return SparseVector(indices=list(sparse.keys()), values=list(sparse.values()))
 
 
-def upsert_record(
-    client: QdrantClient,
-    collection_name: str,
-    record: dict,
-    embed_text_builder: Callable[[dict], str],
-    id_field: str,
-    model_name: str = None,
-) -> str:
-    """레코드 1건을 임베딩하여 컬렉션에 upsert합니다 (증분 적재용 기본 단위).
+# ── 컬렉션 생성 (hybrid + payload 인덱스) ─────────────────────────────────────
+def ensure_collection(client, logical: str, recreate: bool = False) -> str:
+    """논리 컬렉션을 kb_schema 대로 생성한다 (dense + (hybrid면)sparse + payload 인덱스).
 
-    같은 id_field 값으로 다시 호출하면 기존 포인트를 덮어씁니다(멱등).
-    반환값: 생성된 Qdrant point ID.
+    이미 있으면 스킵(recreate=True 면 삭제 후 재생성). 물리 컬렉션명을 반환한다.
     """
-    text = embed_text_builder(record)
-    vector = embed_text(text, model_name=model_name)
-    point_id = _point_id(collection_name, record[id_field])
-    client.upsert(collection_name=collection_name, points=[PointStruct(id=point_id, vector=vector, payload=record)])
-    return point_id
+    from qdrant_client.models import (
+        Distance, VectorParams, SparseVectorParams, PayloadSchemaType,
+    )
+    name = physical_name(logical)
+    if client.collection_exists(name):
+        if not recreate:
+            log.info(f"컬렉션 존재 — 스킵: {name}")
+            return name
+        client.delete_collection(name)
+        log.info(f"컬렉션 삭제 후 재생성: {name}")
+
+    spec = model_spec()
+    ecfg = embedding_cfg()
+    dense_name = ecfg["qdrant"]["dense_vector_name"]
+    distance = getattr(Distance, spec["distance"].upper())
+    vectors_config = {dense_name: VectorParams(size=spec["dense_dims"], distance=distance)}
+    sparse_config = None
+    if is_hybrid():
+        sparse_config = {ecfg["qdrant"]["sparse_vector_name"]: SparseVectorParams()}
+
+    client.create_collection(name, vectors_config=vectors_config, sparse_vectors_config=sparse_config)
+    for fld in load_schema().get("payload_indexes", []):
+        client.create_payload_index(name, field_name=fld, field_schema=PayloadSchemaType.KEYWORD)
+    log.info(f"컬렉션 생성: {name} (hybrid={is_hybrid()}, 인덱스 {len(load_schema().get('payload_indexes', []))}개)")
+    return name
 
 
-def _embed_manifest_path(collection_name: str) -> Path:
-    return EMBED_MANIFEST_DIR / f"embed_manifest__{collection_name}.json"
+# ── 적재 ─────────────────────────────────────────────────────────────────────
+def _point_id(rec: dict) -> str:
+    """chunk_id(없으면 doc_id) 기반 결정적 UUID — 재적재 시 동일 point 덮어쓰기."""
+    key = str(rec.get("chunk_id") or rec.get("doc_id") or rec)
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, key))
 
 
-def _load_embed_manifest(collection_name: str) -> dict:
-    path = _embed_manifest_path(collection_name)
-    if path.exists():
-        return json.loads(path.read_text(encoding="utf-8"))
-    return {}
+def upsert_records(client, logical: str, records: list, batch_size: int = 64) -> int:
+    """레코드 리스트를 임베딩(text 필드)하여 물리 컬렉션에 upsert. 적재 건수 반환."""
+    from qdrant_client.models import PointStruct
+    name = physical_name(logical)
+    ecfg = embedding_cfg()
+    dense_name, sparse_name = ecfg["qdrant"]["dense_vector_name"], ecfg["qdrant"]["sparse_vector_name"]
+    text_field = ecfg.get("text_field", "text")
+    total = 0
+    for i in range(0, len(records), batch_size):
+        chunk = records[i:i + batch_size]
+        embs = embed_hybrid([r[text_field] for r in chunk])
+        points = []
+        for rec, emb in zip(chunk, embs):
+            vec = {dense_name: emb["dense"]}
+            if is_hybrid() and emb["sparse"]:
+                vec[sparse_name] = _to_sparse_vector(emb["sparse"])
+            points.append(PointStruct(id=_point_id(rec), vector=vec, payload=rec))
+        client.upsert(collection_name=name, points=points)
+        total += len(points)
+    log.info(f"적재 완료: {name} +{total}건")
+    return total
 
 
-def _save_embed_manifest(collection_name: str, manifest: dict) -> None:
-    path = _embed_manifest_path(collection_name)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-
-
-def upsert_jsonl(
-    client: QdrantClient,
-    collection_name: str,
-    jsonl_path: str,
-    embed_text_builder: Callable[[dict], str],
-    id_field: str,
-    model_name: str = None,
-    incremental: bool = True,
-) -> int:
-    """JSONL 소스 문서를 한 줄씩 읽어 임베딩 후 컬렉션에 upsert합니다.
-
-    embed_text_builder: 레코드(dict)에서 임베딩할 텍스트를 만드는 함수.
-    id_field: 레코드의 고유 ID로 쓸 필드명 (예: manual_id, knowledge_id).
-    model_name: 생략 시 기본 모델(KURE-v1) 사용. 비교 평가 시 EMBEDDING_MODEL_COMPARISON 등을 명시.
-    incremental: True(기본)면 이전 실행과 임베딩 텍스트가 동일한 레코드는 재임베딩을 건너뜁니다
-        (rag_kb/_shared/embed_manifests/embed_manifest__{collection}.json에 레코드별 텍스트 해시 기록).
-        False면 전체를 무조건 다시 임베딩합니다.
-    """
-    # collection_name은 호출부(qdrant_ingest.py)가 collection_name_for()로 이미 모델별로 구분해서 넘겨주므로
-    # 그대로 매니페스트 키로 쓰면 됨 (여기서 model_name을 또 붙이면 이중 접미사가 붙어 캐시가 어긋남 — 실제 겪은 버그)
-    manifest = _load_embed_manifest(collection_name) if incremental else {}
-
-    embedded, skipped = 0, 0
-    with open(jsonl_path, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            record = json.loads(line)
-            text = embed_text_builder(record)
-            text_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
-            record_id = str(record[id_field])
-
-            if incremental and manifest.get(record_id) == text_hash:
-                skipped += 1
-                continue
-
-            vector = embed_text(text, model_name=model_name)
-            point_id = _point_id(collection_name, record_id)
-            client.upsert(collection_name=collection_name, points=[PointStruct(id=point_id, vector=vector, payload=record)])
-            manifest[record_id] = text_hash
-            embedded += 1
-
-    if incremental:
-        _save_embed_manifest(collection_name, manifest)
-    log.info(f"{collection_name}: {embedded}건 임베딩·upsert, {skipped}건 변경없음 스킵 ({Path(jsonl_path).name})")
-    return embedded
+# ── 검색 (hybrid RRF fusion) ──────────────────────────────────────────────────
+def hybrid_search(client, logical: str, query: str, limit: int = 5, query_filter=None):
+    """dense+sparse 검색 후 RRF 융합 (mode=dense 면 dense 단독). ScoredPoint 리스트 반환."""
+    from qdrant_client.models import Prefetch, FusionQuery, Fusion
+    name = physical_name(logical)
+    ecfg = embedding_cfg()
+    dense_name, sparse_name = ecfg["qdrant"]["dense_vector_name"], ecfg["qdrant"]["sparse_vector_name"]
+    emb = embed_hybrid([query])[0]
+    if not is_hybrid() or not emb["sparse"]:
+        res = client.query_points(name, query=emb["dense"], using=dense_name,
+                                  limit=limit, with_payload=True, query_filter=query_filter)
+        return res.points
+    res = client.query_points(
+        name,
+        prefetch=[
+            Prefetch(query=emb["dense"], using=dense_name, limit=limit * 3),
+            Prefetch(query=_to_sparse_vector(emb["sparse"]), using=sparse_name, limit=limit * 3),
+        ],
+        query=FusionQuery(fusion=Fusion.RRF),
+        limit=limit, with_payload=True, query_filter=query_filter,
+    )
+    return res.points

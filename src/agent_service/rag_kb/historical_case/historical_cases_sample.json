@@ -1,307 +1,190 @@
 [
   {
     "doc_id": "CASE-SEED-0001",
-    "doc_type": "historical_case",
-    "title": "RF_Reflected N1 이상 및 maintenance 사례 (E14_4)",
-    "content": {
-      "symptom": "E14_4 Chamber에서 RF_Reflected(RF 반사 전력)에서 Autoencoder Anomaly Score 0.39 임계 초과 감지. 현재값 2.59-, 정상 기준선 대비 5.3σ 이탈.",
-      "context": "Recipe C6_1, Step 4(메인 플라즈마). PM 무관 구간(장기 운전). C65 예측 1599 (정상 중앙값 1012 대비 상승).",
-      "analysis": "기준 Chamber E14_1 대비 RF_Reflected scale +2.9%. 원인 후보: Match Network 튜닝 불량, Plasma Coupling 이상. TTTM/Drift 근거로 가설 평가.",
-      "action": "정비 조치: Match Network 점검 및 RF 반사파 원인 조치 (관련 부품: match_network).",
-      "outcome": "개선 제한적(가성알람 7.2% 감소, C65 0.8%) → 조치 무효 판정, 공정 검토 에스컬레이션 검토."
-    },
-    "metadata": {
-      "process": "Etch",
-      "module": "Plasma Etch",
-      "equipment_id": "EQ_01",
-      "chamber_id": "E14_4",
-      "reference_chamber": "E14_1",
-      "bay": "Bay_A",
-      "recipe": "C6_1",
-      "step": 4,
-      "sensor": [
-        "RF_Reflected"
-      ],
-      "sensor_code": "C32",
-      "recipe_param": [
-        "match_network_tuning"
-      ],
-      "related_component": [
-        "match_network"
-      ],
-      "spc_rule": [],
-      "trigger_signal": "OutlierDetected",
-      "signal_detail": {
-        "anomaly_score": 0.39
-      },
-      "severity": "Critical",
-      "defect_metric": [
-        "C65"
-      ],
-      "c65_value": 1599,
-      "scale_difference_pct": 2.9,
-      "current_value": 2.59,
-      "action_type": "maintenance",
-      "pm_related": false,
-      "pm_days_after": 39,
-      "limit_delta_pct": null,
-      "outcome_success": false,
-      "false_alarm_reduction_pct": 7.2,
-      "missed_detection": false,
-      "archetype": "A2",
-      "data_basis": "domain_case",
-      "provenance": "Etch 공정 도메인 지식 사례 — 우리 로그엔 미기록('예전에 이런 일이 있었다'류). 센서값은 실측 범위 앵커",
-      "anchor_source": "train_data.csv 실측 추출 (Step4 정착·플라즈마ON)",
-      "source": "synthetic_seed",
-      "created_at": "2025-11-03"
-    },
-    "embedding_text": "Process: Etch. Module: Plasma Etch. Sensor: RF_Reflected RF 반사 전력 Reflected Power RF 반사파 reflected. Signal: OutlierDetected Autoencoder Anomaly Score 0.39 임계 초과. Recipe: C6_1 match_network_tuning. Defect: C65. Action: maintenance. chamber E14_4 ref E14_1 scale gap 2.9% fail."
+    "chunk_id": "CASE-SEED-0001-c0",
+    "kb_type": "historical_case",
+    "text": "E14_4 Chamber C11(RF_Vdc, DC Self-Bias 전압)에서 Drift Score 0.22 임계 초과(분포 이동) 감지. 현재값 -309.5V, 정상 기준선 대비 2.5σ 이탈. Recipe C6_1, Step 4(메인 플라즈마). PM(C33 리셋) 이후 1 wafer 경과 구간. C65 예측 1021(정상 중앙값 1012 대비). 기준 Chamber E14_3 대비 RF_Vdc scale +3.2%. 원인 후보: PM 후 다중 센서 동시 Drift, 기준선 노후. TTTM/Drift 근거로 가설 평가 → limit_correction. 조치: C11(RF_Vdc) 실력치(관리 기준선)를 rolling mean±3σ 기준 -4.5% 재산정 (엔지니어 승인 후 섀도 평가). PM 후 분포 이동 확인 → 실력치 재산정 (CT 재학습은 별도 PM Cycle 트리거로 자동). 결과: 조치 후 20 wafer 구간에서 가성알람 62.5% 감소, C65 예측 평균 10.6% 감소, 추가 SPC 위반 없음. [RF_Vdc RF Vdc DC Self Bias Vdc RF bias voltage Plasma Etch C1]",
+    "title": "C11(RF_Vdc) DriftScoreUpdated limit_correction 사례 (E14_4)",
+    "source": "historical_cases_seed (generator)",
+    "section_page": "-",
+    "equipment": "EQ_01",
+    "chamber": "E14_4",
+    "sensor": "C11",
+    "rule_id": null,
+    "pm_proximity": 1,
+    "provenance": "pm_anchored",
+    "created_at": "2025-06-14",
+    "incident_id": "INC-20250614-E14_4-0001",
+    "case_id": "CASE-20250614-E14_4-0001",
+    "nelson_rule": null,
+    "trigger_signal": "DriftScoreUpdated",
+    "root_cause": "PM 후 다중 센서 동시 Drift",
+    "action_type": "limit_correction",
+    "action_taken": "C11(RF_Vdc) 실력치(관리 기준선)를 rolling mean±3σ 기준 -4.5% 재산정 (엔지니어 승인 후 섀도 평가). PM 후 분포 이동 확인 → 실력치 재산정 (CT 재학습은 별도 PM Cycle 트리거로 자동).",
+    "wafer_disposition": "release",
+    "delta_pct": -4.5,
+    "outcome_false_alarm_reduction_pct": 62.5,
+    "outcome_missed_detection": null,
+    "is_success": true,
+    "data_basis": "실제 PM 리셋 이벤트 1건(train_data.csv wafer~3692)의 실측 패턴(+4.38%)에 앵커한 합성 케이스. 센서 앵커: 데이터 사전 v3 (전수 통계 요약). 조치·결과는 합성(synthetic_seed) — 운영 중 approval_records로 대체.",
+    "severity": "Warning",
+    "archetype": "A8",
+    "scale_difference_pct": 3.2,
+    "current_value": -309.5,
+    "c65_value": 1021,
+    "recipe": "C6_1",
+    "recipe_param": [
+      "C1"
+    ]
   },
   {
     "doc_id": "CASE-SEED-0002",
-    "doc_type": "historical_case",
-    "title": "Main_GasFlow N6 이상 및 limit_correction 사례 (E14_2)",
-    "content": {
-      "symptom": "E14_2 Chamber에서 Main_GasFlow(메인 가스 유량 설정)에서 Nelson Rule N6(5점 중 4점 ±1σ 초과) 감지. 현재값 1232.29sccm, 정상 기준선 대비 2.8σ 이탈.",
-      "context": "Recipe C6_0, Step 4(메인 플라즈마). PM 무관 구간(장기 운전). C65 예측 1225 (정상 중앙값 1012 대비 상승).",
-      "analysis": "기준 Chamber E14_3 대비 Main_GasFlow scale +4.1%. 원인 후보: MFC 응답 지연, Gas Line 공급 이상. TTTM/Drift 근거로 가설 평가.",
-      "action": "Main_GasFlow 실력치(관리 기준선)를 rolling mean±3σ 기준 -5.0% 재산정 (엔지니어 승인 후 섀도 평가). MFC Calibration·가스 유량 실력치 재산정.",
-      "outcome": "개선 제한적(가성알람 8.7% 감소, C65 1.2%) → 조치 무효 판정, 공정 검토 에스컬레이션 검토."
-    },
-    "metadata": {
-      "process": "Etch",
-      "module": "Gas Delivery",
-      "equipment_id": "EQ_01",
-      "chamber_id": "E14_2",
-      "reference_chamber": "E14_3",
-      "bay": "Bay_A",
-      "recipe": "C6_0",
-      "step": 4,
-      "sensor": [
-        "Main_GasFlow"
-      ],
-      "sensor_code": "C48",
-      "recipe_param": [
-        "gas_flow_ratio",
-        "main_gas_setpoint"
-      ],
-      "related_component": [
-        "mfc",
-        "gas_line"
-      ],
-      "spc_rule": [
-        "Nelson_N6"
-      ],
-      "trigger_signal": "SPCViolationDetected",
-      "signal_detail": {
-        "nelson_rule": "N6",
-        "sensor": "Main_GasFlow"
-      },
-      "severity": "Warning",
-      "defect_metric": [
-        "C65"
-      ],
-      "c65_value": 1225,
-      "scale_difference_pct": 4.1,
-      "current_value": 1232.29,
-      "action_type": "limit_correction",
-      "pm_related": false,
-      "pm_days_after": 65,
-      "limit_delta_pct": -5.0,
-      "outcome_success": false,
-      "false_alarm_reduction_pct": 8.7,
-      "missed_detection": false,
-      "archetype": "A6",
-      "data_basis": "domain_case",
-      "provenance": "Etch 공정 도메인 지식 사례 — 우리 로그엔 미기록('예전에 이런 일이 있었다'류). 센서값은 실측 범위 앵커",
-      "anchor_source": "train_data.csv 실측 추출 (Step4 정착·플라즈마ON)",
-      "source": "synthetic_seed",
-      "created_at": "2025-06-13"
-    },
-    "embedding_text": "Process: Etch. Module: Gas Delivery. Sensor: Main_GasFlow 메인 가스 유량 설정 gas flow MFC flow 가스 유량. Signal: SPCViolationDetected Nelson Rule N6(5점 중 4점 ±1σ 초과). Recipe: C6_0 gas_flow_ratio main_gas_setpoint. Defect: C65. Action: limit_correction. chamber E14_2 ref E14_3 scale gap 4.1% fail."
+    "chunk_id": "CASE-SEED-0002-c0",
+    "kb_type": "historical_case",
+    "text": "E14_3 Chamber C11(RF_Vdc, DC Self-Bias 전압)에서 Drift Score 0.36 임계 초과(분포 이동) 감지. 현재값 -190.02V, 정상 기준선 대비 3.3σ 이탈. Recipe C6_1, Step 4(메인 플라즈마). PM(C33 리셋) 이후 2 wafer 경과 구간. C65 예측 1032(정상 중앙값 1012 대비). 기준 Chamber E14_1 대비 RF_Vdc scale +2.0%. 원인 후보: PM 후 챔버 상태 이동, 기준선 노후. TTTM/Drift 근거로 가설 평가 → limit_correction. 조치: C11(RF_Vdc) 실력치(관리 기준선)를 rolling mean±3σ 기준 +2.7% 재산정 (엔지니어 승인 후 섀도 평가). PM 후 정상 이동 판정 시 실력치(rolling mean±3σ) 재산정. 결과: 조치 후 20 wafer 구간에서 가성알람 61.9% 감소, C65 예측 평균 15.7% 감소, 추가 SPC 위반 없음. [RF_Vdc RF Vdc DC Self Bias Vdc RF bias voltage Plasma Etch C1]",
+    "title": "C11(RF_Vdc) DriftScoreUpdated limit_correction 사례 (E14_3)",
+    "source": "historical_cases_seed (generator)",
+    "section_page": "-",
+    "equipment": "EQ_01",
+    "chamber": "E14_3",
+    "sensor": "C11",
+    "rule_id": null,
+    "pm_proximity": 2,
+    "provenance": "pm_anchored",
+    "created_at": "2025-05-16",
+    "incident_id": "INC-20250516-E14_3-0002",
+    "case_id": "CASE-20250516-E14_3-0002",
+    "nelson_rule": null,
+    "trigger_signal": "DriftScoreUpdated",
+    "root_cause": "PM 후 챔버 상태 이동",
+    "action_type": "limit_correction",
+    "action_taken": "C11(RF_Vdc) 실력치(관리 기준선)를 rolling mean±3σ 기준 +2.7% 재산정 (엔지니어 승인 후 섀도 평가). PM 후 정상 이동 판정 시 실력치(rolling mean±3σ) 재산정.",
+    "wafer_disposition": "release",
+    "delta_pct": 2.7,
+    "outcome_false_alarm_reduction_pct": 61.9,
+    "outcome_missed_detection": null,
+    "is_success": true,
+    "data_basis": "실제 PM 리셋 이벤트 1건(train_data.csv wafer~3692)의 실측 패턴(+4.38%)에 앵커한 합성 케이스. 센서 앵커: 데이터 사전 v3 (전수 통계 요약). 조치·결과는 합성(synthetic_seed) — 운영 중 approval_records로 대체.",
+    "severity": "Warning",
+    "archetype": "A1",
+    "scale_difference_pct": 2.0,
+    "current_value": -190.02,
+    "c65_value": 1032,
+    "recipe": "C6_1",
+    "recipe_param": [
+      "C1"
+    ]
   },
   {
     "doc_id": "CASE-SEED-0003",
-    "doc_type": "historical_case",
-    "title": "RF_Vdc N2 이상 및 limit_correction 사례 (E14_2)",
-    "content": {
-      "symptom": "E14_2 Chamber에서 RF_Vdc(DC Self-Bias 전압)에서 Nelson Rule N2(9점 연속 동일 방향) 감지. 현재값 -204.34V, 정상 기준선 대비 2.6σ 이탈.",
-      "context": "Recipe C6_1, Step 4(메인 플라즈마). PM(C33 리셋) 이후 1 wafer 경과 구간. C65 예측 1492 (정상 중앙값 1012 대비 상승).",
-      "analysis": "기준 Chamber E14_1 대비 RF_Vdc scale +3.0%. 원인 후보: PM 후 챔버 상태 이동, 기준선 노후. TTTM/Drift 근거로 가설 평가.",
-      "action": "RF_Vdc 실력치(관리 기준선)를 rolling mean±3σ 기준 +4.6% 재산정 (엔지니어 승인 후 섀도 평가). PM 후 정상 이동 판정 시 실력치(mean±3σ) 재산정.",
-      "outcome": "개선 제한적(가성알람 17.9% 감소, C65 2.9%) → 조치 무효 판정, 공정 검토 에스컬레이션 검토."
-    },
-    "metadata": {
-      "process": "Etch",
-      "module": "Plasma Etch",
-      "equipment_id": "EQ_01",
-      "chamber_id": "E14_2",
-      "reference_chamber": "E14_1",
-      "bay": "Bay_A",
-      "recipe": "C6_1",
-      "step": 4,
-      "sensor": [
-        "RF_Vdc"
-      ],
-      "sensor_code": "C11",
-      "recipe_param": [
-        "rf_bias_power",
-        "source_rf_power"
-      ],
-      "related_component": [
-        "rf_generator",
-        "match_network"
-      ],
-      "spc_rule": [
-        "Nelson_N2"
-      ],
-      "trigger_signal": "SPCViolationDetected",
-      "signal_detail": {
-        "nelson_rule": "N2",
-        "sensor": "RF_Vdc"
-      },
-      "severity": "Warning",
-      "defect_metric": [
-        "C65"
-      ],
-      "c65_value": 1492,
-      "scale_difference_pct": 3.0,
-      "current_value": -204.34,
-      "action_type": "limit_correction",
-      "pm_related": true,
-      "pm_days_after": 1,
-      "limit_delta_pct": 4.6,
-      "outcome_success": false,
-      "false_alarm_reduction_pct": 17.9,
-      "missed_detection": false,
-      "archetype": "A1",
-      "data_basis": "pm_anchored",
-      "provenance": "실제 PM 리셋 이벤트 1건(train_data.csv wafer~3692)의 실측 패턴(+4.38%)에 앵커한 합성 케이스 — 관측 자체가 아니라 그 1건을 앵커로 변주",
-      "anchor_source": "train_data.csv 실측 추출 (Step4 정착·플라즈마ON)",
-      "source": "synthetic_seed",
-      "created_at": "2025-08-28"
-    },
-    "embedding_text": "Process: Etch. Module: Plasma Etch. Sensor: RF_Vdc DC Self-Bias 전압 RF Vdc DC Self Bias Vdc RF bias voltage. Signal: SPCViolationDetected Nelson Rule N2(9점 연속 동일 방향). Recipe: C6_1 rf_bias_power source_rf_power. Defect: C65. Action: limit_correction. post PM chamber E14_2 ref E14_1 scale gap 3.0% fail."
+    "chunk_id": "CASE-SEED-0003-c0",
+    "kb_type": "historical_case",
+    "text": "E14_3 Chamber C11(RF_Vdc, DC Self-Bias 전압)에서 Nelson Rule N5(3점 중 2점 ±2σ 초과) 감지. 현재값 -196.2V, 정상 기준선 대비 3.0σ 이탈. Recipe C6_1, Step 4(메인 플라즈마). PM(C33 리셋) 이후 11 wafer 경과 구간. C65 예측 1317(정상 중앙값 1012 대비). 기준 Chamber E14_1 대비 RF_Vdc scale +3.9%. 원인 후보: Seasoning 불충분, PM 직후 기준선 노후. TTTM/Drift 근거로 가설 평가 → limit_correction. 조치: C11(RF_Vdc) 실력치(관리 기준선)를 rolling mean±3σ 기준 +3.1% 재산정 (엔지니어 승인 후 섀도 평가). 추가 Seasoning 또는 PM 이후 구간 실력치 재산정. 결과: 조치 후 20 wafer 구간에서 가성알람 49.6% 감소, C65 예측 평균 13.3% 감소, 추가 SPC 위반 없음. [RF_Vdc RF Vdc DC Self Bias Vdc RF bias voltage Plasma Etch C1]",
+    "title": "C11(RF_Vdc) SPCViolationDetected limit_correction 사례 (E14_3)",
+    "source": "historical_cases_seed (generator)",
+    "section_page": "-",
+    "equipment": "EQ_01",
+    "chamber": "E14_3",
+    "sensor": "C11",
+    "rule_id": "N5",
+    "pm_proximity": 11,
+    "provenance": "pm_anchored",
+    "created_at": "2025-06-25",
+    "incident_id": "INC-20250625-E14_3-0003",
+    "case_id": "CASE-20250625-E14_3-0003",
+    "nelson_rule": "N5",
+    "trigger_signal": "SPCViolationDetected",
+    "root_cause": "Seasoning 불충분",
+    "action_type": "limit_correction",
+    "action_taken": "C11(RF_Vdc) 실력치(관리 기준선)를 rolling mean±3σ 기준 +3.1% 재산정 (엔지니어 승인 후 섀도 평가). 추가 Seasoning 또는 PM 이후 구간 실력치 재산정.",
+    "wafer_disposition": "release",
+    "delta_pct": 3.1,
+    "outcome_false_alarm_reduction_pct": 49.6,
+    "outcome_missed_detection": null,
+    "is_success": true,
+    "data_basis": "실제 PM 리셋 이벤트 1건(train_data.csv wafer~3692)의 실측 패턴(+4.38%)에 앵커한 합성 케이스. 센서 앵커: 데이터 사전 v3 (전수 통계 요약). 조치·결과는 합성(synthetic_seed) — 운영 중 approval_records로 대체.",
+    "severity": "Warning",
+    "archetype": "A10",
+    "scale_difference_pct": 3.9,
+    "current_value": -196.2,
+    "c65_value": 1317,
+    "recipe": "C6_1",
+    "recipe_param": [
+      "C1"
+    ]
   },
   {
     "doc_id": "CASE-SEED-0004",
-    "doc_type": "historical_case",
-    "title": "Chuck_Temp N2 이상 및 maintenance 사례 (E14_4)",
-    "content": {
-      "symptom": "E14_4 Chamber에서 Chuck_Temp(히터/척 온도)에서 Drift Score 0.5 임계 초과(분포 이동) 감지. 현재값 228.6C, 정상 기준선 대비 4.7σ 이탈.",
-      "context": "Recipe C6_0, Step 4(메인 플라즈마). PM 무관 구간(장기 운전). C65 예측 1348 (정상 중앙값 1012 대비 상승).",
-      "analysis": "기준 Chamber E14_2 대비 Chuck_Temp scale +3.2%. 원인 후보: ESC 냉각 효율 저하, He Backside Cooling 이상. TTTM/Drift 근거로 가설 평가.",
-      "action": "정비 조치: He Pressure·Chuck 온도 제어 조건 점검 (관련 부품: esc, heater).",
-      "outcome": "조치 후 20 wafer 구간에서 가성알람 77.7% 감소, C65 예측 평균 10.0% 감소, 추가 SPC 위반 없음. 미탐 없음."
-    },
-    "metadata": {
-      "process": "Etch",
-      "module": "Thermal",
-      "equipment_id": "EQ_01",
-      "chamber_id": "E14_4",
-      "reference_chamber": "E14_2",
-      "bay": "Bay_A",
-      "recipe": "C6_0",
-      "step": 4,
-      "sensor": [
-        "Chuck_Temp"
-      ],
-      "sensor_code": "C17",
-      "recipe_param": [
-        "esc_temperature_setpoint"
-      ],
-      "related_component": [
-        "esc",
-        "heater"
-      ],
-      "spc_rule": [],
-      "trigger_signal": "DriftScoreUpdated",
-      "signal_detail": {
-        "is_pm_drift_detected": false,
-        "drift_score": 0.5,
-        "days_since_last_pm": 54
-      },
-      "severity": "Warning",
-      "defect_metric": [
-        "C65"
-      ],
-      "c65_value": 1348,
-      "scale_difference_pct": 3.2,
-      "current_value": 228.6,
-      "action_type": "maintenance",
-      "pm_related": false,
-      "pm_days_after": 54,
-      "limit_delta_pct": null,
-      "outcome_success": true,
-      "false_alarm_reduction_pct": 77.7,
-      "missed_detection": false,
-      "archetype": "A4",
-      "data_basis": "domain_case",
-      "provenance": "Etch 공정 도메인 지식 사례 — 우리 로그엔 미기록('예전에 이런 일이 있었다'류). 센서값은 실측 범위 앵커",
-      "anchor_source": "train_data.csv 실측 추출 (Step4 정착·플라즈마ON)",
-      "source": "synthetic_seed",
-      "created_at": "2025-02-24"
-    },
-    "embedding_text": "Process: Etch. Module: Thermal. Sensor: Chuck_Temp 히터/척 온도 ESC Temp chuck temperature 히터 온도. Signal: DriftScoreUpdated Drift Score 0.5 임계 초과(분포 이동). Recipe: C6_0 esc_temperature_setpoint. Defect: C65. Action: maintenance. chamber E14_4 ref E14_2 scale gap 3.2% success."
+    "chunk_id": "CASE-SEED-0004-c0",
+    "kb_type": "historical_case",
+    "text": "E14_3 Chamber C17(Chuck_Temp, 히터/척 온도)에서 Drift Score 0.46 임계 초과(분포 이동) 감지. 현재값 283.93C, 정상 기준선 대비 3.7σ 이탈. Recipe C6_0, Step 4(메인 플라즈마). PM 무관 구간(장기 운전). C65 예측 1125(정상 중앙값 1012 대비). 기준 Chamber E14_1 대비 Chuck_Temp scale +6.2%. 원인 후보: ESC 냉각 효율 저하, He Backside Cooling 이상. TTTM/Drift 근거로 가설 평가 → maintenance. 조치: 정비 조치: He Pressure·Chuck 온도 제어 조건 점검 (관련 부품: esc, heater). 결과: 조치 후 20 wafer 구간에서 가성알람 59.7% 감소, C65 예측 평균 14.1% 감소, 추가 SPC 위반 없음. [Chuck_Temp ESC Temp chuck temperature 히터 온도 Thermal ]",
+    "title": "C17(Chuck_Temp) DriftScoreUpdated maintenance 사례 (E14_3)",
+    "source": "historical_cases_seed (generator)",
+    "section_page": "-",
+    "equipment": "EQ_01",
+    "chamber": "E14_3",
+    "sensor": "C17",
+    "rule_id": null,
+    "pm_proximity": null,
+    "provenance": "domain_case",
+    "created_at": "2025-02-17",
+    "incident_id": "INC-20250217-E14_3-0004",
+    "case_id": "CASE-20250217-E14_3-0004",
+    "nelson_rule": null,
+    "trigger_signal": "DriftScoreUpdated",
+    "root_cause": "ESC 냉각 효율 저하",
+    "action_type": "maintenance",
+    "action_taken": "정비 조치: He Pressure·Chuck 온도 제어 조건 점검 (관련 부품: esc, heater).",
+    "wafer_disposition": "release",
+    "delta_pct": null,
+    "outcome_false_alarm_reduction_pct": 59.7,
+    "outcome_missed_detection": null,
+    "is_success": true,
+    "data_basis": "Etch 공정 도메인 지식 사례 — 우리 로그엔 미기록. 센서값은 실측 범위 앵커. 센서 앵커: 데이터 사전 v3 (전수 통계 요약). 조치·결과는 합성(synthetic_seed) — 운영 중 approval_records로 대체.",
+    "severity": "Warning",
+    "archetype": "A4",
+    "scale_difference_pct": 6.2,
+    "current_value": 283.93,
+    "c65_value": 1125,
+    "recipe": "C6_0",
+    "recipe_param": []
   },
   {
     "doc_id": "CASE-SEED-0005",
-    "doc_type": "historical_case",
-    "title": "RF_Vdc N3 이상 및 ct_trigger 사례 (E14_3)",
-    "content": {
-      "symptom": "E14_3 Chamber에서 RF_Vdc(DC Self-Bias 전압)에서 Autoencoder Anomaly Score 0.85 임계 초과 감지. 현재값 -361.2V, 정상 기준선 대비 5.0σ 이탈.",
-      "context": "Recipe C6_1, Step 4(메인 플라즈마). PM(C33 리셋) 이후 3 wafer 경과 구간. C65 예측 1114 (정상 중앙값 1012 대비 상승).",
-      "analysis": "기준 Chamber E14_1 대비 RF_Vdc scale +5.2%. 원인 후보: PM 후 다중 센서 동시 Drift, 모델 성능 열화. TTTM/Drift 근거로 가설 평가.",
-      "action": "Autoencoder 재학습(CT) + 실력치 재산정 공통 트리거. PM 후 Qual Wafer 검증 통과 후 재학습 승인.",
-      "outcome": "조치 후 20 wafer 구간에서 가성알람 77.3% 감소, C65 예측 평균 19.0% 감소, 추가 SPC 위반 없음. 미탐 없음."
-    },
-    "metadata": {
-      "process": "Etch",
-      "module": "FDC MLOps",
-      "equipment_id": "EQ_01",
-      "chamber_id": "E14_3",
-      "reference_chamber": "E14_1",
-      "bay": "Bay_B",
-      "recipe": "C6_1",
-      "step": 4,
-      "sensor": [
-        "RF_Vdc"
-      ],
-      "sensor_code": "C11",
-      "recipe_param": [
-        "rf_bias_power",
-        "source_rf_power"
-      ],
-      "related_component": [
-        "rf_generator",
-        "match_network"
-      ],
-      "spc_rule": [],
-      "trigger_signal": "OutlierDetected",
-      "signal_detail": {
-        "anomaly_score": 0.85
-      },
-      "severity": "Critical",
-      "defect_metric": [
-        "C65"
-      ],
-      "c65_value": 1114,
-      "scale_difference_pct": 5.2,
-      "current_value": -361.2,
-      "action_type": "ct_trigger",
-      "pm_related": true,
-      "pm_days_after": 3,
-      "limit_delta_pct": null,
-      "outcome_success": true,
-      "false_alarm_reduction_pct": 77.3,
-      "missed_detection": false,
-      "archetype": "A8",
-      "data_basis": "pm_anchored",
-      "provenance": "실제 PM 리셋 이벤트 1건(train_data.csv wafer~3692)의 실측 패턴(+4.38%)에 앵커한 합성 케이스 — 관측 자체가 아니라 그 1건을 앵커로 변주",
-      "anchor_source": "train_data.csv 실측 추출 (Step4 정착·플라즈마ON)",
-      "source": "synthetic_seed",
-      "created_at": "2025-07-13"
-    },
-    "embedding_text": "Process: Etch. Module: FDC MLOps. Sensor: RF_Vdc DC Self-Bias 전압 RF Vdc DC Self Bias Vdc RF bias voltage. Signal: OutlierDetected Autoencoder Anomaly Score 0.85 임계 초과. Recipe: C6_1 rf_bias_power source_rf_power. Defect: C65. Action: ct_trigger. post PM chamber E14_3 ref E14_1 scale gap 5.2% success."
+    "chunk_id": "CASE-SEED-0005-c0",
+    "kb_type": "historical_case",
+    "text": "E14_4 Chamber C11(RF_Vdc, DC Self-Bias 전압)에서 Drift Score 0.23 임계 초과(분포 이동) 감지. 현재값 -325.98V, 정상 기준선 대비 3.3σ 이탈. Recipe C6_1, Step 4(메인 플라즈마). PM(C33 리셋) 이후 8 wafer 경과 구간. C65 예측 1063(정상 중앙값 1012 대비). 기준 Chamber E14_3 대비 RF_Vdc scale +3.3%. 원인 후보: PM 후 챔버 상태 이동, 기준선 노후. TTTM/Drift 근거로 가설 평가 → limit_correction. 조치: C11(RF_Vdc) 실력치(관리 기준선)를 rolling mean±3σ 기준 -3.4% 재산정 (엔지니어 승인 후 섀도 평가). PM 후 정상 이동 판정 시 실력치(rolling mean±3σ) 재산정. 결과: 조치 후 20 wafer 구간에서 가성알람 75.2% 감소, C65 예측 평균 12.2% 감소, 추가 SPC 위반 없음. [RF_Vdc RF Vdc DC Self Bias Vdc RF bias voltage Plasma Etch C1]",
+    "title": "C11(RF_Vdc) DriftScoreUpdated limit_correction 사례 (E14_4)",
+    "source": "historical_cases_seed (generator)",
+    "section_page": "-",
+    "equipment": "EQ_01",
+    "chamber": "E14_4",
+    "sensor": "C11",
+    "rule_id": null,
+    "pm_proximity": 8,
+    "provenance": "pm_anchored",
+    "created_at": "2025-05-05",
+    "incident_id": "INC-20250505-E14_4-0005",
+    "case_id": "CASE-20250505-E14_4-0005",
+    "nelson_rule": null,
+    "trigger_signal": "DriftScoreUpdated",
+    "root_cause": "PM 후 챔버 상태 이동",
+    "action_type": "limit_correction",
+    "action_taken": "C11(RF_Vdc) 실력치(관리 기준선)를 rolling mean±3σ 기준 -3.4% 재산정 (엔지니어 승인 후 섀도 평가). PM 후 정상 이동 판정 시 실력치(rolling mean±3σ) 재산정.",
+    "wafer_disposition": "none",
+    "delta_pct": -3.4,
+    "outcome_false_alarm_reduction_pct": 75.2,
+    "outcome_missed_detection": null,
+    "is_success": true,
+    "data_basis": "실제 PM 리셋 이벤트 1건(train_data.csv wafer~3692)의 실측 패턴(+4.38%)에 앵커한 합성 케이스. 센서 앵커: 데이터 사전 v3 (전수 통계 요약). 조치·결과는 합성(synthetic_seed) — 운영 중 approval_records로 대체.",
+    "severity": "Warning",
+    "archetype": "A1",
+    "scale_difference_pct": 3.3,
+    "current_value": -325.98,
+    "c65_value": 1063,
+    "recipe": "C6_1",
+    "recipe_param": [
+      "C1"
+    ]
   }
 ]

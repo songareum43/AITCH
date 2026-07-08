@@ -1,0 +1,18 @@
+{
+  "total": 78,
+  "kb_type": "recipe_r2r_log",
+  "linked_incident_ids": 78,
+  "by_direction": {
+    "down": 46,
+    "up": 32
+  },
+  "by_parameter": {
+    "C57": 16,
+    "C1": 29,
+    "C4": 33
+  },
+  "is_success": {
+    "True": 59,
+    "False": 19
+  }
+}

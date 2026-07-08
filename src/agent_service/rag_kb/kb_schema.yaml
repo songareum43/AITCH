@@ -1,0 +1,177 @@
+# =============================================================================
+# config/kb_schema.yaml — KB(Qdrant 벡터) 5컬렉션 저작·적재 계약 (단일 소스)
+# -----------------------------------------------------------------------------
+# 정본: "KB 5컬렉션 스키마 레퍼런스 v1" (2026-07-07)
+# 역할:
+#   1) JSONL 저작 가이드  — 각 컬렉션이 채워야 할 필드/enum 명세
+#   2) qdrant_init 소비    — collections + payload_indexes + 임베딩(dense/sparse) 설정
+#   3) qdrant_ingest 소비  — common_payload/enum 검증 후 적재
+# 원칙: KB = 근거 서사 + 의미검색 · Postgres = 정밀 수치 + 정확 필터 + 통계 + 감사
+# 규약: 임베딩 모델/청킹 변경 = 새 컬렉션 버전(v2) (CLAUDE.md 4-2). 기존 컬렉션 덮어쓰기 금지.
+# =============================================================================
+
+version: v1   # 청킹/필드 스키마 개정 시 v2 → 컬렉션 물리명에 반영
+
+# -----------------------------------------------------------------------------
+# 임베딩 — hybrid(dense+sparse). bge-m3를 기본으로 고른 이유가 하이브리드 강점.
+#   dense  : 의미 유사도 (Cosine)
+#   sparse : 어휘 매칭 (C코드·에러코드·파라미터ID 같은 정확 토큰에 강함)
+# 물리 컬렉션명 규칙: <collection>__<model_slug>__<version>  (모델 교체 시 세트로 변경)
+#   예) historical_case__bge_m3__v1
+# 후보는 벤치(hit@k) 후 확정 — 모델을 바꾸면 registry의 dims/distance가 세트로 따라감.
+# -----------------------------------------------------------------------------
+embedding:
+  mode: hybrid              # hybrid(dense+sparse) | dense
+  model: BAAI/bge-m3        # 후보: Qwen3-Embedding, KORPatent-BGE (벤치 후 확정)
+  text_field: text          # 임베딩 대상 = 공통 payload의 text (청크 원문). 전 컬렉션 동일.
+  registry:                 # 모델별 벡터 스펙 (교체 시 이 표만 갱신)
+    BAAI/bge-m3:     {dense_dims: 1024, distance: Cosine, sparse: true}
+    KORPatent-BGE:   {dense_dims: 1024, distance: Cosine, sparse: false}  # bge-m3 기반, sparse 미검증
+    Qwen3-Embedding: {dense_dims: 1024, distance: Cosine, sparse: false}  # ⚠ 실제 dims 확인 필요
+  qdrant:
+    dense_vector_name: dense
+    sparse_vector_name: sparse   # mode=hybrid일 때만 컬렉션에 sparse config 생성
+
+# -----------------------------------------------------------------------------
+# enum 고정 값 — 저작·적재 시 이 값만 허용 (오타/표기 흔들림 차단)
+# -----------------------------------------------------------------------------
+enums:
+  kb_type: [error_manual, process_knowledge, historical_case, limit_change_log, recipe_r2r_log]
+  provenance: [manual, pm_anchored, domain_case, simulator, synthetic_seed]
+  confidence_grade: ["✅", "🔶", "❓"]   # process_knowledge 전용
+  # 근본원인 대응 조치 (Supervisor 4지선다에 정렬 — 기획서 v4.5 line 629).
+  #   recipe_r2r=②공정조건 이탈 · limit_correction=③기준선 노후 · maintenance=①진짜 장비이상 · escalation=④모두 아님
+  #   monitor=고정 조치목록(v4.5 line 637). ct_trigger는 조치옵션 아님(별도 CT 재학습 루프) → 제외.
+  action_type: [recipe_r2r, limit_correction, maintenance, monitor, escalation]
+  # 웨이퍼 처분 — action_type과 별개 축 (동시 발생). 정밀 이력은 Postgres wafer_dispositions.
+  wafer_disposition: [scrap, release, hold, none]
+
+# -----------------------------------------------------------------------------
+# 공통 payload — 5컬렉션 전부 동일하게 보유 (14필드)
+#   type 표기: str | float | ts | enum | nullable(x)
+# -----------------------------------------------------------------------------
+common_payload:
+  doc_id:       {type: str,   desc: "rag_documents FK"}
+  chunk_id:     {type: str,   desc: "청크 ID"}
+  kb_type:      {type: enum,  enum: kb_type}
+  text:         {type: str,   desc: "임베딩 대상(청크 원문/서사)"}
+  title:        {type: str}
+  source:       {type: str,   desc: "출처"}
+  section_page: {type: str,   desc: "원문 위치(페이지·슬라이드)"}
+  equipment:    {type: str,   index: true}
+  chamber:      {type: str,   index: true}
+  sensor:       {type: str,   index: true, desc: "C코드 센서 (예: C11)"}
+  rule_id:      {type: str,   index: true, nullable: true, desc: "Nelson N1~N8"}
+  pm_proximity: {type: str,   index: true, desc: "PM 근접도 (str|float)"}
+  provenance:   {type: enum,  enum: provenance}
+  created_at:   {type: ts}
+
+# qdrant_init이 생성할 payload 인덱스 (필터 대상)
+payload_indexes: [kb_type, equipment, chamber, sensor, rule_id, pm_proximity]
+
+# -----------------------------------------------------------------------------
+# 5컬렉션 — kind(지식형/사건형/조치로그형), Postgres 대응 테이블, 전용 payload
+# 관계: 사건형(historical_case) ↔ 로그형(limit/recipe)은 incident_id로 연결 (형제 관계).
+#       HC 1건=사건, 로그 1건=조치. HC가 부모가 아님.
+# -----------------------------------------------------------------------------
+collections:
+
+  # 1) 지식형 — 상황 무관 지식
+  error_manual:
+    kind: knowledge
+    purpose: "장비 에러코드·정비 조치 검색 (옵션③ 정비 근거)"
+    id_field: manual_id            # ID 포맷: ERR-*
+    postgres: rag_documents        # 메타만
+    payload:
+      error_code:        {type: str}
+      symptom:           {type: str}
+      cause:             {type: str}
+      corrective_action: {type: str}
+      part:              {type: str}
+      severity:          {type: str}
+
+  process_knowledge:
+    kind: knowledge
+    purpose: "센서→원인 공정지식 + recipe 파라미터→효과 지식 (원인추론·옵션① 근거)"
+    id_field: knowledge_id
+    postgres: rag_documents
+    lookup_complement: sensor_mapping.json   # 표 원본 청킹 금지 — 센서 오검색 방지
+    payload:
+      sensor:           {type: str}
+      sensor_name:      {type: str}
+      physical_meaning: {type: str}
+      cause_effect:     {type: str}
+      direction:        {type: str}
+      confidence_grade: {type: enum, enum: confidence_grade}
+      related_step:     {type: str}
+      card_type:        {type: str}
+
+  # 2) 사건형 — 유사 사건 검색(4지선다 판단 참조)
+  historical_case:
+    kind: event
+    purpose: "유사 사건 검색 — 조치 고르기 전 판단(4지선다) 참조"
+    id_field: case_id              # ID 포맷: CASE-*  (incident_id: INC-*)
+    postgres: historical_cases     # 성공률 통계·KPI 집계
+    payload:
+      incident_id:                          {type: str}
+      case_id:                              {type: str}
+      nelson_rule:                          {type: str, nullable: true}
+      trigger_signal:                       {type: str}
+      root_cause:                           {type: str}
+      action_type:                          {type: enum, enum: action_type, desc: "근본원인 대응 (4지선다)"}
+      action_taken:                         {type: str}
+      wafer_disposition:                    {type: enum, enum: wafer_disposition, nullable: true, desc: "영향 웨이퍼 처분(요약) — action_type과 별개 축"}
+      delta_pct:                            {type: float, nullable: true}
+      outcome_false_alarm_reduction_pct:    {type: float, nullable: true}
+      outcome_missed_detection:             {type: str,   nullable: true}
+      is_success:                           {type: bool, nullable: true, desc: "monitor·escalation은 성공 판정 대상 아님 → null"}
+      data_basis:                           {type: str, desc: "실측/추정/합성 근거 서술"}
+
+  # 3) 조치로그형 — incident_id로 사건과 연결
+  limit_change_log:
+    kind: action_log
+    purpose: "실력치(관리한계) 재설정 근거·이력 (옵션② precedent)"
+    id_field: correction_id        # ID 포맷: LIM-*
+    postgres: limit_corrections    # center/ucl/lcl·섀도 평가
+    payload:
+      incident_id:                        {type: str}
+      correction_id:                      {type: str}
+      sensor_window:                      {type: str}
+      limit_version_before:               {type: str}
+      limit_version_after:                {type: str}
+      center_before:                      {type: float}
+      center_after:                       {type: float}
+      delta_pct:                          {type: float}
+      trigger_type:                       {type: str, desc: "periodic|incident"}
+      calc_window_n:                      {type: int}
+      rationale:                          {type: str}
+      shadow_false_alarm_reduction_pct:   {type: float, nullable: true}
+      shadow_missed_detection:            {type: str,   nullable: true}
+
+  recipe_r2r_log:
+    kind: action_log
+    purpose: "검증된 recipe setpoint 튜닝 사례 (옵션① 값 결정 근거)"
+    id_field: recipe_correction_id  # ID 포맷: (recipe correction)
+    postgres: recipe_corrections    # setpoint 수치·verify·상태 PROPOSED→VERIFIED
+    payload:
+      incident_id:           {type: str}
+      recipe_correction_id:  {type: str}
+      recipe_id:             {type: str}
+      step:                  {type: str}
+      parameter_id:          {type: str}
+      tuning_direction:      {type: str}
+      delta_pct:             {type: float}
+      shap_basis:            {type: str}
+      expected_effect:       {type: str}
+      observed_effect:       {type: str, nullable: true}
+      is_success:            {type: bool, nullable: true}   # outcome
+
+# -----------------------------------------------------------------------------
+# rag_documents (레지스트리 / 브리지) — Postgres
+#   5컬렉션 전 문서 메타. 논리 kb_type(5) ↔ 물리 qdrant_collection(5) 매핑.
+#   컬럼: doc_id, kb_type, title, source, qdrant_collection
+#   kb_type CHECK 제약 = enums.kb_type 5값.
+# -----------------------------------------------------------------------------
+registry:
+  postgres_table: rag_documents
+  maps: "kb_type(논리 5) ↔ qdrant_collection(물리 5)"
