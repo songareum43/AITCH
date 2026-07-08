@@ -2,7 +2,7 @@
 """
 [공용] Qdrant 벡터 DB 코어 유틸리티 — kb_schema.yaml 소비형 (agent_service RAG)
 ================================================================================
-단일 소스 : rag_kb/kb_schema.yaml (KB 5컬렉션 계약)
+단일 소스 : config/kb_schema.yaml (KB 5컬렉션 계약)
 임베딩    : BAAI/bge-m3 hybrid(dense + sparse lexical weights) — FlagEmbedding
 컬렉션명  : <logical>__<model_slug>__<version>  (모델/청킹 교체 = 새 컬렉션 · CLAUDE.md 4-2)
 
@@ -26,7 +26,7 @@ for _stream in (sys.stdout, sys.stderr):
 logging.basicConfig(level=logging.INFO, format="%(asctime)s │ %(levelname)-7s │ [vectordb] %(message)s")
 log = logging.getLogger("vectordb")
 
-SCHEMA_PATH = Path(__file__).resolve().parent / "rag_kb" / "kb_schema.yaml"
+SCHEMA_PATH = Path(__file__).resolve().parent / "config" / "kb_schema.yaml"
 RAG_KB_DIR = Path(__file__).resolve().parent / "rag_kb"
 DEFAULT_QDRANT_URL = "http://localhost:6333"
 
@@ -34,7 +34,7 @@ DEFAULT_QDRANT_URL = "http://localhost:6333"
 # ── 스키마 로딩 ───────────────────────────────────────────────────────────────
 @functools.lru_cache(maxsize=1)
 def load_schema() -> dict:
-    """rag_kb/kb_schema.yaml 을 로드한다 (프로세스당 1회 캐시)."""
+    """config/kb_schema.yaml 을 로드한다 (프로세스당 1회 캐시)."""
     import yaml
     with open(SCHEMA_PATH, encoding="utf-8") as f:
         return yaml.safe_load(f)
@@ -215,6 +215,16 @@ def upsert_records(client, logical: str, records: list, batch_size: int = 64) ->
 
 
 # ── 검색 (hybrid RRF fusion) ──────────────────────────────────────────────────
+def dense_search(client, logical: str, query: str, limit: int = 5, query_filter=None):
+    """dense 벡터만으로 검색 (sparse 제외). hybrid_search 와 동일 인덱스에서 dense-only 비교용."""
+    name = physical_name(logical)
+    dense_name = embedding_cfg()["qdrant"]["dense_vector_name"]
+    emb = embed_hybrid([query])[0]
+    res = client.query_points(name, query=emb["dense"], using=dense_name,
+                              limit=limit, with_payload=True, query_filter=query_filter)
+    return res.points
+
+
 def hybrid_search(client, logical: str, query: str, limit: int = 5, query_filter=None):
     """dense+sparse 검색 후 RRF 융합 (mode=dense 면 dense 단독). ScoredPoint 리스트 반환."""
     from qdrant_client.models import Prefetch, FusionQuery, Fusion

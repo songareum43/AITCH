@@ -59,7 +59,7 @@ ct:
 # --- D. Agent / LLM (C 신은비) --------------------------------------------------
 agent:
   rag_top_k: 5                          # D1 (필터 후)
-  similarity_min: 0.7                   # D2 cosine 기준 (D18)
+  similarity_min: 0.7                   # D2 cosine 기준 (D18) — hybrid는 RRF 융합이라 dense prefetch 단계에 적용(융합 전). 코드 반영 필요
   json_parse_retry: 2                   # D3 [헌법 6-3 고정]
   slow_path_max_sec: 30                 # D4 slow-path 목표 지연
   fast_slow_cutoff: 31                  # D4-보조 — 31 = 분기 비활성(가동 건 전부 slow).
@@ -68,8 +68,9 @@ agent:
   recipe_delta_max_pct: 3.0             # D6 setpoint ±3% / 1회 (초과 제안 = 에스컬레이션)
 
 llm:                                    # 운용 방침: 로컬 LLM + AWS GPU 셀프호스팅 (외부 API 미사용)
-  embedding_model: null                 # D7 🔄 TODO: C 벤치 후 확정 (기본 후보 BAAI/bge-m3) — cases_v1 시딩 전
-  kb_seed_target_chunks: 10000          # D8 KB 4종 합산 (배분 비율 미정)
+  embedding_model: BAAI/bge-m3          # D7 잠정확정(hybrid 강점). 단일소스=kb_schema.yaml embedding.model.
+                                        #   후보 3종(bge-m3 / sttempler/KORPatent-BGE / Qwen3-Embedding) EC2 벤치 후 최종
+  kb_seed_target_chunks: 10000          # D8 KB 5종 합산 (배분 비율 미정 · 현재 시딩 1,372: em624/hc500/lim170/rcp78, pk0=DRAM 보류)
   gen_model: null                       # D9 🆕 TODO: 미니 벤치 후 (후보: Qwen3-30B-A3B Q4 / EXAONE 32B / Gemma 27B)
   temperature: 0.15                     # D10 (0.1~0.2 — 벤치로 최종화)
   max_output_tokens: 2000               # D11 (리포트 템플릿 확정 후 재조정)
@@ -79,17 +80,19 @@ llm:                                    # 운용 방침: 로컬 LLM + AWS GPU �
   call_retry: 1                         # D14 (D3 파싱 재시도와 별개)
 
 retrieval:
-  chunk_tokens: 400                     # D15 (300~500 — KB 특성 보고 확정)
-  chunk_overlap_pct: 15                 # D15
-  reranker_model: bge-reranker-v2       # D16 (도입 여부 + D4 지연 영향 검토 중)
+  chunk_tokens: 400                     # D15 설계목표(300~500). 구현(chunking.py)은 섹션heading 우선분할 + 문자기준
+  chunk_chars: 900                      # D15 구현값 — error_manual 청커 실제(≈300~400토큰). 로그·사건형은 1레코드=1청크
+  chunk_overlap_pct: 0                  # D15 구현 — heading 경계분할이라 overlap 미사용(원래안 15%는 미적용)
+  reranker_model: bge-reranker-v2       # D16 (도입 여부 + D4 지연 영향 검토 중 — 미구현)
   rerank_top_k: 5                       # D16
-  hybrid_dense_weight: 0.7              # D17 dense:sparse = 0.7:0.3 (D7 확정 후)
+  fusion_method: rrf                    # D17 hybrid 융합 = RRF(rank fusion, vectordb.hybrid_search). 코드 정합
+  hybrid_dense_weight: 0.7              # D17 dense:sparse 가중 — RRF에선 미적용(가중융합=DBSF 전환 시 사용)
   distance_metric: cosine               # D18
   normalize: true                       # D18
   qdrant_ef_search: 64                  # D19 (D8 규모 확정 후 조정)
   qdrant_m: 16                          # D19
 
-# deploy(D20~D22)는 인프라 값이라 .env/compose에서 관리 — 참고: g6e.xlarge 권장, AWQ 4bit 기본
+# deploy(D20~D22) 배포 인스턴스·양자화·서빙 배치는 src/agent_service/config/deploy.yaml 로 분리 (D절, C 신은비)
 
 # --- E. 시뮬레이터 / 운영 (PM 윤준호) --------------------------------------------
 simulator:

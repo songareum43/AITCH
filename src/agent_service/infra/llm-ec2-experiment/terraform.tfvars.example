@@ -1,0 +1,26 @@
+# 복사해서 사용: cp terraform.tfvars.example terraform.tfvars
+# terraform.tfvars 는 .gitignore 대상(민감값 커밋 금지).
+
+# --- 필수 ---
+model_s3_bucket = "aitch-llm-models"      # 모델이 들어있는 기존 S3 버킷
+allowed_cidr    = "1.2.3.4/32"            # 반드시 본인 공인 IP/32 로 좁힐 것
+
+# --- 선택 (deploy.yaml D20~D22 미러) ---
+# instance_type      = "g5.xlarge"        # D20 기본(24GB, 비용우선). Qwen3-8B 임베딩+LLM 동시면만 "g6e.xlarge"(48GB)
+# model_quantization = "q4_k_m"           # deploy.yaml D22 (Ollama=GGUF Q4_K_M)
+# spot_max_price     = "0.60"             # 스팟 상한(USD/h). null이면 온디맨드가 상한 (g5 온디맨드≈1.0)
+# root_volume_size   = 100                 # GB
+# model_s3_prefix    = "models/"
+# ollama_model_name  = "custom-llm"
+# key_pair_name      = "my-keypair"        # SSH 원하면. null이면 SSM만
+# expose_ollama_port = true
+# create_model_bucket = false              # true면 TF가 버킷 생성(destroy 시 함께 삭제)
+
+# --- 임베딩 비교 실험 (LLM과 같은 박스) ---
+# 켜기 전: ./make_bundle.sh <model_s3_bucket> 로 코드+KB 번들을 S3에 업로드할 것.
+# enable_embedding    = true               # 임베딩 환경까지 설치
+# instance_type       = "g6e.xlarge"       # LLM(30B)+임베딩(8B) 동시면 48GB 권장. 임베딩만/순차면 g5로 충분
+# embedding_models    = "bge_m3_hybrid,bge_m3_dense,korpatent,qwen3"
+# embedding_qwen_id   = "Qwen/Qwen3-Embedding-8B"
+# embedding_bundle_s3_key = "bundles/agent_service_embed.tar.gz"
+# results_s3_prefix   = "results/"

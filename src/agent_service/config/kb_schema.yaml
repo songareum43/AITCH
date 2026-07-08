@@ -21,13 +21,14 @@ version: v1   # 청킹/필드 스키마 개정 시 v2 → 컬렉션 물리명에
 # 후보는 벤치(hit@k) 후 확정 — 모델을 바꾸면 registry의 dims/distance가 세트로 따라감.
 # -----------------------------------------------------------------------------
 embedding:
+  # 운영 단일 소스 — params.yaml D7(llm.embedding_model)은 이 값을 미러링한다.
   mode: hybrid              # hybrid(dense+sparse) | dense
-  model: BAAI/bge-m3        # 후보: Qwen3-Embedding, KORPatent-BGE (벤치 후 확정)
+  model: BAAI/bge-m3        # 기본(hybrid 강점). 후보 3종 EC2 벤치 후 최종 확정 (아래 registry)
   text_field: text          # 임베딩 대상 = 공통 payload의 text (청크 원문). 전 컬렉션 동일.
-  registry:                 # 모델별 벡터 스펙 (교체 시 이 표만 갱신)
-    BAAI/bge-m3:     {dense_dims: 1024, distance: Cosine, sparse: true}
-    KORPatent-BGE:   {dense_dims: 1024, distance: Cosine, sparse: false}  # bge-m3 기반, sparse 미검증
-    Qwen3-Embedding: {dense_dims: 1024, distance: Cosine, sparse: false}  # ⚠ 실제 dims 확인 필요
+  registry:                 # 모델별 벡터 스펙 (HF id 기준 — compare_embed_models.py와 정합). 교체 시 이 표만 갱신
+    BAAI/bge-m3:             {dense_dims: 1024, distance: Cosine, sparse: true}   # 기본 — dense+sparse hybrid
+    sttempler/KORPatent-BGE: {dense_dims: 1024, distance: Cosine, sparse: false}  # bge-m3 fine-tune, dense-only
+    Qwen/Qwen3-Embedding-8B: {dense_dims: 4096, distance: Cosine, sparse: false}  # dense-only. 변형별 dims: 0.6B=1024·4B=2560·8B=4096
   qdrant:
     dense_vector_name: dense
     sparse_vector_name: sparse   # mode=hybrid일 때만 컬렉션에 sparse config 생성

@@ -65,6 +65,15 @@ GOLDEN = [
     ("recipe_r2r_log", "밸브 제어 압력 setpoint 튜닝", {"pred": {"parameter_id": "C57"}}),
     ("recipe_r2r_log", "SHAP 기반 파라미터 상향 튜닝", {"pred": {"tuning_direction": "up"}}),
     ("recipe_r2r_log", "검증 성공한 recipe 튜닝 사례", {"pred": {"is_success": True}}),
+    # ── 코드/고유명사 포함 질의 (엔지니어 실제 검색 방식 — sparse/hybrid 이점 검증용) ──
+    ("error_manual", "ATP900 터보분자펌프 진공 배기", {"phrase": "atp900"}),
+    ("error_manual", "Narda 계측기로 RF 누설 측정", {"phrase": "narda"}),
+    ("error_manual", "Oxford 180-ICP 에처 SOP", {"phrase": "180-icp"}),
+    ("error_manual", "Hexid A40 냉각수 보충", {"phrase": "hexid"}),
+    ("historical_case", "C62 RF 전극전압 Vpp 이상 사례", {"pred": {"sensor": "C62"}}),
+    ("historical_case", "C18 RF 매칭 편차 이상 사례", {"pred": {"sensor": "C18"}}),
+    ("recipe_r2r_log", "C57 파라미터 튜닝 사례", {"pred": {"parameter_id": "C57"}}),
+    ("limit_change_log", "C48 관리한계 center 변경 이력", {"pred": {"sensor": "C48"}}),
 ]
 
 K = 10

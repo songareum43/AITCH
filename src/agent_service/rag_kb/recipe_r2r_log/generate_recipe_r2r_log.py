@@ -3,7 +3,7 @@
 Recipe R2R Log DB seed generator  (Etch FDC RAG · 조치로그형 컬렉션)
 ================================================================================
 목적 : 검증된 recipe setpoint 튜닝 사례 시드를 합성 생성한다 (옵션① 값 결정 근거 검색용).
-스키마: rag_kb/kb_schema.yaml — recipe_r2r_log (공통 payload 14 + 전용 payload).
+스키마: config/kb_schema.yaml — recipe_r2r_log (공통 payload 14 + 전용 payload).
 연결 : historical_case 시드의 action_type=="recipe_r2r" 케이스를 읽어, 같은 incident_id 를
        공유하는 '형제' 로그를 만든다 (HC 1건=사건, 로그 1건=조치).
         → 반드시 generate_historical_cases.py 를 먼저 실행해 historical_cases_seed.jsonl 이 있어야 함.

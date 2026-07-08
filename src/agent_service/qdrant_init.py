@@ -3,7 +3,7 @@
 Qdrant 컬렉션 초기화 — kb_schema.yaml 의 5컬렉션을 hybrid(dense+sparse)로 생성한다.
 
 db/init.sql 이 Postgres 테이블을 만들듯, 이 스크립트는 RAG 검색용 Qdrant 컬렉션을 만든다.
-컬렉션 목록·벡터 스펙·payload 인덱스는 전부 rag_kb/kb_schema.yaml 단일 소스에서 읽는다.
+컬렉션 목록·벡터 스펙·payload 인덱스는 전부 config/kb_schema.yaml 단일 소스에서 읽는다.
 
 실행     : python -m src.agent_service.qdrant_init  [--recreate]
 사전조건 : docker compose up -d 로 qdrant 서비스 기동

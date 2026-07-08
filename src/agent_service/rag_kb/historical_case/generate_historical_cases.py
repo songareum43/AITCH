@@ -3,7 +3,7 @@
 Historical Case DB seed generator  (Etch FDC RAG · Pipeline E Cold-Start Seeding)
 ================================================================================
 목적 : Cold Start 시딩용 Historical Case 문서를 합성 생성한다.
-스키마: rag_kb/kb_schema.yaml (KB 5컬렉션 스키마 레퍼런스 v1) 준수 — 평면(flat) payload.
+스키마: config/kb_schema.yaml (KB 5컬렉션 스키마 레퍼런스 v1) 준수 — 평면(flat) payload.
         · 공통 payload 14필드 + historical_case 전용 payload
         · sensor 는 C코드(C11 등)로 기록 (CLAUDE.md 6-4 — 발표용 이름은 표시 계층에서만 변환)
         · action_type 은 Supervisor 4지선다 정렬 (기획서 v4.5 line 629):
@@ -27,7 +27,7 @@ import json, random, argparse, datetime as dt, os
 
 RNG = random.Random(20260706)  # 재현성
 
-# ── enum (rag_kb/kb_schema.yaml 미러 — 단일 소스는 yaml, 여기선 self-check용) ──
+# ── enum (config/kb_schema.yaml 미러 — 단일 소스는 yaml, 여기선 self-check용) ──
 KB_TYPE = "historical_case"
 ACTION_TYPES = {"recipe_r2r", "limit_correction", "maintenance", "monitor", "escalation"}
 WAFER_DISPOSITIONS = {"scrap", "release", "hold", "none"}
@@ -263,7 +263,8 @@ def make_case(arch):
         else:
             delta_pct = round(direction * RNG.uniform(2.5, 5.0), 1)
     elif action == "recipe_r2r":
-        delta_pct = round(-direction * RNG.uniform(1.5, 5.0), 1)  # 편이 반대 방향 보정 튜닝
+        # params.yaml D6 recipe_delta_max_pct=3.0 상한 (초과 = 에스컬레이션) — 튜닝폭 ±3% 이내
+        delta_pct = round(-direction * RNG.uniform(1.0, 3.0), 1)  # 편이 반대 방향 보정 튜닝
 
     date = dt.date(2025, RNG.randint(1, 12), RNG.randint(1, 28))
     root_cause = arch["cause"][0]

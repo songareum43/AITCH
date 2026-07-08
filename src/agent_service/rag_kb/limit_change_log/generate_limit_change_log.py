@@ -3,7 +3,7 @@
 Limit Change Log DB seed generator  (Etch FDC RAG · 조치로그형 컬렉션)
 ================================================================================
 목적 : 실력치(관리한계) 재설정 근거·이력 시드를 합성 생성한다 (옵션② precedent 검색용).
-스키마: rag_kb/kb_schema.yaml — limit_change_log (공통 payload 14 + 전용 payload).
+스키마: config/kb_schema.yaml — limit_change_log (공통 payload 14 + 전용 payload).
 연결 : historical_case 시드의 action_type=="limit_correction" 케이스를 읽어, 같은 incident_id를
        공유하는 '형제' 로그를 만든다 (HC 1건=사건, 로그 1건=조치 — kb_schema.yaml 관계 원칙).
         → 반드시 generate_historical_cases.py 를 먼저 실행해 historical_cases_seed.jsonl 이 있어야 함.
@@ -17,7 +17,7 @@ RNG = random.Random(20260708)
 KB_TYPE = "limit_change_log"
 HC_SEED = Path(__file__).resolve().parent.parent / "historical_case" / "historical_cases_seed.jsonl"
 
-# 센서 정상 운전점 base (rag_kb/kb_schema.yaml 앵커와 동일 — center 계산용 최소 미러)
+# 센서 정상 운전점 base (config/kb_schema.yaml 앵커와 동일 — center 계산용 최소 미러)
 SENSOR_BASE = {
     "C11": -258.0, "C31": 187.0, "C32": 1.0, "C62": 1814.0, "C18": 0.0, "C17": 251.0,
     "C9": 63.9, "C48": 1588.0, "C15": 23.0, "C57": 11.0, "C58": 12.0, "C25": -0.057, "C50": 0.0,
