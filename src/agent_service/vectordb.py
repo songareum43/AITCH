@@ -108,8 +108,12 @@ def validate_record(logical: str, rec: dict) -> list:
 
 # ── Qdrant 클라이언트 ─────────────────────────────────────────────────────────
 def get_qdrant_client():
-    """환경변수 QDRANT_URL(기본 localhost:6333) 기준 Qdrant 클라이언트."""
+    """Qdrant 클라이언트. 환경변수 QDRANT_PATH 있으면 인프로세스 로컬 모드(docker 불필요),
+    없으면 QDRANT_URL(기본 localhost:6333) 서버 모드."""
     from qdrant_client import QdrantClient
+    path = os.environ.get("QDRANT_PATH")
+    if path:
+        return QdrantClient(path=path)
     return QdrantClient(url=os.environ.get("QDRANT_URL", DEFAULT_QDRANT_URL))
 
 
