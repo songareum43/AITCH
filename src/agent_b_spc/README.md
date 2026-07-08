@@ -200,6 +200,7 @@ C6_0  6824장  (2019-01-01 ~ 02-08)   생산 복귀
 5. **D_CH5960 SPC 적용 여부** — 위 회의 안건 참조.
 6. **C54·C56 과도/정착 분류 재검토** — 위 회의 안건 참조 (API Contract 센서표 연동 갱신).
 7. **결정 A·B — 비정규 센서 관리선·Nelson 방식** — 위 회의 안건 참조 (멘토 확정 ±3σ 이탈 → 멘토 확인 + 팀 논의 필요).
+8. **신규 파라미터 config 등재** *(미진행 — PM 제안 필요)* — B2-1 보완에서 도입한 `TRIM_QUANTILE·MIN_TRIM_N·MIN_GROUP_N·FALSE_ALARM_WARN_PCT·CV_WARN·ACTIVITY_MIN·MAG_MIN`은 `config/params.yaml` 미등재(현재 코드 상수). PM에게 `limit_engine`/신규 섹션 등재 제안 후 코드가 config 참조하도록 교체 (헌법 6-1). 확정 3종(k·N·seasoning)은 이미 config 로드 완료.
 
 ## 회의 후 진행 절차 (B2-1 마무리 로드맵)
 
@@ -213,12 +214,13 @@ C6_0  6824장  (2019-01-01 ~ 02-08)   생산 복귀
 - [ ] 결정 B(Nelson 룰 범위)는 B2-1이 아니라 **B3-1 엔진에 반영** (센서별 적용 룰셋)
 - [ ] 재생성 → `initial_limits_v1.csv`/화이트리스트/QA 갱신 (여전히 초기 baseline = `v1`)
 
-**2단계 — config 이관 (config 합의 후, 담당 B + PM)**
-- [ ] `k=3.0·N=500·seasoning·trim·MIN_GROUP_N·CV_WARN·ACTIVITY_MIN·MAG_MIN` → `config/params.yaml` (PM 생성)
-- [ ] 코드 상단 상수 → config 참조로 교체 (헌법 6-1)
+**2단계 — config 이관 (담당 B + PM)** — *부분 완료 (2026-07-08)*
+- [x] **확정 3종(k=3.0·N=500·seasoning=10) → `initial_limits.py`가 `config/params.yaml`(limit_engine) 로드**. 합의안 v1.7에서 B 확정, `load_limit_config()` 추가 (헌법 6-1).
+- [ ] **신규 파라미터를 `config/params.yaml`에 추가 제안 (PM 협의) — 아직 미진행.** `TRIM_QUANTILE·MIN_TRIM_N·MIN_GROUP_N·FALSE_ALARM_WARN_PCT·CV_WARN`(initial_limits) + `ACTIVITY_MIN·MAG_MIN`(monitoring_whitelist)은 config 미등재 → 현재 코드 상수(TODO 표기). PM에게 config 등재 **제안 필요**. 등재 후 코드가 config 참조하도록 교체.
 
-**3단계 — 챔버 매핑 (PM 협의, 담당 B + PM)**
-- [ ] 현재 단일 챔버 `C24_0` 기준 → 가상 챔버 `SIM_CH_1~6`로 복제, 챔버 오프셋(E3) 반영 방식 확정
+**3단계 — 챔버 매핑 (PM 협의, 담당 B + PM)** — *방식 확인됨 (2026-07-08)*
+- [x] 가상 챔버 생성 방식 확인 — 시뮬레이터 `chamber_replicator.py`: 각 SIM_CH = 실데이터 + 센서별 고정 오프셋(std × ±offset_sigma, 시드 고정) + 행 노이즈.
+- [ ] 현재 단일 챔버 `C24_0` 기준 baseline → 가상 챔버 `SIM_CH_1~6` 반영 방식 확정 (챔버별 복제 vs 라이브 재산정 위임) — 결정·구현 남음
 - [ ] 시뮬레이터 리플레이 범위(C6_1 실험 블록 포함 여부)와 정합
 
 **4단계 — DB 시딩 (PM DDL 승인 후, 담당 B)**

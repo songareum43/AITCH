@@ -3,6 +3,7 @@
 train_data.csv에서 PM 리셋(C33) 이후 정착 세그먼트를 표본으로,
 Chamber(C24) x Recipe(C6) x Step(C7) x Window(C42) x 센서별
 rolling mean ± 3σ 초기 관리선을 계산한다 (기획서 4-0/4-1, config A1·A7·A8).
+확정 파라미터(k_sigma·rolling_n·seasoning)는 config/params.yaml에서 로드한다 (헌법 6-1).
 
 산출물 (--out-dir, 기본 src/agent_b_spc/limits/):
   - initial_limits_v1.csv   : 초기 실력치 테이블 (limit_version=v1, trigger_type=initial)
@@ -23,16 +24,38 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import yaml
 
 logger = logging.getLogger(__name__)
 
+# 저장소 루트의 공유 파라미터 파일 (헌법 6-1: 하드코딩 금지)
+CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "params.yaml"
+
+
+def load_limit_config(path: Path = CONFIG_PATH) -> dict:
+    """config/params.yaml의 `limit_engine` 섹션을 반환한다 (확정 파라미터 단일 소스).
+
+    파일·키 부재 시 매직 넘버로 대체하지 않고 명시적으로 실패한다 (헌법 6-1).
+    """
+    with open(path, encoding="utf-8") as f:
+        cfg = yaml.safe_load(f) or {}
+    section = cfg.get("limit_engine")
+    if not section:
+        raise RuntimeError(f"config/params.yaml에 limit_engine 섹션이 없습니다: {path}")
+    return section
+
+
 # =============================================================================
-# 파라미터 (config 합의안 v1.3 — 조정 권한 B)
-# TODO: config/params.yaml 생성(PM) 즉시 그쪽으로 이관 (헌법 6-1)
+# 파라미터
+#  · 확정 3종은 config/params.yaml(limit_engine)에서 로드 — 합의안 v1.7 B(송아름) 확정
+#  · 나머지는 B2-1 보완 신규 파라미터 — 아직 config 미등재 (PM에 추가 제안 필요)
 # =============================================================================
-K_SIGMA = 3.0                 # A1: 관리한계 폭 ±kσ (멘토 확정)
-ROLLING_N = 500               # A4: rolling window 표본 수 — 그룹별 최근 min(N, n)장 사용
-SEASONING_WAFERS = 10         # A7: PM 리셋 직후 제외 wafer 수
+_LIMIT_CFG = load_limit_config()
+K_SIGMA = float(_LIMIT_CFG["control_limit_k_sigma"])            # A1 [config·멘토확정]
+ROLLING_N = int(_LIMIT_CFG["rolling_window_n"])                 # A4 [config]
+SEASONING_WAFERS = int(_LIMIT_CFG["seasoning_exclude_wafers"])  # A7 [config]
+
+# ── 아래는 config 미등재 (B2-1 보완 신규) ─ TODO: config/params.yaml 추가 제안 (PM 협의) ──
 TRIM_QUANTILE = 0.01          # 그룹 내 극단치 트림 비율 (양쪽 각 1% — σ 부풀림 방지)
 MIN_TRIM_N = 100              # 트림을 적용할 최소 표본 수 (이하면 원본 그대로)
 MIN_GROUP_N = 30              # QA: 이보다 표본이 적은 그룹은 low_n 플래그
