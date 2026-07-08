@@ -200,3 +200,34 @@ C6_0  6824장  (2019-01-01 ~ 02-08)   생산 복귀
 5. **D_CH5960 SPC 적용 여부** — 위 회의 안건 참조.
 6. **C54·C56 과도/정착 분류 재검토** — 위 회의 안건 참조 (API Contract 센서표 연동 갱신).
 7. **결정 A·B — 비정규 센서 관리선·Nelson 방식** — 위 회의 안건 참조 (멘토 확정 ±3σ 이탈 → 멘토 확인 + 팀 논의 필요).
+
+## 회의 후 진행 절차 (B2-1 마무리 로드맵)
+
+회의는 "방향 결정"까지고, 실제 반영·연동은 아래 순서로 진행한다. (담당/의존 표기)
+
+**1단계 — 결정 반영 (코드/산출물 갱신, 담당 B)**
+- [ ] C6_1 제외 결정 시 → `initial_limits.py`에 recipe 필터 + `excluded_experimental` 마킹 (삭제 아님)
+- [ ] C54·C56 결정 시 → `SENSORS_TRANSIENT_ONLY`/`SENSORS_SETTLED` 재배치
+- [ ] D_CH5960 결정 시 → `DERIVED_SETTLED`에서 제외 또는 별도 방식
+- [ ] 결정 A(관리선 방식) 시 → 분위수 채택 시 `limit_method` 컬럼 + 분위수 산식 추가 (KEEP\*만/전체)
+- [ ] 결정 B(Nelson 룰 범위)는 B2-1이 아니라 **B3-1 엔진에 반영** (센서별 적용 룰셋)
+- [ ] 재생성 → `initial_limits_v1.csv`/화이트리스트/QA 갱신 (여전히 초기 baseline = `v1`)
+
+**2단계 — config 이관 (config 합의 후, 담당 B + PM)**
+- [ ] `k=3.0·N=500·seasoning·trim·MIN_GROUP_N·CV_WARN·ACTIVITY_MIN·MAG_MIN` → `config/params.yaml` (PM 생성)
+- [ ] 코드 상단 상수 → config 참조로 교체 (헌법 6-1)
+
+**3단계 — 챔버 매핑 (PM 협의, 담당 B + PM)**
+- [ ] 현재 단일 챔버 `C24_0` 기준 → 가상 챔버 `SIM_CH_1~6`로 복제, 챔버 오프셋(E3) 반영 방식 확정
+- [ ] 시뮬레이터 리플레이 범위(C6_1 실험 블록 포함 여부)와 정합
+
+**4단계 — DB 시딩 (PM DDL 승인 후, 담당 B)**
+- [ ] PM이 `control_limits` 테이블 생성(`db/init.sql`) → 확정 baseline을 DB 적재 (현재는 CSV)
+- [ ] Nelson 엔진(B3-1)이 DB에서 관리선 조회하도록 연동
+
+**5단계 — 문서 동기화 (헌법 4-3, 담당 B + PM)**
+- [ ] C54/C56·파생 sensor_id가 alert에 실리면 → `API_Contract_명세서.md` 갱신 (소비자 리뷰)
+- [ ] C6_1 실험 구간 → `데이터_사전_v1.md` 반영 요청 (PM 소유)
+
+**완료 판정**: 위 5단계 후 확정 baseline이 DB에서 가상 챔버별로 조회 가능 → B2-1 종료.
+이후 B3-1(Nelson 판정)·B4-3(실력치 엔진 재산정)로 이어짐.
