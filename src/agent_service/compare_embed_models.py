@@ -74,12 +74,15 @@ def _device():
 
 
 # ── dense 백엔드 (SentenceTransformer) ────────────────────────────────────────
-def run_dense(slug, spec, device, local_root):
+def run_dense(slug, spec, device, local_root, batch_size=32):
+    import torch
     from sentence_transformers import SentenceTransformer
     from qdrant_client import QdrantClient
     from qdrant_client.models import VectorParams, Distance, PointStruct
 
-    st = SentenceTransformer(spec["hf"], device=device, trust_remote_code=True)
+    # 큰 모델(Qwen3-4B/8B)은 fp16으로 로드해야 GPU VRAM에 들어감
+    mkw = {"torch_dtype": torch.float16} if device == "cuda" else {}
+    st = SentenceTransformer(spec["hf"], device=device, trust_remote_code=True, model_kwargs=mkw)
     dim = st.get_embedding_dimension() if hasattr(st, "get_embedding_dimension") else st.get_sentence_embedding_dimension()
     qprompt = spec.get("query_prompt", "")
     client = QdrantClient(path=str(local_root / f"cmp_{slug}"))
@@ -91,7 +94,7 @@ def run_dense(slug, spec, device, local_root):
             client.delete_collection(kb)
         client.create_collection(kb, vectors_config=VectorParams(size=dim, distance=Distance.COSINE))
         t = time.time()
-        vecs = st.encode([r["text"] for r in recs], batch_size=32, normalize_embeddings=True, show_progress_bar=False)
+        vecs = st.encode([r["text"] for r in recs], batch_size=batch_size, normalize_embeddings=True, show_progress_bar=False)
         embed_t += time.time() - t
         docs += len(recs)
         client.upsert(kb, [PointStruct(id=_pid(r), vector=v.tolist(), payload=r) for r, v in zip(recs, vecs)])
@@ -107,7 +110,7 @@ def _dense_search(client, st, kb, query):
 
 
 # ── hybrid 백엔드 (bge-m3 dense+sparse, RRF) ─────────────────────────────────
-def run_hybrid(slug, spec, device, local_root):
+def run_hybrid(slug, spec, device, local_root, batch_size=32):
     import os
     os.environ["QDRANT_PATH"] = str(local_root / f"cmp_{slug}")
     from src.agent_service import vectordb as V
@@ -118,7 +121,7 @@ def run_hybrid(slug, spec, device, local_root):
         recs = _load(path)
         V.ensure_collection(client, kb, recreate=True)
         t = time.time()
-        V.upsert_records(client, kb, recs, batch_size=32)
+        V.upsert_records(client, kb, recs, batch_size=batch_size)
         embed_t += time.time() - t
         docs += len(recs)
 
@@ -189,6 +192,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--models", default="bge_m3_hybrid,bge_m3_dense,korpatent,qwen3")
     ap.add_argument("--qwen-id", default=None, help="Qwen3 모델 id 오버라이드 (예: Qwen/Qwen3-Embedding-8B)")
+    ap.add_argument("--batch-size", type=int, default=32, help="임베딩 배치 (VRAM 부족 시 8/16으로 낮춤)")
     ap.add_argument("--local-root", default=str(BASE.parent.parent / ".cmp_qdrant"), help="로컬 qdrant 루트")
     ap.add_argument("--report", default=str(BASE.parent.parent / "model_compare_report.md"))
     ap.add_argument("--dump", default=str(BASE.parent.parent / "model_compare_results.json"))
@@ -206,7 +210,7 @@ def main():
             spec["hf"] = args.qwen_id
         log.info(f">>> {slug} ({spec['hf']}, {spec['backend']})")
         runner = run_hybrid if spec["backend"] == "hybrid" else run_dense
-        results[slug] = runner(slug, spec, device, local_root)
+        results[slug] = runner(slug, spec, device, local_root, args.batch_size)
         r = results[slug]
         log.info(f"    {r['docs']}건 · {r['docs_per_sec']:.1f} docs/sec · query {r['query_ms']:.1f}ms · dim {r['dim']}")
 
