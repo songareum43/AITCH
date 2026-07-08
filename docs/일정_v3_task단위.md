@@ -31,8 +31,8 @@
 | A3-3 | A | AE Drift/Anomaly Score 산출 연동 (→ Context Score 입력으로 공급) | A3-1 | 스코어가 fdc.alert 입력으로 공급 |
 | B3-1 | B | Nelson N1~N8 전체 구현 + **Window 단위 집계**(C42 기반 2윈도우). **입력 = fdc.raw만 (C65 불필요)** *(v3)* | B2-1 *(A 무관)* | 유닛테스트 8/8 룰 통과 |
 | B3-2 | B | spc_violations·tttm_comparisons DB 적재 | B3-1 | 라이브 적재 확인 |
-| C3-1 | C | Qdrant 마이그레이션 완료 + 4종 KB 컬렉션 생성 (payload 스키마: equipment/chamber/sensor/rule_id/PM근접) | C2-1 | 필터+벡터 검색 쿼리 동작 |
-| C3-2 | C | Cold Start 시딩 — 공개 매뉴얼(**PDF/PPT 페이지 청킹→Vision LLM, 임베딩 Qwen** — v4.5 멘토 조언) + 시뮬레이션 사례 적재 (**사례 생성은 PM 제공**, W6까지 누적 합성 ≥1만 건 목표) | C3-1, P3-1 | KB별 최소 문서 수 확보 |
+| C3-1 | C | Qdrant 마이그레이션 완료 + KB 구축 — **5타입 체계** *(2026-07-07 C 제안 채택)*: 벡터 3컬렉션(error_manual·process_knowledge·historical_case, `_v1`) + PG 이력 2종(limit·recipe corrections) 겸용 (payload: equipment/chamber/sensor/rule_id/PM근접 + **doc_id/case_id 페어링 키**) | C2-1 | 필터+벡터 검색 쿼리 동작 |
+| C3-2 | C | Cold Start 시딩 — 공개 매뉴얼(**페이지 청킹→Vision LLM 캡션→적재**, 파서·임베딩은 C 벤치 후 확정 — D7 위임) + 시뮬레이션 사례 적재 (**사례 생성은 PM 제공** — `generate_synthetic_cases.py` 전달됨, W6까지 누적 합성 ≥1만 건 목표) | C3-1, P3-1 | KB별 최소 문서 수 확보 |
 | P3-1 | PM | 시뮬레이터 확장 1차: 멀티챔버 복제(오프셋+노이즈) + 시나리오 주입기(YAML) | P2-2 | drift 시나리오 1개 주입 → B의 알람 발생 |
 | P3-2 | PM | React 스캐폴드 + FastAPI Gateway 뼈대 + WebSocket/SSE 채널 | — | S0 레이아웃 + /health 연동 |
 
