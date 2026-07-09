@@ -97,17 +97,17 @@ EOF
 #!/usr/bin/env bash
 set -euo pipefail
 source /opt/agent_service/exp.env
-MODELS="$${1:-$$EMBED_MODELS_DEFAULT}"
-QWEN="$${2:-$$EMBED_QWEN_DEFAULT}"
+MODELS="$${1:-$EMBED_MODELS_DEFAULT}"
+QWEN="$${2:-$EMBED_QWEN_DEFAULT}"
 cd /opt/agent_service
-echo "[run_embedding] models=$$MODELS qwen=$$QWEN"
-"$$VENV/bin/python" -m src.agent_service.compare_embed_models \
-  --models "$$MODELS" --qwen-id "$$QWEN" \
+echo "[run_embedding] models=$MODELS qwen=$QWEN"
+"$VENV/bin/python" -m src.agent_service.compare_embed_models \
+  --models "$MODELS" --qwen-id "$QWEN" \
   --report /opt/agent_service/model_compare_report.md \
   --dump   /opt/agent_service/model_compare_results.json
-aws s3 cp /opt/agent_service/model_compare_report.md    "$$RESULTS_S3" --only-show-errors
-aws s3 cp /opt/agent_service/model_compare_results.json "$$RESULTS_S3" --only-show-errors
-echo "[run_embedding] 결과 업로드: $$RESULTS_S3"
+aws s3 cp /opt/agent_service/model_compare_report.md    "$RESULTS_S3" --only-show-errors
+aws s3 cp /opt/agent_service/model_compare_results.json "$RESULTS_S3" --only-show-errors
+echo "[run_embedding] 결과 업로드: $RESULTS_S3"
 RUNNER
   chmod +x /usr/local/bin/run_embedding.sh
   echo "[bootstrap] embedding env 준비 완료 — 실행: sudo run_embedding.sh"
