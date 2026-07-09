@@ -38,7 +38,7 @@ embedding:
 # -----------------------------------------------------------------------------
 enums:
   kb_type: [error_manual, process_knowledge, historical_case, limit_change_log, recipe_r2r_log]
-  provenance: [manual, pm_anchored, domain_case, simulator, synthetic_seed, data_dictionary]  # data_dictionary=train_data.csv 데이터 사전 유래(센서 정의 카드)
+  provenance: [manual, pm_anchored, domain_case, simulator, synthetic_seed, data_dictionary, concept_note]  # data_dictionary=train_data.csv 데이터 사전 유래(센서 정의 카드) · concept_note=DRAM 개념노트(표준지식 기반 생성)
   confidence_grade: ["✅", "🔶", "❓"]   # process_knowledge 전용
   # 근본원인 대응 조치 (Supervisor 4지선다에 정렬 — 기획서 v4.5 line 629).
   #   recipe_r2r=②공정조건 이탈 · limit_correction=③기준선 노후 · maintenance=①진짜 장비이상 · escalation=④모두 아님

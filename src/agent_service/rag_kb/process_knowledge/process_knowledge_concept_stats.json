@@ -1,0 +1,12 @@
+{
+  "total": 71,
+  "kb_type": "process_knowledge",
+  "card_type": "process_concept",
+  "by_doc": {
+    "dram_device_physics": 16,
+    "dram_dongjak_wonri": 8,
+    "dram_jikmu_process": 20,
+    "dram_process_integration": 12,
+    "dram_soja_ihae": 15
+  }
+}
