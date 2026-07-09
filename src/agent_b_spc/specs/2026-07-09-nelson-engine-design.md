@@ -1,0 +1,254 @@
+# Nelson Rule 판정 엔진 (B3-1) — 설계 스펙
+
+- **작성**: 팀원 B (송아름), 2026-07-09
+- **task**: B3-1 (Nelson N1~N8 + Window 단위 집계) — 선행 B2-1 완료
+- **DoD**: 유닛테스트 8/8 룰 통과
+- **상태**: 설계 승인 완료 → 구현 계획 단계로
+
+---
+
+## 1. 목적 & 범위
+
+`fdc.raw` 센서값과 B2-1 초기 실력치(관리선)를 입력으로, Nelson Rule N1~N8을 실시간 판정해
+**위반(pre-alert) 목록**을 생성하는 **순수·상태 엔진**. 스트리밍(라이브)에서 wafer 요약점이
+하나씩 도착하며 그룹별 버퍼에 쌓이는 구조를 그대로 구현하되, Kafka·DB·alert와는 분리한다.
+
+### 범위 경계 (In / Out)
+
+| In (이 설계) | Out (별도 task) |
+|---|---|
+| 룰 8개 순수 판정 | fdc.raw 구독·Kafka 배선 (D0-2) |
+| 그룹별 점 버퍼·리셋·edge-trigger | `fdc.alert` 발행·Context Score (B4-1) |
+| 위반 객체 생성 (spc_violations 매핑) | spc_violations DB 적재 (B3-2) |
+| 화이트리스트 필터 (런타임 교체) | 실력치 재산정 (B4-3) |
+
+> 이 분리 덕에 회의 미결(결정 A·B)·미구현(D0-1·D0-2) 의존성과 무관하게 착수·완료 가능하며,
+> DoD(유닛테스트 8/8)도 Kafka·DB 없이 합성 데이터로 검증된다.
+
+---
+
+## 2. 컴포넌트 & 모듈 구성
+
+```
+src/agent_b_spc/
+├── nelson_rules.py     ← 순수 룰 8개 + 레지스트리 (상태 없음)
+├── nelson_engine.py    ← 상태 엔진: 버퍼·에피소드·리셋·zone·화이트리스트
+└── (기존) initial_limits.py · monitoring_whitelist.py
+```
+
+| 모듈 | 역할 | 의존 | 상태 |
+|---|---|---|---|
+| `nelson_rules.py` | `rule_nX(values, zones) -> bool` — 점 시퀀스에 패턴 존재 여부만 판정 | 없음 (순수) | 없음 |
+| `nelson_engine.py` | 점 수신 → 그룹별 버퍼·리셋·룰 실행·edge-trigger → 위반 반환 | rules + 관리선 + 화이트리스트 | 그룹별 버퍼·에피소드 |
+
+### 주입되는 3가지 (미정 대비 파라미터화)
+
+- **zones (관리선)**: B2-1 산출 테이블 → 그룹별 `{center, ±1σ, ±2σ, ±3σ}` 경계.
+  **결정 A(분위수)** 시 이 경계 계산만 교체 (룰은 경계값만 봄).
+- **whitelist**: 감시 대상 111그룹 집합. **런타임 교체 가능** (§4 생명주기).
+- **active_rules**: 기본 N1~N8 전체. **결정 B(치우친 센서 룰 범위)** 시 센서별 필터로 주입.
+
+---
+
+## 3. 룰 정의 & 레지스트리
+
+### 룰 함수 시그니처 (전부 순수)
+
+```python
+def rule_nX(values: list[float], zones: Zones) -> bool:
+    # values: 그룹 최근 점들 (오래된→최신, 최신이 마지막)
+    # zones:  {center, s1p, s1m, s2p, s2m, s3p, s3m}
+    # 반환:   최신 점에서 끝나는 패턴 존재 시 True. 점 부족하면 False.
+```
+
+### 8룰 (헌법 3-1 기준)
+
+| rule_id | 조건 | 윈도우 | 심각도 | zone | 판정 요지 |
+|---|---|---|---|---|---|
+| N1 | 1점 ±3σ 초과 | 1 | CRITICAL | 3σ | 최신 점이 s3p 위 또는 s3m 아래 |
+| N2 | 9점 연속 한쪽 | 9 | WARNING | center | 최근 9점 전부 center 위 OR 전부 아래 |
+| N3 | 6점 연속 증/감 | 6 | WARNING | (없음) | 최근 6점 단조 증가 OR 단조 감소 |
+| N4 | 14점 증감 반복 | 14 | WARNING | (없음) | 최근 14점 방향 매번 교대(지그재그) |
+| N5 | 3점 중 2점 2σ초과(한쪽) | 3 | WARNING | 2σ | 최근 3점 중 ≥2점이 s2p 위(또는 s2m 아래) |
+| N6 | 5점 중 4점 1σ초과(한쪽) | 5 | INFO | 1σ | 최근 5점 중 ≥4점이 s1p 위(또는 s1m 아래) |
+| N7 | 15점 ±1σ 이내 | 15 | INFO | 1σ | 최근 15점 전부 ±1σ 밴드 안 (층화) |
+| N8 | 8점 ±1σ 밖(양쪽) | 8 | WARNING | 1σ | 최근 8점 **전부** 1σ 밖 **+ 위·아래 양쪽 분포** (혼합) |
+
+### 확정된 해석 결정 (테스트로 잠금 — §6)
+
+- **N5·N6 무가드**: "최근 3점 중 2점" 조건만 보고, **`values[-1]`이 위험구역이어야 한다는 가드는 넣지 않는다.**
+  이유: 가드는 `[2σ밖, 2σ밖, 정상]` 같은 완결-후-회복 excursion을 **미탐**시키며, 이는 우리 도메인의
+  "미탐 > 오탐" 원칙과 충돌. "정상 점 귀속" 우려는 위반 객체의 `offending`(§5)으로 해결. edge-trigger가
+  중복을 이미 막으므로 "뒤늦은 중복" 근거도 불성립.
+- **N8 = "전부 밖 + 양쪽"**: 카운트 룰 아님(8점 전부 1σ 밖). 한쪽으로만 8점 밖이면 N2 성격이라 False,
+  위·아래 양쪽에 분포해야 True (혼합/두 population).
+
+### 결정 A·B 대응
+
+- **결정 A(분위수)**: 룰은 `zones` 경계값만 봄 → ±3σ든 분위수든 룰 코드 무변경. `zone` 필드는 표식.
+- **결정 B(치우친 센서 룰 범위)**: `RULES` 레지스트리를 센서별 필터 → 룰 함수 그대로.
+
+---
+
+## 4. 엔진 상태 & feed() 흐름
+
+### 점 모델
+
+```python
+Point = { group_key, wafer_id, timestamp, value, pm_count, limit_version }
+# group_key = (chamber_id, recipe_id, step, sensor_window, sensor_id)
+```
+
+### 그룹별 상태
+
+```python
+GroupState = {
+  buffer: deque(maxlen=MAX_WINDOW),   # MAX_WINDOW = 최장 룰 윈도우 = 15 (N7)
+  last_pm_count, last_limit_version, last_timestamp,   # 리셋 판정용
+  episodes: {rule_id -> bool},        # 규칙별 "현재 위반 중" (edge-trigger)
+}
+```
+
+### `feed(point) -> list[Violation]`
+
+```
+1. 화이트리스트 체크: group_key ∉ whitelist → 스킵 (빈 목록)
+2. 입력 방어:
+     - value 결측/NaN·필드 누락 → 점 스킵 + 로그
+     - timestamp < last_timestamp (역전/late arrival) → 드롭 + 로그
+3. 리셋 판정 (3종) → 해당 시 buffer·episodes 비움:
+     ① pm_count 증가 (PM 이벤트)
+     ② limit_version 변경
+     ③ timestamp − last_timestamp > TIME_GAP_THRESHOLD (연속성 단절)
+4. buffer에 value 추가, last_* 갱신
+5. zones 조회: 그룹 관리선(center·σ) → {center, ±1/2/3σ}  (limit_version별 캐시)
+6. 활성 룰마다 rule_fn(buffer, zones) → bool
+7. edge-trigger:
+     이전 False & 지금 True  → 위반 발행 (offending 포함)
+     이전 True  & 지금 False → 에피소드 해소 → 재무장 (CLEAR 이벤트는 방출 안 함)
+     그 외                   → 무발행
+8. 새로 발행된 위반 목록 반환
+```
+
+### 공개 인터페이스
+
+```python
+class NelsonEngine:
+    def __init__(self, limits, whitelist, active_rules=ALL_RULES): ...
+    def feed(self, point) -> list[Violation]: ...
+    def update_whitelist(self, new_set): ...   # 런타임 교체 — 제외 그룹 GroupState 즉시 삭제
+    def reset(self, group_key): ...            # 수동 리셋
+```
+
+### 화이트리스트 생명주기
+
+- 엔진이 `self.whitelist` 집합 보유, `feed()`에서 멤버십 체크. **불변 아님.**
+- `update_whitelist(new_set)`로 **프로세스 재시작 없이 교체**. **축소 시 제외된 그룹의 `GroupState`를
+  즉시 삭제** — stale 버퍼(재추가 시 낡은 점으로 재개) 방지 + 잔류 상태 정리.
+- "누가 언제 갱신을 트리거하나"(파일 감시·config 리로드·API)는 **엔진 범위 밖** = 스트리밍·config
+  리로드 계층(D0-2·운영)의 컨트롤러 관심사. feed마다의 파일 hot-reload는 성능·부분읽기·시스템 config
+  정합성 이유로 현 시점 보류.
+- ⚠️ 재시작의 실제 비용은 wafer 데이터 유실이 아니라 **인메모리 버퍼 상태 손실(~15 wafer 감지 공백)**
+  — Kafka는 offset에서 재개하므로 데이터 자체는 유실 안 됨. 이는 별도 사안.
+
+### 불변식 & 상류 계약
+
+- 엔진은 **점을 시간순으로 받는다** 가정. **상류(Consumer 계층)는 시간순 보장 OR late-arrival 드롭
+  정책을 반드시 둔다** (D0-2 설계 시 수반 의무). 엔진은 방어선으로 timestamp 역전만 드롭(§4-2), 재정렬은 안 함.
+- zones는 **관리선에서만** 나옴 — 룰은 경계값만 보고 σ 계산을 내부에 두지 않음 (결정 A 분리).
+
+---
+
+## 5. 위반 객체 & 에러 처리
+
+### Violation (엔진 출력) — `spc_violations` 매핑
+
+```python
+Violation = {
+  "chamber_id", "recipe_id", "step", "sensor_window", "sensor_id",
+  "rule_id", "severity",
+  "current_value",                    # 최신 점 값
+  "control_limit_upper", "control_limit_lower",
+  "limit_version",
+  "description",                      # 예: "N3: 6점 연속 증가 (C64_1..C64_6)"
+  "wafer_id", "timestamp",            # 발행 유발 점
+  "offending": [ {"wafer_id", "value"} ... ],   # 기여 점 (N5/N6 귀속 명확화)
+}
+```
+
+- **timestamp 포맷**: **ISO 8601 UTC ("Z")**, `fdc.raw`에서 passthrough (계약 `fdc.raw`/`fdc.alert`와 정렬).
+  엔진은 timestamp를 생성하지 않고 유발 점의 값을 보존.
+
+### 하류가 채우는 필드 (엔진이 안 채움)
+
+| spc_violations 컬럼 | 담당 |
+|---|---|
+| `alert_id` (NOT NULL) | B4-1 (alert 발행 시) |
+| `incident_id` | PM (Incident 그룹핑) |
+| `context_score` | B4-1 (Context Score) |
+| `created_at` | B3-2 (적재 시) |
+
+> `offending`은 spc_violations 전용 컬럼이 없어 **B3-2가 `description`에 렌더링** (전용 컬럼 추가는 PM 협의).
+
+### 에러 처리 (헌법 6-2 정신 — 스킵 + 로그, 무크래시)
+
+| 상황 | 처리 |
+|---|---|
+| 점 결측/NaN·필드 누락 | 점 스킵 + 로그 |
+| timestamp 역전(late arrival) | 드롭 + 로그 |
+| 화이트리스트 그룹인데 관리선 없음 | 그룹 스킵 + 에러 로그 (반쪽 감시 안 함) |
+| 버퍼 < 룰 윈도우 | 룰 False (정상, 무로그) |
+| σ=0 (화이트리스트가 이미 제외하나 방어) | zone 룰 스킵 + 로그 |
+| 생성 시(`__init__`) | 화이트리스트 각 그룹 관리선 존재 점검 → 누락분 경고 로그 |
+
+---
+
+## 6. 테스트 전략
+
+DoD "유닛테스트 8/8"이자 설계 결정의 잠금장치. 전부 **합성 리스트로 구동** (Kafka·DB 불필요).
+
+### 계층 1 — 룰 유닛테스트 (순수)
+
+| 룰 | 통과 | 비통과 | 결정 잠금 |
+|---|---|---|---|
+| N1 | 3σ 밖 1점 | 3σ 안 | |
+| N2 | 9점 한쪽 | 8점 / 중간 반대쪽 1점 | |
+| N3 | 6점 단조↑ | 평평/반전 | |
+| N4 | 14점 교대 | 한 번 안 교대 | |
+| N5 | 3점 중 2점 2σ밖 | 1점만 | **`[2σ밖,2σ밖,정상]`→True** (무가드 잠금) |
+| N6 | 5점 중 4점 1σ밖 | 3점만 | `[1σ밖×4,정상]`→True |
+| N7 | 15점 1σ 안 | 1점 밖 | |
+| N8 | 8점 밖 **양쪽** | 8점 밖 **한쪽만**→False | **양쪽 해석 잠금** |
+
+### 계층 2 — 엔진 상태 테스트
+
+| 테스트 | 검증 |
+|---|---|
+| edge-trigger | 지속 위반 → 1회만 발행 / 해소 시 clear / 재무장 후 재발행 |
+| 리셋 ① PM | pm_count 증가 → 버퍼 비움 |
+| 리셋 ② limit_version | 버전 변경 → 리셋 |
+| 리셋 ③ time-gap | Δt > 임계 → 리셋 |
+| 화이트리스트 교체 | 비대상 무처리 / `update_whitelist` 런타임 반영 |
+| **화이트리스트 축소** | 제외 그룹 `GroupState` **삭제** → 재추가 시 fresh + 잔류 방지 |
+| **버퍼 경계** | 16점째 유입 시 1점 소멸, **N7이 최근 15점으로 정확 판정** (maxlen ≥ 최장 룰 불변식) |
+| **N5/N6 해소 핀포인트** | 위반 개수 2→1 떨어지는 찰나 episodes=False 재무장 |
+| timestamp 역전 | 드롭 + 로그, 버퍼 불변 |
+| 결측·NaN 점 | 스킵 + 로그 |
+| 관리선 없는 그룹 | 스킵 + 로그 |
+| 버퍼 부족 | 무발행·무크래시 |
+| 위반 객체 | 필드 매핑 정확 / N5·N6 offending 채워짐 |
+
+- `pytest` 기반, `src/agent_b_spc/tests/`. 시퀀스 빌더 헬퍼 하나.
+- 테스트 = 실행 가능한 설계 문서 (무가드·N8양쪽·edge-trigger·3리셋·버퍼경계 고정).
+
+---
+
+## 7. 미결·후속 (이 설계 밖)
+
+- **결정 A**(관리선 방식 ±3σ vs 분위수)·**결정 B**(치우친 센서 룰 범위) — 회의·멘토 대기. 엔진은
+  zones 주입·룰 필터로 대비돼 있어 결정 시 국소 반영.
+- **신규 config 파라미터**: `TIME_GAP_THRESHOLD`(리셋 ③) — 시뮬 시간 도메인 주의. B2-1의 QA·화이트리스트
+  파라미터와 함께 `config/params.yaml` 등재 PM 제안 (헌법 6-1).
+- **CLEAR 이벤트**: 방출 안 함 (Incident 종료는 승인·verifying 기반이지 SPC-clear 기반 아님). 향후 복구
+  신호 소비자가 생기면 위반 목록과 분리된 별도 이벤트로 D0-1·PM lifecycle과 함께 설계.
+- **하류 연동**: D0-2(Kafka 배선)·B3-2(spc_violations 적재)·B4-1(fdc.alert 발행·Context Score).
