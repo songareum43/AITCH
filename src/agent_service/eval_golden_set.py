@@ -65,6 +65,13 @@ GOLDEN = [
     ("recipe_r2r_log", "밸브 제어 압력 setpoint 튜닝", {"pred": {"parameter_id": "C57"}}),
     ("recipe_r2r_log", "SHAP 기반 파라미터 상향 튜닝", {"pred": {"tuning_direction": "up"}}),
     ("recipe_r2r_log", "검증 성공한 recipe 튜닝 사례", {"pred": {"is_success": True}}),
+    # ── process_knowledge (센서 정의 카드 + DRAM 개념노트) — phrase 매칭 ──
+    ("process_knowledge", "DC Self-Bias 전압 Vdc 센서, 플라즈마 점화 시퀀스", {"phrase": "-1→-335"}),
+    ("process_knowledge", "Main Gas Flow 설정값 센서 (실측 반전, 이산 레벨)", {"phrase": "235/1576/258"}),
+    ("process_knowledge", "He Backside 압력·냉각 제어 센서", {"phrase": "he backside"}),
+    ("process_knowledge", "DRAM 셀 전하 누설 전 재기록하는 Refresh 주기", {"phrase": "7.8μs"}),
+    ("process_knowledge", "DRAM 저장노드 커패시터 High-K 유전체 EOT scaling 구조", {"phrase": "metal-insulator-metal"}),
+    ("process_knowledge", "소자 간 분리 STI Shallow Trench Isolation 공정", {"phrase": "shallow trench isolation"}),
     # ── 코드/고유명사 포함 질의 (엔지니어 실제 검색 방식 — sparse/hybrid 이점 검증용) ──
     ("error_manual", "ATP900 터보분자펌프 진공 배기", {"phrase": "atp900"}),
     ("error_manual", "Narda 계측기로 RF 누설 측정", {"phrase": "narda"}),
