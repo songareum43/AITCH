@@ -36,14 +36,8 @@ BASE = Path(__file__).resolve().parent
 RK = BASE / "rag_kb"
 from src.agent_service.eval_golden_set import GOLDEN, _is_relevant  # noqa: E402
 
-# kb_schema collections 중 jsonl 존재하는 것만 자동 대상 (process_knowledge는 비면 자동 제외)
-SOURCES = {
-    "error_manual": RK / "error_manual" / "error_manual.jsonl",
-    "process_knowledge": RK / "process_knowledge" / "process_knowledge.jsonl",
-    "historical_case": RK / "historical_case" / "historical_cases_seed.jsonl",
-    "limit_change_log": RK / "limit_change_log" / "limit_change_log_seed.jsonl",
-    "recipe_r2r_log": RK / "recipe_r2r_log" / "recipe_r2r_log_seed.jsonl",
-}
+# kb_schema 5컬렉션 — 각 rag_kb/<coll>/*.jsonl 전부 대상 (파일명 무관·다중 파일 대응).
+COLLECTIONS = ["error_manual", "process_knowledge", "historical_case", "limit_change_log", "recipe_r2r_log"]
 
 REGISTRY = {
     "bge_m3_hybrid": {"hf": "BAAI/bge-m3", "backend": "hybrid"},
@@ -56,8 +50,12 @@ REGISTRY = {
 K = 10
 
 
-def _load(p):
-    return [json.loads(l) for l in open(p, encoding="utf-8")]
+def _load(paths):
+    """컬렉션의 jsonl 파일들(리스트)을 모두 로드한다."""
+    recs = []
+    for p in paths:
+        recs += [json.loads(l) for l in open(p, encoding="utf-8") if l.strip()]
+    return recs
 
 
 def _pid(r):
@@ -65,7 +63,13 @@ def _pid(r):
 
 
 def _active_sources():
-    return {kb: p for kb, p in SOURCES.items() if p.exists()}
+    """컬렉션 → rag_kb/<coll>/*.jsonl 리스트. jsonl 없는 컬렉션은 자동 제외."""
+    out = {}
+    for kb in COLLECTIONS:
+        files = sorted((RK / kb).glob("*.jsonl"))
+        if files:
+            out[kb] = files
+    return out
 
 
 def _device():
