@@ -246,3 +246,17 @@ def hybrid_search(client, logical: str, query: str, limit: int = 5, query_filter
         limit=limit, with_payload=True, query_filter=query_filter,
     )
     return res.points
+
+
+def search_kb(client, logical: str, query: str, limit: int = 5, query_filter=None, enrich: bool = True):
+    """Agent 검색 진입점 — hybrid_search 후 컬렉션 lookup_complement 로 결과를 보강한다.
+
+    process_knowledge 처럼 lookup_complement(sensor_mapping.json)를 선언한 컬렉션은
+    각 결과 payload 에 '_sensor_lookup'(C코드→표준명·카테고리·비고)이 붙는다.
+    lookup 미선언 컬렉션은 hybrid_search 와 동일하게 동작한다.
+    """
+    points = hybrid_search(client, logical, query, limit=limit, query_filter=query_filter)
+    if enrich:
+        from src.agent_service.sensor_lookup import enrich_points
+        points = enrich_points(logical, points)
+    return points
