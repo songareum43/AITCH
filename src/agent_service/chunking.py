@@ -50,7 +50,10 @@ _NOISE_START = ("this image", "close-up", "portrait", "industrial", "a man", "an
 _NOISE_RE = re.compile(r"no (visible )?text|no (visible )?symbol|no discernible|blank image", re.I)
 _ESCAPE_RE = re.compile(r"\\([-~*_#])")       # \-, \~ 등 마크다운 이스케이프 잔재
 _WS_RE = re.compile(r"[ \t]+")
-_LEADER_RE = re.compile(r"\.{3,}|…")          # 목차 점선 리더 (....  …)
+_LEADER_RE = re.compile(r"\.{2,}|…")          # 목차 점선 리더 (.. ....  …)
+# 지식 아님 — 표지·양식·연락처 보일러플레이트 (정비 지식 없음)
+_ADMIN_RE = re.compile(r"GOODS RETURN|Returns Authorisation|Quality Control Form|"
+                       r"Works Order No|Customer Support Facilities", re.I)
 _BULLET_RE = re.compile(r"^\s*[-*+]\s+", re.M)  # 불릿 마커
 _BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")       # **볼드**
 # 매뉴얼 절번호 제거 — 측정값(2.45 GHz, 0.5 sccm)은 보존해야 하므로 신중.
@@ -85,8 +88,13 @@ def _is_noise(text: str) -> bool:
 
 
 def _is_toc(text: str) -> bool:
-    """목차(TOC) 페이지 청크면 True — 점선 리더가 3회 이상이면 목차 잔재로 본다."""
-    return len(_LEADER_RE.findall(text)) >= 3
+    """목차(TOC) 페이지 청크면 True — 점선 리더(.. …)가 4회 이상이면 목차 잔재로 본다."""
+    return len(_LEADER_RE.findall(text)) >= 4
+
+
+def _is_admin(text: str) -> bool:
+    """표지·반품양식·연락처 보일러플레이트면 True (지식 아님 → 드롭)."""
+    return bool(_ADMIN_RE.search(text))
 
 
 def _iter_docs():
@@ -106,7 +114,8 @@ def _chunks_from_blocks(blocks):
 
     def flush():
         body = _clean(" ".join(buf))
-        if len(body) >= MIN_CHARS and not _is_toc(body):   # 목차 페이지 잔재 드롭
+        full = f"{heading} {body}"   # heading에만 있는 양식/목차 표식도 잡도록 함께 검사
+        if len(body) >= MIN_CHARS and not _is_toc(full) and not _is_admin(full):  # 목차·양식 드롭
             yield heading, body, (min(pages) if pages else None), (max(pages) if pages else None)
 
     for b in blocks:
