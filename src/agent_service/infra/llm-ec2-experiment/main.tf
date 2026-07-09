@@ -97,7 +97,10 @@ data "aws_iam_policy_document" "s3_write_results" {
   statement {
     sid       = "PutExperimentResults"
     actions   = ["s3:PutObject"]
-    resources = ["${local.model_bucket_arn}/${var.results_s3_prefix}*"]
+    resources = [
+      "${local.model_bucket_arn}/${var.results_s3_prefix}*",
+      "${local.model_bucket_arn}/hf_cache/*", # 임베딩 모델 HF 캐시 적재(다음 부팅 가속)
+    ]
   }
 }
 
@@ -169,6 +172,7 @@ locals {
     results_s3_uri   = "s3://${var.model_s3_bucket}/${var.results_s3_prefix}"
     embed_models     = var.embedding_models
     embed_qwen_id    = var.embedding_qwen_id
+    hf_cache_s3_uri  = "s3://${var.model_s3_bucket}/hf_cache/"  # 임베딩 모델 HF 캐시(bge-m3 등)
   })
 }
 

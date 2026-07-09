@@ -85,12 +85,16 @@ if [ "${enable_embedding}" = "true" ]; then
   python3 -m venv "$EXP_DIR/.venv"
   "$EXP_DIR/.venv/bin/pip" install -q --upgrade pip
   "$EXP_DIR/.venv/bin/pip" install -q FlagEmbedding sentence-transformers "qdrant-client>=1.10" pyyaml
+  # 임베딩 모델 HF 캐시 복원 (S3에 있으면 — bge-m3 등 HF 재다운로드 회피, 로딩 가속)
+  mkdir -p /root/.cache/huggingface/hub
+  aws s3 sync "${hf_cache_s3_uri}" /root/.cache/huggingface/hub/ --only-show-errors || true
   # 실험 파라미터 env (러너가 source)
   cat >"$EXP_DIR/exp.env" <<EOF
 RESULTS_S3="${results_s3_uri}"
 EMBED_MODELS_DEFAULT="${embed_models}"
 EMBED_QWEN_DEFAULT="${embed_qwen_id}"
 VENV="$EXP_DIR/.venv"
+HF_CACHE="${hf_cache_s3_uri}"
 EOF
   # 온디맨드 러너 (인자 없으면 exp.env 기본값 사용)
   cat >/usr/local/bin/run_embedding.sh <<'RUNNER'
@@ -108,6 +112,8 @@ echo "[run_embedding] models=$MODELS qwen=$QWEN"
 aws s3 cp /opt/agent_service/model_compare_report.md    "$RESULTS_S3" --only-show-errors
 aws s3 cp /opt/agent_service/model_compare_results.json "$RESULTS_S3" --only-show-errors
 echo "[run_embedding] 결과 업로드: $RESULTS_S3"
+# bge-m3 HF 캐시를 S3에 적재 (다음 부팅 가속 — sync라 이미 있으면 no-op)
+aws s3 sync /root/.cache/huggingface/hub/models--BAAI--bge-m3 "$HF_CACHE"models--BAAI--bge-m3 --only-show-errors 2>/dev/null || true
 RUNNER
   chmod +x /usr/local/bin/run_embedding.sh
   echo "[bootstrap] embedding env 준비 완료 — 실행: sudo run_embedding.sh"
