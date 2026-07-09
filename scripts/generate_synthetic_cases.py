@@ -48,18 +48,20 @@ CORRECT_ACTION = {
 ACTIONS = ["limit_reset", "recipe_tuning", "maintenance", "wafer_scrap", "escalation"]
 PHASES = ["early", "mid", "late"]  # 사이클 위상 (PM 직후 / 중반 / 후반)
 
-# ---- 성공률 파라미터 (⚠ 잠정 — 멘토 확인(Q6) 후 확정) -----------------------
+# ---- 성공률 파라미터 (멘토 확인 Q6 반영 2026-07-09) --------------------------
+# is_success 의미 재정의: "문제 해결(1회 종결)"이 아니라 "불량률 개선"이다.
+#   멘토(2026-07-09): "조치 한 번에 문제를 해결하는 건 불가능, 구조불량은 항상
+#   존재하고 최대한 불량률을 줄이는 방향으로 튜닝한다." → is_success = 조치가
+#   불량률을 유의하게 낮췄는가(개선). 상수는 문헌 근거로 유지, 라벨 의미만 조정.
 # 근거 (2026-07 서치):
 #   · FTFR(1회 조치 성공) 산업 평균 75~80%, 최상위 89~98% (IBM·Limble·Comparesoft)
 #   · CAPA 재발률 양호 기준 10~15% 이하 = 조치 성공 85~90% (Atlas Compliance)
-#   · FPRR(30일 내 무재발 수리 비율) — 우리 is_success와 동일 개념 (Oxmaint KPI)
-#   → 정답 조치 성공률 = 0.80 (FTFR 평균~CAPA 기준 하단), 오답 = 0.20 (가정).
-#     전체 성공률 ≈ 0.7×0.80 + 0.3×0.20 = 62%.
-# 주의: 멘토의 "현업 25만 건, 정확도 ~50%"는 사례 '기록의 신뢰도'로 해석 중
-#       (조치 성공률 아님) — 회의 Q6으로 확인 예정.
+#   · FPRR(30일 내 무재발 수리 비율) (Oxmaint KPI)
+#   → 정답 조치 개선율 = 0.80 (FTFR 평균~CAPA 기준 하단), 오답 = 0.20 (가정).
+#     전체 개선율 ≈ 0.7×0.80 + 0.3×0.20 = 62%.
 CORRECT_ACTION_RATIO = 0.7    # 정답 조치가 기록된 사례 비율
-SUCCESS_IF_CORRECT = 0.80     # 정답 조치의 성공률 (FTFR 평균대)
-SUCCESS_IF_WRONG = 0.20       # 오답 조치의 성공률
+SUCCESS_IF_CORRECT = 0.80     # 정답 조치의 개선 성공률 (FTFR 평균대)
+SUCCESS_IF_WRONG = 0.20       # 오답 조치의 개선 성공률
 
 # 서술 템플릿 (문장 구조 다양화 — near-duplicate 방지 보조)
 NARRATIVE_TEMPLATES = [
@@ -117,10 +119,10 @@ def sample_case(rng: random.Random, idx: int) -> dict:
         missed = (not is_success) and rng.random() < 0.2
 
     outcome_ko = (
-        f"가성알람 {fa_reduction}% 감소, 미탐 0건 (성공)" if action == "limit_reset" and is_success
-        else "이상 재발 없이 정상 복귀 (성공)" if is_success
-        else "동일 패턴 재발로 Incident reopen (실패)" if not missed
-        else "재설정 이후 진성 이상 미탐 발생 (실패)"
+        f"가성알람 {fa_reduction}% 감소, 미탐 0건 (불량률 개선)" if action == "limit_reset" and is_success
+        else "불량률 유의 감소·이상 재발 없음 (개선)" if is_success
+        else "불량률 개선폭 미미·동일 패턴 재발로 Incident reopen (미개선)" if not missed
+        else "재설정 이후 진성 이상 미탐 발생 (미개선)"
     )
     narrative = rng.choice(NARRATIVE_TEMPLATES).format(
         chamber=chamber, sensor=sensor, rule=rule,
