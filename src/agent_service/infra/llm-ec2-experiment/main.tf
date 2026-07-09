@@ -5,10 +5,24 @@ data "aws_vpc" "default" {
   default = true
 }
 
+# 선택한 인스턴스 타입이 실제 제공되는 AZ (g6e 등은 일부 AZ에만 있음 — ap-northeast-2d 미지원)
+data "aws_ec2_instance_type_offerings" "supported" {
+  filter {
+    name   = "instance-type"
+    values = [var.instance_type]
+  }
+  location_type = "availability-zone"
+}
+
 data "aws_subnets" "default" {
   filter {
     name   = "vpc-id"
     values = [data.aws_vpc.default.id]
+  }
+  # 타입 미지원 AZ(예: g6e의 2d) 서브넷 제외 → RunInstances Unsupported 방지
+  filter {
+    name   = "availability-zone"
+    values = data.aws_ec2_instance_type_offerings.supported.locations
   }
 }
 
