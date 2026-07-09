@@ -12,7 +12,8 @@
 
 - **센서·그룹 키는 C코드 그대로** (`C11` 등) — 발표명 하드코딩 금지 (헌법 6-4).
 - **`print()` 금지 — `logging` 사용** (헌법 6-1). 모든 함수에 docstring (헌법 6-1).
-- **매직 넘버 금지** — `TIME_GAP_THRESHOLD_HOURS`는 신규 config 파라미터(아직 `config/params.yaml` 미등재)라 모듈 상수 + `# TODO: config 등재(PM 협의)` 표기. `K_SIGMA`는 config에서 로드.
+- **매직 넘버 금지** — `TIME_GAP_THRESHOLD_HOURS`는 신규 config 파라미터(아직 `config/params.yaml` 미등재)라 모듈 상수 + `# TODO: config 등재(PM 협의)` 표기.
+- **Nelson σ-존은 정의상 1/2/3σ 고정 (K_SIGMA 무관)** — 관리한계 배수 `K_SIGMA`(A1)는 B2-1의 `ucl/lcl`에만 반영되고, 엔진은 그 `ucl/lcl`을 위반 객체에 그대로 담는다. 엔진 zones는 K를 받지 않는다.
 - **timestamp = ISO 8601 UTC ("Z")** passthrough (`fdc.raw`/`fdc.alert` 계약 정렬).
 - **입력 실패는 스킵 + 로그, 절대 크래시 안 함** (헌법 6-2 정신).
 - 확정 해석 잠금: **N1 level-trigger / N2~N8 edge-trigger**, **N5·N6 무가드**, **N8 전부밖+양쪽**, **초과/밖 strict·이내 inclusive**, **N2 ==center → 단절**, **N3 strict 단조·N4 delta≠0**.
@@ -118,8 +119,12 @@ class Zones:
     s3m: float
 
     @classmethod
-    def from_limit(cls, center: float, sigma: float, k: float = 3.0) -> "Zones":
-        """center·sigma에서 ±1/2/3σ 경계를 계산한다 (±3σ 방식). k는 참고용."""
+    def from_limit(cls, center: float, sigma: float) -> "Zones":
+        """center·sigma에서 ±1/2/3σ 경계를 계산한다. Nelson zone은 1/2/3σ 고정(K 무관).
+
+        관리한계 배수 K_SIGMA는 B2-1의 ucl/lcl에만 반영되며 여기 zone과는 무관하다.
+        (결정 A 분위수 채택 시 이 메서드만 분위수 경계로 교체.)
+        """
         return cls(
             center=center,
             s1p=center + sigma, s1m=center - sigma,
@@ -726,6 +731,22 @@ def test_violation_fields_and_offending():
     assert v["control_limit_upper"] == 3.0
     assert v["limit_basis"] == "firm"
     assert len(v["offending"]) >= 2                   # 2σ 밖 점들 (귀속)
+
+
+def test_description_carries_run_range():
+    # N2/N3/N4는 offending 대신 description이 run 범위(첫..끝)를 담아야 자기완결
+    eng = NelsonEngine(limits=LIMITS, whitelist=WL)
+    out = _feed_seq(eng, [1, 2, 3, 4, 5, 6])          # N3 6점 단조↑
+    v = next(x for x in out if x["rule_id"] == "N3")
+    assert ".." in v["description"] and "W0" in v["description"]   # 예: "N3: 6점 창 (W0..W5)"
+
+
+def test_sigma_zero_skips_zone_rules():
+    # σ=0(붕괴 zone)에서 center를 크게 벗어나도 N1(3σ) 헛발동 안 함 (defense-in-depth)
+    limits0 = {GK: {"center": 5.0, "sigma": 0.0, "ucl": 5.0, "lcl": 5.0, "limit_version": "v1"}}
+    eng = NelsonEngine(limits=limits0, whitelist=WL)
+    out = eng.feed(_pt(100.0))
+    assert not any(x["rule_id"] == "N1" for x in out)
 ```
 
 - [ ] **Step 2: 실패 확인**
@@ -738,11 +759,20 @@ Expected: FAIL (assert `[0,0,0] == [1,1,1]` — `_evaluate` 빈 목록)
 `nelson_engine.py`의 `_evaluate`를 아래로 교체하고 `_make_violation` 추가:
 ```python
     def _evaluate(self, gk: tuple, st: _GroupState) -> list[dict]:
-        """활성 룰을 버퍼에 평가하고 trigger(N1 level / 나머지 edge)로 위반 생성."""
+        """활성 룰을 버퍼에 평가하고 trigger(N1 level / 나머지 edge)로 위반 생성.
+
+        σ≤0(붕괴)이면 σ-존 룰(1/2/3σ 의존)을 스킵한다 — zones가 center로 붕괴해
+        헛발동(N1 폭풍)하는 것 방지 (스펙 §5 defense-in-depth). N2(center)/N3/N4는 무관.
+        """
         zones = self._zones(gk)
         values = [bp.value for bp in st.buffer]
+        sigma_ok = self.limits[gk]["sigma"] > 0
+        if not sigma_ok:
+            logger.warning("σ=0 그룹 — σ-존 룰 스킵(헛발동 방지): %s", gk)
         emitted: list[dict] = []
         for spec in self.active_rules:
+            if not sigma_ok and spec.zone in ("1sigma", "2sigma", "3sigma"):
+                continue
             fired = spec.fn(values, zones)
             if spec.trigger == "level":
                 if fired:
@@ -755,18 +785,19 @@ Expected: FAIL (assert `[0,0,0] == [1,1,1]` — `_evaluate` 빈 목록)
         return emitted
 
     def _make_violation(self, gk, st, spec, zones) -> dict:
-        """위반 dict 생성 — spc_violations 매핑 필드 + offending(N5/N6) + limit_basis."""
+        """위반 dict 생성 — spc_violations 매핑 + offending(N5/N6) + limit_basis + run 서술."""
         chamber_id, recipe_id, step, sensor_window, sensor_id = gk
         lim = self.limits[gk]
         latest = st.buffer[-1]
+        win = list(st.buffer)[-spec.window:]
+        w_range = f"{win[0].wafer_id}..{win[-1].wafer_id}" if len(win) > 1 else latest.wafer_id
         # offending: 귀속 애매한 N5/N6에 채움 (해당 zone 밖 점들)
         offending = []
         if spec.id in ("N5", "N6"):
-            edge = zones.s2p if spec.id == "N5" else zones.s1p
+            edge_p = zones.s2p if spec.id == "N5" else zones.s1p
             edge_m = zones.s2m if spec.id == "N5" else zones.s1m
-            win = list(st.buffer)[-spec.window:]
             offending = [{"wafer_id": bp.wafer_id, "value": bp.value}
-                         for bp in win if bp.value > edge or bp.value < edge_m]
+                         for bp in win if bp.value > edge_p or bp.value < edge_m]
         return {
             "chamber_id": chamber_id, "recipe_id": recipe_id, "step": step,
             "sensor_window": sensor_window, "sensor_id": sensor_id,
@@ -775,7 +806,7 @@ Expected: FAIL (assert `[0,0,0] == [1,1,1]` — `_evaluate` 빈 목록)
             "control_limit_upper": lim["ucl"], "control_limit_lower": lim["lcl"],
             "limit_version": lim["limit_version"],
             "limit_basis": "firm",   # 가한계 대비 예약 (W5 활성)
-            "description": f"{spec.id}: {spec.window}점 창 패턴 (…{latest.wafer_id})",
+            "description": f"{spec.id}: {spec.window}점 창 ({w_range})",   # run 범위 = 자기완결
             "wafer_id": latest.wafer_id, "timestamp": latest.timestamp,
             "offending": offending,
         }
@@ -905,10 +936,9 @@ def test_update_whitelist_shrink_deletes_state():
 def test_buffer_boundary_n7_at_full_buffer():
     # 16번째 점 유입해도 최근 15점으로 N7 정확 판정 (maxlen≥최장 룰 불변식)
     eng = NelsonEngine(limits=LIMITS, whitelist=WL)
-    out = _feed_seq(eng, [0.5] * 16)                   # 16점, 전부 ±1σ 이내
-    # 15점 시점에 N7 1회 발행됐고, 16점째는 edge 억제 → 최종 out엔 없지만 크래시/오판 없음
-    assert isinstance(out, list)
-    # 재확인: 15점째에서 N7 발행됐는지
+    _feed_seq(eng, [0.5] * 16)                          # 16점 유입
+    assert len(eng._state[GK].buffer) == 15             # maxlen 유지 — 오래된 1점 소멸(불변식)
+    # 15점째에서 N7 발행됐는지 (최근 15점으로 정확 판정)
     eng2 = NelsonEngine(limits=LIMITS, whitelist=WL)
     out15 = _feed_seq(eng2, [0.5] * 15)
     assert any(x["rule_id"] == "N7" for x in out15)
@@ -971,7 +1001,6 @@ git commit -m "feat: update_whitelist(축소 삭제)·reset + 경계·해소 핀
 
 - `python -m pytest src/agent_b_spc/tests/ -v` 전부 PASS → **B3-1 DoD(룰 8/8 + 엔진 상태) 충족**.
 - 산출: `nelson_rules.py`(순수 룰 8 + 레지스트리), `nelson_engine.py`(상태 엔진), 테스트 2파일.
-- **의도적 미구현**: 스펙 §5의 "σ=0 zone 룰 스킵" 방어는 별도 가드 없음 — 화이트리스트가 `zero_sigma`를
-  구조적으로 제외(B2-1 보완①)하므로 감시 그룹엔 σ=0이 발생 불가. (발생 시 degenerate zones로 오작동하나
-  입력이 그 상태가 아님이 보장됨.)
+- **σ=0 defense-in-depth 구현됨** (Task 7) — 화이트리스트가 `zero_sigma`를 제외하지만, 그 불변식이
+  깨져도 엔진이 σ-존 룰을 스킵해 헛발동을 막는다 (엔진 correctness가 B2-1에 종속되지 않음, 스펙 §5).
 - **후속(범위 밖)**: B2-1 CSV → limits·whitelist 로더 + fdc.raw 구독(D0-2), spc_violations 적재(B3-2), fdc.alert·Context Score(B4-1). 결정 A·B 확정 시 `_zones`·`active_rules`로 국소 반영.
