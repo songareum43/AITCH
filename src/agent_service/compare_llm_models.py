@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -77,19 +78,32 @@ PROMPTS = [
 ]
 
 
-def ollama_generate(model: str, prompt: str, want_json: bool) -> str:
-    """Ollama /api/chat 1회 호출. want_json 이면 format=json 강제. 실패 시 예외."""
-    body = {
-        "model": model, "messages": [{"role": "user", "content": prompt}],
-        "stream": False, "options": {"temperature": TEMPERATURE, "num_predict": MAX_TOKENS},
-    }
-    if want_json:
-        body["format"] = "json"
+def _post_chat(body: dict) -> str:
     req = urllib.request.Request(f"{OLLAMA_HOST}/api/chat",
                                  data=json.dumps(body).encode("utf-8"),
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
         return json.loads(resp.read())["message"]["content"]
+
+
+def ollama_generate(model: str, prompt: str, want_json: bool) -> str:
+    """Ollama /api/chat 1회 호출.
+    think=false 로 추론모드(Qwen3 등) 비활성 — 추론 토큰 남발로 인한 지연·JSON오염 방지.
+    thinking 미지원 모델(gemma2·exaone 등)은 think 빼고 폴백. want_json 이면 format=json 강제."""
+    body = {
+        "model": model, "messages": [{"role": "user", "content": prompt}],
+        "stream": False, "think": False,
+        "options": {"temperature": TEMPERATURE, "num_predict": MAX_TOKENS},
+    }
+    if want_json:
+        body["format"] = "json"
+    try:
+        return _post_chat(body)
+    except urllib.error.HTTPError as e:
+        if e.code == 400 and "think" in body:   # thinking 미지원 모델 → think 제거 후 재시도
+            body.pop("think")
+            return _post_chat(body)
+        raise
 
 
 def _run_one(model: str, p: dict) -> dict:
