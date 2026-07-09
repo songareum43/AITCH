@@ -31,7 +31,8 @@ log = logging.getLogger("compare-llm")
 OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
 TEMPERATURE = 0.15          # params.yaml D10
 JSON_RETRY = 2              # params.yaml D3 (헌법 6-3)
-TIMEOUT = 120
+MAX_TOKENS = 800            # 출력 상한(num_predict) — 지연 바운드 (리포트 6~10문장이면 충분)
+TIMEOUT = 400               # 30B 첫 로딩(18GB→VRAM)+생성 여유. 프리워밍하면 이후는 훨씬 빠름
 
 # ── 프롬프트 세트 (self-contained — Qdrant 불필요, 컨텍스트 인라인) ──────────────
 # 도메인: Etch FDC. 센서는 C코드(헌법 6-4). 4지선다 프레임 = 헌법 1-4.
@@ -80,7 +81,7 @@ def ollama_generate(model: str, prompt: str, want_json: bool) -> str:
     """Ollama /api/chat 1회 호출. want_json 이면 format=json 강제. 실패 시 예외."""
     body = {
         "model": model, "messages": [{"role": "user", "content": prompt}],
-        "stream": False, "options": {"temperature": TEMPERATURE},
+        "stream": False, "options": {"temperature": TEMPERATURE, "num_predict": MAX_TOKENS},
     }
     if want_json:
         body["format"] = "json"
