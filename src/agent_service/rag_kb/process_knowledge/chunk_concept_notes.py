@@ -53,7 +53,7 @@ def _card(doc_id, note_title, seq, path, heading, body):
         "doc_id": doc_id,
         "chunk_id": f"{doc_id}#c{seq:04d}",
         "kb_type": KB_TYPE,
-        "text": f"[{note_title} · {path}]\n{heading}\n{body}",
+        "text": body,   # 본문만 임베딩 — 문서/섹션 맥락은 title·section_page 필드가 보유(중복 제거)
         "title": f"{note_title} — {heading}",
         "source": f"concept_note:{doc_id} (DRAM 개념노트 · parsing 브랜치)",
         "section_page": path,

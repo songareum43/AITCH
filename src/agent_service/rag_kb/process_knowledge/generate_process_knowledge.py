@@ -26,10 +26,8 @@ RAW = HERE / "process_knowledge_cards_raw.json"
 
 
 def _text(card: dict) -> str:
-    """임베딩 대상 text 를 원본 내용(topic·principle)으로 구성한다 (왜곡 없이 결합)."""
-    cat = card.get("category")
-    head = f"[{cat}] {card['topic']}" if cat else card["topic"]
-    return f"{head}\n{card['principle']}"
+    """임베딩 대상 text = principle(본문 정의). title(topic)·sensor_name 은 별도 필드 → 중복 제거."""
+    return card["principle"]
 
 
 def to_record(card: dict) -> dict:
