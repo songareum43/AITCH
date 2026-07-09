@@ -38,6 +38,9 @@ cat >/etc/systemd/system/ollama.service.d/override.conf <<EOF
 Environment="OLLAMA_HOST=0.0.0.0:11434"
 Environment="OLLAMA_MODELS=/opt/ollama-models"
 EOF
+# OLLAMA_MODELS 디렉토리 생성·소유권 (ollama 유저가 쓸 수 있어야 serve 기동됨 — 없으면 exit 1)
+mkdir -p /opt/ollama-models
+chown -R ollama:ollama /opt/ollama-models
 systemctl daemon-reload
 systemctl enable --now ollama
 # 데몬 기동 대기
