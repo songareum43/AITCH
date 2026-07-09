@@ -109,7 +109,7 @@ PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드
 
 ## 1-B. 🧾 [시뮬레이터 → A] 실측 C65 지연 피드백 — `fdc.actual` *(v4.6 초안 — 오늘(7/7) 회의의 Model R2R 확정 + 소비자 A 리뷰 후 최종화)*
 
-- 전송 단위: wafer 1건 / 키: `wafer_id` / DB: **`wafer_predictions` UPDATE** (`actual_c65`·`measured_at` — 별도 테이블 신설 취소, 2026-07-07) / 발행 시점: 해당 wafer 처리 후 **label_delay** 경과 시 — E6 비율 정의: `PM_cycle_wafers × (2개월/PM주기)` ≈ 10,200 wafer 상당 (`config/params.yaml`)
+- 전송 단위: wafer 1건 / 키: `wafer_id` / DB: **`wafer_predictions` UPDATE** (`actual_c65`·`measured_at` — 별도 테이블 신설 취소, 2026-07-07) / 발행 시점: 해당 wafer 처리 후 **label_delay** 경과 시 — E6 비율 정의: `PM_cycle_wafers × (2개월/PM주기)` ≈ 13,900 wafer 상당 (231/일×60일 — `config/params.yaml`, 2026-07-08 처리율 정정)
 
 ```json
 {
@@ -120,7 +120,7 @@ PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드
   "processed_at": "2026-07-13T10:00:00.000Z",
   "measured_at": "2026-09-11T09:00:00.000Z",
   "pm_count": 24,
-  "label_delay_wafers": 10200
+  "label_delay_wafers": 13900
 }
 ```
 

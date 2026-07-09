@@ -101,7 +101,7 @@
 
 - 헌법 1-2 (v4.5 개정: "논리 Agent들 — Recipe·실력치·정비 리포트 3종") → **논리적 Agent 3종의 병렬 실행으로 충족** (물리 담당자는 신은비 1인)
 - 헌법 1-4 **개정 완료(2026-07-03)**: Supervisor 판단 로직 = 팀원 C / 게이트 인프라 = PM. 승인 게이트가 Supervisor 통합 뒤 한 곳뿐이라는 원칙은 불변
-- 헌법 1-2 "fdc.alert 단일 채널" + "승인은 Incident당 1건" ↔ **Alert 2단 수렴 구조와 정합** *(v3 확인)*: 단일 alert 발행=B, Incident 병합=PM. 알람당 승인 생성 금지 원칙 유지
+- 헌법 1-2 "fdc.alert 단일 채널" + "승인은 Incident당 **동시 pending 1건**" ↔ **Alert 2단 수렴 구조와 정합** *(v3 확인)*: 단일 alert 발행=B, Incident 병합=PM. 알람당 승인 생성 금지 원칙 유지 (순차 승인은 여러 번 가능 — 헌법 1-4 P3, 2026-07-08)
 - C 부하 보정: Cold Start 시딩용 **시뮬레이션 사례 데이터 생성은 PM(시뮬레이터 소유자)이 제공** — C는 적재·인덱싱만
 - `src/agent_c_r2r/`·`src/agent_d_manual/` → 통합 서비스 디렉토리(`src/agent_service/`) 재편 시 **PM 승인 필요** (헌법 3-1)
 - 스코프 가드: Must = 시연 시나리오 1·2의 E2E + Must 화면 9개. **Should(S8 KPI, S9 자연어 질의, Slack 알림)는 W7 여유 시에만**
