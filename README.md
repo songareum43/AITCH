@@ -40,7 +40,7 @@
                               v
         [C. 통합 Agent -- 리포트 3종 병렬 + Supervisor 4지선다]
                               v
-[LangGraph 승인 게이트]  승인 / 수정 / 반려 / 에스컬레이션 (Incident당 1건)
+[LangGraph 승인 게이트]  승인 / 수정 / 반려 / 에스컬레이션 (Incident당 동시 pending 1건)
     |
     | fdc.correction (correction_type = limit | recipe)
     +---------------------+----------------------+
@@ -87,6 +87,7 @@ Stack: **Kafka**(6 토픽 + fdc.actual 초안) · **PostgreSQL**(15 테이블) �
 | 궁금한 것 | 문서 |
 |---|---|
 | 전체 설계·근거 | `docs/능동형_제조_AI_플랫폼_기획서_v4.5.md` |
+| **PM 사이클 세계관 (단일 소스 🔒)** | `docs/사이클_정의_v1.md` — 시뮬·CT·R2R·실력치·Qual 공유 |
 | 모듈 입출력 JSON 계약 | `docs/API_Contract_명세서.md` |
 | 컬럼 의미 (C11이 뭐야?) | `docs/데이터_사전_v1.md` |
 | DB/네이밍 규칙 | `db/init.sql` + `docs/DB_네이밍_컨벤션_v1.md` |
