@@ -24,6 +24,7 @@ tar -czf "$TAR" \
   src/agent_service/vectordb.py \
   src/agent_service/eval_golden_set.py \
   src/agent_service/compare_embed_models.py \
+  src/agent_service/compare_llm_models.py \
   src/agent_service/qdrant_init.py \
   src/agent_service/qdrant_ingest.py \
   src/agent_service/config/kb_schema.yaml \
