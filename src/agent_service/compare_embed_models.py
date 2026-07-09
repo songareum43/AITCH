@@ -161,8 +161,18 @@ def _agg(rows, kb=None):
 
 def _report(results, device, path):
     kbs = list(_active_sources())
-    lines = [f"# 임베딩 모델 비교 리포트\n", f"- device: **{device}** · 골든셋 {sum(1 for g in GOLDEN if g[0] in set(kbs))}문항 · top-{K}\n",
-             "## 종합\n", "| 모델 | dim | docs/sec | query ms | hit@1 | hit@3 | hit@5 | MRR |", "|---|---|---|---|---|---|---|---|"]
+    lines = [
+        f"# 임베딩 모델 비교 리포트\n",
+        f"- device: **{device}** · 골든셋 {sum(1 for g in GOLDEN if g[0] in set(kbs))}문항 · top-{K}\n",
+        "## 지표 설명\n",
+        "- **dim**: 벡터 차원 수 (낮을수록 저장·메모리·검색 부담 ↓)",
+        "- **docs/sec**: 초당 임베딩 문서 수 = 적재 속도 (↑ 좋음)",
+        "- **query ms**: 질의 1건당 검색 지연(ms) (↓ 좋음)",
+        "- **hit@1/3/5**: 상위 1/3/5위 안에 정답이 있는 질의 비율 (0~1, ↑ 좋음)",
+        "- **MRR**: 평균 역순위 — 정답 순위 종합(1위=1.0·2위=0.5·3위=0.33…). 대표 정확도 지표",
+        "- 선택 원칙: 정확도(hit@k·MRR) 비슷하면 비용지표(dim↓·docs/sec↑·query ms↓) 우수한 모델\n",
+        "## 종합\n",
+        "| 모델 | dim | docs/sec | query ms | hit@1 | hit@3 | hit@5 | MRR |", "|---|---|---|---|---|---|---|---|"]
     for slug, r in results.items():
         a = _agg(r["rows"])
         lines.append(f"| {slug} | {r['dim']} | {r['docs_per_sec']:.1f} | {r['query_ms']:.1f} | {a['hit@1']:.2f} | {a['hit@3']:.2f} | {a['hit@5']:.2f} | {a['rr']:.3f} |")
