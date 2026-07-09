@@ -21,16 +21,22 @@ NOTES_DIR = HERE / "concept_notes"
 MIN_BODY = 40   # 본문 이 미만(문자)이면 껍데기 헤딩으로 보고 스킵
 
 H = re.compile(r"^(#{1,3})\s+(.*)$")
+MARKER_RE = re.compile(r"\s*★.*$")   # "★이 덱의 핵심" 등 저작 강조마커 — heading 접미로 붙어 노이즈
+
+
+def _heading(m) -> str:
+    """헤딩 텍스트에서 ★ 편집 강조마커(접미)를 제거한다."""
+    return MARKER_RE.sub("", m.group(2).strip()).strip()
 
 
 def _parse_note(md: str):
     """마크다운 → (note_title, [(section_path, heading, body)]) 소단원 리스트."""
     lines = md.splitlines()
-    note_title = next((m.group(2).strip() for m in map(H.match, lines) if m and len(m.group(1)) == 1), "")
+    note_title = next((_heading(m) for m in map(H.match, lines) if m and len(m.group(1)) == 1), "")
     chunks, cur_h2 = [], ""
     i, n = 0, len(lines)
     # H2/H3 헤딩 위치 수집
-    heads = [(idx, len(m.group(1)), m.group(2).strip())
+    heads = [(idx, len(m.group(1)), _heading(m))
              for idx, ln in enumerate(lines) if (m := H.match(ln)) and len(m.group(1)) in (2, 3)]
     for k, (idx, lvl, htext) in enumerate(heads):
         end = heads[k + 1][0] if k + 1 < len(heads) else n

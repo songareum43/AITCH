@@ -50,6 +50,7 @@ _NOISE_START = ("this image", "close-up", "portrait", "industrial", "a man", "an
 _NOISE_RE = re.compile(r"no (visible )?text|no (visible )?symbol|no discernible|blank image", re.I)
 _ESCAPE_RE = re.compile(r"\\([-~*_#])")       # \-, \~ 등 마크다운 이스케이프 잔재
 _WS_RE = re.compile(r"[ \t]+")
+_LEADER_RE = re.compile(r"\.{3,}|…")          # 목차 점선 리더 (....  …)
 
 
 def _clean(text: str) -> str:
@@ -70,6 +71,11 @@ def _is_noise(text: str) -> bool:
     return False
 
 
+def _is_toc(text: str) -> bool:
+    """목차(TOC) 페이지 청크면 True — 점선 리더가 3회 이상이면 목차 잔재로 본다."""
+    return len(_LEADER_RE.findall(text)) >= 3
+
+
 def _iter_docs():
     """kb_out 아래 error_manual 대상 문서(폴더)를 순회한다 (dram_* 제외, 문서당 content_list 1개)."""
     for doc_dir in sorted(KB_OUT.iterdir()):
@@ -87,7 +93,7 @@ def _chunks_from_blocks(blocks):
 
     def flush():
         body = _clean(" ".join(buf))
-        if len(body) >= MIN_CHARS:
+        if len(body) >= MIN_CHARS and not _is_toc(body):   # 목차 페이지 잔재 드롭
             yield heading, body, (min(pages) if pages else None), (max(pages) if pages else None)
 
     for b in blocks:
@@ -135,7 +141,9 @@ def build():
 
         doc_id = re.sub(r"[^a-z0-9]+", "_", slug).strip("_")
         for i, (heading, body, pmin, pmax) in enumerate(doc_chunks, 1):
-            sec = f" · {heading}" if heading else ""
+            # text=본문만. 문서명(title)은 title 필드가 보유 → 중복 제거.
+            # 섹션 heading은 별도 필드가 없으므로 맥락 보존 위해 본문 앞에 유지.
+            text = f"{heading}\n{body}" if heading else body
             page = None
             if pmin is not None:
                 page = f"p{pmin + 1}" if pmin == pmax else f"p{pmin + 1}-p{pmax + 1}"
@@ -144,7 +152,7 @@ def build():
                 "doc_id": doc_id,
                 "chunk_id": f"{doc_id}#c{i:04d}",
                 "kb_type": "error_manual",
-                "text": f"[{title}{sec}] {body}",
+                "text": text,
                 "title": title,
                 "source": f"MinerU:{folder}",
                 "section_page": page,
