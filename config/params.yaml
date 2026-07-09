@@ -96,13 +96,13 @@ simulator:
   chamber_count: 6                      # E1
   demo_speedup: 30                      # E2 (3초 → 0.1초)
   chamber_offset_sigma: 0.5             # E3 실데이터 센서 std 대비 랜덤 오프셋 폭
-  throughput_wafers_per_day: 170        # 근거: train 세그먼트 날짜 (3,692/23일 · 8,247/47일)
+  throughput_wafers_per_day: 231        # 근거: 3분할 합산 15,919장÷69일=230.7 실측 (구 170은 train 단독 과소집계, 2026-07-08 정정)
   pm_cycle_months: 4                    # 기본 챔버 PM 주기 (equipment_02는 3 — EAL pm_config에서 오버라이드)
   label_delay:                          # E6 [비율 정의 — 스케일 불변]
     months: 2                           #    fail bit(C65)는 fab out 후 확보 가정
     cycle_ratio_pm4mo: 0.5              #    = 2/4 (PM 4개월 챔버)
     cycle_ratio_pm3mo: 0.667            #    = 2/3 (PM 3개월 챔버)
-    approx_wafers_fullscale: 10200      #    참고: 170/일 × 60일 (데모 축소 시 비율로 재계산)
+    approx_wafers_fullscale: 13900      #    참고: 231/일 × 60일 (데모 축소 시 비율로 재계산 — 2026-07-08 처리율 정정)
 
 operations:
   pending_timeout_h: 24                 # E4 (데모 모드에서는 비활성)
