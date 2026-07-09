@@ -51,11 +51,15 @@ _NOISE_RE = re.compile(r"no (visible )?text|no (visible )?symbol|no discernible|
 _ESCAPE_RE = re.compile(r"\\([-~*_#])")       # \-, \~ 등 마크다운 이스케이프 잔재
 _WS_RE = re.compile(r"[ \t]+")
 _LEADER_RE = re.compile(r"\.{3,}|…")          # 목차 점선 리더 (....  …)
+_BULLET_RE = re.compile(r"^\s*[-*+]\s+", re.M)  # 불릿 마커
+_BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")       # **볼드**
 
 
 def _clean(text: str) -> str:
-    """마크다운 이스케이프 잔재 제거 + 공백 정규화."""
+    """마크다운 이스케이프·불릿·볼드 잔재 제거 + 공백 정규화."""
     text = _ESCAPE_RE.sub(r"\1", text or "")
+    text = _BOLD_RE.sub(r"\1", text).replace("**", "")
+    text = _BULLET_RE.sub("", text)
     return _WS_RE.sub(" ", text).strip()
 
 

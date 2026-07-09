@@ -24,6 +24,25 @@ H = re.compile(r"^(#{1,3})\s+(.*)$")
 MARKER_RE = re.compile(r"\s*★.*$")   # "★이 덱의 핵심" 등 저작 강조마커 — heading 접미로 붙어 노이즈
 
 
+def _md_to_text(s: str) -> str:
+    """마크다운 문법(불릿·볼드·이탤릭·인용·표 파이프)을 걷어내 임베딩용 평문으로 정규화한다."""
+    out = []
+    for ln in s.splitlines():
+        ln = re.sub(r"^\s{0,3}>\s?", "", ln)        # 블록인용 >
+        ln = re.sub(r"^\s*[-*+]\s+", "", ln)        # 불릿 - * +
+        if re.fullmatch(r"\s*\|?[-:\s|]+\|?\s*", ln):  # 표 구분행 ---|---
+            continue
+        out.append(ln)
+    s = "\n".join(out)
+    s = re.sub(r"\*\*([^*]+)\*\*", r"\1", s)         # **볼드**
+    s = re.sub(r"(?<!\*)\*(?!\*)([^*\n]+)\*(?!\*)", r"\1", s)  # *이탤릭*
+    s = s.replace("**", "").replace("`", "")         # 짝 안 맞는 잔재 · 인라인코드 틱
+    s = s.replace("|", " ")                          # 남은 표 파이프
+    s = re.sub(r"[ \t]+", " ", s)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return s.strip()
+
+
 def _heading(m) -> str:
     """헤딩 텍스트에서 ★ 편집 강조마커(접미)를 제거한다."""
     return MARKER_RE.sub("", m.group(2).strip()).strip()
@@ -40,7 +59,7 @@ def _parse_note(md: str):
              for idx, ln in enumerate(lines) if (m := H.match(ln)) and len(m.group(1)) in (2, 3)]
     for k, (idx, lvl, htext) in enumerate(heads):
         end = heads[k + 1][0] if k + 1 < len(heads) else n
-        body = "\n".join(lines[idx + 1:end]).strip()
+        body = _md_to_text("\n".join(lines[idx + 1:end]))
         if lvl == 2:
             cur_h2 = htext
             path = htext
