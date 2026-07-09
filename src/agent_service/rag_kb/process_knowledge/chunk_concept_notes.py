@@ -43,9 +43,21 @@ def _md_to_text(s: str) -> str:
     return s.strip()
 
 
+# 편집성 헤딩 정리 — 용어 번역 괄호(예: (Crystal Structure))는 보존, 편집 주석만 제거
+_FRAMING = "이 덱에만 있는(또는 강조된) "                     # 저작 프레이밍 접두
+_EDIT_PAREN = re.compile(r"\s*\([^)]*(?:요약|참고|공통|상세|덱|노트)[^)]*\)")  # 편집성 괄호 통째
+_PAGEREF = re.compile(r"[,·]?\s*p\.?\s?\d+(?:[~\-]\d+)?")     # 페이지 참조 p49, p77~78
+_EMPTY_PAREN = re.compile(r"\s*\(\s*[,·]?\s*\)")             # 정리 후 빈 괄호
+
+
 def _heading(m) -> str:
-    """헤딩 텍스트에서 ★ 편집 강조마커(접미)를 제거한다."""
-    return MARKER_RE.sub("", m.group(2).strip()).strip()
+    """헤딩에서 ★ 강조마커·저작 프레이밍·편집성 괄호·페이지참조를 제거한다(용어 번역은 보존)."""
+    h = MARKER_RE.sub("", m.group(2).strip())
+    h = h.replace(_FRAMING, "")            # "이 덱에만 있는(또는 강조된) 추가 포인트" → "추가 포인트"
+    h = _EDIT_PAREN.sub("", h)             # (요약)·(참고, p81)·(… 공통)·(상세는 … 노트) 제거
+    h = _PAGEREF.sub("", h)                # 남은 페이지참조 (MOS C-V, p49) → (MOS C-V )
+    h = _EMPTY_PAREN.sub("", h)            # 빈 괄호 정리
+    return re.sub(r"\s{2,}", " ", h).strip(" ·—-")
 
 
 def _parse_note(md: str):
