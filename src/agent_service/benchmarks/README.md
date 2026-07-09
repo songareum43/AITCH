@@ -8,7 +8,7 @@ agent_service 의 모델·설정 선택을 위한 **비교 실험 결과·리포
 | 실험 | 날짜 | 결론 | 하네스 | 리포트 |
 |---|---|---|---|---|
 | 임베딩 모델 비교 | 2026-07-09 | ✅ **BAAI/bge-m3 hybrid** 확정 (5컬렉션 47문항, MRR 0.901·hit@3 0.96 1위) | `compare_embed_models.py` + `eval_golden_set.py` | [embed_model_compare_report.md](embed_model_compare_report.md) |
-| LLM 생성 모델 비교 | 진행 중 | 후보 3종(Qwen3-30B-A3B / EXAONE 32B / Gemma 27B) 중 1종 | `compare_llm_models.py` | (예정) |
+| LLM 생성 모델 비교 | 2026-07-09 | 리포트·RAG=exaone3.5 우수 / 4지선다=qwen3 완벽 → dual vs 단일 미결(판정 골든셋 확장 후 결정) | `compare_llm_models.py` | [llm/README.md](llm/README.md) |
 | 파서 비교 (MinerU) | — | MinerU 2.5 채택 | `../script/mineru_pipeline/experiment/parser_showdown.py` | [parser_comparison_report.md](../script/mineru_pipeline/experiment/parser_comparison_report.md) |
 
 ## 임베딩 확정 요약 (2026-07-09)
