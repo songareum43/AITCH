@@ -22,8 +22,8 @@ version: v1   # 청킹/필드 스키마 개정 시 v2 → 컬렉션 물리명에
 # -----------------------------------------------------------------------------
 embedding:
   # 운영 단일 소스 — params.yaml D7(llm.embedding_model)은 이 값을 미러링한다.
-  mode: hybrid              # hybrid(dense+sparse) | dense
-  model: BAAI/bge-m3        # 기본(hybrid 강점). 후보 3종 EC2 벤치 후 최종 확정 (아래 registry)
+  mode: hybrid              # ✅확정 hybrid(dense+sparse) — sparse가 C코드·에러코드 정확매칭에 이점
+  model: BAAI/bge-m3        # ✅확정(2026-07-09 벤치 5컬렉션 47문항: MRR 0.901·hit@3 0.96 1위). KORPatent(0.808)·Qwen3-4B(0.887·4096dim) 대비 우위
   text_field: text          # 임베딩 대상 = 공통 payload의 text (청크 원문). 전 컬렉션 동일.
   registry:                 # 모델별 벡터 스펙 (HF id 기준 — compare_embed_models.py와 정합). 교체 시 이 표만 갱신
     BAAI/bge-m3:             {dense_dims: 1024, distance: Cosine, sparse: true}   # 기본 — dense+sparse hybrid

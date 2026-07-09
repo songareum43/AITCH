@@ -68,8 +68,8 @@ agent:
   recipe_delta_max_pct: 3.0             # D6 setpoint ±3% / 1회 (초과 제안 = 에스컬레이션)
 
 llm:                                    # 운용 방침: 로컬 LLM + AWS GPU 셀프호스팅 (외부 API 미사용)
-  embedding_model: BAAI/bge-m3          # D7 잠정확정(hybrid 강점). 단일소스=kb_schema.yaml embedding.model.
-                                        #   후보 3종(bge-m3 / sttempler/KORPatent-BGE / Qwen3-Embedding) EC2 벤치 후 최종
+  embedding_model: BAAI/bge-m3          # D7 ✅확정 hybrid. 단일소스=kb_schema.yaml embedding.model.
+                                        #   벤치 2026-07-09(5컬렉션 47문항): bge-m3 hybrid MRR 0.901·hit@3 0.96 1위 → KORPatent·Qwen3 탈락
   kb_seed_target_chunks: 10000          # D8 KB 5종 합산 (배분 비율 미정 · 현재 시딩 1,372: em624/hc500/lim170/rcp78, pk0=DRAM 보류)
   gen_model: null                       # D9 🆕 TODO: 미니 벤치 후 (후보: Qwen3-30B-A3B Q4 / EXAONE 32B / Gemma 27B)
   temperature: 0.15                     # D10 (0.1~0.2 — 벤치로 최종화)
