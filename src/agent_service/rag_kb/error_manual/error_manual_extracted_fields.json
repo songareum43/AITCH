@@ -1,0 +1,2354 @@
+{
+ "drie_sop_august_2023#c0004": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Load a cleaning Si dummy wafer (flat facing away from pins) and run the Clean (No He) recipe",
+  "part": "cleaning dummy wafer",
+  "severity": null
+ },
+ "operation_spec_oxford_system_100_rev_c#c0004": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Run a chamber clean recipe; may log out while running; close LN2 when finished",
+  "part": "chamber",
+  "severity": null
+ },
+ "operation_spec_oxford_system_100_rev_c#c0007": {
+  "error_code": null,
+  "symptom": "Sample gets too hot; anisotropy decreases significantly",
+  "cause": "Insufficient thermal conduction between small sample and carrier wafer",
+  "corrective_action": "Apply thermal grease between sample and carrier wafer, spread evenly, apply Kapton tape; clean residual grease with cleanroom wipe afterward",
+  "part": "thermal grease / carrier wafer",
+  "severity": null
+ },
+ "operation_spec_oxford_system_100_rev_c#c0008": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Cryogenic recipes: 15+ min O2 clean, lower chamber temp, strike plasma with supplementary gas, gradually introduce SF6 while decreasing supplementary gas and RF power; select 'Ignore tolerance' and 'Hold' options",
+  "part": "cryogenic recipe",
+  "severity": null
+ },
+ "oxford_100_manual#c0002": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": null,
+  "part": null,
+  "severity": null
+ },
+ "oxford_100_manual#c0010": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": null,
+  "part": null,
+  "severity": null
+ },
+ "oxford_100_manual#c0011": {
+  "error_code": null,
+  "symptom": "Upper electrodes contaminated from finger marks",
+  "cause": "Skin contact / finger marks",
+  "corrective_action": "Wear powder-free cleanroom gloves when working on upper electrodes",
+  "part": "upper electrodes",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0012": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": null,
+  "part": null,
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0013": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": null,
+  "part": null,
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0014": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": null,
+  "part": null,
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0015": {
+  "error_code": null,
+  "symptom": "Contact with live parts can cause death, injury or burns",
+  "cause": "High voltages; stored capacitor energy remains even when powered off",
+  "corrective_action": "Power down and perform lock out / tag out before removing covers; only authorised personnel; ensure earth ground",
+  "part": "covers/panels, electrical supply",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0016": {
+  "error_code": null,
+  "symptom": "Damaged components (cables, connectors, switches); water leaks",
+  "cause": null,
+  "corrective_action": "Test safety interlocks before first use and at intervals; inspect and replace damaged components; if water leaks detected, switch off at main breaker; follow lock out / tag out",
+  "part": "cables, connectors, switches, interlocks",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0017": {
+  "error_code": null,
+  "symptom": "RF/microwave exposure can cause injury or burns",
+  "cause": "Electromagnetic radiation up to 2.45 GHz",
+  "corrective_action": "Ensure RF/microwave shielding fitted; test radiation within limits after RF-shielding maintenance and every 3 months; ensure waveguide, flanges and cables fitted and undamaged",
+  "part": "RF shielding, waveguide, flanges, cables",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0018": {
+  "error_code": null,
+  "symptom": "RF radiation leak / increased RF burn risk",
+  "cause": "Metal shielding grid not fitted or panels removed",
+  "corrective_action": "Replace RF-shielding metal grid with correct part; reassemble ports; test per 1.3.2.1; only skilled persons with field strength meter",
+  "part": "view port metal grid, panels",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0019": {
+  "error_code": null,
+  "symptom": "Laser exposure can cause severe eye damage or burns",
+  "cause": "Covers not fitted or damaged laser equipment",
+  "corrective_action": "Ensure all covers fitted correctly before operating; follow manufacturer instructions",
+  "part": "covers, laser equipment",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0020": {
+  "error_code": null,
+  "symptom": "UV exposure can cause severe eye damage or burns",
+  "cause": "View ports incorrectly assembled or wrong/missing UV filter",
+  "corrective_action": "Replace UV filter (Perspex VEclear-003) with correct part; reassemble ports; verify glass vs quartz",
+  "part": "view port UV filter",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0021": {
+  "error_code": null,
+  "symptom": "UV light escape and ozone production",
+  "cause": "Glass view port possibly replaced with quartz; UV from ICP sources / discharge tubes",
+  "corrective_action": "Careful shielding/filtering of quartz components; use local extraction for ozone",
+  "part": "view ports, quartz tubes, ICP sources",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0022": {
+  "error_code": null,
+  "symptom": "Hot surfaces cause serious injury and burns",
+  "cause": "Heated components during operation",
+  "corrective_action": "Allow heated components to cool to room temperature before maintenance",
+  "part": "heated electrodes, chambers, liners, halogen lamps",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0023": {
+  "error_code": null,
+  "symptom": "Cold objects cause skin burns and adhesion",
+  "cause": "Cryogenically cooled components",
+  "corrective_action": "Allow cold components to return to room temperature before maintenance; wear protective clothing",
+  "part": "cryo-cooled electrodes, cryo pumps, LN2 components",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0024": {
+  "error_code": null,
+  "symptom": "Gas hazards: asphyxiant, flammable, toxic, corrosive",
+  "cause": "Process and purge gases",
+  "corrective_action": "Be aware of hazards and take precautions; contact gas supplier for details",
+  "part": "process gases",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0025": {
+  "error_code": null,
+  "symptom": "Flammable material can ignite causing severe injury",
+  "cause": "Heat or arcing",
+  "corrective_action": "Subject process chamber to at least one vent cycle before maintenance; purge gas lines; wear PPE",
+  "part": "process chamber, gas lines",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0026": {
+  "error_code": null,
+  "symptom": "Toxic gas contact can cause death or serious injury",
+  "cause": null,
+  "corrective_action": "Subject process chamber to at least two vent cycles before maintenance; purge gas lines; wear PPE",
+  "part": "process chamber, gas lines",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0027": {
+  "error_code": null,
+  "symptom": "Corrosive gas contact can cause serious injury",
+  "cause": null,
+  "corrective_action": "Subject process chamber to at least two vent cycles before maintenance; purge gas lines; wear PPE",
+  "part": "process chamber, gas lines",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0028": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Install external pressure regulation/protection; extract effluents safely; nitrogen ballast rotary/turbo pumps; install and maintain flow switch/alarm where needed",
+  "part": "gas pressure regulation, pumps, exhaust lines",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0029": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Install per semiconductor best practice; situate in purged/extracted environment with gas detectors; connect extraction to gas pod collar; monitor purge gas",
+  "part": "gas detectors, gas pod extraction collar",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0030": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Ensure purge extraction withstands corrosion/combustion; regular vacuum-integrity checks of gas lines; purge before and leak test after maintenance; verify gas detector responses every two weeks",
+  "part": "gas lines, gas detectors, pumps",
+  "severity": null
+ },
+ "oxford_100_manual#c0031": {
+  "error_code": null,
+  "symptom": "Overheated fluorine materials produce hazardous acidic residue (HF)",
+  "cause": "Viton/Teflon/PFPE materials exposed above 300C",
+  "corrective_action": "Prevent exposure above 300C; if overheated, consult competent authority and follow decontamination procedure",
+  "part": "Viton O-rings, Teflon/PTFE insulation, PFPE fluids",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0032": {
+  "error_code": null,
+  "symptom": "Overheated Viton/Teflon decomposition",
+  "cause": "Exposure above 300C",
+  "corrective_action": "Wearing protective clothing, remove O-ring and dispose per regulations; clean contaminated area; fit new O-ring; investigate overheating cause and review procedures",
+  "part": "Viton O-ring, Teflon/PTFE material",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0033": {
+  "error_code": null,
+  "symptom": "Overheated material decomposition",
+  "cause": "Overheating above 300C",
+  "corrective_action": "Remove decomposed material and dispose; clean area; fit new component; investigate overheating cause and review procedures",
+  "part": "decomposed component",
+  "severity": null
+ },
+ "oxford_100_manual#c0034": {
+  "error_code": null,
+  "symptom": "PFPE fluid overheated decomposition (volatile fluorine compounds)",
+  "cause": "PFPE fluids exposed above 300C",
+  "corrective_action": "Prevent exposure above 300C; if overheated, remove and dispose decomposed material, clean area; keep away from fire",
+  "part": "PFPE lubricating fluids (Fomblin, Krytox, NCI)",
+  "severity": null
+ },
+ "oxford_100_manual#c0035": {
+  "error_code": null,
+  "symptom": null,
+  "cause": "Overheating",
+  "corrective_action": "Replace with fresh grease/fluid; investigate overheating cause and review procedures; dispose PFPE carefully away from fire",
+  "part": "grease/fluid",
+  "severity": null
+ },
+ "oxford_100_manual#c0036": {
+  "error_code": null,
+  "symptom": "Toxic coatings/compounds contact can cause serious injury",
+  "cause": "Deposition/etching byproducts deposited in chamber and pipework",
+  "corrective_action": "Consult competent authority on coatings; wear hand/eye protection; use cleaning fluids in ventilated area; protect when handling pumps and oil",
+  "part": "process chamber, pipework, vacuum pumps, oil",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0037": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Study all relevant Material Safety Data Sheets (MSDS) before carrying out maintenance",
+  "part": null,
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0038": {
+  "error_code": null,
+  "symptom": "Vacuum stored energy / implosion can cause injury",
+  "cause": "Chambers under vacuum; vacuum capacitors",
+  "corrective_action": "Vent to atmosphere before power down/maintenance; handle vacuum capacitors carefully; fit implosion eye-guard on view ports over 100mm",
+  "part": "vacuum chambers, capacitors, view ports",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0040": {
+  "error_code": null,
+  "symptom": "Automatically controlled components can move without warning",
+  "cause": null,
+  "corrective_action": "Maintenance only by fully trained personnel aware of risks",
+  "part": "automatically controlled components",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0041": {
+  "error_code": null,
+  "symptom": null,
+  "cause": "No excess pressure protection for compressed air",
+  "corrective_action": "Install external regulation/protection; release all compressed air before work; operate and lock lock-out valves",
+  "part": "compressed air supply, lock-out valves",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0042": {
+  "error_code": null,
+  "symptom": "Limbs/fingers can be trapped at pinch points",
+  "cause": "Moving components (doors, hoists, electrodes, robotic arms)",
+  "corrective_action": "Keep clear of pinch points; close doors carefully; handle sprung components with care and eye protection; fit safety guards",
+  "part": "chamber doors, hoist, electrodes, robotic arms, guards",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0043": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Follow H&S standards; ensure trained personnel and at least two persons present; disconnect electrical, air, gas and water before maintenance",
+  "part": null,
+  "severity": null
+ },
+ "oxford_100_manual#c0044": {
+  "error_code": null,
+  "symptom": null,
+  "cause": "Fire risk, contamination, toxic combustion products",
+  "corrective_action": "Never smoke or eat in clean room or gas storage areas",
+  "part": null,
+  "severity": null
+ },
+ "oxford_100_manual#c0045": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": null,
+  "part": null,
+  "severity": null
+ },
+ "oxford_100_manual#c0049": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": null,
+  "part": "check valve",
+  "severity": null
+ },
+ "oxford_100_manual#c0050": {
+  "error_code": null,
+  "symptom": "Low risk of asphyxia from vent gas displacing air",
+  "cause": "Vent gas displacing air in room",
+  "corrective_action": "Do not remove the check valve or cap the air out connector (safety feature); make own risk assessment",
+  "part": "check valve, air out connector",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0052": {
+  "error_code": "ERR-ALERT",
+  "symptom": "Blue system alert then red alert followed by system shutdown",
+  "cause": "Condition threatening the turbo pump",
+  "corrective_action": "System auto shuts down to prevent turbo pump damage; see Section 5 for system alerts",
+  "part": "turbo pump, turbo purge valve",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0059": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": null,
+  "part": "PC 2000 control software",
+  "severity": null
+ },
+ "oxford_100_manual#c0060": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Use lock out valve and padlock to prevent operation of pneumatic devices during servicing",
+  "part": "interlocks, lock out valve",
+  "severity": null
+ },
+ "oxford_100_manual#c0065": {
+  "error_code": "ERR-INTLK",
+  "symptom": "Interlock open circuit disables all power outputs",
+  "cause": "Emergency Off pressed, power input interruption, or external facility interlock sensor link open circuit",
+  "corrective_action": null,
+  "part": "Power Distribution Unit, hardware interlocks",
+  "severity": null
+ },
+ "oxford_100_manual#c0066": {
+  "error_code": "ERR-INTLK",
+  "symptom": "24V process line disabled / chamber components disabled",
+  "cause": "Vacuum Safety Switch open circuit (chamber pressure over 600 mbar) or chamber lid open",
+  "corrective_action": null,
+  "part": "24V process line, Vacuum Safety Switch, chamber lid line",
+  "severity": null
+ },
+ "oxford_100_manual#c0070": {
+  "error_code": null,
+  "symptom": "Chamber above 60C contact can cause burns",
+  "cause": "Process chamber temperature set above 60C",
+  "corrective_action": "Fit external heatshields before operating the chamber above 60C",
+  "part": "process chamber, heatshields",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0075": {
+  "error_code": null,
+  "symptom": "Table top bows if bolts over-tightened; screw cover thread jamming",
+  "cause": "Over-tightening bolts; aluminium screw covers",
+  "corrective_action": "Do not over-tighten bolts; check flatness with a straight edge and release tension if bowed; use a little IPA on aluminium screw covers to prevent thread jamming",
+  "part": "table top plate, cap-head bolts, screw covers",
+  "severity": null
+ },
+ "oxford_100_manual#c0077": {
+  "error_code": "ERR-CLAMP",
+  "symptom": "Massive chamber pressure rise and high turbo controller load",
+  "cause": "Wafer insufficiently clamped, so controller uses excessive helium gas flow",
+  "corrective_action": "Ensure wafer is clamped successfully (expect only a slight mTorr rise at 10 Torr helium)",
+  "part": "helium backside cooling, wafer clamp, turbo controller",
+  "severity": null
+ },
+ "oxford_100_manual#c0082": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": null,
+  "part": "gas pod",
+  "severity": null
+ },
+ "oxford_100_manual#c0083": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": null,
+  "part": "gas pod PCB, SMC valves, mass flow controllers (MFC)",
+  "severity": null
+ },
+ "oxford_100_manual#c0084": {
+  "error_code": null,
+  "symptom": "Blockage could cause process gases to mix and cross-contaminate in high-pressure pipework",
+  "cause": "Shut-off valve in gas pod manifold-to-chamber connection",
+  "corrective_action": "Do not include any shut-off valve in this connection unless cleared with Oxford Plasma Technology",
+  "part": "gas pod manifold, gas delivery pipework",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0085": {
+  "error_code": null,
+  "symptom": "Upstream failure above 5 bar is not contained by closed inlet valve",
+  "cause": "Line pressure above the inlet valve rating",
+  "corrective_action": "Fit additional protection upstream if a hazard could result",
+  "part": "gas line inlet valve, MFC, 2um filter",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0087": {
+  "error_code": null,
+  "symptom": "Upstream failure above 210 bar not contained; MFC or filter blockage",
+  "cause": "Line pressure above rating; MFC or filter blockage",
+  "corrective_action": "Fit protection upstream; use bypass valve to evacuate/service the gas line in the event of an MFC or filter blockage",
+  "part": "inlet valve, MFC, filter, bypass valve",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0088": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Gas line interlock kit (pneumatic hardware interlock) prevents simultaneous flow of gases that could form a hazardous mixture",
+  "part": "gas line interlock kit",
+  "severity": null
+ },
+ "oxford_100_manual#c0090": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": null,
+  "part": "wafer transfer mechanism (load lock)",
+  "severity": null
+ },
+ "oxford_100_manual#c0091": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": null,
+  "part": "load lock, wafer transport mechanism",
+  "severity": null
+ },
+ "oxford_100_manual#c0095": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "See Section 6 (Maintenance) for the end effector wafer size adjustment procedure",
+  "part": "end effector (wafer support)",
+  "severity": null
+ },
+ "oxford_100_manual#c0097": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Follow install guide; refer to Installation Data Sheets and Services Specifications for services required",
+  "part": null,
+  "severity": null
+ },
+ "oxford_100_manual#c0098": {
+  "error_code": null,
+  "symptom": "Damaged or missing items on delivery",
+  "cause": null,
+  "corrective_action": "Check for damage and missing items against packing list; report damage/missing items immediately to carrier and OiPT",
+  "part": "system components",
+  "severity": null
+ },
+ "oxford_100_manual#c0099": {
+  "error_code": null,
+  "symptom": "Lifting heavy objects incorrectly can cause severe injury",
+  "cause": "Incorrect manual handling of heavy components",
+  "corrective_action": "Use appropriate lifting equipment operated by trained personnel; distribute weight safely between personnel",
+  "part": "system unit, vacuum pumps, rack components",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0100": {
+  "error_code": null,
+  "symptom": "System components can topple causing severe injury",
+  "cause": "Robotic handlers / load locks unstable during transport or manoeuvring",
+  "corrective_action": "Keep vertical at all times, use appropriate lifting/handling equipment, fit support frames correctly",
+  "part": "robotic handlers, load locks, support frames",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0101": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Transport and level system frames with adjustable feet then lock feet; allow at least 600mm service access",
+  "part": "system frames, gas pod, PC",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0102": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Ensure wall and fixings bear at least four times the gas pod weight (over 40kg); check gas pod and fixings annually",
+  "part": "gas pod fixings, wall",
+  "severity": "info"
+ },
+ "oxford_100_manual#c0107": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Commissioning by OiPT: check installation, power up, check operation including Emergency Off and all interlocks, verify processes, provide training",
+  "part": "Emergency Off, interlocks",
+  "severity": null
+ },
+ "oxford_100_manual#c0111": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Use dry pump purge gas monitor or OiPT purge kit as appropriate for pump type",
+  "part": "dry/rotary pump purge kit",
+  "severity": null
+ },
+ "oxford_100_manual#c0114": {
+  "error_code": "ERR-FLOW",
+  "symptom": "Low purge flow below 7.5 slpm",
+  "cause": "Insufficient purge flow for flammable gases",
+  "corrective_action": "Process gases turned off by hardware interlock if flow switch reports low flow below 7.5 slpm; rotameter sets/reads flow",
+  "part": "primary pump purge, flow switch, rotameter",
+  "severity": null
+ },
+ "oxford_100_manual#c0115": {
+  "error_code": "ERR-FLOW",
+  "symptom": "Low purge flow below 5.2 slpm (low-rate) or 10.5 slpm (high-rate)",
+  "cause": "Insufficient purge flow for pyrophoric silane",
+  "corrective_action": "Hardware interlock turns off process gases if flow switch reports low flow below the threshold",
+  "part": "flow switch, hardware interlock, purge",
+  "severity": null
+ },
+ "oxford_100_manual#c0116": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Read and understand Section 1 (Health and Safety) before powering up or operating the system",
+  "part": null,
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0117": {
+  "error_code": "ERR-IMPL",
+  "symptom": "Quartz/alumina components fail under vacuum causing implosion and damage to system components",
+  "cause": "Plasma attack and component ageing",
+  "corrective_action": "Regular inspection and renewal of quartz/alumina components (treat as consumables); operate with all covers and screens in place",
+  "part": "quartz/alumina tubes/windows (ICP source)",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0118": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Ensure all covers and screens fitted before powering up the source; do not remove while under vacuum",
+  "part": "covers, screens, ICP source",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0120": {
+  "error_code": null,
+  "symptom": "Visible damage to system",
+  "cause": null,
+  "corrective_action": "Before power up check: maintenance log shows fit state, all doors closed and covers in place, no visible damage",
+  "part": "doors, covers, maintenance log",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0121": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Ensure heater/chiller units on; cooling water taps ON; Slit Valve Lockout unlocked; Remote/Local switches to REMOTE; switch on electronics modules; compressed air ON",
+  "part": "heater/chiller, cooling water, slit valve lockout, electronics modules",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0122": {
+  "error_code": null,
+  "symptom": "Gas lines may contain air",
+  "cause": "Air in gas lines",
+  "corrective_action": "Do not open gas taps if air may be present; evacuate lines one at a time via the system; open taps only when air removed and no leaks",
+  "part": "gas lines, gas taps",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0123": {
+  "error_code": null,
+  "symptom": "Emergency (risk of injury, fire)",
+  "cause": null,
+  "corrective_action": "Press Emergency Off (EMO) button to disable all power outputs; restart per 5.3.6 after faults cleared and system safe",
+  "part": "Emergency Off (EMO) button, power box",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0124": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Use shut down procedure 5.3.5 for maintenance/repair; restart via power up procedure 5.2 afterward",
+  "part": null,
+  "severity": null
+ },
+ "oxford_100_manual#c0125": {
+  "error_code": null,
+  "symptom": "Mains power failure halts all system functions",
+  "cause": "Mains power failure",
+  "corrective_action": "When power is restored, restart the system per procedure 5.3.6",
+  "part": "mains power",
+  "severity": null
+ },
+ "oxford_100_manual#c0128": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Shut-down: vent system, switch off pumps, exit software and Windows, PC off, main console OFF, lock isolation box, gas taps off, slit valve lockout off with padlock, compressed air off, cool then turn off water",
+  "part": "PC, console, gas taps, slit valve lockout, cooling water",
+  "severity": null
+ },
+ "oxford_100_manual#c0129": {
+  "error_code": null,
+  "symptom": "Power failure, emergency stop or software abort halts the system",
+  "cause": "Power failure, emergency stop, or software abort",
+  "corrective_action": "Restart per procedure",
+  "part": null,
+  "severity": null
+ },
+ "oxford_100_manual#c0131": {
+  "error_code": "ERR-ROBOT",
+  "symptom": "Hine arm and cassette contents damaged if arm stopped inside cassette and both initialised together; system/data log files may be corrupted",
+  "cause": "Arm not at home position when power applied",
+  "corrective_action": "Ensure Hine arm is at home when power applied (cassettes initialise only then); refer to sub-section 5.9 for corrupted logs",
+  "part": "Hine robot arm, vacuum cassettes, log files",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0133": {
+  "error_code": "ERR-AIR",
+  "symptom": "On compressed air loss: gas inlet and vacuum valves shut, gas flows stop, chamber not pumped, process power off within 5s, load lock transfer valves undefined",
+  "cause": "Loss of compressed air",
+  "corrective_action": null,
+  "part": "air-operated gas/vacuum valves, load lock transfer valve",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0134": {
+  "error_code": "ERR-COOL",
+  "symptom": "Low cooling water flow triggers a warning on the PC and the device is turned off; sustained loss of flow causes an over-temperature trip and process abort",
+  "cause": "Low cooling water flow",
+  "corrective_action": "Restore cooling water flow; note dry pumps have internal over-temperature switches",
+  "part": "water flow switch, dry pumps, process chamber pump",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0137": {
+  "error_code": "ERR-VAC",
+  "symptom": "Pump failure (overload/short) immediately halts process gases; if a pump stops with the vacuum interlock still closed, gas flows until the 600 mbar trip; interlock status shows 'fault'",
+  "cause": "Pump overload, short circuit, failure or power disconnect",
+  "corrective_action": null,
+  "part": "vacuum pump, pump contactor, vacuum interlock switch",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0138": {
+  "error_code": null,
+  "symptom": "Disconnecting auxiliary/vacuum pump power during a process can cause a chamber hazard",
+  "cause": "Power disconnected during a process",
+  "corrective_action": "Shut down per sub-section 5.3.5 before disconnecting power cables or switching off auxiliary equipment",
+  "part": "vacuum pumps, power box",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0139": {
+  "error_code": "ERR-VAC",
+  "symptom": "Equipment halts because the vacuum switch opened, risking a serious gas hazard in the chamber and pumping lines",
+  "cause": "Vacuum switch opened during process",
+  "corrective_action": "Assess the risks before pumping or venting; PPE may be necessary",
+  "part": "vacuum switch, chamber, pumping lines",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0146": {
+  "error_code": null,
+  "symptom": "Inexperienced user changing tolerances could cause system malfunction and hazard",
+  "cause": "Improper user facility access",
+  "corrective_action": "Carefully consider which facilities to enable for each user login",
+  "part": "user access facilities, Tolerances page",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0148": {
+  "error_code": "ERR-ALERT",
+  "symptom": "System alerts range from a warning (service parameter out of tolerance) to a process abort (setpoint out of tolerance too long)",
+  "cause": "Service parameter or process setpoint out of tolerance",
+  "corrective_action": null,
+  "part": "PC 2000 system alerts",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0150": {
+  "error_code": "ERR-ALERT",
+  "symptom": "Service fault (water flow, purge gas) or red alert from a process setpoint out of tolerance too long, halting the process",
+  "cause": "Service fault or process setpoint deviation",
+  "corrective_action": "Verify the service is available ASAP; do not start a new process before checking; for red alerts check remaining process time in the log",
+  "part": "services (water flow, purge gas), process setpoint",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0157": {
+  "error_code": null,
+  "symptom": "Hazard in the load lock if a wafer is transferred before toxic process gas is pumped out",
+  "cause": "Transferring wafer before process gas pumped out",
+  "corrective_action": "Do not transfer a wafer until all process gas has been pumped out; allow the automatic vent sequence to complete",
+  "part": "process chamber, load lock",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0167": {
+  "error_code": null,
+  "symptom": "Hazard in the load lock if a wafer is transferred before toxic process gas is pumped out",
+  "cause": "Transferring wafer before process gas pumped out",
+  "corrective_action": "Do not transfer a wafer until all process gas has been pumped out; allow the vent sequence to complete",
+  "part": "process chamber, load lock",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0169": {
+  "error_code": null,
+  "symptom": "Residual toxic gases remain in the chamber after venting",
+  "cause": "Insufficient pumping before venting toxic gases",
+  "corrective_action": "Pump toxic-gas systems adequately before venting (e.g. Cl2 with TLV<=1ppm needs 20+ min); wear a respirator; follow the vent steps; do not open the chamber lid until the vacuum switch changes to high-pressure status",
+  "part": "process chamber, turbo pumps, vacuum switch",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0181": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": null,
+  "part": "Process Datalog",
+  "severity": null
+ },
+ "oxford_100_manual#c0185": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": null,
+  "part": "Run Log page",
+  "severity": null
+ },
+ "oxford_100_manual#c0186": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": null,
+  "part": "leak detection / MFC calibration log page",
+  "severity": null
+ },
+ "oxford_100_manual#c0187": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Manually adjust RF matching capacitors C1/C2 by rotating their shafts; RF Interlock OFF disables the RF interlock (generators deliver no power)",
+  "part": "RF matching unit (AMU), C1/C2 capacitors, RF interlock",
+  "severity": null
+ },
+ "oxford_100_manual#c0191": {
+  "error_code": null,
+  "symptom": "APC valve fault indicated by a red dot on the mimic",
+  "cause": null,
+  "corrective_action": null,
+  "part": "vacuum system mimic, Automatic Pressure Controller (APC) valve",
+  "severity": null
+ },
+ "oxford_100_manual#c0193": {
+  "error_code": null,
+  "symptom": "ARM FAULT and wafer clamp fault status indicators",
+  "cause": null,
+  "corrective_action": null,
+  "part": "valve mimics, rotary/dry pump, transfer arm, wafer clamp, turbo pump",
+  "severity": null
+ },
+ "oxford_100_manual#c0195": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": null,
+  "part": "Robot Control page, transfer arm",
+  "severity": null
+ },
+ "oxford_100_manual#c0209": {
+  "error_code": null,
+  "symptom": null,
+  "cause": "Leaks from atmosphere, outgassing, and virtual leaks",
+  "corrective_action": "Perform leak detection: pump the chamber, seal it, and measure the rate-of-pressure rise (pressure vs time)",
+  "part": "leak detection, process chamber",
+  "severity": null
+ },
+ "oxford_100_manual#c0210": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Reduce outgassing and virtual leaks by more pumping (note outgassing increases with temperature)",
+  "part": "leak detection page",
+  "severity": null
+ },
+ "oxford_100_manual#c0211": {
+  "error_code": null,
+  "symptom": null,
+  "cause": "Chamber pressure depends on gas quantity and chamber temperature (hotter after high-power plasma raises the pressure-rise rate)",
+  "corrective_action": "For MFC calibration use 'Pump to Time' only (gases turn on during pumpdown); chamber seals and fills slowly and the rate-of-pressure rise is calculated",
+  "part": "mass flow calibration, MFC",
+  "severity": "info"
+ },
+ "oxford_100_manual#c0212": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Use Service Mode to manually control components during maintenance (confirmation is requested before any action)",
+  "part": "service mode (turbo pump, wafer lift/clamp, vent valve, APC valve, backing/purge valve)",
+  "severity": null
+ },
+ "oxford_100_manual#c0216": {
+  "error_code": null,
+  "symptom": "After service mode, pumping is stopped on any chamber whose features were altered, to prevent damage",
+  "cause": "Valves/pumps altered in service mode",
+  "corrective_action": "To restore, click the chamber's Stop button then Evacuate or Vent",
+  "part": "service mode, chamber pumping",
+  "severity": null
+ },
+ "oxford_100_manual#c0219": {
+  "error_code": "ERR-LOG",
+  "symptom": "Log files can become corrupted; a corrupt file is detected and reported by an error dialogue at the next startup",
+  "cause": "PC 2000 not shut down correctly (PC switched off or hangs)",
+  "corrective_action": "Follow the correction procedure to repair the corrupt log file(s)",
+  "part": "system log file, data log file, PC 2000",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0221": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Before maintenance, switch off and lock off the wall-mounted safety isolation box; only qualified personnel; read Section 1",
+  "part": "safety isolation box",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0222": {
+  "error_code": null,
+  "symptom": "Isopropyl alcohol is highly flammable",
+  "cause": "IPA used near a naked flame or energised electrical equipment",
+  "corrective_action": "Do not use IPA near a naked flame or energised electrical equipment",
+  "part": "isopropyl alcohol (IPA)",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0223": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "When changing or topping up pump oil use the same brand and type; replace filters with a similar type and brand",
+  "part": "pump oil, filters",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0224": {
+  "error_code": "ERR-IMPL",
+  "symptom": "Quartz/alumina components can fail under vacuum causing an implosion and damage to system components",
+  "cause": "Plasma attack and component ageing",
+  "corrective_action": "Regular inspection and renewal of quartz/alumina components (treat as consumables); operate with all covers and screens in place",
+  "part": "quartz/alumina tubes/windows (ICP source)",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0225": {
+  "error_code": null,
+  "symptom": "Discarded components may be contaminated with acidic or toxic plasma residues",
+  "cause": "Plasma process residues",
+  "corrective_action": "Dispose per local practices; reduce inspection intervals if the source is operated at high powers (especially quartz in fluorine plasmas)",
+  "part": "discarded plasma-exposed components",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0226": {
+  "error_code": null,
+  "symptom": "Quartz components showing significant signs of wear",
+  "cause": "Wear",
+  "corrective_action": "Inspect internal surfaces of quartz components every 3 months or less; discard and replace worn components; refer to ICP 180 Manual Section 6 for dielectric tube change",
+  "part": "quartz components, ICP 180 dielectric tube",
+  "severity": null
+ },
+ "oxford_100_manual#c0227": {
+  "error_code": null,
+  "symptom": "Alumina components showing significant signs of wear",
+  "cause": "Wear",
+  "corrective_action": "Inspect internal surfaces of alumina components every 6 months or less; discard and replace worn components",
+  "part": "alumina components, ICP 180 dielectric tube",
+  "severity": null
+ },
+ "oxford_100_manual#c0228": {
+  "error_code": null,
+  "symptom": "Damage, signs of overheating, or failed indicator lamps",
+  "cause": null,
+  "corrective_action": "Weekly: examine the machine exterior for damage/overheating/failed lamps; top up closed-loop cooling with Hexid A40 coolant",
+  "part": "machine exterior, indicator lamps, cooling system",
+  "severity": null
+ },
+ "oxford_100_manual#c0229": {
+  "error_code": null,
+  "symptom": "Abnormally high rate-of-pressure rise (>2 mTorr/min) may indicate a leak or heavy chamber contamination; increased backing-pump pumpdown time indicates deteriorating pump performance",
+  "cause": "Leak, contamination, or pump deterioration",
+  "corrective_action": "Monthly: monitor vacuum integrity via rate-of-pressure rise; time backing-pump pumpdown to 0.1 Torr; check Capacitance Manometer zero",
+  "part": "process chamber, backing pumps, Capacitance Manometer (CM gauge)",
+  "severity": null
+ },
+ "oxford_100_manual#c0231": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Three-monthly: keep the air-cooled heater/chiller condenser clean (brush/vacuum); carry out RF radiation leakage tests per Appendix A",
+  "part": "heater/chiller condenser, RF radiation",
+  "severity": null
+ },
+ "oxford_100_manual#c0232": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Annually: replace/clean compressed-air filters; replace cooling-water filters; drain and replace closed-loop coolant with Hexid A40",
+  "part": "compressed air filters, cooling water filters, coolant",
+  "severity": null
+ },
+ "oxford_100_manual#c0233": {
+  "error_code": "ERR-GAS",
+  "symptom": "Process parameters shift as gas bottle pressure drops; abnormally high pressure-rise (>2 mTorr/min) or loss of line pressure with the tap off indicates a gas-line or regulator leak",
+  "cause": "Low gas bottle pressure; leak in gas line or regulator connection",
+  "corrective_action": "Change inert gas bottles below 400 psi (inlet 25-35 psia); evacuate and fill the line with dry N2 before disconnecting; monitor gas-line vacuum integrity; regularly check bottle/line pressure for leaks",
+  "part": "process gas bottle, gas line, regulator, MFC",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0234": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "For PECVD, intersperse manual runs with etching processes to clean the electrodes and chamber walls",
+  "part": "electrodes, chamber walls",
+  "severity": null
+ },
+ "oxford_100_manual#c0235": {
+  "error_code": null,
+  "symptom": "Deposition layer buildup (~10 microns) on chamber and electrodes",
+  "cause": "PECVD deposition accumulation",
+  "corrective_action": "Etch-clean each time deposition reaches ~10 microns: CF4/O2 8% or 20%, 700 mTorr, 200 W, 230 min (or low-pressure 350 mTorr, 200 W, >=30 min); condition the chamber afterward",
+  "part": "process chamber, electrodes",
+  "severity": null
+ },
+ "oxford_100_manual#c0236": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Before any maintenance on the process chamber, subject it to at least two vent cycles after a processing run",
+  "part": "process chamber",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0237": {
+  "error_code": null,
+  "symptom": "Contamination on the chamber interior",
+  "cause": null,
+  "corrective_action": "Monthly: visually examine the chamber interior for contamination; clean with a lint-free cloth moistened with IPA (use an abrasive pad first for tougher deposits)",
+  "part": "process chamber interior",
+  "severity": null
+ },
+ "oxford_100_manual#c0238": {
+  "error_code": null,
+  "symptom": "Damage to chamber/fittings/lid/seals; water-flow leakage; top-electrode contamination",
+  "cause": null,
+  "corrective_action": "IPA is flammable (keep from flame/energised equipment); examine chamber exterior, lid and seals for damage/deterioration; check heating/cooling water flow for leaks; purge chamber 30 min with dry N2 after IPA use; clean top electrode with IPA",
+  "part": "process chamber, lid, seals, top electrode, water flow system",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0239": {
+  "error_code": null,
+  "symptom": "Chamber lid O-ring leaks",
+  "cause": "O-ring wear/deterioration",
+  "corrective_action": "Check O-rings monthly and replace as needed with Viton pre-baked to 150C; clean in situ with lint-free cloth and IPA; to change lid O-ring wear gloves, remove without damaging the groove, clean the sealing face, and insert the new O-ring evenly with no twists",
+  "part": "chamber lid O-ring (Viton)",
+  "severity": null
+ },
+ "oxford_100_manual#c0240": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Before any maintenance on the process chamber, subject it to at least two vent cycles after a processing run",
+  "part": "process chamber",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0241": {
+  "error_code": null,
+  "symptom": "Plasma concentrating in a showerhead hole and enlarging it; electrode contamination; seal deterioration",
+  "cause": "Plasma concentration at gas inlet showerhead",
+  "corrective_action": "Monthly: clean top electrode with IPA (flammable); inspect gas-inlet showerhead plates for hole enlargement; examine gas/water fittings and seals",
+  "part": "top electrode, gas inlet showerhead, seals",
+  "severity": null
+ },
+ "oxford_100_manual#c0242": {
+  "error_code": null,
+  "symptom": "Brown discoloration of the white PTFE (precedes failure with major enlargement of through-holes)",
+  "cause": "PTFE degradation",
+  "corrective_action": "Six-monthly (removable showerhead): check the gas inlet isolation assembly for brown discoloration of the white PTFE",
+  "part": "gas inlet isolation assembly (PTFE)",
+  "severity": null
+ },
+ "oxford_100_manual#c0243": {
+  "error_code": null,
+  "symptom": "Brown discoloration of the white PTFE (precedes failure with enlargement of through-holes)",
+  "cause": "PTFE degradation",
+  "corrective_action": "Annually (top-side access): check the gas inlet isolation assembly for brown discoloration of the white PTFE",
+  "part": "gas inlet isolation assembly (PTFE)",
+  "severity": null
+ },
+ "oxford_100_manual#c0244": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Before any maintenance on the process chamber, subject it to at least two vent cycles after a processing run",
+  "part": "process chamber",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0245": {
+  "error_code": null,
+  "symptom": "Substrate table contamination or damage",
+  "cause": null,
+  "corrective_action": "Monthly: clean the substrate table with IPA (flammable); examine the table and its heating/cooling systems for damage",
+  "part": "substrate table, heating/cooling systems",
+  "severity": null
+ },
+ "oxford_100_manual#c0246": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Three-monthly: carry out RF/microwave radiation leakage tests per Appendix A; refer to manufacturer literature (Vol 3)",
+  "part": "RF/microwave radiation",
+  "severity": null
+ },
+ "oxford_100_manual#c0247": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Refer to manufacturer literature (Vol 3) for Active Pirani gauge atmosphere/vacuum adjustment and filter cleaning",
+  "part": "Active Pirani gauge",
+  "severity": null
+ },
+ "oxford_100_manual#c0248": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Six-monthly: remove capacitance manometer, pour room-temperature IPA into the pressure cavity (keep off electronics), agitate and pour out, re-install allowing outgassing time",
+  "part": "capacitance manometer",
+  "severity": null
+ },
+ "oxford_100_manual#c0250": {
+  "error_code": "ERR-ELEC",
+  "symptom": "Anode and guard ring of the gauge body tube may become charged; high voltages exist internally",
+  "cause": "Plasma discharge maintained near a body tube left connected to vacuum with electronics disconnected",
+  "corrective_action": "Switch off the power supply before removing the gauge from the vacuum system; remove the connecting cable before dismantling",
+  "part": "gauge body tube, anode, guard ring",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0251": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Remove the body tube by twisting the flange clockwise (bayonet fitting); unscrew the collar with the flat spanner; withdraw the anode assembly and O-ring; remove cathode cups via circlip noting orientation (reduced-hole cup nearest O-ring end); reassemble without bending the anode",
+  "part": "gauge body tube, anode, cathode cups, O-ring",
+  "severity": null
+ },
+ "oxford_100_manual#c0252": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Clean cathode cups/body tube/anode: degrease, soak in laboratory detergent, rinse in clean water then IPA, dry thoroughly; IPA is flammable (keep from flame/energised equipment)",
+  "part": "cathode cups, body tube, anode assembly",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0253": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Refer to manufacturer literature (Vol 3) and Appendix B for turbomolecular pump maintenance",
+  "part": "turbomolecular pumps",
+  "severity": null
+ },
+ "oxford_100_manual#c0255": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "To prevent damage, re-grease conventionally greased turbo pump bearings (e.g. Alcatel ATP) every 2500 hours of running time (does not apply to Maglev turbo pumps)",
+  "part": "turbo pump bearings (Alcatel ATP series)",
+  "severity": null
+ },
+ "oxford_100_manual#c0256": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Re-grease turbo bearings per the manufacturer graph; process-chamber turbos every 2500 hr; load-lock/transfer turbos per manufacturer recommendation",
+  "part": "turbo pump bearings",
+  "severity": null
+ },
+ "oxford_100_manual#c0257": {
+  "error_code": null,
+  "symptom": "Visual re-grease warning with optional audible alarm when the interval is reached",
+  "cause": "Scheduled bearing re-grease interval reached",
+  "corrective_action": "Re-grease the bearing at the next available opportunity; set the interval via the ACT controller SET-UP menu (default 5000 hr, ~7 months continuous)",
+  "part": "ATP turbo pump, ACT controller",
+  "severity": "info"
+ },
+ "oxford_100_manual#c0260": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Before gas-handling maintenance, electrically isolate (switch off and lock off the wall-mounted safety isolation box); purge before removing components carrying toxic/flammable gases; wear protective clothing",
+  "part": "gas handling system, safety isolation box",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0261": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Annually: ensure the gas pod and its fixings are secure; wall and fixings must bear at least four times the gas pod weight (>40kg)",
+  "part": "gas pod fixings, wall",
+  "severity": null
+ },
+ "oxford_100_manual#c0262": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Annually or as necessary: purge a valve thoroughly before removal for cleaning/repair/recalibration; return MFCs to the vendor for service, informing them if hazardous gases were used",
+  "part": "valves, Mass Flow Controllers (MFC)",
+  "severity": null
+ },
+ "oxford_100_manual#c0264": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "When changing or topping up pump lubricating oil use the same brand and type; consult Oxford Instruments before changing brand or type",
+  "part": "pump lubricating oil",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0266": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Pumps using PFPE must be fitted with oil filters and flushed with inert gas (PFPE gives no corrosion protection); run continuously; remove contaminants with clean filters and inert-gas ballast (intake closed)",
+  "part": "PFPE lubricant, pump oil filters",
+  "severity": null
+ },
+ "oxford_100_manual#c0267": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "PFPE is incompatible with hydrocarbon/mineral oils; with PFPE use only Freon 113 or Frigen 113 as cleaning agent and PFPE grease",
+  "part": "PFPE lubricant",
+  "severity": null
+ },
+ "oxford_100_manual#c0268": {
+  "error_code": null,
+  "symptom": "Cloudiness or odour indicates PFPE contamination; hazardous gaseous decomposition products above 350C",
+  "cause": "PFPE overheated above 350C or contaminated",
+  "corrective_action": "To switch between PFPE and mineral oil, fully disassemble the pump, remove lubricant, fit new gaskets and vanes; do not smoke near PFPE; wear protective clothing; do not mix PFPE with used oil and dispose separately",
+  "part": "PFPE lubricant, pump",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0270": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "To fit the correct clamping plate for a different wafer size: vent the chamber, open the lid, wear powder-free gloves, unscrew the three securing screws, swap the clamping plate, retighten, close the lid",
+  "part": "wafer clamping plate, lower electrode",
+  "severity": null
+ },
+ "oxford_100_manual#c0271": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Adjust clamping force: open lid, remove clamping plate, rotate the six setscrews sequentially and equally with an M5 wrench; nominal 17mm gap gives minimal force, reduce to 10mm to increase force (each spring gives 1 N/mm compression)",
+  "part": "lower electrode wafer clamp, compression springs, setscrews",
+  "severity": null
+ },
+ "oxford_100_manual#c0278": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Install tools in a clean room: HEPA (laminar-flow) air, low-particulate surfaces, covered waste bins emptied regularly, clear gangways, H&S/COSHH and fire-equipment access, warning labels, no eating/drinking/smoking, restricted access",
+  "part": "clean room",
+  "severity": null
+ },
+ "oxford_100_manual#c0279": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Inspect items for cleanliness before entry; wear protective clothing (over-shoes, coat, hat); use a tack mat; clean with suitably filtered vacuum equipment and maintain a cleaning programme",
+  "part": "clean room, protective clothing",
+  "severity": null
+ },
+ "oxford_100_manual#c0280": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Identify all samples; segregate non-conforming samples; wear gloves when handling unprotected samples; store unused tooling to prevent damage/deterioration",
+  "part": "samples, tooling",
+  "severity": null
+ },
+ "oxford_100_manual#c0281": {
+  "error_code": null,
+  "symptom": "Abnormal APC valve angle (MFC/pumping problems); high RF reflected power (matching/striking problems); abnormal DC bias without a wafer (faulty generator, loss of power in matching unit, or electrode shorting)",
+  "cause": "MFC/pumping issues, RF matching/striking issues, or generator/electrode faults",
+  "corrective_action": "Leave tools on and pumping continuously; datalog every run; regularly monitor APC valve angle, RF reflected power, DC bias (no wafer, etch tools) and Automatch capacitor positions",
+  "part": "APC valve, MFC, RF matching unit, RF generator, electrode",
+  "severity": null
+ },
+ "oxford_100_manual#c0282": {
+  "error_code": null,
+  "symptom": "High leak-up rate (>1 mTorr/min); MFC or APC/gate-valve seal problems; degraded pumping performance",
+  "cause": "Leaks, MFC faults, seal problems, or pump degradation",
+  "corrective_action": "Weekly: measure leak-up rate (APC closed, target <1 mTorr/min), partial pressure per MFC, fill rates, and pumpdown times (vent to ~50 mTorr) to identify MFC/seal/pumping problems",
+  "part": "APC, MFCs, gate-valve seals, pumps",
+  "severity": null
+ },
+ "oxford_100_manual#c0283": {
+  "error_code": null,
+  "symptom": "Plasma may not strike easily/stably below 50 mTorr; operating without a plasma can cause damage (high reflected power, power dumping into matching unit)",
+  "cause": "Low pressure or insufficient plasma stability",
+  "corrective_action": "Always check for a plasma; use the 'low pressure strike' software feature; keep total gas flow 10-150 sccm and pressure 5-500 mTorr",
+  "part": "plasma, matching unit, pressure controller",
+  "severity": null
+ },
+ "oxford_100_manual#c0284": {
+  "error_code": null,
+  "symptom": "Plasma may not strike at low RF power; operating without plasma can cause damage; sputter-etch damage to the RIE electrode at high RF power/DC bias",
+  "cause": "Low RF power or an unprotected electrode",
+  "corrective_action": "Check for a plasma and adjust; keep RF power ~20-400W; fit a quartz or graphite cover plate on the RIE electrode; helium pressure 0-30 Torr",
+  "part": "RIE electrode, cover plate, heater/chiller",
+  "severity": null
+ },
+ "oxford_100_manual#c0285": {
+  "error_code": "ERR-RF",
+  "symptom": "Electrode damage in chlorine processes without a cover plate; high reflected power (>5% of forward) damages the matching unit or RF generator",
+  "cause": "Unprotected electrode in chlorine process; high reflected power",
+  "corrective_action": "Protect the electrode with a cover plate (or dummy wafer) for chlorine processes; keep reflected power <5% by adjusting process parameters or re-tuning the matching unit",
+  "part": "electrode, matching unit, RF generator",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0286": {
+  "error_code": null,
+  "symptom": "Plasma may not strike below 5 or above 20 mTorr; operating without a plasma (substrate or ICP tube) can cause damage; high reflected power / power dumping",
+  "cause": "Pressure outside the strike range",
+  "corrective_action": "Check for a plasma in both regions; use the 'low pressure strike' feature; keep total gas flow 10-200 sccm and pressure 1-60 mTorr",
+  "part": "plasma (substrate electrode, ICP tube), matching unit, pressure controller",
+  "severity": null
+ },
+ "oxford_100_manual#c0287": {
+  "error_code": null,
+  "symptom": "Plasma may not strike at low ICP/substrate power; operating without plasma can cause damage; excessive substrate heating at high ICP power",
+  "cause": "Low power or excessive ICP power",
+  "corrective_action": "Check for a plasma and adjust; keep ICP power ~200-2500W (moderate to avoid substrate heating), substrate RF ~5-400W, helium 0-30 Torr",
+  "part": "ICP source, substrate electrode, RF generator",
+  "severity": null
+ },
+ "oxford_100_manual#c0289": {
+  "error_code": "ERR-RF",
+  "symptom": "Electrode damage in chlorine processes without a dummy wafer; high reflected power (>5%) damages the matching unit or RF generator",
+  "cause": "Unprotected electrode; high reflected power",
+  "corrective_action": "Protect the electrode with a dummy wafer for chlorine processes; keep reflected power <5% by adjusting parameters or re-tuning the matching unit",
+  "part": "electrode, matching unit, RF generator",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0292": {
+  "error_code": null,
+  "symptom": "Unreliable/unstable DC bias measurement; suspected polymer deposition on the electrode",
+  "cause": "Wafer or anodised electrode blocking the conductive path; polymer deposition",
+  "corrective_action": "Measure DC bias with a bare electrode / no wafer (expose the central wafer lift pin), ensuring the pin is exposed and clean; clean polymer off the electrode (O2 plasma or mechanical) for an accurate measurement",
+  "part": "electrode, wafer lift pin, DC bias",
+  "severity": null
+ },
+ "oxford_100_manual#c0293": {
+  "error_code": null,
+  "symptom": "Close-to-zero DC bias with strongly electronegative gases (e.g. SF6 above 70 mTorr)",
+  "cause": "Formation of negative ions in the plasma collapsing the DC bias (normal, explicitly not a fault)",
+  "corrective_action": null,
+  "part": "DC bias, plasma",
+  "severity": "info"
+ },
+ "oxford_100_manual#c0294": {
+  "error_code": null,
+  "symptom": "DC bias rises at low ICP power and falls as ICP power increases",
+  "cause": "Change in effective grounded-electrode area and source ion flux dominating (a good sign of source plasma reaching the electrode)",
+  "corrective_action": null,
+  "part": "lower electrode DC bias, ICP source",
+  "severity": null
+ },
+ "oxford_100_manual#c0299": {
+  "error_code": "ERR-ARC",
+  "symptom": "Arcing/sparking around the showerhead or on grounded walls; greatly reduced DC bias readings",
+  "cause": "Contamination of showerhead/chamber walls (insulating/polymer coating, pump-oil backstreaming, excess vacuum grease) or a fault in the matching-unit DC bias measurement circuit (damaged by prolonged high bias)",
+  "corrective_action": "Manually scrub the showerhead and retry; if sparking persists, investigate the matching unit",
+  "part": "showerhead, chamber walls, matching unit, DC bias measurement circuit",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0300": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "For polymer processes use an O2-based etch clean (add 10-20% SF6, common for ICP chambers); for inorganic films use a more chemical process; parameters depend on gases, conditions and wall temperature",
+  "part": "process chamber cleaning recipes",
+  "severity": null
+ },
+ "oxford_100_manual#c0302": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Glue small samples/wafer pieces to a clamped, helium-cooled carrier wafer (vacuum grease, thermal compound, photoresist, or thermally conductive pad); ensure the sample fully covers the bonding material so none is exposed to the plasma",
+  "part": "sample, carrier wafer, bonding material",
+  "severity": null
+ },
+ "oxford_100_manual#c0303": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Clamp the carrier wafer and apply helium backside pressure for cooling (gluing alone gives no cooling); for samples that may slide, glue Si locating pieces to the carrier to hold the sample",
+  "part": "carrier wafer, helium backside cooling",
+  "severity": null
+ },
+ "oxford_100_manual#c0305": {
+  "error_code": "ERR-CLAMP",
+  "symptom": "Wafer heats more than expected and process results suffer (e.g. partially isotropic profile, photoresist burning)",
+  "cause": "Helium leaking past the wafer due to a poor seal against the table, degrading thermal contact",
+  "corrective_action": "Ensure the helium is sealed adequately behind the wafer against the temperature-controlled table",
+  "part": "wafer, temperature-controlled table, helium seal",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0308": {
+  "error_code": "ERR-CLAMP",
+  "symptom": "Poor wafer cooling/clamping; wafer movable by finger pressure when clamped; warped/thin/flexible wafers; helium pressure gauge reading far too high",
+  "cause": "Wafer back contamination/scratching/curvature; insufficient clamp points; thin or warped wafers; faulty helium pressure gauge",
+  "corrective_action": "Check wafer backs for contamination/scratching/bowing; vent and check the electrode for particles/scratches/erosion; check clamp integrity and force (finger test); compare with blank Si; verify He pressure gauge (typical CM gauge 0.3-2 mTorr when clamped)",
+  "part": "wafer, electrode, wafer clamp, helium pressure gauge, CM gauge",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0309": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Reference: typical CM gauge pressure with wafer clamped and helium applied (APC fully open, no other gases) is 0.3-2 mTorr",
+  "part": "CM gauge, helium",
+  "severity": null
+ },
+ "oxford_100_manual#c0310": {
+  "error_code": "ERR-CLAMP",
+  "symptom": "Eroded/bumpy electrode; contaminated/warped wafer back; wafer lift star protruding causes helium escape and reduced cooling; wafer 'rattles' in clamp ring (not clamped)",
+  "cause": "Electrode erosion; wafer lift star too high; mismatch between clamp recess height and wafer thickness",
+  "corrective_action": "With the system vented: ensure the electrode is flat and clean; check the wafer lift star retracts fully below the electrode (flat-edge wobble test); ensure the clamping ring clamps the wafer (adjust clamp force per Section 6)",
+  "part": "electrode, wafer lift star/pins, clamping ring",
+  "severity": null
+ },
+ "oxford_100_manual#c0312": {
+  "error_code": "ERR-CLAMP",
+  "symptom": "No difference in chamber helium pressure with vs without a wafer indicates a helium leak from incorrect clamping",
+  "cause": "Incorrect wafer clamping causing a helium leak",
+  "corrective_action": "Measure helium pressure (CM gauge) with and without a wafer at various setpoints; a clear difference indicates proper clamping",
+  "part": "wafer clamp, CM gauge, helium",
+  "severity": null
+ },
+ "oxford_100_manual#c0318": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Refer to the MKS OEM manual for gas correction factors; calibrate the MFC specifically for gases like H2 or He (large calibration-factor errors otherwise)",
+  "part": "MFC, gas calibration",
+  "severity": null
+ },
+ "oxford_100_manual#c0321": {
+  "error_code": null,
+  "symptom": "Plasma may not strike easily/stably below 300 mTorr; operating without a plasma can cause damage (high reflected power, power dumping)",
+  "cause": "Low pressure or insufficient plasma stability",
+  "corrective_action": "Always check for a plasma; use the low-pressure strike feature; keep total gas flow 150-3000 sccm and pressure 200-2000 mTorr",
+  "part": "plasma, matching unit, pressure controller",
+  "severity": null
+ },
+ "oxford_100_manual#c0322": {
+  "error_code": "ERR-RF",
+  "symptom": "Plasma may not strike at low RF power; operating without plasma can cause damage; high reflected power (>5%) damages the matching unit or generator",
+  "cause": "Low RF power or high reflected power",
+  "corrective_action": "Check for a plasma; keep RF power 20-300W; operate at the maximum substrate-tolerable temperature for film quality; keep reflected power <5% (adjust parameters or re-tune matching)",
+  "part": "plasma, matching unit, RF generator, CM gauge",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0323": {
+  "error_code": null,
+  "symptom": "Poor uniformity of LF nitride films, worse when chamber/table is dirty",
+  "cause": "LF deposition is sensitive to electrical conductance; dirty chamber/table; film buildup in unused positions",
+  "corrective_action": "Do a brief conditioning (few thousand angstroms) and keep a constant film thickness; place dummy wafers/Al blanks over unused positions; if unresolved, clean thoroughly back to bare Al (plasma clean, then bead-blast showerhead/table)",
+  "part": "chamber, table, showerhead, LF deposition",
+  "severity": null
+ },
+ "oxford_100_manual#c0324": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Do not IPA/water wipe-down the chamber interior; use only an occasional dry wipe when the system is stone cold (to avoid melting wipe residues on hot surfaces)",
+  "part": "chamber interior",
+  "severity": null
+ },
+ "oxford_100_manual#c0325": {
+  "error_code": "ERR-RF",
+  "symptom": "More non-uniformity with large GaAs wafers; LF generator overheating; RFPP generators switch off automatically above 40-50W reflected power",
+  "cause": "GaAs less conductive; high reflected power (higher at higher LF frequency)",
+  "corrective_action": "Increase LF frequency (trade-off with matching); set load power; adjust the step-up transformer to minimise reflected power and avoid LF generator overheating",
+  "part": "LF generator, RFPP generator, step-up transformer, GaAs wafer",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0326": {
+  "error_code": "ERR-FLAKE",
+  "symptom": "Premature flaking of chamber wall / showerhead material",
+  "cause": "Unconditioned new showerhead; temperature cycling; system switched off overnight; incomplete previous cleaning; water/IPA wipe residues",
+  "corrective_action": "Condition (bead-blast) a new showerhead; keep chamber walls at a stable temperature (e.g. 60C) with showerhead cooling water flowing and constant electrode temperature; leave the system pumping with the electrode at deposition temperature; avoid water/IPA wipe residues",
+  "part": "chamber wall, showerhead, cooling water, electrode",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0327": {
+  "error_code": "ERR-FLAKE",
+  "symptom": "Premature flaking from hot-wipe residues, repeated venting, mixed-film stresses, or recipe changes",
+  "cause": "Hot clean-room wipe residues; repeated chamber venting; mixed oxide/nitride/oxynitride stresses; recipe changes",
+  "corrective_action": "Plasma clean at recommended intervals (System100 oxide ~100um; 80/800 Plus every 5-10um); dry-wipe the showerhead and vacuum large particles; clean more often when mixing depositions or electrode temperatures",
+  "part": "chamber walls, showerhead",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0329": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Bead-blast the showerhead (and doughnut ring) as regular maintenance - the only OiPT-approved cleaning method; do not use solvents, ultrasonic baths, or Scotchbrite scrubbing",
+  "part": "showerhead, doughnut ring",
+  "severity": null
+ },
+ "oxford_100_manual#c0330": {
+  "error_code": null,
+  "symptom": "Showerhead holes blocked by grit after bead-blasting",
+  "cause": "Residual bead-blasting grit",
+  "corrective_action": "Bead-blast with alumina powder 180 grit or less (~120); no solvents; clean with compressed air only; hold the showerhead to the light to check no holes are blocked; clear blocked holes with a paper clip",
+  "part": "showerhead, alumina beads",
+  "severity": null
+ },
+ "oxford_100_manual#c0331": {
+  "error_code": "ERR-SHWR",
+  "symptom": "Enlarged showerhead holes; 'bright spot' intense discharge over holes during clean; black/brown polymer around holes causing premature film flake-off",
+  "cause": "High-power processing; sharp hole edges creating intense discharge and erosion",
+  "corrective_action": "Bead-blast the showerhead clean to remove residues (bright spots self-extinguish as sharp edges erode)",
+  "part": "PECVD showerhead holes",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0332": {
+  "error_code": "ERR-SHWR",
+  "symptom": "Bright spots during low-power (<50W) deposition (should not occur)",
+  "cause": "Showerhead hole condition",
+  "corrective_action": "Plasma clean and bead-blast until bright spots are eliminated; if persistent, replace the showerhead (effect on deposition is minimal since only the hole outlet enlarges)",
+  "part": "PECVD showerhead",
+  "severity": null
+ },
+ "oxford_100_manual#c0333": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Use the integrated OES end-point detector (real-time signal) for automatic or user-terminated process end-point detection",
+  "part": "optical emission spectroscopy (OES) end-point detector, PC 2000",
+  "severity": null
+ },
+ "oxford_100_manual#c0334": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Monitor the 704 nm atomic-fluorine emission (rises at endpoint as deposited material clears) to detect completion of chamber plasma cleaning",
+  "part": "end-point detector (704 nm), process window",
+  "severity": null
+ },
+ "oxford_100_manual#c0336": {
+  "error_code": "ERR-PROC",
+  "symptom": "Process problems from changed hardware, chamber leak, faulty MFC, APC unable to control pressure, RF generator/matching issues, wrong gases, temperature/clamping/cooling problems, dirty chamber, or wrong hardware/process regime",
+  "cause": "Hardware change (cylinder/cover plate/grounding), leak, MFC/APC/RF faults, poor clamping/cooling (particles, lift pin, glue, Eurotherm, resist), dirty chamber, or incorrect hardware/process match",
+  "corrective_action": "Check leak-up rate; check partial pressures (MFC); check MFCs/pumps (APC); adjust matching unit/generator; verify gases; fix clamping/cooling; clean chamber; correct the hardware/process regime",
+  "part": "gas cylinder, cover plate, RF connection/grounding, MFC, APC, RF generator/matching, electrode, chamber",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0338": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Check that readbacks are within tolerance (MFCs, pressure control, RF matching, temperature); confirm base pressure has been reached; read any error/warning/information messages",
+  "part": "MFCs, pressure control, RF matching, temperature",
+  "severity": null
+ },
+ "oxford_100_manual#c0341": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": null,
+  "part": null,
+  "severity": null
+ },
+ "oxford_100_manual#c0345": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Shutdown: plasma clean the chamber; pump gas supply lines to the last isolation valve; purge gas lines with N2 for shutdowns >2 days; pump per criteria (turbo: 3 hr for <2 days, or 1 hr with N2 then 12 hr no-gas for >2 days)",
+  "part": "process chamber, gas lines, turbo pumps",
+  "severity": null
+ },
+ "oxford_100_manual#c0346": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Without turbo pumps: pump 1 hr with N2 then 1 hr no gas; vent chamber/load lock/transfer with dry N2 and blank the gas inlet; set front-panel compressed-air lockout valves OFF and padlock",
+  "part": "process chamber, load lock, transfer chamber, lockout valves",
+  "severity": null
+ },
+ "oxford_100_manual#c0349": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Disconnect the extraction collars on the process chamber(s) and gas pod from the extraction systems",
+  "part": "extraction collars, process chamber, gas pod",
+  "severity": null
+ },
+ "oxford_100_manual#c0350": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Remove hazardous residues/deposits from the chamber, ion sources, pumps, pump lines, gas lines and MFCs per local safety regulations; for move/reinstall it may suffice to purge with dry N2 and seal all connections",
+  "part": "process chamber, ion sources, pumps, gas lines, MFCs",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0352": {
+  "error_code": null,
+  "symptom": "System components can topple causing severe injury",
+  "cause": "Robotic handlers / load locks unstable during transport or manoeuvring",
+  "corrective_action": "Keep vertical at all times, use appropriate lifting/handling equipment, and fit support frames correctly",
+  "part": "robotic handlers, load locks, support frames",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0353": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Remove the rotary vane pump, gas pod and system PC from their mountings and prepare for transport per manufacturer instructions",
+  "part": "rotary vane pump, gas pod, system PC",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0354": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Prepare the system frames for transport by disconnecting processing modules from the transfer chamber and fitting the castor assemblies",
+  "part": "system frames, transfer chamber, castors",
+  "severity": null
+ },
+ "oxford_100_manual#c0355": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Dispose per local safety regulations: uninstall the system, remove and dispose of hazardous materials (batteries, o-rings, oil), then dispose of the remainder",
+  "part": "batteries, o-rings, oil",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0356": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Read and understand the entire RF/microwave emissions appendix; carry out the tests relevant to the installed system at the specified periodicity",
+  "part": "RF/microwave emissions",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0357": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Test RF systems for emissions before shipment, routinely every 3 months, and after RF-shielding maintenance; measure both E and H field strengths for 0.1-27.12 MHz; measure power (E field) for 2.45 GHz",
+  "part": "RF generators, RF shielding",
+  "severity": null
+ },
+ "oxford_100_manual#c0358": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Use calibrated test meters (Narda 8511/8512, Holaday 1501); test in normal configuration at maximum reasonable power, both with and without plasma; measure field strength 50mm from the system at all hand-reachable points",
+  "part": "RF test meters, field strength probe",
+  "severity": null
+ },
+ "oxford_100_manual#c0360": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Test the operation of all safety interlocks whenever an RF or microwave leakage test is performed",
+  "part": "safety interlocks",
+  "severity": null
+ },
+ "oxford_100_manual#c0362": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "For RF/microwave source installs, prevent leakage: ground all assemblies with low-impedance straps (<=0.1 Ohm at 25A); shield viewports with fine conducting mesh and a UV filter; ensure metal-to-metal door/flange contact (Be-Cu finger strips or wire mesh); join small flanges with metal clamps",
+  "part": "grounding straps, viewports, doors, flanges",
+  "severity": null
+ },
+ "oxford_100_manual#c0363": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Shield electrical feedthroughs, vacuum gauges and their cables; wire interlocks (access door, water supply, vacuum) so that opening them forces disconnection of RF/microwave/HV power",
+  "part": "interlocks, feedthroughs, vacuum gauges",
+  "severity": null
+ },
+ "oxford_100_manual#c0364": {
+  "error_code": "ERR-PUMP",
+  "symptom": "Premature turbomolecular pump failure",
+  "cause": "Failure to follow manufacturer maintenance/operating instructions; not purging with dry N2 during corrosive-gas use; lubricant not replaced at 500 hrs (some pumps)",
+  "corrective_action": "Follow the manufacturer manuals; replace lubricant at 500 hrs where required; purge the turbo with dry N2 during corrosive-gas runs; allow adequate pump-down time before venting",
+  "part": "turbomolecular pump, lubricant",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0365": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "For corrosive gases with no gate valve before idle >1hr: turn off process gas taps and cylinders, close the door, pump to ~1e-4 mbar, vent with dry N2, repeat 3x, then seal; with a gate valve run an Ar/N2 'process' (no samples) for 10 min first",
+  "part": "turbo pump, process chamber, gas taps",
+  "severity": null
+ },
+ "oxford_100_manual#c0366": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Pump the process chamber and turbo to ~1e-4 mbar then vent with dry N2; repeat three times; seal the chamber and turbo",
+  "part": "process chamber, turbo pump",
+  "severity": null
+ },
+ "oxford_100_manual#c0367": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "To prevent damage, re-grease conventionally greased turbo pump bearings (e.g. Alcatel ATP) every 2500 hours (not Maglev pumps)",
+  "part": "turbo pump bearings",
+  "severity": null
+ },
+ "oxford_100_manual#c0368": {
+  "error_code": null,
+  "symptom": "Visual re-grease warning with optional audible alarm at the set interval",
+  "cause": "Scheduled bearing re-grease interval reached",
+  "corrective_action": "Re-grease turbo bearings per the manufacturer graph; process-chamber turbos every 2500 hr; set the interval via the ACT controller SET-UP menu",
+  "part": "turbo pump bearings, ACT controller",
+  "severity": "info"
+ },
+ "oxford_100_manual#c0369": {
+  "error_code": null,
+  "symptom": "Visual re-grease warning triggered after ~7 months of continuous running",
+  "cause": "5000 hr default re-grease interval reached",
+  "corrective_action": "Set the re-grease interval via the SET-UP menu; lubricate with the pre-loaded syringe (metered grease) at one bearing point per the manufacturer manual",
+  "part": "ATP turbo pump, ACT controller, grease syringe",
+  "severity": "info"
+ },
+ "oxford_100_manual#c0373": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "The Norton Ghost 'Restore' DVD only restores the PC hard disk if the PC specification matches the OIPT definition",
+  "part": "system PC hard disk, Restore DVD",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0374": {
+  "error_code": null,
+  "symptom": "Hard drive failure",
+  "cause": null,
+  "corrective_action": "Refer to this appendix to restore the OIPT PC hard drive after a hard drive failure",
+  "part": "OIPT PC hard drive",
+  "severity": null
+ },
+ "oxford_100_manual#c0375": {
+  "error_code": "ERR-PC",
+  "symptom": "PC failure rendering the system unusable",
+  "cause": "System PC or hard drive failure",
+  "corrective_action": "Use the hard disk 'Restore' package (DVD mirror image, bootable floppy, booklet) matching the OIPT PC serial number to restore the drive to its as-shipped state",
+  "part": "system PC, hard drive, Restore package",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0377": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Only use the Restore procedure to restore the OIPT PC hard disk; verify PC/DVD/floppy serial numbers match; install a replacement EIDE drive (>= original capacity) and boot from the Restore floppy with the Restore DVD",
+  "part": "system PC, replacement hard drive, Restore DVD/floppy",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0381": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Refer to the installation specification to prepare the required environment; dimensions are typical and should be confirmed before delivery",
+  "part": null,
+  "severity": null
+ },
+ "oxford_100_manual#c0384": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Provision for the typical clean-room heat load: 2 kW operating, 1.5 kW passive (excluding externally sited pumps/chillers/transformers)",
+  "part": "clean room installation",
+  "severity": null
+ },
+ "oxford_100_manual#c0386": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Ensure the wall and gas pod fixings bear at least four times the gas pod weight (>40kg); check annually",
+  "part": "gas pod fixings, wall",
+  "severity": null
+ },
+ "oxford_100_manual#c0390": {
+  "error_code": "ERR-INTLK",
+  "symptom": "Interlock open circuit disables all Power Distribution Unit power outputs",
+  "cause": "Emergency Off pressed, power input interruption, or external facility interlock sensor link open circuit",
+  "corrective_action": null,
+  "part": "Power Distribution Unit, hardware interlocks, external sensors",
+  "severity": null
+ },
+ "oxford_100_manual#c0391": {
+  "error_code": "ERR-INTLK",
+  "symptom": "24V process line disabled (Vacuum Safety Switch open >600 mbar, or load lock slit valve open); 24V chamber line disabled (Water Flow switch not closed, or chamber top open)",
+  "cause": "Vacuum Safety Switch open, slit valve open, water flow switch open, or chamber top open",
+  "corrective_action": null,
+  "part": "24V process/chamber line, Vacuum Safety Switch, slit valve, Water Flow switch, chamber top",
+  "severity": null
+ },
+ "oxford_100_manual#c0392": {
+  "error_code": "ERR-INTLK",
+  "symptom": "Software alerts for conditions such as low process gas flow, pump failure, etc.",
+  "cause": "Component-specific fault conditions monitored by the software controller",
+  "corrective_action": null,
+  "part": "software controller, wafer handling mechanisms",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0395": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Use a rotameter (manual variable valve / indicating tube) to set gas flow rates (e.g. purge flows for pumps, etch-gas supplies for chamber cleaning)",
+  "part": "rotameter",
+  "severity": null
+ },
+ "oxford_100_manual#c0398": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "The rotameter scale (0-6) is not in sccm/slpm; obtain the required N2 flow from pump literature, check the tube number and its graph for the scale reading, and ensure the N2 supply meets the Mandatory Requirements",
+  "part": "rotameter, N2 supply",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0399": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Adjust the rotameter flow-setting knob so the centre of the ball float aligns with the required scale reading (anti-clockwise increases flow, clockwise reduces)",
+  "part": "rotameter flow-setting knob",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0401": {
+  "error_code": null,
+  "symptom": "Services failing to meet specification may invalidate the system warranty and process guarantees",
+  "cause": "Site services not meeting specification",
+  "corrective_action": "Ensure specified services are available at delivery; contact OiPT immediately if you may fail to meet any specification",
+  "part": "site services",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0403": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Use recirculation cooling (dedicated heater/chiller or heat exchanger) or total-loss municipal cooling; a shared recirculation facility needs a dedicated heat exchanger; do not use out-of-spec water without consulting OiPT",
+  "part": "cooling water, heater/chiller, heat exchanger",
+  "severity": null
+ },
+ "oxford_100_manual#c0404": {
+  "error_code": "ERR-COND",
+  "symptom": "Condensation on chamber components can damage RF power supplies, ferrofluidic seals and automatch units",
+  "cause": "Cooling-only chillers causing condensation; unsuitable shared water",
+  "corrective_action": "Use a dedicated heater/chiller for the whole system or critical components; provide an independent water supply for the turbo when warm water is used; use a heat exchanger if the water is unsuitable",
+  "part": "heater/chiller, RF power supplies, ferrofluidic seals, automatch units, turbo pump",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0406": {
+  "error_code": "ERR-COOL",
+  "symptom": "Coolant damage in aluminium-containing systems if the wrong coolant is used",
+  "cause": "Non-approved coolant in contact with aluminium cooling channels",
+  "corrective_action": "It is MANDATORY to use the approved coolant in aluminium-containing systems (Ionfab 500/300 Plus, tables/turbos with plain Al channels); contact OiPT if unsure",
+  "part": "aluminium cooling channels, coolant, tables, turbo pumps",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0407": {
+  "error_code": "ERR-COOL",
+  "symptom": "Severe corrosion or contaminated water even in non-aluminium systems",
+  "cause": "Corrosive chemicals collecting in water and lack of protective oxygen",
+  "corrective_action": "Use the approved coolant; if an alternative is used, the customer must check for corrosion/contamination; fit a total water flow meter and isolation valves for monitoring",
+  "part": "cooling water, stainless steel, flow meter, isolation valves",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0408": {
+  "error_code": "ERR-COOL",
+  "symptom": "Algal growth restricting coolant flow",
+  "cause": "Clear (transparent) tubing exposed to sunlight",
+  "corrective_action": "MANDATORY: do not use clear tubing anywhere in the cooling system; use black or dark green tubing",
+  "part": "cooling tubing",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0409": {
+  "error_code": "ERR-COND",
+  "symptom": "Irreparable damage from exceeding pressure; condensation damage to RF power supplies, ferrofluidic seals and automatch units",
+  "cause": "Exceeding 4.2 bar; cold water causing condensation",
+  "corrective_action": "Do not exceed 4.2 bar (or the set limit); keep the water warm enough to prevent condensation on chamber surfaces and components",
+  "part": "cooling water, RF power supplies, ferrofluidic seals, automatch units",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0410": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Use municipal water for total-loss cooling only if it meets the specification; obtain the water spec from the utility and consult OiPT; not practical where water temperature is critical",
+  "part": "municipal cooling water",
+  "severity": null
+ },
+ "oxford_100_manual#c0411": {
+  "error_code": "ERR-COOL",
+  "symptom": "Algal growth restricting coolant flow",
+  "cause": "Clear (transparent) tubing exposed to sunlight",
+  "corrective_action": "MANDATORY: do not use clear tubing anywhere in the cooling system; use black or dark green tubing",
+  "part": "cooling tubing",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0412": {
+  "error_code": "ERR-COND",
+  "symptom": "Condensation damage to RF power supplies, ferrofluidic seals and automatch units; increased maintenance with municipal water",
+  "cause": "Exceeding 5 bar; cold water causing condensation; direct municipal water use",
+  "corrective_action": "Do not exceed 5 bar (or the set limit); keep water warm to prevent condensation; municipal total-loss water must meet the specification",
+  "part": "cooling water, RF power supplies, ferrofluidic seals, automatch units",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0413": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "The Circuit Breaker must break all phases if any one exceeds the limit; trip rating depends on system type and supply voltage; cable current capacity must exceed the breaker trip rating (e.g. a 32A breaker needs 40A / 6.0 mm2 CSA cable)",
+  "part": "circuit breaker, mains cables",
+  "severity": null
+ },
+ "oxford_100_manual#c0414": {
+  "error_code": null,
+  "symptom": "Significant leakage to earth (ground) from the mains supply",
+  "cause": "RF-interference filtration on the mains supply inputs",
+  "corrective_action": null,
+  "part": "mains supply filtration, earth connection",
+  "severity": null
+ },
+ "oxford_100_manual#c0416": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "The neutral conductor must be bonded to earth (ground) - at the factory supply or at the safety isolation box; if an isolating transformer is fitted, bond its secondary neutral to earth",
+  "part": "neutral conductor, earth, safety isolation box, isolating transformer",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0417": {
+  "error_code": null,
+  "symptom": "A 30mA RCCB/ELCB is likely to trip often",
+  "cause": "Earth leakage caused by the power-line filters",
+  "corrective_action": "An RCCB/ELCB is not recommended; if one must be fitted, use a minimum of 100mA (even 100mA may trip)",
+  "part": "Residual Current Circuit Breaker (RCCB/ELCB)",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0418": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Supply dry, clean compressed air at min 6 bar (90 psig) to a filter/mist-separator/regulator unit (e.g. SMC AC2030); monitor with a 0-10 bar gauge; fit a regulator stop to prevent >6 bar; change the mist-separator element (SMC 63092) annually",
+  "part": "compressed air supply, air filter, mist separator, pressure regulator",
+  "severity": null
+ },
+ "oxford_100_manual#c0425": {
+  "error_code": "ERR-LN2",
+  "symptom": "Hazardous pressure build-up/explosion from LN2 boil-off; injury from touching LN2 pipework; asphyxiation from displaced oxygen",
+  "cause": "Liquid nitrogen facilities not installed, operated or maintained correctly",
+  "corrective_action": "Install, operate and maintain LN2 facilities correctly per local safety regulations",
+  "part": "liquid nitrogen facilities, pipework",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0426": {
+  "error_code": "ERR-LN2",
+  "symptom": "Ice/contaminant blockage of the LN2 circuit; hazardous pressure build-up from boil-off",
+  "cause": "Blockage; inadequate pressure relief; boil-off",
+  "corrective_action": "Ensure the LN2 circuit cannot block with ice/contaminants; fit pressure relief valves; insulate and cover LN2 components; have a specialist inspect before commissioning and at intervals; insulate Dewar-to-system pipework (3/8 Swagelok)",
+  "part": "liquid nitrogen circuit, pressure relief valves, insulation, Dewar",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0427": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Ensure the extraction installation meets local safety regulations for toxic/corrosive/hazardous gases; consult the gas and pump suppliers for detailed safety information",
+  "part": "extraction system",
+  "severity": null
+ },
+ "oxford_100_manual#c0428": {
+  "error_code": "ERR-EXH",
+  "symptom": "Cross-contamination damage from a shared exhaust; explosion if oxygen-enriched exhaust mixes with mineral-oil pump exhausts",
+  "cause": "Shared exhaust systems; incompatible exhaust gases mixed; condensate flowing back into the pump",
+  "corrective_action": "Provide a stainless-steel rotary-pump exhaust extraction per local standards; route so condensates cannot flow back; use separate ducts for incompatible gases; keep O2-enriched exhaust away from mineral-oil pump exhausts; use scrubbers/furnaces for hazardous gases",
+  "part": "rotary pump exhaust, extraction ducts, scrubbers",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0430": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "For a cryogenic pump on toxic/corrosive/flammable gases, prepare a written action plan with OiPT; use scrubbers/furnaces for disposal; if pumped gases exceed 20% oxygen fit a vent pipe to a safe location outside the clean room and lubricate the roughing pump(s) with a PFPE fluid (Fomblin/Krytox)",
+  "part": "cryogenic pump, roughing pumps, vent pipe, PFPE",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0431": {
+  "error_code": "ERR-ENV",
+  "symptom": "High humidity (>50%) significantly slows chamber pump-down (>65% may fail spec); low humidity risks electrostatic build-up and discharge causing malfunction or damage",
+  "cause": "High or low ambient humidity",
+  "corrective_action": "Use a Pollution Degree 1 environment; control humidity; protect against electrostatic build-up (extra precautions at low humidity)",
+  "part": "system environment, chamber pump-down",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0442": {
+  "error_code": "ERR-IMPL",
+  "symptom": "The dielectric tube could fail catastrophically by implosion under vacuum",
+  "cause": "Dielectric tube under vacuum",
+  "corrective_action": "Vent the chamber or wear appropriate personal protection before opening the RF enclosure",
+  "part": "dielectric tube, RF enclosure",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0443": {
+  "error_code": "ERR-ELEC",
+  "symptom": "Lethal voltages and possible radiation burns if the source is operated without covers",
+  "cause": "Operating the source without covers attached",
+  "corrective_action": "Do not operate the source without the covers properly attached",
+  "part": "source covers, circuit",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0444": {
+  "error_code": "ERR-RF",
+  "symptom": "Nearby electrical equipment experiences RF interference",
+  "cause": "Source operated without all RF-enclosure covers/lids secured",
+  "corrective_action": "Operate only with all covers and lids forming the RF enclosure properly secured",
+  "part": "RF enclosure covers, ICP180",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0445": {
+  "error_code": "ERR-GAS",
+  "symptom": "UV from the plasma forms ozone inside the RF enclosure; hazard if the ICP tube breaks",
+  "cause": "Quartz ICP tube UV emission; tube breakage",
+  "corrective_action": "Fit extraction to the port; the electrostatic screen reduces ion bombardment; the pressure relief port opens automatically to prevent dangerous ICP tube pressurisation",
+  "part": "quartz ICP tube, extraction port, electrostatic screen, pressure relief port",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0446": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": null,
+  "part": "Plasmalab ICP180 (discharge chamber, automatch unit, shielding cover, RF induction coil, O-rings, cooling collars)",
+  "severity": null
+ },
+ "oxford_100_manual#c0447": {
+  "error_code": "ERR-INTLK",
+  "symptom": "RF Generator supply disabled when the ICP180 cover is not fitted",
+  "cause": "Cover interlock micro-switch not actuated",
+  "corrective_action": null,
+  "part": "ICP180 cover, interlock actuator, micro-switch, RF Generator contactor",
+  "severity": null
+ },
+ "oxford_100_manual#c0448": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": null,
+  "part": "ICP source (13.56 MHz, 1200-3000W, 0.5-10 Pa)",
+  "severity": null
+ },
+ "oxford_100_manual#c0450": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Install the ICP180 as the top lid to a System 100 with a vacuum O-ring; secure with hinges for chamber access; connect services per Section 2 and the RF generator per its manufacturer manual",
+  "part": "ICP180 chamber lid, O-ring, RF generator",
+  "severity": null
+ },
+ "oxford_100_manual#c0452": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Manually adjust RF matching capacitors C1/C2 by rotating their shafts; RF Interlock OFF disables the interlock (generators deliver no power); capacitor positions read 000-999",
+  "part": "Automatch Unit (AMU), C1/C2 capacitors, RF interlock",
+  "severity": null
+ },
+ "oxford_100_manual#c0453": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": null,
+  "part": "AMU control panel, LCD displays, DISPLAY SELECTOR switch",
+  "severity": null
+ },
+ "oxford_100_manual#c0454": {
+  "error_code": "ERR-RF",
+  "symptom": "High reflected power (>50% or >10% of forward power); plasma does not strike",
+  "cause": "Automatch not matched; incorrect pressure or RF power",
+  "corrective_action": "Power up the host; flow gas at 1-3 Pa; verify cooling water; turn on RF at 200-500W and observe reflected power; if >50% check the AMU is powered and switched, try manual matching then return both capacitors to AUTO; if >10% in auto, skilled adjustment is needed (Section 6); when <10% gradually increase RF to 1500W to strike the plasma",
+  "part": "ICP180 source, Automatch Unit, RF generator, cooling water",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0456": {
+  "error_code": null,
+  "symptom": "Difficult to sustain a plasma at low RF power (<300W)",
+  "cause": "Low RF power",
+  "corrective_action": "Follow Section 7 troubleshooting to improve the match; vary the pressure across the 1-5 Pa range; usually possible to start the plasma at process conditions",
+  "part": "plasma, RF power",
+  "severity": null
+ },
+ "oxford_100_manual#c0457": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Follow the Maintenance Schedule (periodicity marked with an asterisk) to ensure continued safety and reliability",
+  "part": "maintenance schedule",
+  "severity": null
+ },
+ "oxford_100_manual#c0458": {
+  "error_code": "ERR-IMPL",
+  "symptom": "Quartz/alumina tubes or windows can fail under vacuum causing an implosion and damage to system components",
+  "cause": "Plasma attack and component ageing",
+  "corrective_action": "Regular inspection and renewal of quartz/alumina components (treat as consumables); operate with all covers and screens in place",
+  "part": "quartz/alumina tubes/windows (downstream microwave, ECR, ICP sources)",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0459": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Reduce inspection intervals if the source is operated at high powers for prolonged periods (especially quartz in fluorine-containing plasmas)",
+  "part": "quartz components",
+  "severity": null
+ },
+ "oxford_100_manual#c0460": {
+  "error_code": null,
+  "symptom": "Quartz components showing significant signs of wear",
+  "cause": "Wear",
+  "corrective_action": "Inspect quartz component internal surfaces every 3 months or less; discard and replace worn components (see tube wall thickness)",
+  "part": "quartz components",
+  "severity": null
+ },
+ "oxford_100_manual#c0461": {
+  "error_code": null,
+  "symptom": "Alumina components showing significant signs of wear",
+  "cause": "Wear",
+  "corrective_action": "Inspect alumina component internal surfaces every 6 months or less; discard and replace worn components",
+  "part": "alumina components",
+  "severity": null
+ },
+ "oxford_100_manual#c0462": {
+  "error_code": null,
+  "symptom": "Tube wall thickness reduced to 4 mm or less (nominal new tube 6 mm)",
+  "cause": "Tube wall erosion/wear",
+  "corrective_action": "Replace the tube if the wall thickness is 4 mm or less at any point (refer to sub-section 6.4)",
+  "part": "dielectric tube",
+  "severity": null
+ },
+ "oxford_100_manual#c0463": {
+  "error_code": "ERR-GAS",
+  "symptom": "Residual halogen gas exceeding exposure limits for the equivalent acid (HCl, HF, HBr, HI); polymer coating inside the ICP dielectric tube",
+  "cause": "Venting/opening after halogenated gases; hydrocarbon/fluorocarbon monomer generation",
+  "corrective_action": "Run the default cleaning recipe and pump 30 min more to reduce residual gas; make your own PPE assessment; for polymer coating use O2 (50-100 sccm, 2 Pa, 1000W, 1 hour)",
+  "part": "ICP dielectric tube, process chamber",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0464": {
+  "error_code": "ERR-VAC",
+  "symptom": "Vacuum leaks in the ICP180 (most likely at the dielectric tube O-ring seals); reduced O-ring seal life",
+  "cause": "O-ring seal failure; tube not concentric with the O-ring seals (quartz tube tolerances)",
+  "corrective_action": "Perform a weekly vacuum check: record base pressure after standard pump time and the rate-of-pressure rise in an isolated system; take care in assembly for a good vacuum seal",
+  "part": "ICP dielectric tube O-ring seals",
+  "severity": null
+ },
+ "oxford_100_manual#c0465": {
+  "error_code": "ERR-COOL",
+  "symptom": "Cooling-circuit leaks, blockage, corrosion, overheating, or melting of plastic pipes",
+  "cause": "Cooling circuit defects",
+  "corrective_action": "Turn off RF and vent the source; open the RF enclosure and automatch; inspect the fluid cooling path for leaks/blockage/corrosion/overheating/melting; repair or replace defective sections; ensure flow >=2 L/min (3/8 circuit) and >=1 L/min (1/4 circuit); check the water flow switches",
+  "part": "ICP180 water cooling circuit, cooling pipes, water flow switches",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0468": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "The ICP180 dielectric tube change is for personnel skilled in vacuum-equipment maintenance (top-side lifting, easier with two persons)",
+  "part": "ICP180 dielectric tube",
+  "severity": null
+ },
+ "oxford_100_manual#c0470": {
+  "error_code": "ERR-GAS",
+  "symptom": "Toxic gas; glass splinters from quartz tubes; implosion risk on first pump-down; RF burns",
+  "cause": "Halogen gas residue; damaged/sharp quartz tubes; tube failure under vacuum; high-power RF source",
+  "corrective_action": "Pump to reduce toxic gases (halogen: 1hr O2 plasma clean at 10 mTorr/50 sccm/1000W then pump >=1hr); use chemical filter masks; handle quartz carefully; place shielding before pumping and vent before removing covers; switch off the RF generator before removing covers; perform an RF leakage test afterward",
+  "part": "ICP180 dielectric tube (quartz), RF generator, shielding",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0471": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Clean and pump the chamber, vent, remove the endpoint camera and outer cover, disconnect the gas VCR joint and water tubes, undo the 6 bolts and remove the top vacuum lid to expose the tube, open the RF shielding panels, slacken the cooling clamps, withdraw the old tube, and clean the O-ring seal areas (removing sharp particles)",
+  "part": "ICP180 dielectric tube, top vacuum lid, cooling clamps, O-ring seals",
+  "severity": null
+ },
+ "oxford_100_manual#c0472": {
+  "error_code": null,
+  "symptom": "Tube defects such as chips or cracks at the vacuum sealing faces",
+  "cause": "Damaged tube",
+  "corrective_action": "Inspect/replace the O-ring seals; inspect the new tube for chips/cracks and do not install a damaged tube; install the tube; tighten cooling clamps (lower firm, upper looser for thermal expansion, keep >=12mm screen-to-coil clearance); reassemble, pump down and leak check; perform an RF leakage test; dispose of the old tube per regulations",
+  "part": "ICP tube, O-ring seals, cooling clamps, electrostatic shield, RF coil",
+  "severity": null
+ },
+ "oxford_100_manual#c0474": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Continuously monitor RF emissions during the procedures (per Appendix A); on completion, measure RF emissions to ensure they are within safe limits",
+  "part": "RF emissions",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0476": {
+  "error_code": "ERR-RF",
+  "symptom": "Indicated reflected power cannot be reduced; capacitor shafts slipping or the mechanical coupling disengaged",
+  "cause": "Capacitor mechanical drive slipping or coupling disengaged",
+  "corrective_action": "Set AUTO/MANUAL to AUTO; if no reduction, switch off RF, remove covers, set MANUAL and drive each capacitor to both end stops (~15 turns) watching for shaft slipping/coupling disengagement; re-engage and tighten the coupling screws; verify electrical end stops; approach mechanical limits slowly by hand (driving hard past a limit damages the capacitor)",
+  "part": "RF matching capacitors, mechanical coupling, AUTO/MANUAL switch",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0478": {
+  "error_code": "ERR-RF",
+  "symptom": "High reflected power; reflected power rises above 50W at 500W",
+  "cause": "Automatch error-signal offset",
+  "corrective_action": "Turn off RF, open the automatch cover; turn on ICP RF at 50W (monitor RF level); set MANUAL and use MIN/MAX for lowest reflected power; measure TP10/TP110 error signals and adjust RV1/RV2 iteratively to near zero; set AUTO (reflected power should stay low); replace covers and increase to 500W; if reflected power rises above 50W follow sub-section 7.3.2",
+  "part": "Automatch PCB, TP10/TP110, RV1/RV2 potentiometers, capacitors",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0479": {
+  "error_code": "ERR-RF",
+  "symptom": "Automatch reflected power of 2% to 5%",
+  "cause": "Automatch not optimally matched",
+  "corrective_action": "Ensure covers fitted and both switches AUTO; set forward power 500W; adjust RV1 then RV2 about one turn each way to find the lowest reflected power; repeat until <2%; increase to 1000W and repeat; always measure RF radiation during and after adjustments",
+  "part": "automatch, RV1/RV2, RF generator",
+  "severity": null
+ },
+ "oxford_100_manual#c0485": {
+  "error_code": null,
+  "symptom": "'Out of match' error signal generated when reflected power exceeds 1% of forward power",
+  "cause": null,
+  "corrective_action": null,
+  "part": "AMU (input coupler, variable capacitors, DC bias signal path, control board, manual drive panel)",
+  "severity": null
+ },
+ "oxford_100_manual#c0486": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "RF Interlock OFF disables the interlock (generators deliver no power); manually adjust C1/C2 (000-999) via the control panel",
+  "part": "Automatch control panel, C1/C2 capacitors, RF interlock",
+  "severity": null
+ },
+ "oxford_100_manual#c0490": {
+  "error_code": "ERR-ELEC",
+  "symptom": "Hazardous RF voltage - contact can cause death, severe injury or burns",
+  "cause": "Removing covers/panels",
+  "corrective_action": "Only authorised personnel aware of the hazards may remove covers/panels; refer to Work Instruction No. 39 for test instructions",
+  "part": "RF covers, panels",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0492": {
+  "error_code": "ERR-AMU",
+  "symptom": "AMU motors do not turn in the correct direction",
+  "cause": "Incorrect plug-in connector on the board",
+  "corrective_action": "Check the plug-in connector on the board (Work Instruction No. 39); calibrate motors - for gear-driven capacitors loosen the motor screws so gears do not mesh, for direct-drive unscrew the motor plate and pull the coupling apart",
+  "part": "AMU motors, capacitor drive, board connector",
+  "severity": null
+ },
+ "oxford_100_manual#c0499": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Manually match to the lowest reflected power with a plasma running; adjust the RV1/RV2 error-signal zero potentiometers while monitoring the error signals on JP3 pins 1 and 3 (should be <20 mV when matched); make the amplified signals at TP10/TP110 as low as possible",
+  "part": "AMU, RV1/RV2, JP3, TP10/TP110",
+  "severity": null
+ },
+ "oxford_100_manual#c0502": {
+  "error_code": "ERR-RF",
+  "symptom": "C1 or C2 attempts to drive above maximum or below minimum position; large reflected power that cannot be reduced manually",
+  "cause": "Capacitor at its drive limit; incorrect padding capacitance",
+  "corrective_action": "If C1/C2 drives above maximum add a 180 pF padding capacitor; if below minimum remove a padding capacitor; increase RF to maximum checking for leakage/arcing/overheating; rematch to <1% (max 3% acceptable); set park positions below the match (C2 closer than C1); use RV1/RV2 for fine auto adjustments",
+  "part": "Air Vane Capacitor AMU, C1/C2, padding capacitor, RV1/RV2",
+  "severity": "warning"
+ },
+ "oxford_100_manual#c0505": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "This adjustment with panels/covers removed must only be carried out by trained personnel aware of the hazards involved",
+  "part": "panels, covers",
+  "severity": "critical"
+ },
+ "oxford_100_manual#c0512": {
+  "error_code": "ERR-PROC",
+  "symptom": "Typical fault symptoms (see the fault diagnosis chart)",
+  "cause": null,
+  "corrective_action": "Use the fault diagnosis chart to locate and identify faults (it lists typical fault symptoms and is not exhaustive)",
+  "part": "fault diagnosis chart",
+  "severity": null
+ },
+ "oxford_100_manual#c0514": {
+  "error_code": "ERR-AMU",
+  "symptom": "Refer to Symptom (E) in the fault diagnosis chart",
+  "cause": null,
+  "corrective_action": "Adjust amplifier gain via the variable resistor (RV101 for C1, RV1 for C2) for fine adjustment; a coarse adjustment is available using links LK102 and LK2",
+  "part": "amplifier gain, RV101/RV1, LK102/LK2",
+  "severity": null
+ },
+ "oxford_100_manual#c0515": {
+  "error_code": "ERR-AMU",
+  "symptom": "Motor-shaft to capacitor-spindle coupling disengaged or loose (Symptom F)",
+  "cause": "Coupling between motor shafts and capacitor spindles disengaged or loose",
+  "corrective_action": "Tighten the shaft and spindle grub screws; loosen the two motor/gear assembly bolts; slide the assembly to disengage the gear wheels; align the gear wheels per the AMU version; re-engage and tighten the bolts; check capacitor travel",
+  "part": "AMU motor/gear assembly, capacitor spindle, coupling",
+  "severity": null
+ },
+ "oxford_100_manual#c0517": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "To match a process beyond the normal operating range, turn off the RF generator completely, remove the L-section cover to access the variable capacitors and fixed-capacitor mounting positions, and change components per the table",
+  "part": "RF matching components, variable/fixed capacitors",
+  "severity": null
+ },
+ "oxford_100_manual#c0531": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Exchange the consumable parts kit (100-S-PM ICP180) during the Planned Annual Maintenance visit",
+  "part": "consumable parts kit (100-S-PM ICP180)",
+  "severity": null
+ },
+ "oxford_100_manual#c0532": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": null,
+  "part": "System 100 base unit spares kit (window components, table components, fixings)",
+  "severity": null
+ },
+ "oxford_deep_reactive_ion_etch_plasmalab_system_100#c0001": {
+  "error_code": null,
+  "symptom": "Bosch-process sidewalls slightly tapered (88 deg reentrant or 92 deg retrograde) instead of 90 deg",
+  "cause": "Recipe dependent",
+  "corrective_action": null,
+  "part": "Oxford DRIE system (Bosch process, silicon wafers)",
+  "severity": null
+ },
+ "oxford_plasmalab80#c0001": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Etch only approved materials (LTO, thermal oxide, silicon nitride, poly-silicon, silicon on 4-inch wafer or small piece); consult NFF EC staff before new materials; hazardous or radioactive materials must not be etched",
+  "part": "Oxford Plasmalab 80 Plus etcher",
+  "severity": "warning"
+ },
+ "oxford_plasmalab80#c0007": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "Use the Emergency Off (EMO) button (normally-closed, red, on the console top) to shut down the machine in an emergency; interlock facilities stop the process until the system is fully initiated",
+  "part": "Emergency Off (EMO) button, interlock",
+  "severity": null
+ },
+ "oxford_plasmalab80#c0008": {
+  "error_code": null,
+  "symptom": null,
+  "cause": null,
+  "corrective_action": "The interlock chain is monitored by software but acts independently, supplemented by software-only machine protection sensors",
+  "part": "PLC interlock chain, machine protection sensors",
+  "severity": null
+ },
+ "oxford_plasmalab80#c0009": {
+  "error_code": null,
+  "symptom": null,
+  "cause": "Fire risk, particulate contamination, and toxic/carcinogenic combustion products",
+  "corrective_action": "Never smoke or eat in the clean room or where gases are stored",
+  "part": null,
+  "severity": null
+ },
+ "oxford_sop#c0015": {
+  "error_code": "ERR-UNKNOWN",
+  "symptom": "An unknown or new error that has not been solved before",
+  "cause": "Unknown",
+  "corrective_action": "If the problem does not clear after a few minutes, contact an NFC person and inform them; record the problem on Badger; check the Appendix for the etch rate data sheet",
+  "part": null,
+  "severity": "warning"
+ },
+ "oxford_sop#c0016": {
+  "error_code": null,
+  "symptom": "Poor-quality process or non-functional parts if the wrong film/recipe combination is used",
+  "cause": "Incorrect choice of film and etch recipe for the desired result",
+  "corrective_action": "Choose the correct film/recipe combination and plan ahead using the etch rate table; run several etch tests with spare wafers to confirm results; run chamber cleans regularly (N-Clean O2, N-Clean O2/CF4, or O2/SF6 plasma for 10 min)",
+  "part": "Oxford etcher, chamber clean recipes",
+  "severity": null
+ },
+ "plasmatherm_790#c0002": {
+  "error_code": "ERR-VAC",
+  "symptom": "UV exposure through viewports; pinch-point injury at chamber sealing; pump-down failure from an excessive chamber gap",
+  "cause": "Looking through viewports during etch; hands/materials near pinch points; object between the O-ring and sealing surface; excessive gap between upper and lower chamber sections",
+  "corrective_action": "Be aware UV exposure is possible through viewports; keep hands/materials out of pinch points and vacuum sealing surfaces; ensure nothing is between the O-ring and chamber sealing surface when closing (an excessive gap causes pump-down failure)",
+  "part": "viewports, chamber O-ring, chamber sealing surface, pinch points",
+  "severity": "critical"
+ },
+ "plasmatherm_790#c0003": {
+  "error_code": null,
+  "symptom": "Safety hazard or serious system failure; water on the floor",
+  "cause": null,
+  "corrective_action": "Use the EMO button only for a safety hazard or serious system failure; if there is water on the floor between you and the system, leave and contact lab staff; never use the EMO as an on/off power switch",
+  "part": "Emergency Machine Off (EMO) button",
+  "severity": "critical"
+ },
+ "plasmatherm_790#c0005": {
+  "error_code": "ERR-ALARM",
+  "symptom": "Vent step fails (pressure not at atmosphere) or turbo-pump step fails (pressure not below 5 mTorr), raising an Alarm",
+  "cause": "Vent or pump sequencer step failure",
+  "corrective_action": "On an Alarm, refer to step 4 of 'Prepare for Etching'; if the last process step is not a Vent, vent the chamber to remove the substrate(s)",
+  "part": "automatic sequencer, turbo pump, vent",
+  "severity": "warning"
+ }
+}

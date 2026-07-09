@@ -81,10 +81,11 @@ collections:
   error_manual:
     kind: knowledge
     purpose: "장비 에러코드·정비 조치 검색 (옵션③ 정비 근거)"
-    id_field: manual_id            # ID 포맷: ERR-*
+    id_field: manual_id            # ID 포맷: MAN-<DOC>-<SEQ> (헌법 6-4 접두사 MAN)
     postgres: rag_documents        # 메타만
     payload:
-      error_code:        {type: str}
+      manual_id:         {type: str, desc: "엔트리 ID MAN-<DOC>-<SEQ>"}
+      error_code:        {type: str, desc: "fault 분류 코드 ERR-<유형> (시뮬레이션 taxonomy · fault 엔트리만)"}
       symptom:           {type: str}
       cause:             {type: str}
       corrective_action: {type: str}
