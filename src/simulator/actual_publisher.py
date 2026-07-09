@@ -22,7 +22,7 @@ class ActualPublisher:
     """label_delay 큐 기반 실측 C65 지연 발행기."""
 
     def __init__(self, producer, topic: str = "fdc.actual",
-                 label_delay_wafers: int = 10200, enabled: bool = False):
+                 label_delay_wafers: int = 13900, enabled: bool = False):
         self.producer = producer
         self.topic = topic
         self.delay = label_delay_wafers

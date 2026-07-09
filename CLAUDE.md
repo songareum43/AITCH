@@ -41,7 +41,8 @@
 - 팀원 C와 D가 각각 생성한 리포트는 **반드시 Supervisor Agent를 통해 통합**된다. Supervisor의 판단 로직(4지선다·순위·Brief 통합)은 **팀원 C(신은비)가 개발**하고, 승인 게이트 인프라(LangGraph 상태머신·체크포인터·승인 API)는 **PM/PO가 개발**한다 *(2026-07-03 개정 — 4인 체제 재편)*.
 - 개별 Agent가 독립적으로 엔지니어에게 직접 승인 요청을 보내는 것은 금지한다. LangGraph 그래프에서 승인 게이트(`interrupt`)는 **Supervisor 통합 뒤 한 곳만** 둔다.
 - 최종 추천(Recommendation)은 Supervisor가 생성한다. Supervisor의 판단 프레임은 **4지선다** *(v4.5)*: "진짜 장비 이상(→ 정비 + 스크랩)인가, 공정 조건 이탈(→ Recipe R2R 튜닝안)인가, 기준선 노후(→ 실력치 재설정)인가, 모두 아닌가(→ 공정 검토 에스컬레이션 — 근거 패키지 전달)".
-- **Incident 단위 처리 원칙**: 같은 `chamber_id` + 겹치는 시간창의 알람은 하나의 Incident로 그룹핑하며, 승인 요청은 **Incident당 1건**이다 (LangGraph `thread_id` = `incident_id`). 알람 1건마다 승인 요청을 생성하는 코드는 차단한다.
+- **Incident 단위 처리 원칙**: 같은 `chamber_id` + 겹치는 시간창의 알람은 하나의 Incident로 그룹핑하며, 승인 요청은 **Incident당 동시 pending 1건**이다 (LangGraph `thread_id` = `incident_id`). 알람 1건마다 승인 요청을 생성하는 코드는 차단한다.
+  - **해석 명문화 (2026-07-08, P3)**: "Incident당 1건"은 *동시에 열린 승인 요청이 1건*이라는 뜻이다. 하나의 Incident 수명 동안 **순차 승인은 여러 번** 필요할 수 있다 (예: 요란 전환 Incident에서 복귀 승인 → 신규 기준선 수립 승인(R9) → CT②(AE) 재학습 승인). 원칙은 "같은 Incident에서 두 승인 요청이 동시에 pending 상태로 병존하지 않는다"이며, 직전 승인이 resolve된 뒤 다음 요청을 연다. 동시 병존을 생성하는 코드는 차단한다.
 
 ---
 
