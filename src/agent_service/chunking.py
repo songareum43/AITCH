@@ -53,13 +53,22 @@ _WS_RE = re.compile(r"[ \t]+")
 _LEADER_RE = re.compile(r"\.{3,}|…")          # 목차 점선 리더 (....  …)
 _BULLET_RE = re.compile(r"^\s*[-*+]\s+", re.M)  # 불릿 마커
 _BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")       # **볼드**
+# 매뉴얼 절번호 제거 — 측정값(2.45 GHz, 0.5 sccm)은 보존해야 하므로 신중.
+_UNITS = ("GHz|MHz|kHz|Hz|sccm|slm|mbar|mTorr|Torr|bar|Pa|nm|µm|um|mm|cm|"
+          "kW|mW|kV|mV|kg|mg|ms|min|sec|hr|°C|℃|%|W|V|A|K|s|h")
+# 3~4파트(1.3.1 / 1.1.1)는 측정값과 안 겹침 — 줄머리·문장경계에서 제거
+_SECNUM3 = re.compile(r"(?m)(?:^|(?<=[.)\]] ))\d{1,2}(?:\.\d{1,2}){2,3}\s+(?=[A-Za-z가-힣])")
+# 2파트(1.1 Xxx)는 줄머리 + 다음 토큰이 단위가 아닐 때만 (측정값 오제거 방지)
+_SECNUM2 = re.compile(rf"(?m)^\s*\d{{1,2}}\.\d{{1,2}}\s+(?!(?:{_UNITS})\b)(?=[A-Za-z가-힣])")
 
 
 def _clean(text: str) -> str:
-    """마크다운 이스케이프·불릿·볼드 잔재 제거 + 공백 정규화."""
+    """마크다운 이스케이프·불릿·볼드 + 매뉴얼 절번호 제거, 공백 정규화 (측정값은 보존)."""
     text = _ESCAPE_RE.sub(r"\1", text or "")
     text = _BOLD_RE.sub(r"\1", text).replace("**", "")
     text = _BULLET_RE.sub("", text)
+    text = _SECNUM3.sub("", text)
+    text = _SECNUM2.sub("", text)
     return _WS_RE.sub(" ", text).strip()
 
 
