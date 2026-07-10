@@ -16,6 +16,8 @@ initial_limits_v1.csv(148그룹)를 읽어, 각 그룹을 Nelson 엔진(B3-1)의
   - EXCLUDE?     : activity_ratio < ACTIVITY_MIN 그리고 mag_ratio < MAG_MIN (준-꺼짐). [제외 제안]
   - KEEP*        : 활성이나 false_alarm > 임계 (비정규 분포 — 보완②에서 관리선 방식 재검토). [유지]
   - KEEP         : 활성·정상. [유지]
+  * 자동 판정 뒤 MANUAL_OVERRIDES(엔지니어 도메인 확정)를 적용한다. 예: F14로 D_VDC_RES
+    C6_0 → EXCLUDE(알람 무가치·드리프트지배, 계산은 보존). 근거는 decision_reason·docs.
 
 산출물:
   - monitoring_whitelist_v1.csv : 그룹별 판정 + 진단 수치 (B가 검토·수정할 원본)
@@ -41,6 +43,19 @@ logger = logging.getLogger(__name__)
 ACTIVITY_MIN = 0.05           # 센서 최대 range 대비 5% 미만 = 거의 안 움직임
 MAG_MIN = 0.10                # 센서 최대 |center| 대비 10% 미만 = 값도 작음(off floor 근처)
 FALSE_ALARM_WARN_PCT = 2.0    # initial_limits와 동일 (비정규 판정)
+
+# 엔지니어 도메인 확정 오버라이드 — 자동 판정(decide) 이후 적용해 재현성 확보.
+# 자동 규칙만으로 안 걸러지는 도메인 판단을 코드에 명시(헌법 4-3). 근거는 각 사유·docs.
+#   (recipe_id, sensor_id, sensor_window, decision, reason)
+# F14(2026-07-10, B): D_VDC_RES(C11−C12)는 알람 무가치 — step4에서 C11보다 열등하고
+#   step5·6·7의 corr(C65) 0.78은 챔버 노후 시간추세가 만든 교란(단일레짐 +0.13/차분 −0.03).
+#   자동판정은 active_normal→KEEP이나, 감시(KEEP)로 두면 드리프트 잔소리 알람이 남으므로
+#   v1 감시 대상에서 제외. 계산(initial_limits)은 보존 → 향후 PM 타이밍/실력치 재캘리브
+#   드리프트 트리거(B4-3/B5-1) 후보로 백로그. 상세: analysis/F14_feature_review.md.
+MANUAL_OVERRIDES: list[tuple[str, str, str, str, str]] = [
+    ("C6_0", "D_VDC_RES", "settled", "EXCLUDE",
+     "F14_drift_dominated_no_alarm_value(→PM/recalib_trigger_backlog)"),
+]
 
 
 # 제외 그룹의 사각지대 대비 — ±3σ가 아닌 별도 규칙으로, 필요 시 B3-1에 추가한다.
@@ -90,6 +105,21 @@ def classify(limits: pd.DataFrame) -> pd.DataFrame:
 
     decided = df.apply(decide, axis=1, result_type="expand")
     df["decision"], df["decision_reason"] = decided[0], decided[1]
+    return apply_overrides(df)
+
+
+def apply_overrides(df: pd.DataFrame) -> pd.DataFrame:
+    """자동 판정 위에 엔지니어 도메인 확정(MANUAL_OVERRIDES)을 덮어쓴다."""
+    for recipe_id, sensor_id, window, decision, reason in MANUAL_OVERRIDES:
+        mask = ((df["recipe_id"] == recipe_id) & (df["sensor_id"] == sensor_id)
+                & (df["sensor_window"] == window))
+        n = int(mask.sum())
+        if n == 0:
+            logger.warning("오버라이드 미적용(대상 없음): %s/%s/%s", recipe_id, sensor_id, window)
+            continue
+        df.loc[mask, "decision"] = decision
+        df.loc[mask, "decision_reason"] = reason
+        logger.info("오버라이드 %d행 → %s: %s/%s/%s", n, decision, recipe_id, sensor_id, window)
     return df
 
 
@@ -114,7 +144,12 @@ def write_summary(wl: pd.DataFrame, path: Path) -> None:
         "사유: Vdc는 플라즈마 ON에서만 유효 — 비플라즈마 step은 −1~−2 양자화라 ±3σ 무효, "
         "자기 표본 오탐 4~6%(step1·7)가 `fdc.alert`·Incident를 오염. "
         "사각지대(예상치 못한 점화)는 아래 '향후 감시 조건'으로 별도 대비.",
-        "- EXCLUDE(상수, 29그룹) → 자동 제외 확정.",
+        "- EXCLUDE(상수) → 자동 제외 확정.",
+        "- **D_VDC_RES(C6_0 정착 5그룹) → 감시 제외** (B, F14, 2026-07-10). "
+        "자동판정은 KEEP(active_normal)이나, 알람 가치 없음이 확인됨: step4에서 C11보다 열등, "
+        "step5·6·7 corr(C65) 0.78은 챔버 노후 시간추세 교란(단일레짐 +0.13·차분 −0.03). "
+        "**계산(initial_limits)은 보존** — 향후 PM 타이밍/실력치 재캘리브 드리프트 트리거"
+        "(B4-3/B5-1) 후보로 백로그. 상세: `analysis/F14_feature_review.md`.",
         "",
         "## 판정별 그룹 수",
         "",
