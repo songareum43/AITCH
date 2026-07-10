@@ -25,19 +25,19 @@
 | 🤝 팀 | D_CH5960 SPC 적용 | 🟡 | 제외(bimodal) |
 | 🤝 팀 | C54·C56 과도/정착 분류 | 🟡 | 정착으로 이동 |
 | 👑 PM | control_limits 테이블 DDL | 🟡 | 제안서 준비됨 |
-| 👑 PM | chamber_id 매핑 (C24_0→SIM_CH 6대) | 🔴 | baseline 복제 |
 | 👑 PM | 신규 파라미터 config 등재(8개) | 🔴 | 목록 준비됨 |
 | 👑 PM | C6_1 리플레이 시 런타임 skip | 🔴 | 리플레이 여부 확인 |
 | 🔌 A·C | 파생 sensor_id API Contract 표기 | 🔴 | D_CH5960 존폐가 좌우 |
 
-### ② B가 이미 정함 (회의 승인/통보만)
+### ② 이미 확정 (회의 통보/승인만)
 
-| 안건 | 상태 | 결론 |
+| 안건 | 결정자 | 결론 |
 |---|---|---|
-| F14 감시 피처 | ✅ | raw C11 유지 (D_VDC_RES 교체 기각) |
-| A4 N=500 근거 | ✅ | 값 500 유지, 주석 "≈2일치(231/일)" |
-| B5-4 Recipe 정량 엔진 | 🟡 | B 수임 (PM 통보) |
-| B7 Context Score | 🟡 | predicted_c65는 가중+HOLD만 (회의 승인) |
+| F14 감시 피처 | 🙋 B | raw C11 유지 (D_VDC_RES 교체 기각) |
+| A4 N=500 근거 | 🙋 B | 값 500 유지, 주석 "≈2일치(231/일)" |
+| B5-4 Recipe 정량 엔진 | 🙋 B | B 수임 (PM 통보) |
+| B7 Context Score | 🙋 B | predicted_c65는 가중+HOLD만 (회의 승인) |
+| chamber_id 매핑 | 👑 PM | 복제 + `chamber_offsets.json` 수령 → 오프셋 shift 시딩 |
 
 ---
 
@@ -105,10 +105,10 @@
 
 **B안.** C54·C56을 **정착으로 이동**(또는 양쪽 관리). C18·C27은 현행 유지. 결정 시 API Contract 센서표 동시 갱신.
 
-### 👑 PM — 인프라 3건
+### 👑 PM — 인프라 (DDL·config 미정 / chamber 매핑 ✅확정)
 
-- **control_limits 테이블 DDL.** 엔진이 조회할 "현행 관리선" 저장소가 스키마에 없다. 제안서(`limits/control_limits_ddl_proposal.sql`) 준비됨 → `db/init.sql` 반영 승인.
-- **chamber_id 매핑.** baseline은 실챔버 `C24_0` 기준인데 시스템은 가상 `SIM_CH_1~6`. **B안 = 복제** — 시뮬레이터 오프셋이 고정이라 C24_0 baseline에 같은 오프셋을 적용해 복제하면 **즉시 감시·단순**. (라이브 재산정은 챔버마다 N=500 대기 → 초기 커버리지 공백.)
+- **control_limits 테이블 DDL.** 🟡 엔진이 조회할 "현행 관리선" 저장소가 스키마에 없다. 제안서(`limits/control_limits_ddl_proposal.sql`) 준비됨 → `db/init.sql` 반영 승인. *(6대 × 오프셋 shift된 관리선을 담게 됨 — 아래 chamber 매핑 연동.)*
+- **chamber_id 매핑 — ✅ PM 확정 (복제 + 오프셋 shift).** 가상 챔버 6대는 센서별 고정 오프셋(E3 = 실데이터 std의 ±0.5σ 내 랜덤)으로 shift돼 있어, B2-1 원본 관리선(단일 챔버 C24_0 기준)을 그대로 쓰면 **6대 전부 중심이 어긋나 첫 스트림부터 구조적 오탐**. → **PM이 `config/chamber_offsets.json`(챔버×센서 절대 오프셋 + 센서 std) 제공(수령 완료).** 시딩 = **B2-1 baseline 재활용 + 중심(center)을 챔버 오프셋만큼 평행이동**(σ·밴드폭 불변). 주의: ① wafer 행 노이즈(0.05σ)는 관리선 미반영(원본 σ 유지) ② **seed·E1·E3 변경 시 테이블 재생성 = PM 관리**(B는 입력으로 수령 후 재시딩).
 - **신규 파라미터 config 등재(8개).** `TRIM_QUANTILE · MIN_TRIM_N · MIN_GROUP_N · FALSE_ALARM_WARN_PCT · CV_WARN · ACTIVITY_MIN · MAG_MIN · TIME_GAP_THRESHOLD_HOURS`가 코드 상수. params.yaml 등재 후 코드가 참조하도록 교체(헌법 6-1). (k·N·seasoning은 이미 config.)
 
 ### 🔌 A·C — 파생 지표 sensor_id API Contract
@@ -117,12 +117,12 @@
 
 ---
 
-## B가 이미 정한 것 (회의 승인/통보만)
+## 이미 확정된 것 (B 결정 — 회의 통보/승인만)
 
-- **F14 감시 피처 — raw C11 유지 (D_VDC_RES 교체 기각).** step4에서 D_VDC_RES가 열등하고, step5·6·7의 높은 corr(−0.78)는 **챔버 노후 시간추세가 만든 가짜(교란)**였다(차분·레짐내 검증으로 확인 — 헌법 1-3 누수 함정 사례). C6_0 D_VDC_RES는 알람에서 제외하되 **계산은 보존**(향후 드리프트 트리거 후보). 상세: `analysis/F14_feature_review.md`.
-- **A4 N=500 — 값 500 유지, 근거만 갱신.** 처리율 231/일 기준 "**약 2일치**"(구 "3일치"는 처리율 170 과소집계). `params.yaml` 주석 갱신.
-- **B5-4 Recipe 정량 엔진 — B 수임.** "정량은 B·근거는 C" 패턴을 Recipe로 확장(일정표 기본안 유지). 폴백(A what-if) 불요·재배분 없음 → **PM 통보만**.
-- **B7 Context Score — predicted_c65는 가중+HOLD만.** 예측치는 단독 알람 소스가 아니라 ① 이미 뜬 센서 알람의 **심각도 가중** + ② `>P99`시 **wafer HOLD 트리거**로만. **센서 SPC가 주 채널.** (RnR 정의서 권장안과 동일 → 회의 승인.)
+- **F14 감시 피처 — ✅ raw C11 유지 (D_VDC_RES 교체 기각).** step4에서 D_VDC_RES가 열등하고, step5·6·7의 높은 corr(−0.78)는 **챔버 노후 시간추세가 만든 가짜(교란)**였다(차분·레짐내 검증으로 확인 — 헌법 1-3 누수 함정 사례). C6_0 D_VDC_RES는 알람에서 제외하되 **계산은 보존**(향후 드리프트 트리거 후보). 상세: `analysis/F14_feature_review.md`.
+- **A4 N=500 — ✅ 값 500 유지, 근거만 갱신.** 처리율 231/일 기준 "**약 2일치**"(구 "3일치"는 처리율 170 과소집계). `params.yaml` 주석 갱신.
+- **B5-4 Recipe 정량 엔진 — ✅ B 수임 확정.** "정량은 B·근거는 C" 패턴을 Recipe로 확장(일정표 기본안 유지). 폴백(A what-if) 불요·재배분 없음 → **PM 통보만**.
+- **B7 Context Score — ✅ predicted_c65는 가중+HOLD만 (확정).** 예측치는 단독 알람 소스가 아니라 ① 이미 뜬 센서 알람의 **심각도 가중** + ② `>P99`시 **wafer HOLD 트리거**로만. **센서 SPC가 주 채널.** (RnR 정의서 권장안과 동일 → 회의 승인.)
 
 ---
 
@@ -130,4 +130,4 @@
 
 1. **먼저 — 범위 좁히기.** 팀이 **C6_1 제외** 확정 (F14는 B가 완료). → 결정 A·B 대상이 **6그룹**으로 확정된다.
 2. **그다음 — 멘토 결정 A·B.** 확정된 **6그룹 · 오탐 4.4%→0.3% 프레임**으로 consult (옛 17그룹 수치로 묻지 않는다).
-3. **병행(독립·언제든).** PM: DDL·챔버매핑·config·C6_1 리플레이 / 팀: D_CH5960·C54·C56 / A·C: API Contract / B: B5-4·B7 승인.
+3. **병행(독립·언제든).** PM: DDL·config·C6_1 리플레이 / 팀: D_CH5960·C54·C56 / A·C: API Contract / B: B5-4·B7 승인. *(chamber 매핑은 PM 확정 완료.)*
