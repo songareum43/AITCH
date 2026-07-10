@@ -894,12 +894,19 @@ Expected: FAIL (리셋 로직 없음 → 버퍼가 안 비워지거나 헛발동
 `_rebaseline` 메서드 추가:
 ```python
     def _rebaseline(self, gk: tuple, st: _GroupState) -> None:
-        """limit_version 변경 시 zones 재계산 + 에피소드 silent 재기준(발행 없음)."""
+        """limit_version 변경 시 zones 재계산 + 에피소드 silent 재기준(발행 없음).
+
+        σ≤0이면 σ-존 룰은 재기준에서 제외 — _evaluate와 동일 가드로 두 경로 일관성 유지.
+        """
         zones = self._zones(gk)                # 이미 self.limits는 새 버전
         values = [bp.value for bp in st.buffer]
+        sigma_ok = self.limits[gk]["sigma"] > 0
         for spec in self.active_rules:
-            if spec.trigger == "edge":
-                st.episodes[spec.id] = spec.fn(values, zones)
+            if spec.trigger != "edge":
+                continue
+            if not sigma_ok and spec.zone in ("1sigma", "2sigma", "3sigma"):
+                continue
+            st.episodes[spec.id] = spec.fn(values, zones)
 ```
 
 - [ ] **Step 4: 통과 확인**
