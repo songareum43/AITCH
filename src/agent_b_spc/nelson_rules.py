@@ -1,0 +1,45 @@
+"""Nelson Rule N1~N8 — 순수 판정 함수 + 레지스트리 (상태 없음).
+
+각 rule_nX(values, zones)는 values(오래된→최신, 최신이 마지막)의 최신 점에서
+끝나는 패턴 존재 시 True를 반환한다. 점이 부족하면 False. 설계:
+src/agent_b_spc/specs/2026-07-09-nelson-engine-design.md
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Zones:
+    """관리선 경계값 묶음 (center + ±1/2/3σ). 룰은 이 경계만 본다 (결정 A 분리)."""
+
+    center: float
+    s1p: float
+    s1m: float
+    s2p: float
+    s2m: float
+    s3p: float
+    s3m: float
+
+    @classmethod
+    def from_limit(cls, center: float, sigma: float) -> "Zones":
+        """center·sigma에서 ±1/2/3σ 경계를 계산한다. Nelson zone은 1/2/3σ 고정(K 무관).
+
+        관리한계 배수 K_SIGMA는 B2-1의 ucl/lcl에만 반영되며 여기 zone과는 무관하다.
+        (결정 A 분위수 채택 시 이 메서드만 분위수 경계로 교체.)
+        """
+        return cls(
+            center=center,
+            s1p=center + sigma, s1m=center - sigma,
+            s2p=center + 2 * sigma, s2m=center - 2 * sigma,
+            s3p=center + 3 * sigma, s3m=center - 3 * sigma,
+        )
+
+
+def rule_n1(values: list[float], zones: Zones) -> bool:
+    """N1: 최신 1점이 ±3σ 밖(strict) 이면 True."""
+    if not values:
+        return False
+    v = values[-1]
+    return v > zones.s3p or v < zones.s3m
