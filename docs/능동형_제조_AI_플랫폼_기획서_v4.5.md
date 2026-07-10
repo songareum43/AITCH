@@ -67,27 +67,48 @@ v3가 "감지하고, 분석하고, 제어하는" ML 파이프라인 중심이었
 
 ### PROBLEM 01 · ATTACK 지속 — Inline 공정 중 불량 Attack 누적
 
-Wafer Inline 공정은 약 **4개월**이 소요된다. Etch 공정에서 CD(Critical Dimension) 불량이나 Profile 이상이 발생하더라도 Fab-Out까지 추가로 약 **2개월**이 경과되며, 이 기간 동안 원인 Chamber가 방치되어 동일 불량이 연쇄 확산된다. 업계 분석에 따르면, 40k WSPM급 Fab에서 단일 미감지 Excursion이 발생할 경우 **$1M 이상의 WIP 손실**이 단일 이벤트로 발생하며, Excursion 해소 시간을 60일에서 30일로 단축하면 연간 약 **$37M(약 500억 원)**의 매출 손실을 방지할 수 있다 (Industry Analysis, 2023–2025). 특히 3nm 이하 선단 공정에서는 Wafer 단가가 **$15,000~$22,000** 수준까지 상승하여, 불량 Excursion의 재무적 리스크가 기하급수적으로 커지고 있다.
+Wafer Inline 공정은 통상 **24주(약 6개월)** 가 소요된다 (Flexciton). Etch 공정에서 CD(Critical Dimension) 불량이나 Profile 이상이 발생하더라도 Fab-Out(Wafer Test)까지 추가로 약 **2개월**이 경과되며, 이 기간 동안 원인 Chamber가 방치되어 동일 불량이 연쇄 확산된다. KLA-Tencor의 분석에 따르면, **25k WSPM급 Fab에서 미감지 Excursion을 인라인(<1일)이 아닌 end-of-line(+30일)에서 잡으면 건당 약 $21M(발생당)의 손실**이 발생하며, 소량·장기 excursion에서는 수천~수만 장이 노출되는 일이 드물지 않다 (KLA-Tencor, 2014). 특히 3nm 이하 선단 공정에서는 파운드리 Wafer 단가가 **약 $20,000**(2nm은 $30,000+) 수준으로, 불량 Excursion의 재무적 리스크가 기하급수적으로 커지고 있다 (TrendForce, 2025.09 — 애널리스트 추정).
 
-> "The bottleneck is not just the defect itself, but decision latency — the time taken by engineers to identify the root cause." — Industry Analysis, 2024
+> "가장 비싼 결함은 인라인에서 잡히지 않은 결함이다(The most expensive defect is the one that wasn't detected inline)." — KLA-Tencor, 2014
 
 Etch 공정은 특히 위험하다. Plasma로 패턴을 한 번 잘못 깎으면, 그 Wafer는 되돌릴 수 없다. 그리고 그 사실을 아는 건 수 주에서 수 개월 뒤다. 특히 Chamber가 다수(6대 이상)로 늘어나면, 동일 Recipe로 운영하더라도 Chamber 간 편차가 불량의 또 다른 축이 된다.
 
 ### PROBLEM 02 · DATA DRIFT — PM 이후 예측 모델 성능 열화
 
-Fab-Out 이전 장비에서 초 단위로 측정되는 FDC Trace로 불량을 예측할 수 있게 되었으나, Chamber 예방정비(PM, Chamber Cleaning + Part 교체) 이후 센서 분포가 틀어지며 모델 성능이 급격히 열화되는 치명적 문제가 발생한다. Etch의 경우 Chamber Wall 상태, Focus Ring 마모, Showerhead 막힘 등이 PM 전후로 RF Impedance, DC Bias, Gas Flow 패턴을 크게 변화시킨다. PM 주기는 통상 3~4개월로, 20대 Chamber 기준 연간 60~80회의 수동 재학습이 필요하다. AI PoC의 70% 이상이 파일럿 단계에서 정체되는 이유이기도 하다 (Intel Rao Desineni, 2025).
+Fab-Out 이전 장비에서 초 단위로 측정되는 FDC Trace로 불량을 예측할 수 있게 되었으나, Chamber 예방정비(PM, Chamber Cleaning + Part 교체) 이후 센서 분포가 틀어지며 모델 성능이 급격히 열화되는 치명적 문제가 발생한다. Etch의 경우 Chamber Wall 상태, Focus Ring 마모, Showerhead 막힘 등이 PM 전후로 RF Impedance, DC Bias, Gas Flow 패턴을 크게 변화시킨다. PM 주기는 통상 3~4개월로, 20대 Chamber 기준 연간 수십 회의 수동 재학습이 필요하다. 학술적으로도 **drift(마모에 의한 점진 열화)와 shift(정비에 의한 급변)** 는 구분되며(MDPI *Applied Sciences*, 2025), FDC 전문가들은 "FDC는 엔지니어가 상시 재학습·감시해야 하는 프로세스이며, 임계값이 빡빡하면 알람 폭주·느슨하면 미탐"이라 지적한다(Semiconductor Engineering, 2025.10). 즉 PM 후 재학습은 예외가 아니라 **상시 과제**다.
 
 **현업 확인** *(멘토, 2026-07-06)*: "PM 이후 열화가 안 되는 상황은 없다. 다만 그 열화가 WT(Wafer Test)에 드러나는 경우도, 드러나지 않는 경우도 있다." — 최종 검사만으로는 열화를 다 잡지 못하므로 FDC 기반 조기 감지가 필요하다는 본 프로젝트의 전제를 현업이 확인. 또한 현업은 엔지니어가 decode한 일부 센서만 SPC에 올리며 PM 초기·말기에 문제가 집중되는데, 불량이 난 센서가 SPC 감시 목록에 없었을 수도 있다 — 본 시스템은 **전 센서 모니터링**으로 이 사각을 제거한다.
 
 ### PROBLEM 03 · EQUIPMENT SILOS — Chamber 간 단절과 공정 수평 확장의 부재
 
-현재 FDC 시스템은 Chamber별로 독립 운영된다. 단일 Etch Chamber의 센서 데이터는 그 Chamber 안에서만 의미를 가질 뿐, 같은 Equipment(설비) 내 다른 Chamber와의 편차를 추적할 수 없다. 또한 이상 발생 시 과거 유사 사례 검색이나 공정 매뉴얼 참조가 수동으로 이루어지며, 엔지니어의 경험과 기억에 의존한다. Chamber 간 편차를 분석하고, Fleet 수준에서 공정 안정성을 통계적으로 모니터링하며, **과거 지식을 자동으로 검색·활용하는 지능형 운영 플랫폼**이 필요하다.
+현재 FDC 시스템은 Chamber별로 독립 운영된다. 단일 Etch Chamber의 센서 데이터는 그 Chamber 안에서만 의미를 가질 뿐, 같은 Equipment(설비) 내 다른 Chamber와의 편차를 추적할 수 없다. TTTM(Tool-to-Tool Matching)은 챔버 간 차이를 정량화하는 표준 방법론으로, 특정 기준 챔버(golden reference)를 지정하는 대신 **동일 공정 챔버 전체 분포(fleet median) 대비 편차**로 판정하는 것이 최신 방향이다 — 불일치 장비일수록 데이터 분산·모드 수가 커진다는 가설 하에 최적 단변량 기법이 분산과 0.95+ 상관을 달성했고(arXiv:2507.10564, 2025.07), AI 챔버 매칭으로 최저 수율 챔버를 0.50→0.81로 끌어올린 실증도 있다(ASMC 2024). 또한 이상 발생 시 과거 유사 사례 검색이나 공정 매뉴얼 참조가 수동으로 이루어지며, 엔지니어의 경험과 기억에 의존한다. Chamber 간 편차를 fleet 수준에서 통계적으로 모니터링하고, **과거 지식을 자동으로 검색·활용하는 지능형 운영 플랫폼**이 필요하다.
 
 | Problem | 핵심 질문 | v3 대응 | v4 대응 |
 |---------|-----------|---------|---------|
 | **P01** Attack | "Etch 불량을 얼마나 빨리 알 수 있는가?" | Pipeline A + SPC 조기 경보 | Pipeline A + **SPC 조기 경보** + **Agent 기반 즉시 대응 Brief** + **이상 wafer 스크랩 Disposition** |
 | **P02** Drift | "Chamber PM 이후 모델이 무너지면 어떻게 하는가?" | Pipeline B + SPC 패턴 감지 + APC 자동 보정 | Pipeline B + **SPC 패턴 감지** + **FDC 실력치 보정 제안** + **RAG 과거 PM 사례 검색** |
 | **P03** Silos | "Chamber A의 이상이 Chamber B에 어떤 영향을 주는가?" | Pipeline C (Smart SPC) + Pipeline D (보정 Controller) | Pipeline C + D + **Pipeline E (AI Agent + RAG 통합 의사결정 지원)** |
+
+---
+
+## 2-1. 차별점 — 왜 "능동형(Active)"인가
+
+**기존 솔루션은 "감지"까지고, AITCH는 "판정 → 조치 제안 → 승인 → 적용 → 효과 검증"까지 닫는다.** 이것이 프로젝트명 "**능동형**"의 실체다. 개별 기능은 대부분 이미 상용화되어 있음을 우리는 정직하게 인정한다 — 우리의 차별점은 그것들을 **단일 닫힌 루프로 통합하고, Human-in-the-Loop 승인 게이트로 감사 추적을 확보한 것**이다.
+
+| 기능 | 이미 상용화된 사례 (실증) | 성격 |
+|---|---|---|
+| C65 예측 (Proxy Metrology) | 삼성 SAIT — 300mm 팹 114,774장 Etch CD 가상계측 (Springer, 2025) | 감지(수동) |
+| SPC · TTTM 챔버 매칭 | SandBox Semiconductor 수율 0.50→0.81 (ASMC 2024) · arXiv 분산 기반 TTTM 0.95+ (2025) | 감지(수동) |
+| RAG 지식 검색 | Applied SmartFactory · SK하이닉스 Gaia — 부서·업무별 에이전트 (2025~2026) | 감지(수동) |
+| **조치 제안 + 승인 + 효과검증 닫힌 루프** | **← AITCH의 통합 지점** | **능동(Active)** |
+
+**"감지"와 "능동"의 차이**: 감지는 "이상이 있습니다"에서 멈춘다. Nelson 위반·TTTM Gap·SHAP 기여도는 전부 "**뭔가 잘못됐다**"는 신호일 뿐, "**무엇을 어떻게 조치할지**"는 알려주지 않는다 — 그 판단은 여전히 사람의 경험·인맥·기억에 의존한다. AITCH는 여기서 한 걸음 더 나아가, 하나의 이상 신호를 **Supervisor Agent가 4지선다로 판정**한다: ① 진짜 장비 이상(→ 정비 + 스크랩), ② 공정 조건 이탈(→ Recipe R2R 튜닝안), ③ 관리 기준선 노후(→ 실력치 재설정), ④ 모두 아님(→ 공정 검토 에스컬레이션). 각 조치안은 **SHAP·유사 사례·매뉴얼 근거(Evidence Card)와 함께 제안**되고, **엔지니어 승인 후에만 적용**되며, 적용 결과가 **효과 검증**되어 다시 학습 자산(Approval Log)이 된다.
+
+**"AI가 조치를 제안한다"만으로도 차별화가 아니다 — 핵심은 승인 루프다.** 조치 제안 자체는 일부 상용 플랫폼도 시도한다. AITCH의 진짜 차별점은 **무승인 자동 적용을 금지하되, 제안 → 승인 → 적용 → 효과 검증 → 승인 이력 학습까지 하나로 닫고, HITL 승인 게이트를 아키텍처의 first-class 요소로 두어 전량 감사 추적을 확보**하는 데 있다. 현업 R2R은 레거시 DB API로 자동 실행되지만 설명·감사 추적이 없다. 이는 최근 업계 모범사례로 정착 중인 방향과 정확히 일치한다 — "레시피·장비 파라미터·품질 홀드를 바꾸는 모든 에이전트 행위는 사람 인가 필수 + 전량 로깅(bounded autonomy)"(Athena, 2026), 그리고 "Critic 에이전트가 후보안을 물리적 타당성·안전 한계로 판정해 {accept·revise·escalate}로 중재하고, 판단 불가 시 구조화 리포트를 사람 승인으로 넘긴다"(MAKA, arXiv 2026).
+
+> **한 문장 요약**: *"기존은 감지까지, AITCH는 근거 있는 조치 제안과 그 검증까지 — 사람이 승인하는 능동형 닫힌 루프."*
+>
+> 상세 근거(페르소나 4종·Pain Point 10축·실증 출처 31건)는 `페르소나_반도체_공정_엔지니어_v4.6.md` 참조.
 
 ---
 
@@ -1260,9 +1281,9 @@ Phase 3-4 (4주): "FDC → SPC → 실력치 보정 → Agent가 하나의 Close
 
 | 지표 | As-Is | To-Be | 기대 개선 |
 |------|-------|-------|-----------|
-| **가성 알람 비율** | 70% (FDC Interlock) | AI-SPC 1차 필터링 + **실력치 능동 보정** → 38~46% 감소 | 연간 엔지니어 1,200시간 절감 |
-| **PM 후 모델 복구 시간** | 수동 재학습 + 수동 한계 재설정 3~5일 | Qual 검증 + 엔지니어 승인 → AE 재학습 + 실력치 재산정 완료까지 수 시간 이내 *(v4.4)* | Chamber Downtime 60% 감소 |
-| **Blind Attack 기간** | Fab-Out까지 2개월 | SPC 조기 경보 + VM → 2주 이내 감지 | Excursion당 $1M+ 리스크 대폭 감소 |
+| **가성 알람 비율** | 가성 86% (FDC Interlock, SNU 2020) | AI-SPC 1차 필터링 + **실력치 능동 보정** → 가성알람 40% 이상 감소 (AI-SPC, IJSRM 2025) | 엔지니어 확인 부담 대폭 절감 |
+| **PM 후 모델 복구 시간** | 수동 재학습 + 수동 한계 재설정 3~5일 | Qual 검증 + 엔지니어 승인 → AE 재학습 + 실력치 재산정 완료까지 수 시간 이내 *(v4.4)* | Chamber Downtime 대폭 감소 |
+| **Blind Attack 기간** | Fab-Out까지 2개월 | SPC 조기 경보 + Proxy Metrology → 조기 감지 | 미감지 excursion 건당 $21M 리스크(KLA 2014) 대폭 감소 |
 | **이상 대응 시간** | 엔지니어 수동 과거 사례 검색 30분+ | Agent RAG 자동 검색 + Brief 생성 → 1분 이내 | 의사결정 속도 30× 향상 |
 | **조치 신뢰도** | 엔지니어 개인 경험 의존 | 과거 성공률 + Evidence Card 기반 정량적 근거 | 승인 의사결정 품질 향상 |
 
