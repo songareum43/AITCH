@@ -79,3 +79,35 @@ def test_n6_four_of_five_beyond_1sigma_fires():
 
 def test_n6_three_only_false():
     assert rule_n6([1.5, 1.5, 1.5, 0.0, 0.0], Z) is False
+
+
+from src.agent_b_spc.nelson_rules import rule_n7, rule_n8
+
+
+def test_n7_fifteen_within_fires():
+    assert rule_n7([0.5] * 15, Z) is True
+
+
+def test_n7_one_outside_breaks():
+    w = [0.5] * 14 + [1.5]
+    assert rule_n7(w, Z) is False
+
+
+def test_n7_exact_1sigma_is_inclusive():
+    # 정확히 1σ 값 → 이내(포함)
+    assert rule_n7([1.0] * 15, Z) is True
+
+
+def test_n8_eight_outside_both_sides_fires():
+    w = [1.5, -1.5, 1.5, -1.5, 1.5, -1.5, 1.5, -1.5]   # 8점 전부 밖 + 양쪽
+    assert rule_n8(w, Z) is True
+
+
+def test_n8_one_side_only_false():
+    assert rule_n8([1.5] * 8, Z) is False              # 전부 밖이나 한쪽만
+
+
+def test_n8_exact_1sigma_is_strict_not_outside():
+    # 정확히 1σ 값은 '밖' 아님 → N8 단절 (N7과 상보)
+    w = [1.0, -1.5, 1.5, -1.5, 1.5, -1.5, 1.5, -1.5]
+    assert rule_n8(w, Z) is False

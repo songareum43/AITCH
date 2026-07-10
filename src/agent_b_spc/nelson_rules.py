@@ -92,3 +92,23 @@ def rule_n6(values: list[float], zones: Zones) -> bool:
     above = sum(1 for v in w if v > zones.s1p)
     below = sum(1 for v in w if v < zones.s1m)
     return above >= 4 or below >= 4
+
+
+def rule_n7(values: list[float], zones: Zones) -> bool:
+    """N7: 최근 15점이 전부 ±1σ 이내(inclusive — 경계값 포함). 층화 감지."""
+    if len(values) < 15:
+        return False
+    w = values[-15:]
+    return all(zones.s1m <= v <= zones.s1p for v in w)
+
+
+def rule_n8(values: list[float], zones: Zones) -> bool:
+    """N8: 최근 8점이 전부 ±1σ 밖(strict) 이고 위·아래 양쪽에 분포(혼합)."""
+    if len(values) < 8:
+        return False
+    w = values[-8:]
+    if not all(v > zones.s1p or v < zones.s1m for v in w):   # 전부 밖(strict)
+        return False
+    has_above = any(v > zones.s1p for v in w)
+    has_below = any(v < zones.s1m for v in w)
+    return has_above and has_below
