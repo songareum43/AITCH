@@ -44,27 +44,16 @@ GOLDEN = [
     ("error_manual", "비상 정지 EMO 인터락 기능", {"phrase": "emergency off"}),
     ("error_manual", "승인된 식각 재료 파릴렌 폴리이미드", {"phrase": "parylene"}),
     # ── historical_case (사건) ──
-    ("historical_case", "PM 이후 DC self-bias 드리프트로 관리한계 재설정한 사례", {"pred": {"sensor": "C11", "action_type": "limit_correction"}}),
-    ("historical_case", "RF 반사파 이상으로 Match Network 정비한 사례", {"pred": {"sensor": "C32", "action_type": "maintenance"}}),
+    ("historical_case", "PM 이후 DC self-bias 드리프트로 관리한계 재설정한 사례", {"pred": {"sensor_id": "C11", "action_type": "limit_correction"}}),
+    ("historical_case", "RF 반사파 이상으로 Match Network 정비한 사례", {"pred": {"sensor_id": "C32", "action_type": "maintenance"}}),
     ("historical_case", "공정 조건 이탈로 레시피 튜닝한 사례", {"pred": {"action_type": "recipe_r2r"}}),
     ("historical_case", "반복 재발로 공정팀에 에스컬레이션한 사례", {"pred": {"action_type": "escalation"}}),
-    ("historical_case", "TTTM 챔버 매칭 불량 비교 사례", {"pred": {"trigger_signal": "TTTM"}}),
-    ("historical_case", "Throttle Valve 이상으로 정비한 사례", {"pred": {"sensor": "C57", "action_type": "maintenance"}}),
-    ("historical_case", "가스 유량 실력치 재산정 사례", {"pred": {"sensor": "C48", "action_type": "limit_correction"}}),
+    ("historical_case", "Throttle Valve 이상으로 정비한 사례", {"pred": {"sensor_id": "C57", "action_type": "maintenance"}}),
+    ("historical_case", "가스 유량 실력치 재산정 사례", {"pred": {"sensor_id": "C48", "action_type": "limit_correction"}}),
     ("historical_case", "진짜 장비 이상으로 웨이퍼 스크랩 동반한 사례", {"pred": {"action_type": "maintenance", "wafer_disposition": "scrap"}}),
     ("historical_case", "조치 없이 모니터링만 한 Info 등급 사례", {"pred": {"action_type": "monitor"}}),
-    ("historical_case", "척 온도 냉각 이상으로 정비한 사례", {"pred": {"sensor": "C17", "action_type": "maintenance"}}),
-    # ── limit_change_log (실력치 변경 이력) ──
-    ("limit_change_log", "C11 관리한계 center 재산정 이력", {"pred": {"sensor": "C11"}}),
-    ("limit_change_log", "정기 리캘리브레이션으로 실력치 자동 갱신", {"pred": {"trigger_type": "periodic"}}),
-    ("limit_change_log", "이상 대응으로 관리한계 재설정한 이력", {"pred": {"trigger_type": "incident"}}),
-    ("limit_change_log", "가스 유량 C48 limit 버전 업데이트", {"pred": {"sensor": "C48"}}),
-    # ── recipe_r2r_log (레시피 튜닝) ──
-    ("recipe_r2r_log", "RF Power 설정 setpoint 튜닝 사례", {"pred": {"parameter_id": "C1"}}),
-    ("recipe_r2r_log", "가스 Setpoint A 튜닝 사례", {"pred": {"parameter_id": "C4"}}),
-    ("recipe_r2r_log", "밸브 제어 압력 setpoint 튜닝", {"pred": {"parameter_id": "C57"}}),
-    ("recipe_r2r_log", "SHAP 기반 파라미터 상향 튜닝", {"pred": {"tuning_direction": "up"}}),
-    ("recipe_r2r_log", "검증 성공한 recipe 튜닝 사례", {"pred": {"is_success": True}}),
+    ("historical_case", "척 온도 냉각 이상으로 정비한 사례", {"pred": {"sensor_id": "C17", "action_type": "maintenance"}}),
+    # ── limit_change_log·recipe_r2r_log 골든 제거 (2026-07-10): 로그는 Postgres 전용 → 벡터 검색 대상 아님 ──
     # ── process_knowledge (센서 정의 카드 + DRAM 개념노트) — phrase 매칭 ──
     ("process_knowledge", "DC Self-Bias 전압 Vdc 센서, 플라즈마 점화 시퀀스", {"phrase": "-1→-335"}),
     ("process_knowledge", "Main Gas Flow 설정값 센서 (실측 반전, 이산 레벨)", {"phrase": "235/1576/258"}),
@@ -77,10 +66,8 @@ GOLDEN = [
     ("error_manual", "Narda 계측기로 RF 누설 측정", {"phrase": "narda"}),
     ("error_manual", "Oxford 180-ICP 에처 SOP", {"phrase": "180-icp"}),
     ("error_manual", "Hexid A40 냉각수 보충", {"phrase": "hexid"}),
-    ("historical_case", "C62 RF 전극전압 Vpp 이상 사례", {"pred": {"sensor": "C62"}}),
-    ("historical_case", "C18 RF 매칭 편차 이상 사례", {"pred": {"sensor": "C18"}}),
-    ("recipe_r2r_log", "C57 파라미터 튜닝 사례", {"pred": {"parameter_id": "C57"}}),
-    ("limit_change_log", "C48 관리한계 center 변경 이력", {"pred": {"sensor": "C48"}}),
+    ("historical_case", "C62 RF 전극전압 Vpp 이상 사례", {"pred": {"sensor_id": "C62"}}),
+    ("historical_case", "C18 RF 매칭 편차 이상 사례", {"pred": {"sensor_id": "C18"}}),
 ]
 
 K = 10

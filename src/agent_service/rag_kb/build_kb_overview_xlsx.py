@@ -72,6 +72,23 @@ COLLECTIONS = [
 ]
 
 
+# 변경 이력(버전) — 요약 시트 하단에 기록. (버전, 날짜, 컬렉션, 이전→현재, 변경 요약)
+CHANGELOG = [
+    ("v1", "2026-07-10", "historical_case", "500 → 10,000",
+     "synthetic_v1로 대체 · 중복 sensor/rule_id·null equipment 제거 · chamber→chamber_id(db historical_cases 정본)"),
+    ("v1", "2026-07-10", "limit_change_log", "170 → 1,709",
+     "from_synthetic(Postgres 테이블형)로 대체 — historical action_type=limit_correction 파생"),
+    ("v1", "2026-07-10", "recipe_r2r_log", "78 → 1,080",
+     "from_synthetic(Postgres 테이블형)로 대체 — historical action_type=recipe_r2r 파생"),
+    ("v1", "2026-07-10", "process_knowledge", "101 → 106",
+     "SHAP축→손잡이 tuning_axis 5장 추가 · plasma knob_param 리스트화(Vdc·RF 6손잡이 노출)"),
+    ("v1", "2026-07-10", "error_manual", "586 → 586 (불변)",
+     "건수 불변 · 공통 봉투 chamber·rule_id 필드만 제거"),
+    ("v1", "2026-07-10", "(공통 payload)", "14 → 12 필드",
+     "전건 null·db 근거 없는 chamber·rule_id 삭제 · payload_indexes에 chamber_id 추가 (db/init.sql 상위법 정렬)"),
+]
+
+
 def load_jsonl(path: Path) -> list[dict]:
     """jsonl 파일을 dict 리스트로 로드한다 (빈 줄 스킵)."""
     rows = []
@@ -132,6 +149,14 @@ def main() -> None:
         sheet_specs.append((kb_type, rows))
 
     summary.append(["합계", total, "", "", "", "", ""])
+
+    # ── 변경 이력(버전) — KB 파일 변경 정리 ─────────────────────────────────
+    summary.append([])
+    summary.append([])
+    summary.append(["■ 변경 이력 (버전)"])
+    summary.append(["버전", "날짜", "컬렉션", "이전 → 현재", "변경 요약"])
+    for row in CHANGELOG:
+        summary.append(list(row))
 
     for title, rows in sheet_specs:
         ws = wb.create_sheet(title=title)

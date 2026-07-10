@@ -36,8 +36,9 @@ BASE = Path(__file__).resolve().parent
 RK = BASE / "rag_kb"
 from src.agent_service.eval_golden_set import GOLDEN, _is_relevant  # noqa: E402
 
-# kb_schema 5컬렉션 — 각 rag_kb/<coll>/*.jsonl 전부 대상 (파일명 무관·다중 파일 대응).
-COLLECTIONS = ["error_manual", "process_knowledge", "historical_case", "limit_change_log", "recipe_r2r_log"]
+# kb_schema 벡터 3컬렉션 (2026-07-10) — 각 rag_kb/<coll>/*.jsonl 전부 대상.
+#   로그(limit_change_log·recipe_r2r_log)는 Postgres 전용 → 벡터 벤치 대상 아님.
+COLLECTIONS = ["error_manual", "process_knowledge", "historical_case"]
 
 REGISTRY = {
     "bge_m3_hybrid": {"hf": "BAAI/bge-m3", "backend": "hybrid"},

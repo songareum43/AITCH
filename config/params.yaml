@@ -71,7 +71,7 @@ llm:                                    # 운용 방침: 로컬 LLM + AWS GPU �
   embedding_model: BAAI/bge-m3          # D7 ✅확정 hybrid. 단일소스=kb_schema.yaml embedding.model.
                                         #   벤치 2026-07-09(5컬렉션 47문항): bge-m3 hybrid MRR 0.901·hit@3 0.96 1위 → KORPatent·Qwen3 탈락
   kb_seed_target_chunks: 10000          # D8 KB 5종 합산 (배분 비율 미정 · 현재 시딩 1,372: em624/hc500/lim170/rcp78, pk0=DRAM 보류)
-  gen_model: null                       # D9 🆕 TODO: 미니 벤치 후 (후보: Qwen3-30B-A3B Q4 / EXAONE 32B / Gemma 27B)
+  gen_model: qwen3:30b-a3b              # D9 ✅확정(2026-07-10 재대결): 판정정확도 11/12 vs exaone 9/12 + 순수지연 1.8s(warmup후) + enum준수 1.0. ※자유텍스트 리포트는 사고과정 억제(/no_think + num_predict↑) 프롬프트 필요 — 리포트 에이전트에서 적용
   temperature: 0.15                     # D10 (0.1~0.2 — 벤치로 최종화)
   max_output_tokens: 2000               # D11 (리포트 템플릿 확정 후 재조정)
   seed: 42                              # D12 시연 재현성

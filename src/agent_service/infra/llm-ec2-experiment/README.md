@@ -25,8 +25,8 @@
    - `*.gguf` 만 → 자동 `Modelfile.auto` 생성 후 create
    - 둘 다 없으면 `ollama pull <ollama_model_name>` 시도
    ```bash
-   aws s3 cp ./my-model.gguf s3://aitch-llm-models/models/
-   aws s3 cp ./Modelfile     s3://aitch-llm-models/models/
+   aws s3 cp ./my-model.gguf s3://aitch-agent-service/models/
+   aws s3 cp ./Modelfile     s3://aitch-agent-service/models/
    ```
 
 ## 사용
@@ -56,7 +56,7 @@ LLM(Ollama)과 **별개 워크로드**다 — Python 하네스(`compare_embed_mo
 
 ```bash
 # 1) 코드+KB 번들을 S3에 올린다 (EC2가 GitHub 없이 받도록). apply 전에 1회.
-./make_bundle.sh aitch-llm-models        # → s3://.../bundles/agent_service_embed.tar.gz
+./make_bundle.sh aitch-agent-service     # → s3://.../bundles/agent_service_embed.tar.gz
 
 # 2) terraform.tfvars 에 enable_embedding=true (+ 필요시 instance_type="g6e.xlarge") 후 apply
 terraform apply

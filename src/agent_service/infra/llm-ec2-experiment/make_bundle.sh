@@ -4,7 +4,7 @@
 #   enable_embedding=true 로 apply 하기 "전에" 한 번 실행.
 #
 # 사용: ./make_bundle.sh <s3_bucket> [s3_key]
-#   예: ./make_bundle.sh aitch-llm-models bundles/agent_service_embed.tar.gz
+#   예: ./make_bundle.sh aitch-agent-service bundles/agent_service_embed.tar.gz
 set -euo pipefail
 
 BUCKET="${1:?사용: ./make_bundle.sh <s3_bucket> [s3_key]}"

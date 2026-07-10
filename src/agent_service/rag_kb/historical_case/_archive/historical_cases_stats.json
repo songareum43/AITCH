@@ -1,0 +1,58 @@
+{
+  "total": 500,
+  "schema": "kb_schema.yaml v1 (flat, historical_case)",
+  "anchor_source": "데이터 사전 v3 (전수 통계 요약)",
+  "by_action_type": {
+    "limit_correction": 170,
+    "maintenance": 217,
+    "recipe_r2r": 78,
+    "escalation": 15,
+    "monitor": 20
+  },
+  "by_wafer_disposition": {
+    "release": 257,
+    "none": 83,
+    "scrap": 145,
+    "hold": 15
+  },
+  "by_trigger": {
+    "DriftScoreUpdated": 151,
+    "SPCViolationDetected": 259,
+    "OutlierDetected": 61,
+    "TTTM": 29
+  },
+  "by_provenance": {
+    "pm_anchored": 117,
+    "domain_case": 354,
+    "simulator": 29
+  },
+  "by_archetype": {
+    "A8": 37,
+    "A1": 71,
+    "A10": 29,
+    "A4": 37,
+    "A2": 45,
+    "R3": 16,
+    "R2": 29,
+    "R1": 33,
+    "A11": 29,
+    "X1": 15,
+    "A6": 33,
+    "A3": 33,
+    "A5": 33,
+    "A7": 24,
+    "A9": 20,
+    "A12": 16
+  },
+  "by_severity": {
+    "Warning": 401,
+    "Critical": 79,
+    "Info": 20
+  },
+  "is_success": {
+    "True": 331,
+    "False": 134,
+    "None": 35
+  },
+  "unique_titles": 94
+}

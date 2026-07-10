@@ -88,13 +88,14 @@ def _enum_field_map(logical: str) -> dict:
 def validate_record(logical: str, rec: dict) -> list:
     """레코드 1건을 kb_schema 계약에 검증한다. 위반 사유 리스트(빈 리스트=통과) 반환.
 
-    검사: ① 공통 payload 14필드 키 존재(값 null 허용), ② kb_type == 컬렉션명,
-          ③ enum 필드 값이 해당 enum 목록 내(null 은 통과).
+    검사: ① 공통 payload 필수 키 존재(nullable:true 필드는 선택 — 컬렉션별 미보유 허용),
+          ② kb_type == 컬렉션명, ③ enum 필드 값이 해당 enum 목록 내(null 은 통과).
     """
     schema = load_schema()
     errors = []
-    for fld in schema.get("common_payload", {}):
-        if fld not in rec:
+    for fld, spec in schema.get("common_payload", {}).items():
+        # nullable:true 는 특정 컬렉션 전용(예: historical_case는 equipment/sensor 미보유) → 부재 허용
+        if fld not in rec and not (isinstance(spec, dict) and spec.get("nullable")):
             errors.append(f"공통 필드 누락: {fld}")
     if rec.get("kb_type") != logical:
         errors.append(f"kb_type 불일치: {rec.get('kb_type')} != {logical}")

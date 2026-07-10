@@ -2,7 +2,7 @@
 # terraform.tfvars 는 .gitignore 대상(민감값 커밋 금지).
 
 # --- 필수 ---
-model_s3_bucket = "aitch-llm-models"      # 모델이 들어있는 기존 S3 버킷
+model_s3_bucket = "aitch-agent-service"   # 실제 운영 버킷 (bundles/·results/·hf_cache/ 존재)
 allowed_cidr    = "1.2.3.4/32"            # 반드시 본인 공인 IP/32 로 좁힐 것
 
 # --- 선택 (deploy.yaml D20~D22 미러) ---
