@@ -43,3 +43,21 @@ def rule_n1(values: list[float], zones: Zones) -> bool:
         return False
     v = values[-1]
     return v > zones.s3p or v < zones.s3m
+
+
+def rule_n2(values: list[float], zones: Zones) -> bool:
+    """N2: 최근 9점이 전부 center 위 또는 전부 아래(strict). ==center는 단절."""
+    if len(values) < 9:
+        return False
+    w = values[-9:]
+    return all(v > zones.center for v in w) or all(v < zones.center for v in w)
+
+
+def rule_n3(values: list[float], zones: Zones) -> bool:
+    """N3: 최근 6점이 strict 단조 증가 또는 감소. 동점(==)이면 단절."""
+    if len(values) < 6:
+        return False
+    w = values[-6:]
+    up = all(w[i] > w[i - 1] for i in range(1, 6))
+    down = all(w[i] < w[i - 1] for i in range(1, 6))
+    return up or down

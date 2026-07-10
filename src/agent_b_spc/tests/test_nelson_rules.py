@@ -20,3 +20,33 @@ def test_n1_exact_boundary_is_strict_false():
 
 def test_n1_empty_returns_false():
     assert rule_n1([], Z) is False
+
+
+from src.agent_b_spc.nelson_rules import rule_n2, rule_n3
+
+
+def test_n2_nine_same_side_fires():
+    assert rule_n2([0.5] * 9, Z) is True       # 9점 전부 center 위
+    assert rule_n2([-0.5] * 9, Z) is True
+
+
+def test_n2_eight_only_false():
+    assert rule_n2([0.5] * 8, Z) is False
+
+
+def test_n2_middle_opposite_breaks():
+    assert rule_n2([0.5, 0.5, 0.5, 0.5, -0.5, 0.5, 0.5, 0.5, 0.5], Z) is False
+
+
+def test_n2_middle_equals_center_breaks():
+    # ==center는 위도 아래도 아님 → run 단절 (일관성 잠금)
+    assert rule_n2([0.5, 0.5, 0.5, 0.5, 0.0, 0.5, 0.5, 0.5, 0.5], Z) is False
+
+
+def test_n3_six_monotonic_up_fires():
+    assert rule_n3([1, 2, 3, 4, 5, 6], Z) is True
+    assert rule_n3([6, 5, 4, 3, 2, 1], Z) is True
+
+
+def test_n3_tie_breaks_strict():
+    assert rule_n3([1, 2, 3, 3, 4, 5], Z) is False   # 동점 → strict 단절
