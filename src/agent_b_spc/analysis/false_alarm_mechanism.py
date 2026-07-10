@@ -1,0 +1,54 @@
+"""KEEP* 오탐의 정체: (A) 밴드가 넓어 미탐  vs  (B) 정상인데 밖으로 나가 오탐.
+   그리고 그 원인이 '평균선 위치 오류'인가 '분포 치우침(skew)'인가.
+
+방법: C6_0 KEEP* 그룹 각각에서 ±3σ 밖으로 나간 '오탐' 점이
+  - 위쪽(UCL 초과)/아래쪽(LCL 미만) 어디에 쏠리나
+  - skew 부호와 같은 쪽인가 (같으면 = 긴 꼬리의 정상점이 밖으로)
+  - 중앙값 vs 평균 위치 (평균이 꼬리로 끌려갔나)
+  - 분위수 관리선으로 바꾸면 그 오탐이 사라지나
+"""
+import numpy as np
+import pandas as pd
+
+df = pd.read_csv("Data/문제1(하)/train_data.csv",
+                 usecols=["C64","C6","C7","C42","C10","C33"] +
+                         [f"C{n}" for n in (57,58,61,31)])
+df = df.sort_values("C10")
+# post-reset C6_0만 (baseline 표본)
+w = df.groupby("C64").agg(t0=("C10","min"), c33=("C33","max")).sort_values("t0").reset_index()
+ri = w.index[w["c33"] < w["c33"].shift(1)].tolist()[-1]
+post = set(w.iloc[ri:]["C64"])
+
+# C6_0 KEEP* 6그룹: (sensor, step)
+groups = [("C61",1),("C57",4),("C58",4),("C31",5),("C61",6),("C61",7)]
+
+def skew(x):
+    x = np.asarray(x,float); x = x-x.mean(); m2=(x**2).mean(); m3=(x**3).mean()
+    return m3/m2**1.5 if m2>0 else 0.0
+
+print(f"{'그룹':10s} {'skew':>6s} {'평균-중앙값(σ)':>12s} "
+      f"{'오탐%':>6s} {'└위쪽':>6s} {'└아래':>6s} {'꼬리쪽?':>7s} {'분위수후%':>8s}")
+for sen, st in groups:
+    g = df[(df.C7==st)&(df.C42==0)&(df.C6=="C6_0")&(df.C64.isin(post))]
+    # wafer 요약(정착 평균) — baseline 단위
+    v = g.groupby("C64")[sen].mean().dropna().to_numpy()
+    if len(v) < 30:
+        continue
+    mu, sd = v.mean(), v.std()
+    med = np.median(v)
+    ucl, lcl = mu+3*sd, mu-3*sd
+    hi = (v > ucl).mean()*100
+    lo = (v < lcl).mean()*100
+    fa = hi + lo
+    sk = skew(v)
+    # 오탐이 skew 긴 꼬리쪽에 쏠렸나
+    tail = "위(우꼬리)" if (sk>0 and hi>=lo) else ("아래(좌꼬리)" if (sk<0 and lo>=hi) else "혼합")
+    # 분위수 관리선(0.135%~99.865%)으로 바꾸면 자기표본 오탐
+    qlo, qhi = np.quantile(v,0.00135), np.quantile(v,0.99865)
+    fa_q = ((v<qlo)|(v>qhi)).mean()*100
+    print(f"{sen}-s{st:<6d} {sk:>6.2f} {(mu-med)/sd:>12.2f} "
+          f"{fa:>6.2f} {hi:>6.2f} {lo:>6.2f} {tail:>7s} {fa_q:>8.2f}")
+
+print()
+print("해석: 평균-중앙값(σ)>0 = 평균이 우꼬리로 끌려감(중앙값보다 오른쪽).")
+print("      오탐이 '꼬리쪽'에 쏠리고 분위수후 급감 = 긴 꼬리의 '정상점'이 대칭밴드 밖으로 나간 것.")

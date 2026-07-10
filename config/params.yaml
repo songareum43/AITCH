@@ -14,7 +14,7 @@ limit_engine:
   reset_delta_max_pct: 5.0              # A2 1회 재설정 폭 상한 (정기 자동 적용 한계 겸함)
   reset_cum_max_pct_per_cycle: 10.0     # A3 PM 사이클 내 누적 상한
   recalc_method: rolling_mean_3sigma    # A4 [멘토확정] EWMA 폐기
-  rolling_window_n: 500                 # A4 ≈3일치 "최근 구간" (E2 확정 후 재점검)
+  rolling_window_n: 500                 # A4 ≈2일치 "최근 구간" (500÷231wpd≈2.2일; 구 "3일치"는 처리율 170 과소집계 정정 2026-07-10, E2 확정 후 재점검)
   shadow_eval_wafers: 30                # A5 (승인 필요 재설정만 섀도 평가)
   shadow_pass_missed_detection_max: 0   # A6
   shadow_pass_false_alarm_reduction_min_pct: 35.0  # A6 (M5 지표 동일)
