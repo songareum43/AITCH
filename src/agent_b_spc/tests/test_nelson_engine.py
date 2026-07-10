@@ -124,3 +124,14 @@ def test_limit_version_change_no_spurious_fire():
     # silent re-baseline이 recenter로 인한 '9 below' 전이를 흡수 → N2 헛발동 없음
     # (re-baseline 없으면 prev=False라 여기서 N2가 spurious 발행됨)
     assert not any(x["rule_id"] == "N2" for x in out)
+
+
+def test_limit_version_keeps_buffer_not_cleared():
+    # 버전 변경 시 버퍼 유지 검증: 5점 단조 적재 → 버전 변경 → 6번째 단조점에서 N3 발화.
+    # (버퍼가 비워졌다면 6점이 안 모여 N3 미발화 → keep vs clear를 구분)
+    eng = NelsonEngine(limits=LIMITS, whitelist=WL)
+    _feed_seq(eng, [1, 2, 3, 4, 5], ver="v1")
+    eng.limits = {GK: {"center": 0.0, "sigma": 1.0, "ucl": 3.0, "lcl": -3.0, "limit_version": "v2"}}
+    out = eng.feed(_pt(6, wafer="W5", ts="2026-07-13T10:20:00.000Z", ver="v2"))
+    assert any(x["rule_id"] == "N3" for x in out)       # 버퍼 유지됐어야 6점 → N3 발화
+    assert len(eng._state[GK].buffer) == 6              # 버퍼 실제 유지
