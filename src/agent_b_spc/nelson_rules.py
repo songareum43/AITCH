@@ -8,6 +8,7 @@ src/agent_b_spc/specs/2026-07-09-nelson-engine-design.md
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Callable
 
 
 @dataclass(frozen=True)
@@ -112,3 +113,29 @@ def rule_n8(values: list[float], zones: Zones) -> bool:
     has_above = any(v > zones.s1p for v in w)
     has_below = any(v < zones.s1m for v in w)
     return has_above and has_below
+
+
+@dataclass(frozen=True)
+class RuleSpec:
+    """룰 메타 — 엔진이 룰을 순회·필터하는 단위 (결정 B는 이 리스트 필터로 처리)."""
+
+    id: str
+    fn: Callable[[list, Zones], bool]
+    window: int
+    severity: str          # CRITICAL / WARNING / INFO
+    zone: str              # 3sigma / center / none / 2sigma / 1sigma
+    trigger: str           # level(N1) / edge(N2~N8)
+
+
+RULES: list[RuleSpec] = [
+    RuleSpec("N1", rule_n1, 1, "CRITICAL", "3sigma", "level"),
+    RuleSpec("N2", rule_n2, 9, "WARNING", "center", "edge"),
+    RuleSpec("N3", rule_n3, 6, "WARNING", "none", "edge"),
+    RuleSpec("N4", rule_n4, 14, "WARNING", "none", "edge"),
+    RuleSpec("N5", rule_n5, 3, "WARNING", "2sigma", "edge"),
+    RuleSpec("N6", rule_n6, 5, "INFO", "1sigma", "edge"),
+    RuleSpec("N7", rule_n7, 15, "INFO", "1sigma", "edge"),
+    RuleSpec("N8", rule_n8, 8, "WARNING", "1sigma", "edge"),
+]
+
+MAX_WINDOW: int = max(r.window for r in RULES)   # 15 (N7)

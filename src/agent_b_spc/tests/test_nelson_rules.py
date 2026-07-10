@@ -111,3 +111,20 @@ def test_n8_exact_1sigma_is_strict_not_outside():
     # 정확히 1σ 값은 '밖' 아님 → N8 단절 (N7과 상보)
     w = [1.0, -1.5, 1.5, -1.5, 1.5, -1.5, 1.5, -1.5]
     assert rule_n8(w, Z) is False
+
+
+from src.agent_b_spc.nelson_rules import RULES, MAX_WINDOW
+
+
+def test_registry_has_eight_rules():
+    assert [r.id for r in RULES] == ["N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8"]
+
+
+def test_registry_triggers():
+    trig = {r.id: r.trigger for r in RULES}
+    assert trig["N1"] == "level"                       # 기획서 4-3
+    assert all(trig[f"N{i}"] == "edge" for i in range(2, 9))
+
+
+def test_max_window_is_15():
+    assert MAX_WINDOW == 15                             # N7 윈도우
