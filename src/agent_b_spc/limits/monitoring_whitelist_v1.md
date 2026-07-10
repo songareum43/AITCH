@@ -1,25 +1,26 @@
 # 모니터링 화이트리스트 v1
 
-- 생성: 2026-07-07T07:24:33.644780+00:00
-- 총 148그룹 → **감시(KEEP/KEEP\*) 111** / 제외(EXCLUDE?/EXCLUDE) 37
+- 생성: 2026-07-10T05:21:04.507847+00:00
+- 총 148그룹 → **감시(KEEP/KEEP\*) 106** / 제외(EXCLUDE?/EXCLUDE) 42
 
 > **소비 규칙**: Nelson 엔진(B3-1)은 `KEEP`·`KEEP*`만 감시한다. `EXCLUDE`·`EXCLUDE?`는 감시하지 않는다.
 
 ## 결정 기록
 
 - **EXCLUDE?(C11 비플라즈마 step 1·5·6·7, 8그룹) → 제외 확정** (B, 2026-07-07). 사유: Vdc는 플라즈마 ON에서만 유효 — 비플라즈마 step은 −1~−2 양자화라 ±3σ 무효, 자기 표본 오탐 4~6%(step1·7)가 `fdc.alert`·Incident를 오염. 사각지대(예상치 못한 점화)는 아래 '향후 감시 조건'으로 별도 대비.
-- EXCLUDE(상수, 29그룹) → 자동 제외 확정.
+- EXCLUDE(상수) → 자동 제외 확정.
+- **D_VDC_RES(C6_0 정착 5그룹) → 감시 제외** (B, F14, 2026-07-10). 자동판정은 KEEP(active_normal)이나, 알람 가치 없음이 확인됨: step4에서 C11보다 열등, step5·6·7 corr(C65) 0.78은 챔버 노후 시간추세 교란(단일레짐 +0.13·차분 −0.03). **계산(initial_limits)은 보존** — 향후 PM 타이밍/실력치 재캘리브 드리프트 트리거(B4-3/B5-1) 후보로 백로그. 상세: `analysis/F14_feature_review.md`.
 
 ## 판정별 그룹 수
 
 | 판정 | 뜻 | 그룹 수 |
 |---|---|---|
-| KEEP | 활성·정상 → 감시 | 94 |
+| KEEP | 활성·정상 → 감시 | 89 |
 | KEEP* | 활성·비정규 → 감시하되 보완② | 17 |
 | EXCLUDE? | 준-꺼짐 → 제외 제안(검토) | 8 |
-| EXCLUDE | 상수 → 제외 확정 | 29 |
+| EXCLUDE | 상수 → 제외 확정 | 34 |
 
-## KEEP (94그룹)
+## KEEP (89그룹)
 
 | recipe_id   |   step | sensor_window   | sensor_id   |   n_distinct |        range |   activity_ratio |   false_alarm_pct | decision_reason   |
 |:------------|-------:|:----------------|:------------|-------------:|-------------:|-----------------:|------------------:|:------------------|
@@ -110,12 +111,7 @@
 | C6_1        |      6 | settled         | D_CH5960    |           69 | 825053       |           1      |             0     | active_normal     |
 | C6_0        |      7 | settled         | D_CH5960    |          340 | 816092       |           0.9891 |             0     | active_normal     |
 | C6_1        |      7 | settled         | D_CH5960    |           82 | 825053       |           1      |             0     | active_normal     |
-| C6_0        |      1 | settled         | D_VDC_RES   |           24 |      6       |           0.0265 |             0.4   | active_normal     |
-| C6_0        |      4 | settled         | D_VDC_RES   |          201 |    134.5     |           0.5951 |             0     | active_normal     |
-| C6_0        |      5 | settled         | D_VDC_RES   |           11 |      9       |           0.0398 |             0.4   | active_normal     |
-| C6_0        |      6 | settled         | D_VDC_RES   |           15 |      6       |           0.0265 |             0     | active_normal     |
 | C6_1        |      6 | settled         | D_VDC_RES   |            7 |      4       |           0.0177 |             0     | active_normal     |
-| C6_0        |      7 | settled         | D_VDC_RES   |           16 |      6       |           0.0265 |             0     | active_normal     |
 | C6_1        |      7 | settled         | D_VDC_RES   |            9 |      5       |           0.0221 |             0     | active_normal     |
 
 ## KEEP* (17그룹)
@@ -153,39 +149,44 @@
 | C6_0        |      7 | settled         | C11         |            3 |     1   |           0.0074 |             4.2   | quasi_off(활성도 0.7%·크기 0.5% — 해당 step 비활성) |
 | C6_1        |      7 | settled         | C11         |            3 |     1   |           0.0074 |             4.301 | quasi_off(활성도 0.7%·크기 0.5% — 해당 step 비활성) |
 
-## EXCLUDE (29그룹)
+## EXCLUDE (34그룹)
 
-| recipe_id   |   step | sensor_window   | sensor_id   |   n_distinct |   range |   activity_ratio |   false_alarm_pct | decision_reason         |
-|:------------|-------:|:----------------|:------------|-------------:|--------:|-----------------:|------------------:|:------------------------|
-| C6_0        |      5 | settled         | C15         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_1        |      5 | settled         | C15         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_0        |      6 | settled         | C15         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_1        |      6 | settled         | C15         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_0        |      7 | settled         | C15         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_1        |      7 | settled         | C15         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_0        |      6 | settled         | C16         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_1        |      6 | settled         | C16         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_0        |      7 | settled         | C16         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_1        |      7 | settled         | C16         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_0        |      1 | settled         | C31         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_1        |      1 | settled         | C31         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_0        |      6 | settled         | C31         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_1        |      6 | settled         | C31         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_0        |      7 | settled         | C31         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_1        |      7 | settled         | C31         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_0        |      1 | settled         | C32         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_1        |      1 | settled         | C32         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_0        |      6 | settled         | C32         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_1        |      6 | settled         | C32         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_0        |      7 | settled         | C32         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_1        |      7 | settled         | C32         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_0        |      1 | settled         | C57         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_1        |      1 | settled         | C57         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_0        |      5 | settled         | C57         |            2 |       0 |                0 |               0.2 | dead(상수 — 물리적 OFF) |
-| C6_0        |      6 | settled         | C57         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_1        |      6 | settled         | C57         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_0        |      7 | settled         | C57         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
-| C6_1        |      7 | settled         | C57         |            1 |       0 |                0 |               0   | dead(상수 — 물리적 OFF) |
+| recipe_id   |   step | sensor_window   | sensor_id   |   n_distinct |   range |   activity_ratio |   false_alarm_pct | decision_reason                                                 |
+|:------------|-------:|:----------------|:------------|-------------:|--------:|-----------------:|------------------:|:----------------------------------------------------------------|
+| C6_0        |      5 | settled         | C15         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_1        |      5 | settled         | C15         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_0        |      6 | settled         | C15         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_1        |      6 | settled         | C15         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_0        |      7 | settled         | C15         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_1        |      7 | settled         | C15         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_0        |      6 | settled         | C16         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_1        |      6 | settled         | C16         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_0        |      7 | settled         | C16         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_1        |      7 | settled         | C16         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_0        |      1 | settled         | C31         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_1        |      1 | settled         | C31         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_0        |      6 | settled         | C31         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_1        |      6 | settled         | C31         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_0        |      7 | settled         | C31         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_1        |      7 | settled         | C31         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_0        |      1 | settled         | C32         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_1        |      1 | settled         | C32         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_0        |      6 | settled         | C32         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_1        |      6 | settled         | C32         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_0        |      7 | settled         | C32         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_1        |      7 | settled         | C32         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_0        |      1 | settled         | C57         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_1        |      1 | settled         | C57         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_0        |      5 | settled         | C57         |            2 |     0   |           0      |               0.2 | dead(상수 — 물리적 OFF)                                         |
+| C6_0        |      6 | settled         | C57         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_1        |      6 | settled         | C57         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_0        |      7 | settled         | C57         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_1        |      7 | settled         | C57         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
+| C6_0        |      1 | settled         | D_VDC_RES   |           24 |     6   |           0.0265 |               0.4 | F14_drift_dominated_no_alarm_value(→PM/recalib_trigger_backlog) |
+| C6_0        |      4 | settled         | D_VDC_RES   |          201 |   134.5 |           0.5951 |               0   | F14_drift_dominated_no_alarm_value(→PM/recalib_trigger_backlog) |
+| C6_0        |      5 | settled         | D_VDC_RES   |           11 |     9   |           0.0398 |               0.4 | F14_drift_dominated_no_alarm_value(→PM/recalib_trigger_backlog) |
+| C6_0        |      6 | settled         | D_VDC_RES   |           15 |     6   |           0.0265 |               0   | F14_drift_dominated_no_alarm_value(→PM/recalib_trigger_backlog) |
+| C6_0        |      7 | settled         | D_VDC_RES   |           16 |     6   |           0.0265 |               0   | F14_drift_dominated_no_alarm_value(→PM/recalib_trigger_backlog) |
 
 ## 향후 감시 조건 (제외 그룹 사각지대 대비)
 
