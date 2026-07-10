@@ -66,7 +66,7 @@ class NelsonEngine:
         return Zones.from_limit(lim["center"], lim["sigma"])
 
     def feed(self, point: Point) -> list[dict]:
-        """점 1개 처리 → 새로 발행된 위반 목록. (규칙 평가는 Task 7에서 추가)"""
+        """점 1개 처리 → 새로 발행된 위반 목록."""
         gk = point.group_key
         if gk not in self.whitelist:
             return []
@@ -91,9 +91,57 @@ class NelsonEngine:
         st.last_dt = dt
         st.last_pm_count = point.pm_count
         st.last_limit_version = point.limit_version
-        # 규칙 평가·trigger는 Task 7
         return self._evaluate(gk, st)
 
     def _evaluate(self, gk: tuple, st: _GroupState) -> list[dict]:
-        """규칙 평가 + trigger (Task 7에서 구현). 지금은 빈 목록."""
-        return []
+        """활성 룰을 버퍼에 평가하고 trigger(N1 level / 나머지 edge)로 위반 생성.
+
+        σ≤0(붕괴)이면 σ-존 룰(1/2/3σ 의존)을 스킵한다 — zones가 center로 붕괴해
+        헛발동(N1 폭풍)하는 것 방지 (스펙 §5 defense-in-depth). N2(center)/N3/N4는 무관.
+        """
+        zones = self._zones(gk)
+        values = [bp.value for bp in st.buffer]
+        sigma_ok = self.limits[gk]["sigma"] > 0
+        if not sigma_ok:
+            logger.warning("σ=0 그룹 — σ-존 룰 스킵(헛발동 방지): %s", gk)
+        emitted: list[dict] = []
+        for spec in self.active_rules:
+            if not sigma_ok and spec.zone in ("1sigma", "2sigma", "3sigma"):
+                continue
+            fired = spec.fn(values, zones)
+            if spec.trigger == "level":
+                if fired:
+                    emitted.append(self._make_violation(gk, st, spec, zones))
+            else:  # edge
+                prev = st.episodes.get(spec.id, False)
+                if fired and not prev:
+                    emitted.append(self._make_violation(gk, st, spec, zones))
+                st.episodes[spec.id] = fired
+        return emitted
+
+    def _make_violation(self, gk, st, spec, zones) -> dict:
+        """위반 dict 생성 — spc_violations 매핑 + offending(N5/N6) + limit_basis + run 서술."""
+        chamber_id, recipe_id, step, sensor_window, sensor_id = gk
+        lim = self.limits[gk]
+        latest = st.buffer[-1]
+        win = list(st.buffer)[-spec.window:]
+        w_range = f"{win[0].wafer_id}..{win[-1].wafer_id}" if len(win) > 1 else latest.wafer_id
+        # offending: 귀속 애매한 N5/N6에 채움 (해당 zone 밖 점들)
+        offending = []
+        if spec.id in ("N5", "N6"):
+            edge_p = zones.s2p if spec.id == "N5" else zones.s1p
+            edge_m = zones.s2m if spec.id == "N5" else zones.s1m
+            offending = [{"wafer_id": bp.wafer_id, "value": bp.value}
+                         for bp in win if bp.value > edge_p or bp.value < edge_m]
+        return {
+            "chamber_id": chamber_id, "recipe_id": recipe_id, "step": step,
+            "sensor_window": sensor_window, "sensor_id": sensor_id,
+            "rule_id": spec.id, "severity": spec.severity,
+            "current_value": latest.value,
+            "control_limit_upper": lim["ucl"], "control_limit_lower": lim["lcl"],
+            "limit_version": lim["limit_version"],
+            "limit_basis": "firm",   # 가한계 대비 예약 (W5 활성)
+            "description": f"{spec.id}: {spec.window}점 창 ({w_range})",   # run 범위 = 자기완결
+            "wafer_id": latest.wafer_id, "timestamp": latest.timestamp,
+            "offending": offending,
+        }
