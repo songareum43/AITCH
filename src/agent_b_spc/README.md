@@ -57,6 +57,11 @@
   (C11 step4 CV 0.16 등)는 무플래그.
 - **C6_1 표본 얇음** — 리셋 이후 93장(step5는 33장). low_n(30) 기준은 넘지만 신뢰도 낮음.
 
+> **B2-1 피처 재검토 (F14 후속, 2026-07-09)**: F14에서 **raw C11 정착 평균**이 PM·급성 arc·(제어 잘 되면)
+> 평상시까지 다 둔감함이 드러남. 이 피처가 화이트리스트 슬롯 값을 하는지, 아니면 **Vdc 잔차
+> `D_VDC_RES`(C11−C12, setpoint 대비 이탈 직접 포착)**가 더 나은 감시 대상인지 재검토 필요. (엔진 아닌
+> B2-1 피처 선택 문제 — Nelson 스펙 스코프 밖.) → **감시 대상 확정 시 검토 항목.**
+
 ## 보완① — 모니터링 화이트리스트 (센서×step×window 감시 대상)
 
 **목적**: 148그룹을 그대로 Nelson 엔진(B3-1)에 먹이면 꺼진 센서에서 가성알람이 폭증하므로,
@@ -223,6 +228,7 @@ C6_0  6824장  (2019-01-01 ~ 02-08)   생산 복귀
 **2단계 — config 이관 (담당 B + PM)** — *부분 완료 (2026-07-08)*
 - [x] **확정 3종(k=3.0·N=500·seasoning=10) → `initial_limits.py`가 `config/params.yaml`(limit_engine) 로드**. 합의안 v1.7에서 B 확정, `load_limit_config()` 추가 (헌법 6-1).
 - [ ] **신규 파라미터를 `config/params.yaml`에 추가 제안 (PM 협의) — 아직 미진행.** `TRIM_QUANTILE·MIN_TRIM_N·MIN_GROUP_N·FALSE_ALARM_WARN_PCT·CV_WARN`(initial_limits) + `ACTIVITY_MIN·MAG_MIN`(monitoring_whitelist)은 config 미등재 → 현재 코드 상수(TODO 표기). PM에게 config 등재 **제안 필요**. 등재 후 코드가 config 참조하도록 교체.
+- [ ] **A4 N=500 근거 재검토 (B 소유 — `사이클_정의_v1.md` F1)**: 처리율이 **170→231 wafer/일**로 정정되어 N=500이 "3일치"가 아니라 **약 2일치**로 짧아짐. 값(500)은 유지하되 "최근 구간" 의도 유지 위해 창 길이 재확인. config 주석("3일치")도 갱신 대상(PM 소유 파일).
 
 **3단계 — 챔버 매핑 (PM 협의, 담당 B + PM)** — *방식 확인됨 (2026-07-08)*
 - [x] 가상 챔버 생성 방식 확인 — 시뮬레이터 `chamber_replicator.py`: 각 SIM_CH = 실데이터 + 센서별 고정 오프셋(std × ±offset_sigma, 시드 고정) + 행 노이즈.
