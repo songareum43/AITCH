@@ -128,3 +128,11 @@ def test_registry_triggers():
 
 def test_max_window_is_15():
     assert MAX_WINDOW == 15                             # N7 윈도우
+
+
+def test_n5_below_side_fires():
+    assert rule_n5([-2.5, -2.5, 0.0], Z) is True      # 2점 −2σ 밖 (below 분기 검증)
+
+
+def test_n6_below_side_fires():
+    assert rule_n6([-1.5, -1.5, -1.5, -1.5, 0.0], Z) is True   # 4점 −1σ 밖 (below 분기)

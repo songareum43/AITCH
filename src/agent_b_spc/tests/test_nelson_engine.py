@@ -165,3 +165,12 @@ def test_n5_clear_pinpoint_rearm():
     eng.feed(_pt(2.5, wafer="Wc", ts="2026-07-13T10:07:00.000Z"))  # [0.0,0.0,2.5]=1/3 → 미발행
     out = eng.feed(_pt(2.5, wafer="Wd", ts="2026-07-13T10:08:00.000Z"))  # [0.0,2.5,2.5]=2/3 → 재무장됐으므로 재발행
     assert any(x["rule_id"] == "N5" for x in out)      # 해소됐어야만 여기서 재발행됨
+
+
+def test_sigma_zero_keeps_zone_free_rules():
+    # σ=0에서 σ-존 룰(N1)은 스킵되지만 zone-무관 룰(N3)은 계속 평가됨
+    limits0 = {GK: {"center": 0.0, "sigma": 0.0, "ucl": 0.0, "lcl": 0.0, "limit_version": "v1"}}
+    eng = NelsonEngine(limits=limits0, whitelist=WL)
+    out = _feed_seq(eng, [1, 2, 3, 4, 5, 6])          # 6점 단조 → N3
+    assert any(x["rule_id"] == "N3" for x in out)      # N3(zone 무관)는 σ=0에서도 동작
+    assert not any(x["rule_id"] == "N1" for x in out)  # N1(3σ)은 스킵
