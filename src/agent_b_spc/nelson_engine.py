@@ -12,7 +12,7 @@ from collections import deque, namedtuple
 from dataclasses import dataclass
 from datetime import datetime
 
-from src.agent_b_spc.nelson_rules import RULES, MAX_WINDOW, Zones
+from src.agent_b_spc.nelson_rules import RULES, MAX_WINDOW, RuleSpec, Zones
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +56,11 @@ class NelsonEngine:
         self.active_rules = active_rules
         self.time_gap_sec = time_gap_hours * 3600
         self._state: dict[tuple, _GroupState] = {}
-        for gk in self.whitelist:
+        self._warn_missing_limits(self.whitelist)
+
+    def _warn_missing_limits(self, groups: set) -> None:
+        """화이트리스트 그룹 중 관리선 없는 것을 경고 (config 갭 조기 발견 — __init__·축소 공용)."""
+        for gk in groups:
             if gk not in self.limits:
                 logger.warning("화이트리스트 그룹에 관리선 없음(config 갭): %s", gk)
 
@@ -66,7 +70,12 @@ class NelsonEngine:
         return Zones.from_limit(lim["center"], lim["sigma"])
 
     def feed(self, point: Point) -> list[dict]:
-        """점 1개 처리 → 새로 발행된 위반 목록."""
+        """점 1개 처리 → 새로 발행된 위반 목록.
+
+        시간 규약: **엄격히 과거**(dt < last_dt)인 점만 드롭한다. **동일 timestamp**
+        (dt == last_dt)는 같은 순간의 다중 wafer로 보고 **도착 순서대로 버퍼에 수용**한다
+        (드롭하지 않음) — 상류가 wafer를 시간순 공급하는 계약(Point) 전제.
+        """
         gk = point.group_key
         if gk not in self.whitelist:
             return []
@@ -113,9 +122,7 @@ class NelsonEngine:
             if gk not in new_set:
                 del self._state[gk]           # 제외 그룹 GroupState 삭제
         self.whitelist = new_set
-        for gk in new_set:
-            if gk not in self.limits:
-                logger.warning("화이트리스트 그룹에 관리선 없음(config 갭): %s", gk)
+        self._warn_missing_limits(new_set)
 
     def reset(self, group_key: tuple) -> None:
         """그룹 상태 수동 리셋 (버퍼·에피소드 비움)."""
@@ -162,7 +169,7 @@ class NelsonEngine:
                 st.episodes[spec.id] = fired
         return emitted
 
-    def _make_violation(self, gk, st, spec, zones) -> dict:
+    def _make_violation(self, gk: tuple, st: _GroupState, spec: RuleSpec, zones: Zones) -> dict:
         """위반 dict 생성 — spc_violations 매핑 + offending(N5/N6) + limit_basis + run 서술."""
         chamber_id, recipe_id, step, sensor_window, sensor_id = gk
         lim = self.limits[gk]
