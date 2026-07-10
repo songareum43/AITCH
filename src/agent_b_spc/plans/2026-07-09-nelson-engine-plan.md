@@ -45,7 +45,7 @@
 **Interfaces:**
 - Produces: `Zones(center, s1p, s1m, s2p, s2m, s3p, s3m)` frozen dataclass + `Zones.from_limit(center, sigma)`; `rule_n1(values: list[float], zones: Zones) -> bool`.
 
-- [ ] **Step 1: pytest 설치 + requirements 갱신**
+- [x] **Step 1: pytest 설치 + requirements 갱신**
 
 `requirements.txt` 끝에 한 줄 추가:
 ```
@@ -57,7 +57,7 @@ pip install "pytest>=8.0"
 ```
 Expected: `Successfully installed pytest-8.x`
 
-- [ ] **Step 2: 실패 테스트 작성**
+- [x] **Step 2: 실패 테스트 작성**
 
 `src/agent_b_spc/tests/__init__.py` = 빈 파일 생성. `src/agent_b_spc/tests/test_nelson_rules.py`:
 ```python
@@ -85,12 +85,12 @@ def test_n1_empty_returns_false():
     assert rule_n1([], Z) is False
 ```
 
-- [ ] **Step 3: 실패 확인**
+- [x] **Step 3: 실패 확인**
 
 Run: `python -m pytest src/agent_b_spc/tests/test_nelson_rules.py -v`
 Expected: FAIL — `ModuleNotFoundError` 또는 `ImportError: cannot import name 'Zones'`
 
-- [ ] **Step 4: 최소 구현**
+- [x] **Step 4: 최소 구현**
 
 `src/agent_b_spc/nelson_rules.py`:
 ```python
@@ -141,12 +141,12 @@ def rule_n1(values: list[float], zones: Zones) -> bool:
     return v > zones.s3p or v < zones.s3m
 ```
 
-- [ ] **Step 5: 통과 확인**
+- [x] **Step 5: 통과 확인**
 
 Run: `python -m pytest src/agent_b_spc/tests/test_nelson_rules.py -v`
 Expected: 4 passed
 
-- [ ] **Step 6: 커밋**
+- [x] **Step 6: 커밋**
 
 ```bash
 git add requirements.txt src/agent_b_spc/nelson_rules.py src/agent_b_spc/tests/
@@ -165,7 +165,7 @@ git commit -m "feat: Nelson Zones + N1 룰 + 테스트 기반 (B3-1)"
 - Consumes: `Zones`.
 - Produces: `rule_n2(values, zones) -> bool` (9점 한쪽, ==center 단절), `rule_n3(values, zones) -> bool` (6점 strict 단조).
 
-- [ ] **Step 1: 실패 테스트 추가**
+- [x] **Step 1: 실패 테스트 추가**
 
 `test_nelson_rules.py` 끝에:
 ```python
@@ -199,12 +199,12 @@ def test_n3_tie_breaks_strict():
     assert rule_n3([1, 2, 3, 3, 4, 5], Z) is False   # 동점 → strict 단절
 ```
 
-- [ ] **Step 2: 실패 확인**
+- [x] **Step 2: 실패 확인**
 
 Run: `python -m pytest src/agent_b_spc/tests/test_nelson_rules.py -v`
 Expected: FAIL — `ImportError: cannot import name 'rule_n2'`
 
-- [ ] **Step 3: 구현 추가**
+- [x] **Step 3: 구현 추가**
 
 `nelson_rules.py`의 `rule_n1` 아래에:
 ```python
@@ -226,12 +226,12 @@ def rule_n3(values: list[float], zones: Zones) -> bool:
     return up or down
 ```
 
-- [ ] **Step 4: 통과 확인**
+- [x] **Step 4: 통과 확인**
 
 Run: `python -m pytest src/agent_b_spc/tests/test_nelson_rules.py -v`
 Expected: 10 passed
 
-- [ ] **Step 5: 커밋**
+- [x] **Step 5: 커밋**
 
 ```bash
 git add src/agent_b_spc/nelson_rules.py src/agent_b_spc/tests/test_nelson_rules.py
@@ -250,7 +250,7 @@ git commit -m "feat: Nelson N2(center 경계)·N3(strict 단조) 룰"
 - Consumes: `Zones`.
 - Produces: `rule_n4`(14점 교대, delta≠0), `rule_n5`(3점 중 2점 2σ밖, 무가드), `rule_n6`(5점 중 4점 1σ밖).
 
-- [ ] **Step 1: 실패 테스트 추가**
+- [x] **Step 1: 실패 테스트 추가**
 
 ```python
 from src.agent_b_spc.nelson_rules import rule_n4, rule_n5, rule_n6
@@ -282,12 +282,12 @@ def test_n6_three_only_false():
     assert rule_n6([1.5, 1.5, 1.5, 0.0, 0.0], Z) is False
 ```
 
-- [ ] **Step 2: 실패 확인**
+- [x] **Step 2: 실패 확인**
 
 Run: `python -m pytest src/agent_b_spc/tests/test_nelson_rules.py -v`
 Expected: FAIL — `ImportError: cannot import name 'rule_n4'`
 
-- [ ] **Step 3: 구현 추가**
+- [x] **Step 3: 구현 추가**
 
 ```python
 def rule_n4(values: list[float], zones: Zones) -> bool:
@@ -321,12 +321,12 @@ def rule_n6(values: list[float], zones: Zones) -> bool:
     return above >= 4 or below >= 4
 ```
 
-- [ ] **Step 4: 통과 확인**
+- [x] **Step 4: 통과 확인**
 
 Run: `python -m pytest src/agent_b_spc/tests/test_nelson_rules.py -v`
 Expected: 16 passed
 
-- [ ] **Step 5: 커밋**
+- [x] **Step 5: 커밋**
 
 ```bash
 git add src/agent_b_spc/nelson_rules.py src/agent_b_spc/tests/test_nelson_rules.py
@@ -345,7 +345,7 @@ git commit -m "feat: Nelson N4(교대)·N5(무가드)·N6 룰"
 - Consumes: `Zones`.
 - Produces: `rule_n7`(15점 ±1σ 이내, inclusive), `rule_n8`(8점 ±1σ 밖 strict + 양쪽).
 
-- [ ] **Step 1: 실패 테스트 추가**
+- [x] **Step 1: 실패 테스트 추가**
 
 ```python
 from src.agent_b_spc.nelson_rules import rule_n7, rule_n8
@@ -380,12 +380,12 @@ def test_n8_exact_1sigma_is_strict_not_outside():
     assert rule_n8(w, Z) is False
 ```
 
-- [ ] **Step 2: 실패 확인**
+- [x] **Step 2: 실패 확인**
 
 Run: `python -m pytest src/agent_b_spc/tests/test_nelson_rules.py -v`
 Expected: FAIL — `ImportError: cannot import name 'rule_n7'`
 
-- [ ] **Step 3: 구현 추가**
+- [x] **Step 3: 구현 추가**
 
 ```python
 def rule_n7(values: list[float], zones: Zones) -> bool:
@@ -408,12 +408,12 @@ def rule_n8(values: list[float], zones: Zones) -> bool:
     return has_above and has_below
 ```
 
-- [ ] **Step 4: 통과 확인 (룰 8종 전부)**
+- [x] **Step 4: 통과 확인 (룰 8종 전부)**
 
 Run: `python -m pytest src/agent_b_spc/tests/test_nelson_rules.py -v`
 Expected: 22 passed
 
-- [ ] **Step 5: 커밋**
+- [x] **Step 5: 커밋**
 
 ```bash
 git add src/agent_b_spc/nelson_rules.py src/agent_b_spc/tests/test_nelson_rules.py
@@ -431,7 +431,7 @@ git commit -m "feat: Nelson N7(inclusive)·N8(양쪽 strict) 룰 — 8/8 룰 완
 **Interfaces:**
 - Produces: `RuleSpec(id, fn, window, severity, zone, trigger)` frozen dataclass; `RULES: list[RuleSpec]` (8개); `MAX_WINDOW: int` (=15).
 
-- [ ] **Step 1: 실패 테스트 추가**
+- [x] **Step 1: 실패 테스트 추가**
 
 ```python
 from src.agent_b_spc.nelson_rules import RULES, MAX_WINDOW
@@ -451,12 +451,12 @@ def test_max_window_is_15():
     assert MAX_WINDOW == 15                             # N7 윈도우
 ```
 
-- [ ] **Step 2: 실패 확인**
+- [x] **Step 2: 실패 확인**
 
 Run: `python -m pytest src/agent_b_spc/tests/test_nelson_rules.py -v`
 Expected: FAIL — `ImportError: cannot import name 'RULES'`
 
-- [ ] **Step 3: 구현 추가**
+- [x] **Step 3: 구현 추가**
 
 `nelson_rules.py` 끝(룰 함수들 아래)에:
 ```python
@@ -489,12 +489,12 @@ RULES: list[RuleSpec] = [
 MAX_WINDOW: int = max(r.window for r in RULES)   # 15 (N7)
 ```
 
-- [ ] **Step 4: 통과 확인**
+- [x] **Step 4: 통과 확인**
 
 Run: `python -m pytest src/agent_b_spc/tests/test_nelson_rules.py -v`
 Expected: 25 passed
 
-- [ ] **Step 5: 커밋**
+- [x] **Step 5: 커밋**
 
 ```bash
 git add src/agent_b_spc/nelson_rules.py src/agent_b_spc/tests/test_nelson_rules.py
@@ -517,7 +517,7 @@ git commit -m "feat: RuleSpec + RULES 레지스트리 + MAX_WINDOW"
   - `limits`: `dict[tuple, dict]` — group_key → `{"center","sigma","ucl","lcl","limit_version"}`.
   - group_key = `(chamber_id, recipe_id, step, sensor_window, sensor_id)`.
 
-- [ ] **Step 1: 실패 테스트 작성**
+- [x] **Step 1: 실패 테스트 작성**
 
 `src/agent_b_spc/tests/test_nelson_engine.py`:
 ```python
@@ -559,12 +559,12 @@ def test_out_of_order_timestamp_dropped():
     assert eng.feed(_pt(3.5, ts="2026-07-13T09:00:00.000Z")) == []
 ```
 
-- [ ] **Step 2: 실패 확인**
+- [x] **Step 2: 실패 확인**
 
 Run: `python -m pytest src/agent_b_spc/tests/test_nelson_engine.py -v`
 Expected: FAIL — `ModuleNotFoundError: No module named 'src.agent_b_spc.nelson_engine'`
 
-- [ ] **Step 3: 엔진 골격 구현**
+- [x] **Step 3: 엔진 골격 구현**
 
 `src/agent_b_spc/nelson_engine.py`:
 ```python
@@ -669,12 +669,12 @@ class NelsonEngine:
         return []
 ```
 
-- [ ] **Step 4: 부분 통과 확인**
+- [x] **Step 4: 부분 통과 확인**
 
 Run: `python -m pytest src/agent_b_spc/tests/test_nelson_engine.py -v`
 Expected: `test_non_whitelisted_group_skipped`·`test_nan_value_skipped_no_crash`·`test_out_of_order_timestamp_dropped` PASS, `test_buffer_accumulates_and_evaluates` FAIL (아직 `_evaluate`가 빈 목록 — N1 미발행). 이 FAIL은 Task 7에서 해소.
 
-- [ ] **Step 5: 커밋**
+- [x] **Step 5: 커밋**
 
 ```bash
 git add src/agent_b_spc/nelson_engine.py src/agent_b_spc/tests/test_nelson_engine.py
@@ -692,7 +692,7 @@ git commit -m "feat: NelsonEngine 골격 — 타입·화이트리스트·버퍼�
 **Interfaces:**
 - Produces: `_evaluate`가 위반 dict 목록 반환. 위반 dict 키: `chamber_id, recipe_id, step, sensor_window, sensor_id, rule_id, severity, current_value, control_limit_upper, control_limit_lower, limit_version, limit_basis, description, wafer_id, timestamp, offending`.
 
-- [ ] **Step 1: 실패 테스트 추가**
+- [x] **Step 1: 실패 테스트 추가**
 
 `test_nelson_engine.py` 끝에:
 ```python
@@ -753,12 +753,12 @@ def test_sigma_zero_skips_zone_rules():
     assert not any(x["rule_id"] == "N1" for x in out)
 ```
 
-- [ ] **Step 2: 실패 확인**
+- [x] **Step 2: 실패 확인**
 
 Run: `python -m pytest src/agent_b_spc/tests/test_nelson_engine.py::test_n1_level_trigger_fires_every_point -v`
 Expected: FAIL (assert `[0,0,0] == [1,1,1]` — `_evaluate` 빈 목록)
 
-- [ ] **Step 3: `_evaluate` + `_make_violation` 구현**
+- [x] **Step 3: `_evaluate` + `_make_violation` 구현**
 
 `nelson_engine.py`의 `_evaluate`를 아래로 교체하고 `_make_violation` 추가:
 ```python
@@ -816,12 +816,12 @@ Expected: FAIL (assert `[0,0,0] == [1,1,1]` — `_evaluate` 빈 목록)
         }
 ```
 
-- [ ] **Step 4: 통과 확인**
+- [x] **Step 4: 통과 확인**
 
 Run: `python -m pytest src/agent_b_spc/tests/test_nelson_engine.py -v`
 Expected: Task 6·7 테스트 전부 PASS (`test_buffer_accumulates_and_evaluates` 포함)
 
-- [ ] **Step 5: 커밋**
+- [x] **Step 5: 커밋**
 
 ```bash
 git add src/agent_b_spc/nelson_engine.py src/agent_b_spc/tests/test_nelson_engine.py
@@ -840,7 +840,7 @@ git commit -m "feat: 규칙 평가 + trigger(N1 level/N2~8 edge) + 위반 객체
 - Consumes: `_GroupState`, `_evaluate`, `_zones`.
 - Produces: `feed`가 pm_count 증가·time-gap 초과 시 버퍼·에피소드 비움; limit_version 변경 시 버퍼 유지 + zones 재계산 + 에피소드 silent re-baseline.
 
-- [ ] **Step 1: 실패 테스트 추가**
+- [x] **Step 1: 실패 테스트 추가**
 
 ```python
 def test_reset_on_pm_count_clears_buffer():
@@ -872,12 +872,12 @@ def test_limit_version_change_no_spurious_fire():
     assert not any(x["rule_id"] == "N2" for x in out)
 ```
 
-- [ ] **Step 2: 실패 확인**
+- [x] **Step 2: 실패 확인**
 
 Run: `python -m pytest src/agent_b_spc/tests/test_nelson_engine.py -k "reset or version" -v`
 Expected: FAIL (리셋 로직 없음 → 버퍼가 안 비워지거나 헛발동)
 
-- [ ] **Step 3: `feed`에 리셋 판정 삽입 + `_rebaseline`**
+- [x] **Step 3: `feed`에 리셋 판정 삽입 + `_rebaseline`**
 
 `feed`에서 `st = self._state.setdefault(...)` 직후, **역전 드롭 체크 뒤·버퍼 append 앞**에 삽입:
 ```python
@@ -909,12 +909,12 @@ Expected: FAIL (리셋 로직 없음 → 버퍼가 안 비워지거나 헛발동
             st.episodes[spec.id] = spec.fn(values, zones)
 ```
 
-- [ ] **Step 4: 통과 확인**
+- [x] **Step 4: 통과 확인**
 
 Run: `python -m pytest src/agent_b_spc/tests/test_nelson_engine.py -v`
 Expected: 전부 PASS
 
-- [ ] **Step 5: 커밋**
+- [x] **Step 5: 커밋**
 
 ```bash
 git add src/agent_b_spc/nelson_engine.py src/agent_b_spc/tests/test_nelson_engine.py
@@ -932,7 +932,7 @@ git commit -m "feat: 리셋 3종 — pm_count·time-gap 비움 / limit_version s
 **Interfaces:**
 - Produces: `NelsonEngine.update_whitelist(new_set: set) -> None` (축소 시 제외 그룹 `_GroupState` 삭제); `NelsonEngine.reset(group_key) -> None`.
 
-- [ ] **Step 1: 실패 테스트 추가**
+- [x] **Step 1: 실패 테스트 추가**
 
 ```python
 def test_update_whitelist_shrink_deletes_state():
@@ -965,12 +965,12 @@ def test_n5_clear_pinpoint_rearm():
     assert any(x["rule_id"] == "N5" for x in out)      # 해소됐어야만 여기서 재발행됨
 ```
 
-- [ ] **Step 2: 실패 확인**
+- [x] **Step 2: 실패 확인**
 
 Run: `python -m pytest src/agent_b_spc/tests/test_nelson_engine.py::test_update_whitelist_shrink_deletes_state -v`
 Expected: FAIL — `AttributeError: 'NelsonEngine' object has no attribute 'update_whitelist'`
 
-- [ ] **Step 3: 메서드 구현**
+- [x] **Step 3: 메서드 구현**
 
 `NelsonEngine`에 추가:
 ```python
@@ -994,12 +994,12 @@ Expected: FAIL — `AttributeError: 'NelsonEngine' object has no attribute 'upda
         self._state.pop(group_key, None)
 ```
 
-- [ ] **Step 4: 통과 확인 (엔진 + 룰 전체)**
+- [x] **Step 4: 통과 확인 (엔진 + 룰 전체)**
 
 Run: `python -m pytest src/agent_b_spc/tests/ -v`
 Expected: 전부 PASS (룰 25 + 엔진 테스트)
 
-- [ ] **Step 5: 커밋**
+- [x] **Step 5: 커밋**
 
 ```bash
 git add src/agent_b_spc/nelson_engine.py src/agent_b_spc/tests/test_nelson_engine.py
