@@ -210,7 +210,7 @@ C6_0  6824장  (2019-01-01 ~ 02-08)   생산 복귀
 5. **D_CH5960 SPC 적용 여부** — 위 회의 안건 참조.
 6. **C54·C56 과도/정착 분류 재검토** — 위 회의 안건 참조 (API Contract 센서표 연동 갱신).
 7. **결정 A·B — 비정규 센서 관리선·Nelson 방식** — 위 회의 안건 참조 (멘토 확정 ±3σ 이탈 → 멘토 확인 + 팀 논의 필요).
-8. **신규 파라미터 config 등재** *(미진행 — PM 제안 필요)* — B2-1 보완에서 도입한 `TRIM_QUANTILE·MIN_TRIM_N·MIN_GROUP_N·FALSE_ALARM_WARN_PCT·CV_WARN·ACTIVITY_MIN·MAG_MIN`은 `config/params.yaml` 미등재(현재 코드 상수). PM에게 `limit_engine`/신규 섹션 등재 제안 후 코드가 config 참조하도록 교체 (헌법 6-1). 확정 3종(k·N·seasoning)은 이미 config 로드 완료.
+8. **신규 파라미터 config 등재** *(미진행 — PM 제안 필요)* — B2-1 보완에서 도입한 `TRIM_QUANTILE·MIN_TRIM_N·MIN_GROUP_N·FALSE_ALARM_WARN_PCT·CV_WARN·ACTIVITY_MIN·MAG_MIN` + **B3-1 Nelson 엔진의 `TIME_GAP_THRESHOLD_HOURS`(>53h, 리셋③)**는 `config/params.yaml` 미등재(현재 코드 상수). PM에게 `limit_engine`/신규 섹션 등재 제안 후 코드가 config 참조하도록 교체 (헌법 6-1). 확정 3종(k·N·seasoning)은 이미 config 로드 완료.
 
 ## 회의 후 진행 절차 (B2-1 마무리 로드맵)
 
