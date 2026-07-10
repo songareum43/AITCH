@@ -2,6 +2,7 @@
 import math
 
 from src.agent_b_spc.nelson_engine import NelsonEngine, Point
+from src.agent_b_spc.nelson_rules import RULES
 
 GK = ("SIM_CH_1", "C6_0", 4, "settled", "C11")   # 표준 그룹 키
 LIMITS = {GK: {"center": 0.0, "sigma": 1.0, "ucl": 3.0, "lcl": -3.0, "limit_version": "v1"}}
@@ -33,8 +34,6 @@ def test_malformed_timestamp_skipped():
     eng = NelsonEngine(limits=LIMITS, whitelist=WL)
     assert eng.feed(_pt(3.5, ts="not-a-timestamp")) == []   # 크래시 없이 스킵
 
-
-from src.agent_b_spc.nelson_rules import RULES
 
 _N1_ONLY = [r for r in RULES if r.id == "N1"]
 
@@ -174,3 +173,27 @@ def test_sigma_zero_keeps_zone_free_rules():
     out = _feed_seq(eng, [1, 2, 3, 4, 5, 6])          # 6점 단조 → N3
     assert any(x["rule_id"] == "N3" for x in out)      # N3(zone 무관)는 σ=0에서도 동작
     assert not any(x["rule_id"] == "N1" for x in out)  # N1(3σ)은 스킵
+
+
+def test_reset_method_clears_group_state():
+    # 수동 reset(gk) → GroupState 삭제. 이후 버퍼가 새로 시작돼 직전 축적이 사라짐.
+    eng = NelsonEngine(limits=LIMITS, whitelist=WL)
+    _feed_seq(eng, [0.5] * 8)                           # N2 직전(8점 버퍼)
+    assert len(eng._state[GK].buffer) == 8
+    eng.reset(GK)                                       # 수동 리셋
+    assert GK not in eng._state                         # 상태 삭제됨
+    out = eng.feed(_pt(0.5, wafer="W9", ts="2026-07-13T10:30:00.000Z"))
+    assert not any(x["rule_id"] == "N2" for x in out)   # 1점만으론 N2(9점) 불성립
+    assert len(eng._state[GK].buffer) == 1              # 버퍼 새로 시작
+
+
+def test_rebaseline_sigma_zero_no_crash_no_zone_emit():
+    # limit_version 변경으로 _rebaseline(silent 재기준) 진입 + 새 관리선 σ=0(붕괴).
+    # 재기준·평가 양쪽 σ-존 가드로: ① 크래시 없음(feed 완주), ② σ-존 룰 헛발동 없음,
+    # ③ zone-무관 룰(N3)은 σ=0에서도 동작. (가드가 없으면 붕괴 zones에서 σ-존 룰이 헛발동)
+    eng = NelsonEngine(limits=LIMITS, whitelist=WL)
+    _feed_seq(eng, [1, 2, 3, 4, 5], ver="v1")          # 단조↑ 5점 (v1, σ=1)
+    eng.limits = {GK: {"center": 3.0, "sigma": 0.0, "ucl": 3.0, "lcl": 3.0, "limit_version": "v2"}}
+    out = eng.feed(_pt(6, wafer="W5", ts="2026-07-13T10:20:00.000Z", ver="v2"))  # rebaseline(σ=0)+평가
+    assert not any(x["rule_id"] in ("N1", "N5", "N6", "N7", "N8") for x in out)   # σ-존 헛발동 없음
+    assert any(x["rule_id"] == "N3" for x in out)      # zone-무관은 σ=0에서도 발화

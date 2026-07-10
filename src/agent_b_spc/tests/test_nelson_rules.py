@@ -1,5 +1,9 @@
 """Nelson 룰 순수 함수 유닛테스트 (B3-1 DoD 8/8)."""
-from src.agent_b_spc.nelson_rules import Zones, rule_n1
+from src.agent_b_spc.nelson_rules import (
+    Zones,
+    rule_n1, rule_n2, rule_n3, rule_n4, rule_n5, rule_n6, rule_n7, rule_n8,
+    RULES, MAX_WINDOW,
+)
 
 # 표준 zones: center=0, σ=1 → s1=±1, s2=±2, s3=±3
 Z = Zones.from_limit(center=0.0, sigma=1.0)
@@ -20,9 +24,6 @@ def test_n1_exact_boundary_is_strict_false():
 
 def test_n1_empty_returns_false():
     assert rule_n1([], Z) is False
-
-
-from src.agent_b_spc.nelson_rules import rule_n2, rule_n3
 
 
 def test_n2_nine_same_side_fires():
@@ -52,9 +53,6 @@ def test_n3_tie_breaks_strict():
     assert rule_n3([1, 2, 3, 3, 4, 5], Z) is False   # 동점 → strict 단절
 
 
-from src.agent_b_spc.nelson_rules import rule_n4, rule_n5, rule_n6
-
-
 def test_n4_alternating_fires():
     zig = [10, 0, 10, 0, 10, 0, 10, 0, 10, 0, 10, 0, 10, 0]  # 14점 교대
     assert rule_n4(zig, Z) is True
@@ -79,9 +77,6 @@ def test_n6_four_of_five_beyond_1sigma_fires():
 
 def test_n6_three_only_false():
     assert rule_n6([1.5, 1.5, 1.5, 0.0, 0.0], Z) is False
-
-
-from src.agent_b_spc.nelson_rules import rule_n7, rule_n8
 
 
 def test_n7_fifteen_within_fires():
@@ -111,9 +106,6 @@ def test_n8_exact_1sigma_is_strict_not_outside():
     # 정확히 1σ 값은 '밖' 아님 → N8 단절 (N7과 상보)
     w = [1.0, -1.5, 1.5, -1.5, 1.5, -1.5, 1.5, -1.5]
     assert rule_n8(w, Z) is False
-
-
-from src.agent_b_spc.nelson_rules import RULES, MAX_WINDOW
 
 
 def test_registry_has_eight_rules():
