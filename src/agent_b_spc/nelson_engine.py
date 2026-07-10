@@ -102,6 +102,25 @@ class NelsonEngine:
         st.last_limit_version = point.limit_version
         return self._evaluate(gk, st)
 
+    def update_whitelist(self, new_set: set) -> None:
+        """감시 대상 런타임 교체. 축소 시 제외 그룹 상태 삭제(stale 버퍼·잔류 방지).
+
+        ⚠️ 컨슈머(feed) 스레드에서만 호출 — 외부 트리거는 커맨드 큐로 전달해 feed 루프가
+        적용해야 lock-free 성립 (별도 스레드 직접 호출 금지).
+        """
+        new_set = set(new_set)
+        for gk in list(self._state):
+            if gk not in new_set:
+                del self._state[gk]           # 제외 그룹 GroupState 삭제
+        self.whitelist = new_set
+        for gk in new_set:
+            if gk not in self.limits:
+                logger.warning("화이트리스트 그룹에 관리선 없음(config 갭): %s", gk)
+
+    def reset(self, group_key: tuple) -> None:
+        """그룹 상태 수동 리셋 (버퍼·에피소드 비움)."""
+        self._state.pop(group_key, None)
+
     def _rebaseline(self, gk: tuple, st: _GroupState) -> None:
         """limit_version 변경 시 zones 재계산 + 에피소드 silent 재기준(발행 없음).
 

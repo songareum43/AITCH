@@ -135,3 +135,33 @@ def test_limit_version_keeps_buffer_not_cleared():
     out = eng.feed(_pt(6, wafer="W5", ts="2026-07-13T10:20:00.000Z", ver="v2"))
     assert any(x["rule_id"] == "N3" for x in out)       # 버퍼 유지됐어야 6점 → N3 발화
     assert len(eng._state[GK].buffer) == 6              # 버퍼 실제 유지
+
+
+def test_update_whitelist_shrink_deletes_state():
+    eng = NelsonEngine(limits=LIMITS, whitelist=WL)
+    eng.feed(_pt(0.5))
+    assert GK in eng._state
+    eng.update_whitelist(set())                       # 축소 → 제외
+    assert GK not in eng._state                        # GroupState 삭제(stale 방지)
+    assert eng.feed(_pt(3.5)) == []                    # 이제 비대상
+
+
+def test_buffer_boundary_n7_at_full_buffer():
+    # 16번째 점 유입해도 최근 15점으로 N7 정확 판정 (maxlen≥최장 룰 불변식)
+    eng = NelsonEngine(limits=LIMITS, whitelist=WL)
+    _feed_seq(eng, [0.5] * 16)                          # 16점 유입
+    assert len(eng._state[GK].buffer) == 15             # maxlen 유지 — 오래된 1점 소멸(불변식)
+    # 15점째에서 N7 발행됐는지 (최근 15점으로 정확 판정)
+    eng2 = NelsonEngine(limits=LIMITS, whitelist=WL)
+    out15 = _feed_seq(eng2, [0.5] * 15)
+    assert any(x["rule_id"] == "N7" for x in out15)
+
+
+def test_n5_clear_pinpoint_rearm():
+    eng = NelsonEngine(limits=LIMITS, whitelist=WL)
+    _feed_seq(eng, [2.5, 2.5])                          # 2점 — N5 아직(3점 필요)
+    eng.feed(_pt(0.0, wafer="Wa", ts="2026-07-13T10:05:00.000Z"))  # [2.5,2.5,0.0]=2/3 → N5 최초 발화
+    eng.feed(_pt(0.0, wafer="Wb", ts="2026-07-13T10:06:00.000Z"))  # [2.5,0.0,0.0]=1/3 → 해소·재무장(pinpoint)
+    eng.feed(_pt(2.5, wafer="Wc", ts="2026-07-13T10:07:00.000Z"))  # [0.0,0.0,2.5]=1/3 → 미발행
+    out = eng.feed(_pt(2.5, wafer="Wd", ts="2026-07-13T10:08:00.000Z"))  # [0.0,2.5,2.5]=2/3 → 재무장됐으므로 재발행
+    assert any(x["rule_id"] == "N5" for x in out)      # 해소됐어야만 여기서 재발행됨
