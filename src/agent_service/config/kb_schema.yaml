@@ -37,7 +37,9 @@ embedding:
 # enum 고정 값 — 저작·적재 시 이 값만 허용 (오타/표기 흔들림 차단)
 # -----------------------------------------------------------------------------
 enums:
-  kb_type: [error_manual, process_knowledge, historical_case, limit_change_log, recipe_r2r_log]
+  # Qdrant 벡터 KB = 3컬렉션 (2026-07-10). limit_change_log·recipe_r2r_log는 Postgres 전용으로 전환
+  #   → kb_type(벡터 문서 유형) 아님. 로그는 historical_case 페이로드의 incident_id로 Postgres 조회.
+  kb_type: [error_manual, process_knowledge, historical_case]
   provenance: [manual, pm_anchored, domain_case, simulator, synthetic_seed, data_dictionary, concept_note]  # data_dictionary=train_data.csv 데이터 사전 유래(센서 정의 카드) · concept_note=DRAM 개념노트(표준지식 기반 생성)
   confidence_grade: ["✅", "🔶", "❓"]   # process_knowledge 전용
   # 근본원인 대응 조치 (Supervisor 4지선다에 정렬 — 기획서 v4.5 line 629).
@@ -48,8 +50,12 @@ enums:
   wafer_disposition: [scrap, release, hold, none]
 
 # -----------------------------------------------------------------------------
-# 공통 payload — 5컬렉션 전부 동일하게 보유 (14필드)
+# 공통 payload (12필드) — 벡터 3컬렉션 공유 봉투
 #   type 표기: str | float | ts | enum | nullable(x)
+#   ⚠️ 2026-07-10 상위법(db/init.sql) 정렬:
+#     · 죽은 chamber·rule_id 삭제 — 전건 null이고 db 어느 테이블에도 근거 없음(rule_id는 spc_violations 것).
+#     · historical_case(event)는 db historical_cases 정본(chamber_id·sensor_id·nelson_rule)을 payload에서 직접 보유.
+#     · equipment/sensor/pm_proximity는 db 미규정 Qdrant 전용 필터 → kb_schema 재량 유지(사용 컬렉션만).
 # -----------------------------------------------------------------------------
 common_payload:
   doc_id:       {type: str,   desc: "rag_documents FK"}
@@ -59,21 +65,20 @@ common_payload:
   title:        {type: str}
   source:       {type: str,   desc: "출처"}
   section_page: {type: str,   desc: "원문 위치(페이지·슬라이드)"}
-  equipment:    {type: str,   index: true}
-  chamber:      {type: str,   index: true}
-  sensor:       {type: str,   index: true, desc: "C코드 센서 (예: C11)"}
-  rule_id:      {type: str,   index: true, nullable: true, desc: "Nelson N1~N8"}
-  pm_proximity: {type: str,   index: true, desc: "PM 근접도 (str|float)"}
+  equipment:    {type: str,   index: true, nullable: true, desc: "error_manual·process_knowledge에서 사용 (historical_case 미보유)"}
+  sensor:       {type: str,   index: true, nullable: true, desc: "C코드 센서(예: C11) — process_knowledge SHAP 지목 센서. historical_case는 sensor_id(db 정본) 사용"}
+  pm_proximity: {type: str,   index: true, nullable: true, desc: "PM 근접도(str|float) — historical_case에서 사용"}
   provenance:   {type: enum,  enum: provenance}
   created_at:   {type: ts}
 
-# qdrant_init이 생성할 payload 인덱스 (필터 대상)
-payload_indexes: [kb_type, equipment, chamber, sensor, rule_id, pm_proximity]
+# qdrant_init이 생성할 payload 인덱스 (필터 대상). chamber_id는 historical_case 전용 필드.
+payload_indexes: [kb_type, equipment, sensor, pm_proximity, chamber_id]
 
 # -----------------------------------------------------------------------------
-# 5컬렉션 — kind(지식형/사건형/조치로그형), Postgres 대응 테이블, 전용 payload
-# 관계: 사건형(historical_case) ↔ 로그형(limit/recipe)은 incident_id로 연결 (형제 관계).
-#       HC 1건=사건, 로그 1건=조치. HC가 부모가 아님.
+# Qdrant 벡터 컬렉션 = 3종 (2026-07-10 개정): error_manual · process_knowledge · historical_case.
+# 관계: 사건형(historical_case)만 벡터 검색. 로그형(limit/recipe)은 Qdrant에 넣지 않고
+#       Postgres(limit_corrections·recipe_corrections)에 저장 → 벡터 히트의 incident_id로 조회(페어링).
+#       ⇒ 로그 스키마는 아래 postgres_only 섹션 참조. HC가 부모가 아님(형제 관계, incident_id 공유).
 # -----------------------------------------------------------------------------
 collections:
 
@@ -115,21 +120,34 @@ collections:
     id_field: case_id              # ID 포맷: CASE-*  (incident_id: INC-*)
     postgres: historical_cases     # 성공률 통계·KPI 집계
     payload:
-      incident_id:                          {type: str}
+      incident_id:                          {type: str, desc: "페어링 키 — Postgres 로그(limit/recipe) 조회용. 신규 데이터엔 없어 발번 필수"}
       case_id:                              {type: str}
-      nelson_rule:                          {type: str, nullable: true}
-      trigger_signal:                       {type: str}
-      root_cause:                           {type: str}
-      action_type:                          {type: enum, enum: action_type, desc: "근본원인 대응 (4지선다)"}
+      chamber_id:                           {type: str, index: true, desc: "SIM_CH_1~6 — db historical_cases.chamber_id 정본 (구 공통 chamber 대체, 2026-07-10)"}
+      sensor_id:                            {type: str, desc: "C코드 센서 (신규 데이터 필드명 = sensor_id — 구 공통 sensor 대체)"}
+      nelson_rule:                          {type: str, nullable: true, desc: "Nelson N1~N8 (구 공통 rule_id 대체)"}
+      action_type:                          {type: enum, enum: action_type, desc: "근본원인 대응 (4지선다) — 신규의 recipe_tuning/limit_reset/wafer_scrap은 적재 시 정규화"}
       action_taken:                         {type: str}
-      wafer_disposition:                    {type: enum, enum: wafer_disposition, nullable: true, desc: "영향 웨이퍼 처분(요약) — action_type과 별개 축"}
+      wafer_disposition:                    {type: enum, enum: wafer_disposition, nullable: true, desc: "영향 웨이퍼 처분(요약) — action_type과 별개 축. 신규의 wafer_scrap→action=maintenance+disposition=scrap로 분리"}
       delta_pct:                            {type: float, nullable: true}
       outcome_false_alarm_reduction_pct:    {type: float, nullable: true}
-      outcome_missed_detection:             {type: str,   nullable: true}
+      outcome_missed_detection:             {type: bool,  nullable: true}
       is_success:                           {type: bool, nullable: true, desc: "monitor·escalation은 성공 판정 대상 아님 → null"}
-      data_basis:                           {type: str, desc: "실측/추정/합성 근거 서술"}
+      is_seed:                              {type: bool, nullable: true, desc: "시드 여부 (신규 데이터 필드)"}
+      # trigger_signal·root_cause·data_basis 제거 (2026-07-10): 신규 데이터 결여·소비 코드 없음.
+      #   기능 대체 — trigger_signal→nelson_rule, root_cause→narrative+pattern, data_basis→provenance(synthetic_seed)
+      # ── 신규 데이터(cases_synthetic_v1) 신호 축 (2026-07-10 추가) ──
+      pattern:                              {type: str, nullable: true, desc: "SPC 패턴: level_shift/spike/oscillation/drift_fast/drift_slow/post_pm_gap"}
+      cycle_phase:                          {type: str, nullable: true, desc: "PM 사이클 위상: early/mid/late"}
+      magnitude_sigma:                      {type: float, nullable: true, desc: "이탈 강도(연속 σ, 1.0~4.0)"}
 
-  # 3) 조치로그형 — incident_id로 사건과 연결
+# -----------------------------------------------------------------------------
+# Postgres 전용 (조치로그형) — Qdrant에 넣지 않음 (2026-07-10 개정).
+#   벡터 임베딩(text) 불필요. historical_case 벡터 히트의 incident_id로 아래 테이블을 조회(페어링).
+#   적재: db/init.sql 테이블에 직접 INSERT (seed jsonl = 로더 소스, ingest 대상 아님).
+# -----------------------------------------------------------------------------
+postgres_only:
+
+  # 조치로그① — incident_id로 사건과 연결
   limit_change_log:
     kind: action_log
     purpose: "실력치(관리한계) 재설정 근거·이력 (옵션② precedent)"
@@ -150,6 +168,7 @@ collections:
       shadow_false_alarm_reduction_pct:   {type: float, nullable: true}
       shadow_missed_detection:            {type: str,   nullable: true}
 
+  # 조치로그② — incident_id로 사건과 연결
   recipe_r2r_log:
     kind: action_log
     purpose: "검증된 recipe setpoint 튜닝 사례 (옵션① 값 결정 근거)"
@@ -160,7 +179,7 @@ collections:
       recipe_correction_id:  {type: str}
       recipe_id:             {type: str}
       step:                  {type: str}
-      parameter_id:          {type: str}
+      parameter_id:          {type: str, desc: "튜닝 손잡이 C코드 — process_knowledge ③축 tuning_axis 체계 준수"}
       tuning_direction:      {type: str}
       delta_pct:             {type: float}
       shap_basis:            {type: str}
@@ -170,10 +189,10 @@ collections:
 
 # -----------------------------------------------------------------------------
 # rag_documents (레지스트리 / 브리지) — Postgres
-#   5컬렉션 전 문서 메타. 논리 kb_type(5) ↔ 물리 qdrant_collection(5) 매핑.
-#   컬럼: doc_id, kb_type, title, source, qdrant_collection
-#   kb_type CHECK 제약 = enums.kb_type 5값.
+#   벡터 3컬렉션 문서 메타. 논리 kb_type(3) ↔ 물리 qdrant_collection(3) 매핑.
+#   컬럼: doc_id, kb_type, title, source, qdrant_collection (VARCHAR — CHECK 제약 없음).
+#   ※ 로그(limit/recipe)는 벡터 아님 → rag_documents 대상 아님(각자 corrections 테이블).
 # -----------------------------------------------------------------------------
 registry:
   postgres_table: rag_documents
-  maps: "kb_type(논리 5) ↔ qdrant_collection(물리 5)"
+  maps: "kb_type(논리 3) ↔ qdrant_collection(물리 3)"

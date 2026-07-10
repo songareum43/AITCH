@@ -170,7 +170,7 @@ def build():
             if pmin is not None:
                 page = f"p{pmin + 1}" if pmin == pmax else f"p{pmin + 1}-p{pmax + 1}"
             records.append({
-                # 공통 payload 14 (kb_schema.yaml)
+                # 공통 payload 12 (kb_schema.yaml) — chamber·rule_id 삭제(2026-07-10 상위법 정렬)
                 "doc_id": doc_id,
                 "chunk_id": f"{doc_id}#c{i:04d}",
                 "kb_type": "error_manual",
@@ -179,9 +179,7 @@ def build():
                 "source": f"MinerU:{folder}",
                 "section_page": page,
                 "equipment": equipment,
-                "chamber": None,
                 "sensor": None,
-                "rule_id": None,
                 "pm_proximity": None,
                 "provenance": "manual",
                 "created_at": None,

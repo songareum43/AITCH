@@ -34,7 +34,7 @@ def to_record(card: dict) -> dict:
     """원본 센서 카드 1건 → process_knowledge 평면 스키마(공통 14 + 전용)."""
     kid = card["knowledge_id"]
     return {
-        # 공통 payload 14
+        # 공통 payload 12 (chamber·rule_id 삭제 — 2026-07-10 상위법 정렬)
         "doc_id": kid,
         "chunk_id": f"{kid}#c0001",
         "kb_type": KB_TYPE,
@@ -43,9 +43,7 @@ def to_record(card: dict) -> dict:
         "source": card.get("source", "데이터 사전 (train_data.csv 컬럼 유추본)"),
         "section_page": None,          # 데이터 사전 유래 — 원문 페이지 없음
         "equipment": card.get("equipment"),
-        "chamber": None,               # 센서 정의는 챔버 무관 지식
         "sensor": card.get("sensor"),
-        "rule_id": None,               # Nelson 룰과 무관
         "pm_proximity": None,          # PM 근접도 무관
         "provenance": "data_dictionary",
         "created_at": None,            # 정적 지식 — 사건 시각 없음

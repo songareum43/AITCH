@@ -86,7 +86,7 @@ def _parse_note(md: str):
 def _card(doc_id, note_title, seq, path, heading, body):
     """소단원 1개 → process_knowledge(process_concept) 평면 레코드."""
     return {
-        # 공통 payload 14
+        # 공통 payload 12 (chamber·rule_id 삭제 — 2026-07-10 상위법 정렬)
         "doc_id": doc_id,
         "chunk_id": f"{doc_id}#c{seq:04d}",
         "kb_type": KB_TYPE,
@@ -95,7 +95,7 @@ def _card(doc_id, note_title, seq, path, heading, body):
         "source": f"concept_note:{doc_id} (DRAM 개념노트 · parsing 브랜치)",
         "section_page": path,
         "equipment": None,        # DRAM 공정지식 — 장비 비귀속
-        "chamber": None, "sensor": None, "rule_id": None, "pm_proximity": None,
+        "sensor": None, "pm_proximity": None,
         "provenance": "concept_note",
         "created_at": None,
         # process_knowledge 전용
