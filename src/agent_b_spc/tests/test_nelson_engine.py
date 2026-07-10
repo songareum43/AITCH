@@ -95,3 +95,32 @@ def test_sigma_zero_skips_zone_rules():
     eng = NelsonEngine(limits=limits0, whitelist=WL)
     out = eng.feed(_pt(100.0))
     assert not any(x["rule_id"] == "N1" for x in out)
+
+
+def test_reset_on_pm_count_clears_buffer():
+    eng = NelsonEngine(limits=LIMITS, whitelist=WL)
+    _feed_seq(eng, [0.5] * 8, pm=1)                    # N2 직전(8점)
+    out = eng.feed(_pt(0.5, wafer="W8", ts="2026-07-13T10:20:00.000Z", pm=2))  # PM → 리셋
+    # 리셋으로 버퍼가 1점 → N2(9점) 불성립
+    assert not any(x["rule_id"] == "N2" for x in out)
+
+
+def test_reset_on_time_gap_clears_buffer():
+    eng = NelsonEngine(limits=LIMITS, whitelist=WL, time_gap_hours=12)
+    _feed_seq(eng, [0.5] * 8)                           # 10:00~10:07
+    # 24h 뒤 점 → time-gap(>12h) 리셋
+    out = eng.feed(_pt(0.5, wafer="W8", ts="2026-07-14T10:20:00.000Z"))
+    assert not any(x["rule_id"] == "N2" for x in out)
+
+
+def test_limit_version_change_no_spurious_fire():
+    eng = NelsonEngine(limits=LIMITS, whitelist=WL)
+    # old center 0에서 mixed(±0.2) 9점 → N2 False(양쪽), 다른 룰도 미발화(전부 1σ 이내)
+    mixed = [0.2, -0.2, 0.2, -0.2, 0.2, -0.2, 0.2, -0.2, 0.2]
+    assert not _feed_seq(eng, mixed)                   # 발행 없음
+    # 관리선 갱신: center 0.5로 이동 + v2 → ±0.2가 전부 새 center '아래'로 뒤집힘
+    eng.limits = {GK: {"center": 0.5, "sigma": 1.0, "ucl": 3.5, "lcl": -2.5, "limit_version": "v2"}}
+    out = eng.feed(_pt(0.2, wafer="W9", ts="2026-07-13T10:20:00.000Z", ver="v2"))
+    # silent re-baseline이 recenter로 인한 '9 below' 전이를 흡수 → N2 헛발동 없음
+    # (re-baseline 없으면 prev=False라 여기서 N2가 spurious 발행됨)
+    assert not any(x["rule_id"] == "N2" for x in out)

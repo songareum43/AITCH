@@ -86,12 +86,27 @@ class NelsonEngine:
         if st.last_dt is not None and dt < st.last_dt:
             logger.warning("timestamp 역전 — 드롭: wafer=%s", point.wafer_id)
             return []
+        # 리셋 판정 (설계 §4)
+        if st.last_pm_count is not None and point.pm_count > st.last_pm_count:
+            st.buffer.clear(); st.episodes.clear()            # ① PM
+        elif st.last_dt is not None and (dt - st.last_dt).total_seconds() > self.time_gap_sec:
+            st.buffer.clear(); st.episodes.clear()            # ③ time-gap
+        elif st.last_limit_version is not None and point.limit_version != st.last_limit_version:
+            self._rebaseline(gk, st)                          # ② limit_version — 버퍼 유지
         # 버퍼 적재
         st.buffer.append(BufPoint(point.wafer_id, point.value, point.timestamp))
         st.last_dt = dt
         st.last_pm_count = point.pm_count
         st.last_limit_version = point.limit_version
         return self._evaluate(gk, st)
+
+    def _rebaseline(self, gk: tuple, st: _GroupState) -> None:
+        """limit_version 변경 시 zones 재계산 + 에피소드 silent 재기준(발행 없음)."""
+        zones = self._zones(gk)                # 이미 self.limits는 새 버전
+        values = [bp.value for bp in st.buffer]
+        for spec in self.active_rules:
+            if spec.trigger == "edge":
+                st.episodes[spec.id] = spec.fn(values, zones)
 
     def _evaluate(self, gk: tuple, st: _GroupState) -> list[dict]:
         """활성 룰을 버퍼에 평가하고 trigger(N1 level / 나머지 edge)로 위반 생성.
