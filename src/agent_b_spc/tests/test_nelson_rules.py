@@ -50,3 +50,32 @@ def test_n3_six_monotonic_up_fires():
 
 def test_n3_tie_breaks_strict():
     assert rule_n3([1, 2, 3, 3, 4, 5], Z) is False   # 동점 → strict 단절
+
+
+from src.agent_b_spc.nelson_rules import rule_n4, rule_n5, rule_n6
+
+
+def test_n4_alternating_fires():
+    zig = [10, 0, 10, 0, 10, 0, 10, 0, 10, 0, 10, 0, 10, 0]  # 14점 교대
+    assert rule_n4(zig, Z) is True
+
+
+def test_n4_delta_zero_breaks():
+    w = [10, 0, 10, 0, 0, 0, 10, 0, 10, 0, 10, 0, 10, 0]     # delta=0 낌
+    assert rule_n4(w, Z) is False
+
+
+def test_n5_two_of_three_beyond_2sigma_fires():
+    assert rule_n5([2.5, 2.5, 0.0], Z) is True    # 무가드: 최신 정상이어도 True
+
+
+def test_n5_one_only_false():
+    assert rule_n5([2.5, 0.0, 0.0], Z) is False
+
+
+def test_n6_four_of_five_beyond_1sigma_fires():
+    assert rule_n6([1.5, 1.5, 1.5, 1.5, 0.0], Z) is True
+
+
+def test_n6_three_only_false():
+    assert rule_n6([1.5, 1.5, 1.5, 0.0, 0.0], Z) is False

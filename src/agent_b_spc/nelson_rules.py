@@ -61,3 +61,34 @@ def rule_n3(values: list[float], zones: Zones) -> bool:
     up = all(w[i] > w[i - 1] for i in range(1, 6))
     down = all(w[i] < w[i - 1] for i in range(1, 6))
     return up or down
+
+
+def rule_n4(values: list[float], zones: Zones) -> bool:
+    """N4: 최근 14점의 방향이 매번 교대(지그재그). delta 0이면 교대 깨짐."""
+    if len(values) < 14:
+        return False
+    w = values[-14:]
+    diffs = [w[i] - w[i - 1] for i in range(1, 14)]   # 13개
+    if any(d == 0 for d in diffs):
+        return False
+    return all((diffs[i] > 0) != (diffs[i - 1] > 0) for i in range(1, 13))
+
+
+def rule_n5(values: list[float], zones: Zones) -> bool:
+    """N5: 최근 3점 중 2점 이상이 +2σ 밖(또는 2점 이상이 −2σ 밖). 무가드."""
+    if len(values) < 3:
+        return False
+    w = values[-3:]
+    above = sum(1 for v in w if v > zones.s2p)
+    below = sum(1 for v in w if v < zones.s2m)
+    return above >= 2 or below >= 2
+
+
+def rule_n6(values: list[float], zones: Zones) -> bool:
+    """N6: 최근 5점 중 4점 이상이 +1σ 밖(또는 4점 이상이 −1σ 밖)."""
+    if len(values) < 5:
+        return False
+    w = values[-5:]
+    above = sum(1 for v in w if v > zones.s1p)
+    below = sum(1 for v in w if v < zones.s1m)
+    return above >= 4 or below >= 4
