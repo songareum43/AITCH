@@ -27,3 +27,8 @@ def test_out_of_order_timestamp_dropped():
     eng.feed(_pt(0.0, ts="2026-07-13T10:00:00.000Z"))
     # 더 과거 timestamp → 드롭 (버퍼 불변, 위반 없음)
     assert eng.feed(_pt(3.5, ts="2026-07-13T09:00:00.000Z")) == []
+
+
+def test_malformed_timestamp_skipped():
+    eng = NelsonEngine(limits=LIMITS, whitelist=WL)
+    assert eng.feed(_pt(3.5, ts="not-a-timestamp")) == []   # 크래시 없이 스킵

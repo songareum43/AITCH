@@ -77,7 +77,11 @@ class NelsonEngine:
         if gk not in self.limits:
             logger.error("관리선 없는 화이트리스트 그룹 — 스킵: %s", gk)
             return []
-        dt = datetime.fromisoformat(point.timestamp)
+        try:
+            dt = datetime.fromisoformat(point.timestamp)
+        except (ValueError, TypeError):
+            logger.warning("timestamp 파싱 실패 — 점 스킵: wafer=%s ts=%s", point.wafer_id, point.timestamp)
+            return []
         st = self._state.setdefault(gk, _GroupState())
         if st.last_dt is not None and dt < st.last_dt:
             logger.warning("timestamp 역전 — 드롭: wafer=%s", point.wafer_id)
