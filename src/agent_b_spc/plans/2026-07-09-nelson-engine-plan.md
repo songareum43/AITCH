@@ -43,7 +43,7 @@
 - Modify: `requirements.txt` (pytest 추가)
 
 **Interfaces:**
-- Produces: `Zones(center, s1p, s1m, s2p, s2m, s3p, s3m)` frozen dataclass + `Zones.from_limit(center, sigma, k=3.0)`; `rule_n1(values: list[float], zones: Zones) -> bool`.
+- Produces: `Zones(center, s1p, s1m, s2p, s2m, s3p, s3m)` frozen dataclass + `Zones.from_limit(center, sigma)`; `rule_n1(values: list[float], zones: Zones) -> bool`.
 
 - [ ] **Step 1: pytest 설치 + requirements 갱신**
 
