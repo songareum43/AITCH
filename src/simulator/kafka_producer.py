@@ -28,16 +28,19 @@ import logging
 import signal
 import sys
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
-import yaml
 from confluent_kafka import Producer
 
 from .chamber_replicator import ChamberReplicator
+from .message_builder import (ROOT, DEFAULT_CSV_PATH, build_message,
+                              load_params)
 from .scenario_injector import ScenarioInjector, load_scenario
 from .actual_publisher import ActualPublisher
+from .qual_publisher import QualPublisher
+from .recipe_applier import (CONSUMER_GROUP, TOPIC_CORRECTION, RecipeApplier,
+                             poll_corrections)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -46,80 +49,10 @@ logging.basicConfig(
 )
 log = logging.getLogger("fdc-simulator")
 
-# ---------------------------------------------------------------------------
-# 경로 (값 설정은 config/params.yaml — 헌법 6-1)
-# ---------------------------------------------------------------------------
-ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_CSV_PATH = ROOT / "Data" / "문제1(하)" / "train_data.csv"
-PARAMS_PATH = ROOT / "config" / "params.yaml"
-
+# 경로·메시지 조립·스키마 상수는 message_builder로 이동 (P3-1 — dry_run과 공용)
 DEFAULT_BOOTSTRAP = "localhost:9092"
 TOPIC_RAW = "fdc.raw"
-
-# 최상위 필드로 승격되어 sensors에서 제외되는 컬럼
-TOP_LEVEL_COLUMNS = {"C64", "C20", "C34", "C6", "C7", "C41", "C42"}
-
-# sensors 제외 대상 (API Contract §0 — 전체 NULL·상수·중복·타겟)
-DROP_COLUMNS = {
-    # 전체 NULL (8)
-    "C2", "C13", "C26", "C37", "C43", "C47", "C53", "C55",
-    # 상수 (12)
-    "C3", "C8", "C14", "C19", "C21", "C24", "C28", "C29", "C30", "C44", "C45", "C51",
-    # 중복·파생 원본·시간 원본
-    "C35", "C36", "C38", "C40", "C10", "C39", "C22", "C23",
-    # Target — fdc.raw에 절대 미포함 (헌법 1-3). 실측은 fdc.actual 채널로만
-    "C65",
-}
-
-
-def load_params() -> dict:
-    """config/params.yaml 로드 — 없으면 명시적 에러 (조용한 기본값 금지)."""
-    if not PARAMS_PATH.exists():
-        raise FileNotFoundError(f"config/params.yaml 없음: {PARAMS_PATH}")
-    with open(PARAMS_PATH, encoding="utf-8") as f:
-        return yaml.safe_load(f)
-
-
-def build_message(chamber_id: str, row: pd.Series, seq_in_step: int,
-                  pm_count: int, replicator: ChamberReplicator,
-                  injector, chamber_wafer_index: int, wafer_id: str) -> dict:
-    """CSV Row 1건 → API Contract v4.4/4.5 `fdc.raw` JSON."""
-    msg = {
-        "wafer_id": wafer_id,
-        "lot_id": str(row["C20"]) if pd.notna(row.get("C20")) else None,
-        "slot_no": int(row["C34"]) if pd.notna(row.get("C34")) else None,
-        "chamber_id": chamber_id,
-        "recipe_id": str(row["C6"]) if pd.notna(row.get("C6")) else None,
-        "step": int(row["C7"]) if pd.notna(row.get("C7")) else None,
-        "seq_in_step": seq_in_step,
-        "elapsed_in_step": float(row["C41"]) if pd.notna(row.get("C41")) else None,
-        "stabilization_flag": int(row["C42"]) if pd.notna(row.get("C42")) else None,
-        "pm_count": pm_count,
-        "is_qual": False,  # QUAL 모드는 P5-3에서 추가
-        "timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
-    }
-
-    sensors: dict = {}
-    excluded = TOP_LEVEL_COLUMNS | DROP_COLUMNS
-    for col in row.index:
-        if col in excluded or col == "C33":
-            continue
-        val = row[col]
-        if pd.isna(val):
-            sensors[col] = None
-            continue
-        if isinstance(val, (int, float)):
-            v = replicator.perturb(chamber_id, col, float(val))
-            if injector is not None:
-                v += injector.delta(chamber_id, col, chamber_wafer_index)
-            sensors[col] = round(v, 4)
-        else:
-            sensors[col] = val
-    # C33(RF time)은 오프셋·노이즈 없이 원본 그대로 — B의 PM 감지 입력
-    if pd.notna(row.get("C33")):
-        sensors["C33"] = float(row["C33"])
-    msg["sensors"] = sensors
-    return msg
+SIM_EVENTS_PATH = ROOT / "sim_events.jsonl"  # 답안지 (CWD 무관 고정 경로)
 
 
 def run(args) -> None:
@@ -128,18 +61,21 @@ def run(args) -> None:
     sim_cfg = params["simulator"]
     chamber_count = args.chambers or sim_cfg["chamber_count"]          # E1
     offset_sigma = sim_cfg["chamber_offset_sigma"]                      # E3
+    noise_sigma = sim_cfg["chamber_noise_sigma"]                        # E3-보조
     label_delay = sim_cfg["label_delay"]["approx_wafers_fullscale"]     # E6
 
     log.info(f"📂 CSV 로딩: {args.csv}")
     df = pd.read_csv(args.csv)
     log.info(f"   → {len(df):,}행 / wafer {df['C64'].nunique():,}장")
 
-    replicator = ChamberReplicator(df, chamber_count, offset_sigma)
+    replicator = ChamberReplicator(df, chamber_count, offset_sigma,
+                                   noise_sigma=noise_sigma)
 
     injector = None
     if args.scenario:
         scenarios = [load_scenario(Path(p)) for p in args.scenario]
-        injector = ScenarioInjector(scenarios, replicator._std)
+        injector = ScenarioInjector(scenarios, replicator._std,
+                                    events_path=SIM_EVENTS_PATH)
         log.info("💉 시나리오 장전: " + ", ".join(s["scenario_id"] for s in scenarios))
 
     producer = Producer({
@@ -151,6 +87,22 @@ def run(args) -> None:
     })
     actual_pub = ActualPublisher(producer, label_delay_wafers=label_delay,
                                  enabled=False)  # 계약 확정(A 리뷰) 후 활성화
+    qual_pub = QualPublisher(replicator, injector, params,
+                             enabled=not args.no_qual)  # P5-3 선행 (7/10)
+
+    # fdc.correction(recipe) 구독 — 승인된 튜닝을 setpoint에 반영 (P5-3 선행, v4.5)
+    recipe_applier = None
+    correction_consumer = None
+    if not args.no_recipe_apply:
+        from confluent_kafka import Consumer
+        recipe_applier = RecipeApplier(params, events_path=SIM_EVENTS_PATH)
+        correction_consumer = Consumer({
+            "bootstrap.servers": args.bootstrap,
+            "group.id": CONSUMER_GROUP,           # consumer-group-simulator (계약)
+            "auto.offset.reset": "latest",
+        })
+        correction_consumer.subscribe([TOPIC_CORRECTION])
+        log.info(f"🎛  {TOPIC_CORRECTION} 구독 (recipe만 처리, D6 ±{recipe_applier.delta_max_pct}%)")
 
     # graceful shutdown (헌법 6-2)
     stop = {"flag": False}
@@ -171,15 +123,27 @@ def run(args) -> None:
         if stop["flag"] or (args.limit and sent_wafers >= args.limit):
             break
 
+        # 승인된 recipe 보정 수신 (비차단 — wafer 1장마다 1회 poll)
+        if correction_consumer is not None:
+            poll_corrections(correction_consumer, recipe_applier)
+
+        # 개방 감지 시 Qual 5장 선발행 (생산 재개 전 — 사이클_정의 Qual 실행 스펙)
+        for qmsg in qual_pub.on_wafer(chamber_id, wafer, ch_wafer_idx, pm_count):
+            producer.produce(topic=TOPIC_RAW,
+                             key=qmsg["wafer_id"].encode("utf-8"),
+                             value=json.dumps(qmsg, ensure_ascii=False).encode("utf-8"))
+            producer.poll(0)
+
         orig_id = str(wafer["C64"].iloc[0])
-        wafer_id = f"{orig_id}_{chamber_id.replace('SIM_', '')}"  # 예: C64_516_CH3
+        wafer_id = f"{orig_id}_{chamber_id.replace('SIM_', '')}"  # 예: C64_516_CH_3 (계약 §1 접미사 규칙)
 
         step_counter: dict = {}
         for _, row in wafer.iterrows():
             step = int(row["C7"]) if pd.notna(row["C7"]) else -1
             step_counter[step] = step_counter.get(step, 0) + 1
             msg = build_message(chamber_id, row, step_counter[step], pm_count,
-                                replicator, injector, ch_wafer_idx, wafer_id)
+                                replicator, injector, ch_wafer_idx, wafer_id,
+                                recipe_applier=recipe_applier)
             producer.produce(
                 topic=TOPIC_RAW,
                 key=wafer_id.encode("utf-8"),
@@ -203,6 +167,8 @@ def run(args) -> None:
                      f"(마지막: {wafer_id}, pm_count={pm_count})")
 
     producer.flush()
+    if correction_consumer is not None:
+        correction_consumer.close()
     log.info(f"✅ 종료 — wafer {sent_wafers:,}장 / row {sent_rows:,}건 발행")
 
 
@@ -219,6 +185,10 @@ def main():
                    help="row 간 간격(초), 0=최대 속도")
     p.add_argument("--limit", type=int, default=None, help="최대 wafer 수")
     p.add_argument("--loop", action="store_true", help="무한 리플레이")
+    p.add_argument("--no-qual", action="store_true",
+                   help="개방 후 Qual 5장 자동 발행 비활성 (기본: 활성)")
+    p.add_argument("--no-recipe-apply", action="store_true",
+                   help="fdc.correction(recipe) 구독→setpoint 반영 비활성 (기본: 활성)")
     args = p.parse_args()
 
     if not args.csv.exists():
