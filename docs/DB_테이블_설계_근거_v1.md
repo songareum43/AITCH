@@ -19,7 +19,7 @@
 
 ---
 
-## 2. 테이블별 존재 이유 (15개 전수)
+## 2. 테이블별 존재 이유 (16개 전수 — v4.6에서 control_limits 추가)
 
 ### 스트림 적재 3종 — P1(grain)·P5(볼륨)로 분리
 
@@ -43,6 +43,7 @@
 |---|---|---|
 | `limit_corrections` | B 엔진 산출 → 승인 → **B가 SPC 한계 갱신** | `fdc.correction` 토픽은 correction_type으로 통합돼 있지만, 테이블은 컬럼 구조가 완전히 다름 (limit: center/ucl/lcl/섀도 평가 vs recipe: parameter/delta/SHAP/적용 후 검증). 통합 시 행마다 절반이 NULL + 소비자(B vs 시뮬레이터)가 매번 type 필터. **"토픽은 라우팅이라 통합이 이득, 테이블은 스키마라 분리가 이득"** — 같은 데이터라도 계층마다 최적이 다름 |
 | `recipe_corrections` | C 권고 → 승인 → **시뮬레이터가 setpoint 반영** | 〃 |
+| `control_limits` *(v4.6 신규 — B 제안·PM 승인 2026-07-10)* | B 산출·시딩 → **Nelson 엔진이 현행 선(is_active) 조회** | limit_corrections는 "변경 이력"(무슨 일이 있었나), 이 테이블은 "현행 상태"(지금 선이 뭔가) — grain·용도·조회 패턴이 다름. 이력에서 현행을 매번 재구성하면 판정 핫패스에 최신 버전 집계 쿼리가 낌. method(sigma/quantile — 헌법 1-1 예외 2)·q_low/q_high 포함, is_active 부분 유니크로 그룹당 현행 1행 보장 |
 | `agent_reports` | C (Supervisor 통합 결과) | Brief 렌더링용 스냅샷. 옵션 JSONB가 corrections와 일부 중복인 건 사실이나, 이건 "승인 화면에 보여준 그대로"를 동결하는 감사 목적의 의도적 중복 (corrections 행은 이후 상태가 변함) |
 
 ### RAG 2종 — 용도로 분리
@@ -66,7 +67,7 @@
 ## 3. "합치자"를 실제로 검토한 3건과 결론
 
 1. **limit_corrections + recipe_corrections → corrections 통합?** → 기각. 위 표 참조 — 공유 컬럼보다 전용 컬럼이 많고, 소비자·소유자·검증 로직이 다름. 토픽 계층에서 이미 통합돼 있어 통합의 이득(라우팅 단순화)은 이미 확보됨.
-2. **wafer_actuals 신설 (fdc.actual 적재용)?** → **기각 (계획 취소).** `wafer_predictions.actual_c65`가 이미 있어 UPDATE + `measured_at` 컬럼 추가로 충분. 잔차(predicted vs actual) 계산이 한 행 안에서 끝나 Model R2R 쿼리도 단순해짐. — 은비님 의문이 없었으면 테이블 16개가 될 뻔했다.
+2. **wafer_actuals 신설 (fdc.actual 적재용)?** → **기각 (계획 취소).** `wafer_predictions.actual_c65`가 이미 있어 UPDATE + `measured_at` 컬럼 추가로 충분. 잔차(predicted vs actual) 계산이 한 행 안에서 끝나 Model R2R 쿼리도 단순해짐. — 은비님 의문이 없었으면 테이블이 하나 더(당시 15→16) 늘 뻔했다. *(현 16개는 별개 사유 — v4.6 control_limits 추가분)*
 3. **quals + qual_snapshots 통합?** → 기각. 판정 기록(불변)과 활성 참조(교체됨)는 lifecycle이 다름 (P3).
 
 ## 4. 이번 검토로 고친 것 (v4.5, 2026-07-07 PM 승인)
