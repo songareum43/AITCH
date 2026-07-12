@@ -10,8 +10,15 @@ historical_cases 스키마에 맞는 판례 레코드 + RAG용 서술문을 JSON
   - 결과 분포 현실화 → 성공/실패 혼합 (정답 조치≈높은 성공률, 오답≈낮음 — 현업 정확도 ~50% 참고)
   - 센서는 C코드만 사용 (헌법 6-4 — 발표명 하드코딩 금지)
 
+v2 (2026-07-11, P4-5 — KB 검수 반영):
+  - 손잡이 어휘 단일 소스화: recipe_tuning 사례에 knob_param(실존 setpoint C코드만)을
+    생성기가 직접 발급 — C 파생 매핑 제거. C12·C17은 레짐 신호라 손잡이 금지 (7/10 확정).
+  - delta 상한 분리: recipe = D6(±3%) 이내 signed / limit = A2(±5%) 이내 signed (음수 포함).
+  - temp·pressure 축은 setpoint 컬럼이 데이터 수집 밖(2026-07-11 전수 탐사 확정, 레시피 정의서
+    입수 불가) → recipe 사례에서 제외하고 escalation 라우팅. temp는 W5부터 목표 지정형(BL8) 부활.
+
 사용법:
-    python scripts/generate_synthetic_cases.py --n 10000 --out cases_synthetic_v1.jsonl
+    python scripts/generate_synthetic_cases.py --n 10000 --out cases_synthetic_v2.jsonl
 """
 
 import argparse
@@ -47,6 +54,23 @@ CORRECT_ACTION = {
 }
 ACTIONS = ["limit_reset", "recipe_tuning", "maintenance", "wafer_scrap", "escalation"]
 PHASES = ["early", "mid", "late"]  # 사이클 위상 (PM 직후 / 중반 / 후반)
+
+# ---- 손잡이 어휘 (v2, 2026-07-11 — C6-3 매핑과 단일 소스) ---------------------
+#   원칙: 데이터에 실존하는 setpoint 컬럼만 (데이터 사전 확정 — 계약 §5 예시 정합).
+#   C12(Vdc 기준값 도장)·C17(온도 실측)은 레짐 신호 — 손잡이 금지 (F-T15 실측, 7/10 확정).
+#   파워 손잡이 = C1(RF_Power_Set 설정값). C31은 실측(반응)이라 손잡이 아님.
+#   temp·pressure 축은 setpoint 컬럼 수집 밖(7/11 확정) → recipe 정답에서 제외(escalation 라우팅).
+KNOB_BY_SENSOR = {   # 알람 센서(관측) → (조정 손잡이 setpoint, 전형 value_before)
+    "C11": ("C1", 118.0),   # 플라즈마/이온에너지 축 → RF Power Set (step4 전형 118)
+    "C31": ("C1", 118.0),
+    "C32": ("C1", 118.0),
+    "C61": ("C1", 118.0),
+    "C62": ("C1", 118.0),
+    "C15": ("C4", 40.0),    # 가스 A 실측 → 가스 Setpoint A (C6_0 step4 = 40)
+    "C16": ("C5", 71.0),    # 가스 B 변동 → 가스 Setpoint B (C6_0 step4 = 71)
+}
+RECIPE_DELTA_MAX_PCT = 3.0   # D6 (config agent.recipe_delta_max_pct 정합)
+LIMIT_DELTA_MAX_PCT = 5.0    # A2 (config limit_engine.reset_delta_max_pct 정합)
 
 # ---- 성공률 파라미터 (멘토 확인 Q6 반영 2026-07-09) --------------------------
 # is_success 의미 재정의: "문제 해결(1회 종결)"이 아니라 "불량률 개선"이다.
@@ -95,16 +119,32 @@ def sample_case(rng: random.Random, idx: int) -> dict:
     phase = rng.choice(PHASES)
     chamber = f"SIM_CH_{rng.randint(1, 6)}"
     magnitude = round(rng.uniform(1.0, 4.0), 1)  # σ 단위
-    delta_pct = round(rng.uniform(1.0, 5.0), 1)  # 조치 폭 (상한 A2=5%, D6=3% 내외)
 
     correct = (CORRECT_ACTION.get((pattern, phase))
                or CORRECT_ACTION.get((pattern, "any"))
                or "escalation")
+    # 손잡이 미대응 센서(온도·He/압력·기타 축)의 recipe 정답은 escalation으로 라우팅 (v2)
+    if correct == "recipe_tuning" and sensor not in KNOB_BY_SENSOR:
+        correct = "escalation"
     # 정답/오답 조치 혼합 → 실패 판례 확보 (상단 상수 참조)
     if rng.random() < CORRECT_ACTION_RATIO:
         action = correct
     else:
         action = rng.choice([a for a in ACTIONS if a != correct])
+    if action == "recipe_tuning" and sensor not in KNOB_BY_SENSOR:
+        action = "escalation"  # 오답 추첨에서도 미대응 축의 recipe는 금지 (v2)
+
+    # 조치 폭 (v2): recipe = D6 ±3% / limit = A2 ±5%, 둘 다 signed·최소 0.5%
+    knob_param = knob_before = knob_after = None
+    if action == "recipe_tuning":
+        knob_param, base = KNOB_BY_SENSOR[sensor]
+        delta_pct = round(rng.uniform(0.5, RECIPE_DELTA_MAX_PCT), 1) * rng.choice([1, -1])
+        knob_before = base
+        knob_after = round(base * (1 + delta_pct / 100.0), 3)
+    elif action == "limit_reset":
+        delta_pct = round(rng.uniform(0.5, LIMIT_DELTA_MAX_PCT), 1) * rng.choice([1, -1])
+    else:
+        delta_pct = None
 
     is_success = rng.random() < (SUCCESS_IF_CORRECT if action == correct
                                  else SUCCESS_IF_WRONG)
@@ -124,10 +164,15 @@ def sample_case(rng: random.Random, idx: int) -> dict:
         else "불량률 개선폭 미미·동일 패턴 재발로 Incident reopen (미개선)" if not missed
         else "재설정 이후 진성 이상 미탐 발생 (미개선)"
     )
+    action_ko = ACTION_KO[action]
+    if action == "recipe_tuning":
+        action_ko = f"Recipe 파라미터 튜닝 ({knob_param} {delta_pct:+.1f}%)"
+    elif action == "limit_reset":
+        action_ko = f"실력치 재설정 (delta {delta_pct:+.1f}%)"
     narrative = rng.choice(NARRATIVE_TEMPLATES).format(
         chamber=chamber, sensor=sensor, rule=rule,
         pattern_ko=PATTERN_KO[pattern], phase_ko=PHASE_KO[phase],
-        action_ko=ACTION_KO[action], outcome_ko=outcome_ko,
+        action_ko=action_ko, outcome_ko=outcome_ko,
     )
 
     return {
@@ -137,9 +182,12 @@ def sample_case(rng: random.Random, idx: int) -> dict:
         "nelson_rule": rule,
         "sensor_id": sensor,
         "action_type": action,
-        "action_taken": f"{ACTION_KO[action]} (delta {delta_pct}%)"
-                        if action in ("limit_reset", "recipe_tuning") else ACTION_KO[action],
-        "delta_pct": delta_pct if action in ("limit_reset", "recipe_tuning") else None,
+        "action_taken": action_ko,
+        "delta_pct": delta_pct,
+        # --- 손잡이 단일 소스 (v2 — recipe_r2r_log 파생용, C 매핑 불요) ---
+        "knob_param": knob_param,
+        "knob_value_before": knob_before,
+        "knob_value_after": knob_after,
         "outcome_false_alarm_reduction_pct": fa_reduction,
         "outcome_missed_detection": missed,
         "is_success": is_success,
@@ -158,7 +206,7 @@ def main():
     """생성 실행 — 중복 제한(near-duplicate 방지) 포함."""
     p = argparse.ArgumentParser(description="합성 Historical Case 생성기 (C3-2 시딩 입력)")
     p.add_argument("--n", type=int, default=10000)
-    p.add_argument("--out", default="cases_synthetic_v1.jsonl")
+    p.add_argument("--out", default="cases_synthetic_v2.jsonl")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--max-dup-per-key", type=int, default=40,
                    help="(센서·룰·패턴·조치·위상) 동일 조합 최대 허용 수")
@@ -184,10 +232,21 @@ def main():
         rows = [json.loads(line) for line in f]
     succ = sum(r["is_success"] for r in rows)
     print(f"✅ {written:,}건 생성 → {args.out}")
-    print(f"   성공 사례 {succ:,} / 실패 {written - succ:,} "
-          f"({succ / written * 100:.0f}% 성공률) │ 고유 조합 {len(key_count):,}개")
+    print(f"   성공(개선) {succ:,} / 미개선 {written - succ:,} "
+          f"({succ / written * 100:.0f}%) │ 고유 조합 {len(key_count):,}개")
     print(f"   조치 분포: " + ", ".join(
         f"{a}={sum(1 for r in rows if r['action_type'] == a)}" for a in ACTIONS))
+    # v2 가드 검증 — 어휘·상한 (P4-5 DoD)
+    rec = [r for r in rows if r["action_type"] == "recipe_tuning"]
+    lim = [r for r in rows if r["action_type"] == "limit_reset"]
+    knobs = sorted({r["knob_param"] for r in rec})
+    bad_knob = [k for k in knobs if k in ("C12", "C17")]
+    over_d6 = sum(1 for r in rec if abs(r["delta_pct"]) > RECIPE_DELTA_MAX_PCT)
+    over_a2 = sum(1 for r in lim if abs(r["delta_pct"]) > LIMIT_DELTA_MAX_PCT)
+    neg = sum(1 for r in rec if r["delta_pct"] < 0)
+    print(f"   [가드] recipe knob={knobs} │ 금지 어휘(C12/C17)={bad_knob or '없음'} │ "
+          f"D6 초과={over_d6} │ A2 초과={over_a2} │ 음수 delta={neg}/{len(rec)}")
+    assert not bad_knob and over_d6 == 0 and over_a2 == 0, "v2 가드 위반 — 배포 금지"
 
 
 if __name__ == "__main__":

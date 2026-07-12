@@ -2,6 +2,13 @@
 -- 능동형 제조 AI 플랫폼 v4.5 — PostgreSQL 초기 테이블 스키마
 -- Docker Compose 기동 시 자동 실행됨 (docker-entrypoint-initdb.d)
 --
+-- [v4.5 → v4.6 개정 — 2026-07-10, PM 승인 (헌법 3-1/3-2)]
+--   · 신규: control_limits (B 송아름 제안 — 현행 관리선 저장소. limit_corrections는
+--     이력만 기록, Nelson 엔진이 조회할 현행 선 부재 해소. PM 수정 3건 반영:
+--     ① method/q_low/q_high — 결정 A 조합②(KEEP* 분위수, 헌법 1-1 예외 2) 지원
+--     ② is_active 부분 유니크 인덱스 — 그룹당 현행 1행 보장
+--     ③ trigger_type에 provisional 예약 — 가한계 Phase 0~1(B6-3))
+--
 -- [v4.4 → v4.5 개정 — 2026-07-07, PM 승인 (헌법 3-1/3-2)]
 --   · 신규: quals (Qual 판정 마스터 — 3개 테이블이 참조하던 qual_id의 부모 테이블 부재 해소)
 --   · wafer_predictions: measured_at 컬럼 추가 — fdc.actual(v4.6 초안) 도착 시
@@ -125,6 +132,41 @@ CREATE TABLE IF NOT EXISTS limit_corrections (
     created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_limit_corrections_key ON limit_corrections (chamber_id, recipe_id, step, sensor_window, sensor_id);
+
+-- 5a-2. 현행 실력치(관리선) — B 송아름 제안 (2026-07-07), PM 승인 2026-07-10 (v4.6) --
+--   limit_corrections(이력)와 역할 분리: Nelson 엔진은 이 테이블의 is_active 행만 조회.
+--   초기값(v1) = B2-1 산출물(initial_limits_v1.csv) + 챔버별 오프셋 시딩(chamber_offsets.json).
+--   재산정 시 새 limit_version row 추가 + 기존 row는 is_active=false (덮어쓰기 금지 — 헌법 4-1 정신)
+CREATE TABLE IF NOT EXISTS control_limits (
+    id              BIGSERIAL PRIMARY KEY,
+    chamber_id      VARCHAR(32)   NOT NULL,
+    recipe_id       VARCHAR(16)   NOT NULL,
+    step            SMALLINT      NOT NULL,
+    sensor_window   VARCHAR(16)   NOT NULL DEFAULT 'settled',   -- settled / transient
+    sensor_id       VARCHAR(16)   NOT NULL,                     -- C코드 (파생은 D_ 접두, 가상 센서 predicted_c65 허용 — B5-3·Y-임계 챔버별 관리)
+    limit_version   VARCHAR(16)   NOT NULL DEFAULT 'v1',
+    method          VARCHAR(16)   NOT NULL DEFAULT 'sigma',     -- sigma / quantile (결정 A 조합② — KEEP* 6그룹, 헌법 1-1 예외 2)
+    center          FLOAT         NOT NULL,
+    sigma           FLOAT         NOT NULL,                     -- quantile 행에서는 참고 통계 (판정 미사용)
+    ucl             FLOAT         NOT NULL,
+    lcl             FLOAT         NOT NULL,
+    k_sigma         FLOAT         DEFAULT 3.0,                  -- config A1 (quantile 행은 NULL)
+    q_low           FLOAT,                                      -- method=quantile일 때만 (하한 분위수)
+    q_high          FLOAT,                                      -- method=quantile일 때만 (상한 분위수)
+    n_wafers        SMALLINT,                                   -- 산출 표본 수 (트림 전)
+    calc_window_n   SMALLINT,                                   -- 트림 후 실사용 표본 수
+    trigger_type    VARCHAR(16)   NOT NULL DEFAULT 'initial',   -- initial / periodic / incident / qual / provisional(가한계 Phase 0~1 — B6-3)
+    qa_flags        VARCHAR(64),                                -- low_n / zero_sigma / high_false_alarm
+    is_active       BOOLEAN       NOT NULL DEFAULT TRUE,        -- 현행 버전 여부
+    effective_from  TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
+    created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
+    UNIQUE (chamber_id, recipe_id, step, sensor_window, sensor_id, limit_version)
+);
+CREATE INDEX IF NOT EXISTS idx_control_limits_key
+    ON control_limits (chamber_id, recipe_id, step, sensor_window, sensor_id, is_active);
+-- 그룹당 현행(is_active) 행 1개 보장 — 판정 엔진 조회 무결성 (PM 추가)
+CREATE UNIQUE INDEX IF NOT EXISTS idx_control_limits_active_one
+    ON control_limits (chamber_id, recipe_id, step, sensor_window, sensor_id) WHERE is_active;
 
 -- 5b. Recipe R2R 이력 (v4.5 신설 — 멘토 정정: Recipe 수정도 서비스 포함, 승인 후 적용) --
 CREATE TABLE IF NOT EXISTS recipe_corrections (
@@ -299,5 +341,5 @@ CREATE TABLE IF NOT EXISTS sim_events (
 
 DO $$
 BEGIN
-    RAISE NOTICE '✅ FDC Platform DB v4.5 초기화 완료: 15개 테이블 + langgraph 스키마';
+    RAISE NOTICE '✅ FDC Platform DB v4.6 초기화 완료: 16개 테이블 + langgraph 스키마';
 END $$;

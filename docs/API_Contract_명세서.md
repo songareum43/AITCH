@@ -1,6 +1,6 @@
 # 능동형 제조 AI 플랫폼 v4 — 시스템 간 데이터 통신 규약 (API & Event Contract)
 
-**버전**: v4.5 (Recipe R2R 부활 + Model R2R + Cycle 기반 CT — 2026-07-06 개정) / **v4.6 초안**: `fdc.actual`(실측 C65 지연 피드백 채널) 신설 — **소비자 A(김민지) 리뷰 대기** (헌법 2-2)
+**버전**: v4.5 (Recipe R2R 부활 + Model R2R + Cycle 기반 CT — 2026-07-06 개정) / **v4.6 초안 (2026-07-10 확장)**: ① `fdc.actual`(실측 C65 지연 피드백) 신설 ② `QualVerdictConfirmed` 이벤트(§8-B — 레짐 스위치 단일 소스) ③ CorrectionApplied recipe형 예시(§6) ④ §0 C54·C56 Window 정정 — **소비자 A·B 리뷰 대기 (7/15, 헌법 2-2)** + §0은 C 확인 1건
 **목적**: 팀원 A, B, C가 서로의 코드 완성을 기다리지 않고, 이 문서의 JSON 포맷만 믿고 즉시 병렬 개발을 시작할 수 있도록 한다.
 **v4.2 → v4.4 주요 변경**: ① `fdc.r2r` → **`fdc.correction`** (Recipe 보정 폐기 → 실력치 재설정), ② `fdc.raw`에 **`is_qual`** 필드 추가, ③ prediction에 **`spc_flags`** 독립 채널 추가, ④ **`incident_id`** 도입 (승인은 Incident당 1건), ⑤ 컬럼 의미를 데이터 사전 v3 기준으로 정정 (C11=Vdc 등), ⑥ chamber_id는 **시뮬레이터가 부여하는 가상 챔버**(SIM_CH_1~6).
 **v4.4 → v4.5 변경**: ⑦ `fdc.correction`에 **`correction_type`**(limit/recipe) 추가 — recipe면 **시뮬레이터가 구독해 setpoint 반영**, ⑧ Agent 리포트 옵션 3종(Recipe/실력치/정비) + Supervisor 4지선다, ⑨ CT① 트리거 = **PM Cycle 종료**, Model R2R(bias)은 ct_type='ct0_bias'로 기록, ⑩ C33 = **RF time**(리셋=PM).
@@ -41,7 +41,7 @@
 | **C48** | Main Gas Flow **설정값** (~~실측~~ 반전 정정) | Gas_B_Set | 설정값 |
 | **C4 / C5** | 가스 Setpoint A/B ✅확정 (recipe·step 함수) | Gas_Set_A/B | 설정값 |
 | **C57 / C58** | He Backside 제어/압력 후보 (~~챔버 압력~~ 기각) | He_Valve / He_Pressure | ✅ |
-| **C18 / C27 / C54 / C56** | 매칭 과도편차 ✅ / 잔류편차 / Match 축 위치 | Match_* | 과도 Window만 |
+| **C18 / C27 / C54 / C56** | 매칭 과도편차 ✅ / 잔류편차 / Match 축 위치 | Match_* | C18·C27 과도 Window / **C54·C56 정착 Window (2026-07-10 정정 — 정착 준고정 위치값, B 제안·PM 승인)** |
 | **C25** | 베이스라인 드리프트 지표 (노후도 보조) | Baseline_Drift | 참고용 |
 | **C59/C60** | 2채널 교대 판독 (상호배타) — `active=where(C59>1000,C59,C60)` + 채널 플래그로 재구성 | DualCh_Value | 재구성 후 |
 | **C63** | 미상 (step별 운전점 계단 + 상승 드리프트) | Aux_63 | ✅ |
@@ -70,14 +70,14 @@ fdc.actual        ← 시뮬레이터 발행 (label_delay 경과 후) · A 구�
 ### Consumer Group 규칙 (4인 체제)
 
 ```
-팀원 A: consumer-group-prediction   → fdc.raw + fdc.actual(v4.6 초안 — Model R2R·CT 채점용)
-팀원 B: consumer-group-spc          → fdc.raw + fdc.prediction + fdc.correction(limit만 처리)
+팀원 A: consumer-group-prediction   → fdc.raw + fdc.actual(v4.6 초안 — Model R2R·CT 채점용) + fdc.agent(QualVerdictConfirmed만 — is_post_loud_pm·bias 리셋, v4.6)
+팀원 B: consumer-group-spc          → fdc.raw + fdc.prediction + fdc.correction(limit만 처리) + fdc.agent(QualVerdictConfirmed만 — 가한계 Phase 전환, v4.6)
 시뮬레이터: consumer-group-simulator → fdc.correction(recipe만 처리 — 승인된 튜닝을 챔버 setpoint에 반영, v4.5)
 팀원 C: consumer-group-agent        → fdc.alert  (통합 Agent Service 1개 — 내부에서 tool 3종 병렬 실행, v4.5)
 PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드)
 ```
 
-> v4.2의 "C와 D가 다른 Consumer Group" 규칙은 폐기 — 통합 Agent Service가 한 번 수신해 내부에서 논리적 Agent 2종을 병렬 실행한다 (헌법 1-2의 병렬성은 서비스 내부에서 보장).
+> v4.2의 "C와 D가 다른 Consumer Group" 규칙은 폐기 — 통합 Agent Service가 한 번 수신해 내부에서 **논리적 Agent(tool) 3종(Recipe·실력치·정비 — v4.5)**을 병렬 실행한다 (헌법 1-2의 병렬성은 서비스 내부에서 보장. ~~2종~~은 v4.4 잔재).
 
 ---
 
@@ -224,7 +224,7 @@ PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드
 }
 ```
 
-**옵션① 실력치 재설정 리포트** *(구 R2R 리포트 대체 — Recipe 필드 전면 폐기)*
+**옵션② 실력치 재설정 리포트** *(구 v4.4 "옵션①"에서 번호 이동 — Recipe R2R가 옵션① 신설되며 밀림. limit_option)*
 
 ```json
 {
@@ -247,11 +247,11 @@ PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드
 }
 ```
 
-**옵션② 정비 리포트** — v4.2의 5절 포맷 유지하되 `alert_id` → `incident_id`, `hypothesis: "true_fault"` 필드 추가.
+**옵션③ 정비 리포트** *(구 v4.4 "옵션②"에서 번호 이동. manual_option)* — v4.2의 5절 포맷 유지하되 `alert_id` → `incident_id`, `hypothesis: "true_fault"` 필드 추가.
 
 ## 6. 📑 [Supervisor(C 로직) → 승인 게이트 → Dashboard] 통합 Brief — `fdc.agent`
 
-- DB: `agent_reports` / 트리거: 두 리포트 수합 완료 시 Supervisor 노드 실행 → `interrupt()` = PENDING
+- DB: `agent_reports` / 트리거: **리포트 3종(recipe·limit·manual) 수합 완료 시** Supervisor 노드 실행 → `interrupt()` = PENDING *(v4.5 정정 — 구 "두 리포트"는 v4.4 잔재)*
 
 ```json
 {
@@ -278,6 +278,30 @@ PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드
 - 승인 시 → **`fdc.correction`에 CorrectionApplied 발행** (`correction_type` 포함): limit이면 **B가 한계 즉시 갱신**, recipe면 **시뮬레이터가 setpoint 반영 후 효과 검증 개시** (v4.5)
 - **변경 금지 필드** (`fdc.correction`): incident_id, correction_type, sensor, limit_version, effective_from (헌법 2-1)
 
+**Brief·리포트 확장 필드 *(v4.6 추가 2026-07-11 — 프롬프트 라이브러리 v1과 동시 정의, P4-6 리뷰 일괄)***: 리포트 3종(§5)에 `report_id`(recipe는 `RCP-` — 6-4 정합)·`rationale`·`escalate_reason`·`evidence_cards`·`uncertainty`, Brief(§6)에 `supervisor_recommendation.verdict`(enum: equipment_fault/process_shift/baseline_aging/escalate)·`evidence[]`(정확히 3)·`counter_evidence`(정확히 1)·`parallel_options.*.rejected_because` — **전부 추가만(기존 필드 불변, 하위 호환)**. 스키마 단일 소스 = `docs/Agent_프롬프트_라이브러리_v1.md` §1~§5 (소유 C). 소비자 = Dashboard(S4 렌더).
+
+**CorrectionApplied 예시 — `correction_type='recipe'`** *(2026-07-10 추가 — 시뮬레이터 구독부(P5-3 선행) 구현과 동시 명문화. limit형은 sensor·limit_version 사용, recipe형은 parameter_id·delta 사용 — 미사용 필드는 null 유지(이름 삭제 금지)):*
+
+```json
+{
+  "incident_id": "INC-20260713-SIMCH3-001",
+  "correction_type": "recipe",
+  "chamber_id": "SIM_CH_3",
+  "recipe_id": "C6_0",
+  "step": 4,
+  "parameter_id": "C1",
+  "value_current": 118.0,
+  "value_proposed": 116.5,
+  "delta_pct": -1.3,
+  "sensor": null,
+  "limit_version": null,
+  "effective_from": "2026-07-13T11:00:00.000Z",
+  "approved_by": "engineer_01"
+}
+```
+
+> 시뮬레이터 적용 규칙 (v4.5): (chamber×recipe×step×parameter) 스코프로 setpoint 이동 — `value_current/proposed` 있으면 절대 delta, 없으면 `delta_pct` 배율. **|delta_pct| > D6(±3%)는 수신 측에서도 거부** (무승인 초과 방어선 이중화). 적용 이력은 sim_events 기록 → Scorecard "튜닝 후 분포 정상화" 채점.
+
 ## 7. 🔄 [A → 워크플로] CT 트리거·결과 — `fdc.mlops`
 
 v4.2 포맷 유지 + 추가: `ct_type: "ct1_lgbm" | "ct2_ae"`, CT①은 `champion_challenger_result` 필드(승격/탈락), CT②는 `qual_id` 연동 (승인 후에만 실행 — 헌법 3-3).
@@ -302,6 +326,28 @@ v4.2 포맷 유지 + 추가: `ct_type: "ct1_lgbm" | "ct2_ae"`, CT①은 `champio
 ```
 
 승인 → CT②(AE 재학습) + 실력치 재산정 + Qual 스냅샷 저장(`qual_snapshots` — TTTM 절대 비교 참조) → `ChamberRequalified`.
+
+### 8-B. QualVerdictConfirmed 이벤트 — 레짐 스위치의 단일 소스 *(v4.6 추가 2026-07-10 — 소비자 A·B 리뷰 대기, P4-6 일괄)*
+
+S7 판정(조용/요란)이 엔지니어 승인으로 확정되는 순간, 승인 워크플로가 **`fdc.agent`에 발행**:
+
+```json
+{
+  "event_type": "QualVerdictConfirmed",
+  "qual_id": "QUAL-20260713-SIMCH3-001",
+  "chamber_id": "SIM_CH_3",
+  "verdict": "loud",
+  "incident_id": "INC-20260713-SIMCH3-001",
+  "pm_count": 25,
+  "confirmed_at": "2026-07-13T11:00:00.000Z",
+  "approved_by": "engineer_01"
+}
+```
+
+- `verdict`: `"loud"`(요란) / `"quiet"`(조용). `incident_id`: 요란 시 레짐 전환 Incident(신규 결정 10), 조용이면 null
+- **소비 3곳**: **A** = `is_post_loud_pm` 갱신(gain 1·2위 피처 합 77% — BL5)·Model R2R **bias=0 리셋·이전 라벨 차단**(신규 결정 5) / **B** = 가한계 Phase 0→1 진입·TTTM 유예·median 제외(신규 결정 3·8) / **Dashboard** = S7 상태
+- 필터 관례: `fdc.agent`의 타 메시지(Brief)는 `event_type`으로 skip — `fdc.correction`의 type 필터와 동일 패턴
+- **부트스트랩·재시작 복구 = `quals` 테이블 조회** (이벤트 유실 대비 멱등 — 헌법 6-2). 신규 토픽·기존 필드 변경 없음(추가만 — 하위 호환)
 
 ---
 

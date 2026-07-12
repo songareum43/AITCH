@@ -1,38 +1,147 @@
-/* S0 공통 레이아웃 최소 스타일 — 컴포넌트/차트 라이브러리 선정(미결) 전까지 순수 CSS */
-* { box-sizing: border-box; margin: 0; }
-body { font-family: "Segoe UI", "Malgun Gothic", sans-serif; background: #f5f6f8; color: #1c2330; }
+/* =============================================================================
+   AITCH 디자인 시스템 v2 — "계측기(Instrument) 미학"
+   방향: 관제 HMI 문법 + 기술 도면 감성. 둥근 카드·그림자 배제,
+        평면(flat) + 헤어라인 + 모서리 틱 + 모노스페이스 수치.
+   · 정상은 무채색, 이상만 유채색 (iF 2026 eXPert HMI 계열)
+   · 다크 = #0E~#1A 그레이, 단일 강조색
+   · 모든 색은 semantic 토큰(var)만 참조
+   ========================================================================== */
+@import "tailwindcss";
 
-.shell { display: flex; min-height: 100vh; }
+/* ---- 토큰: 라이트 ----------------------------------------------------------- */
+:root {
+  --bg: #eef0f2;
+  --grid-line: rgb(23 28 38 / 0.045);
+  --surface: #f9fafb;
+  --surface-2: #eceef1;
+  --border: #d8dce2;
+  --border-strong: #b9bfc9;
+  --text: #171c26;
+  --text-muted: #667080;
+  --accent: #1f5eff;
+  --accent-soft: rgb(31 94 255 / 0.09);
 
-/* 사이드바 */
-.sidebar { width: 230px; background: #101828; color: #e6e9f0; padding: 16px 12px; flex-shrink: 0; }
-.brand { font-weight: 700; font-size: 18px; margin-bottom: 4px; }
-.brand-sub { display: block; font-size: 11px; font-weight: 400; color: #98a2b3; }
-.filter-block { margin: 18px 0; font-size: 12px; }
-.filter-block label { display: block; color: #98a2b3; margin-bottom: 4px; }
-.filter-block select { width: 100%; padding: 6px; border-radius: 6px; border: none; }
-.nav-item { display: block; padding: 9px 10px; border-radius: 8px; color: #cdd5e0; text-decoration: none; font-size: 14px; margin-bottom: 2px; }
-.nav-item:hover { background: #1d2939; }
-.nav-item.active { background: #2e4a8f; color: #fff; }
-.nav-id { display: inline-block; width: 30px; font-size: 11px; color: #98a2b3; }
-.nav-group-label { margin: 16px 0 6px; font-size: 11px; letter-spacing: 1px; color: #f79009; }
-.nav-item.sim { color: #fdb022; }
-.nav-item.sim.active { background: #7a4510; color: #fff; }
+  --status-normal-fg: #6b7280;
+  --status-normal-bg: rgb(107 114 128 / 0.10);
+  --status-warning-fg: #a06b00;
+  --status-warning-bg: rgb(197 138 8 / 0.13);
+  --status-critical-fg: #c23b30;
+  --status-critical-bg: rgb(194 59 48 / 0.11);
+  --status-inhibit-fg: #6d28d9;
+  --status-inhibit-bg: rgb(109 40 217 / 0.10);
+  --status-pm-fg: #0e7490;
+  --status-pm-bg: rgb(14 116 144 / 0.10);
 
-/* 상단 바 */
-.main { flex: 1; display: flex; flex-direction: column; }
-.topbar { height: 52px; background: #fff; border-bottom: 1px solid #e4e7ec; display: flex; align-items: center; justify-content: space-between; padding: 0 20px; }
-.pending-badge { background: #eef4ff; color: #2e4a8f; padding: 6px 12px; border-radius: 16px; text-decoration: none; font-size: 13px; }
-.topbar-right { display: flex; gap: 16px; align-items: center; font-size: 13px; }
-.hb.ok { color: #12b76a; }
-.hb.bad { color: #d92d20; }
-.last-recv { color: #667085; }
+  --sim-accent: #b35c08;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
 
-/* heartbeat 끊김 배너 (S0 엣지) */
-.hb-banner { background: #d92d20; color: #fff; text-align: center; padding: 8px; font-size: 14px; }
+/* ---- 토큰: 다크 -------------------------------------------------------------- */
+[data-theme="dark"] {
+  --bg: #0e1013;
+  --grid-line: rgb(231 234 240 / 0.035);
+  --surface: #14171c;
+  --surface-2: #1b1f26;
+  --border: #23272f;
+  --border-strong: #343a45;
+  --text: #e7eaf0;
+  --text-muted: #7f8896;
+  --accent: #7aa0ff;
+  --accent-soft: rgb(122 160 255 / 0.12);
 
-/* 콘텐츠 */
-.content { padding: 24px; }
-.placeholder h1 { font-size: 20px; margin-bottom: 12px; }
-.screen-id { background: #eef4ff; color: #2e4a8f; font-size: 13px; padding: 3px 8px; border-radius: 6px; margin-right: 8px; }
-.placeholder .planned { color: #667085; font-size: 13px; margin-top: 6px; }
+  --status-normal-fg: #98a0ab;
+  --status-normal-bg: rgb(152 160 171 / 0.10);
+  --status-warning-fg: #e9b949;
+  --status-warning-bg: rgb(233 185 63 / 0.12);
+  --status-critical-fg: #f26b5e;
+  --status-critical-bg: rgb(242 107 94 / 0.12);
+  --status-inhibit-fg: #b195f0;
+  --status-inhibit-bg: rgb(177 149 240 / 0.12);
+  --status-pm-fg: #56c8e0;
+  --status-pm-bg: rgb(86 200 224 / 0.10);
+
+  --sim-accent: #e8963f;
+}
+
+/* ---- 베이스 ------------------------------------------------------------------ */
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  font-family: "Pretendard Variable", Pretendard, "Segoe UI", sans-serif;
+  background-color: var(--bg);
+  /* 기술 도면 그리드 — 아주 옅게 */
+  background-image:
+    linear-gradient(var(--grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+  background-size: 28px 28px;
+  color: var(--text);
+  font-size: 13.5px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+::selection { background: var(--accent-soft); }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 0; }
+::-webkit-scrollbar-track { background: transparent; }
+
+.mono { font-family: var(--font-mono); }
+.tabular-nums { font-variant-numeric: tabular-nums; }
+
+/* ---- 계측 패널: 평면 + 헤어라인 + 모서리 틱 ---------------------------------- */
+.panel {
+  position: relative;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+}
+.panel::before, .panel::after {
+  content: "";
+  position: absolute; width: 7px; height: 7px;
+  border-color: var(--border-strong);
+  border-style: solid;
+  pointer-events: none;
+}
+.panel::before { top: -1px; left: -1px; border-width: 2px 0 0 2px; }
+.panel::after  { bottom: -1px; right: -1px; border-width: 0 2px 2px 0; }
+
+/* 이상 패널 발광 (이상만 색 — 움직임·색은 의미 있을 때만) */
+.panel-alert::before, .panel-alert::after { border-color: var(--status-warning-fg); }
+
+/* ---- 섹션 헤더: 기술 라벨 ----------------------------------------------------- */
+.sec-label {
+  display: flex; align-items: center; gap: 10px;
+  font-family: var(--font-mono);
+  font-size: 10.5px; font-weight: 700;
+  letter-spacing: 0.14em; text-transform: uppercase;
+  color: var(--text-muted);
+}
+.sec-label::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+
+/* ---- 상태 칩: 사각 계기 라벨 -------------------------------------------------- */
+.status-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 1px 7px;
+  border-radius: 2px;
+  font-family: var(--font-mono);
+  font-size: 10.5px; font-weight: 700;
+  letter-spacing: 0.04em; text-transform: uppercase;
+}
+.status-normal   { color: var(--status-normal-fg);   background: var(--status-normal-bg); }
+.status-warning  { color: var(--status-warning-fg);  background: var(--status-warning-bg); }
+.status-critical { color: var(--status-critical-fg); background: var(--status-critical-bg); }
+.status-inhibit  { color: var(--status-inhibit-fg);  background: var(--status-inhibit-bg); }
+.status-pm       { color: var(--status-pm-fg);       background: var(--status-pm-bg); }
+
+/* ---- 라이브 인디케이터 -------------------------------------------------------- */
+.live-dot {
+  display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+  animation: pulse 1.6s ease-in-out infinite;
+}
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+
+.stream-new { animation: slide-in 0.4s ease-out; }
+@keyframes slide-in {
+  from { opacity: 0; transform: translateY(-6px); }
+  to   { opacity: 1; transform: none; }
+}
