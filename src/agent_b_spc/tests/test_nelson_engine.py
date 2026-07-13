@@ -18,6 +18,30 @@ def test_non_whitelisted_group_skipped():
     assert eng.feed(_pt(3.5)) == []
 
 
+def test_skip_logs_once_per_group(caplog):
+    # 회의 결정 "skip+로그": 감시 대상 아닌 그룹은 그룹당 최초 1회만 로그(스팸 없음)
+    import logging
+    eng = NelsonEngine(limits=LIMITS, whitelist=WL, time_gap_hours=72)
+    other = ("SIM_CH_9", "C6_0", 4, "settled", "C99")   # 화이트리스트 밖
+    op = Point(group_key=other, wafer_id="W1", timestamp="2026-07-13T10:00:00.000Z",
+               value=1.0, pm_count=1, limit_version="v1")
+    with caplog.at_level(logging.INFO):
+        assert eng.feed(op) == [] and eng.feed(op) == []   # 두 번 skip
+    hits = [r for r in caplog.records if "감시 대상 아님" in r.getMessage()]
+    assert len(hits) == 1                                   # 최초 1회만
+
+
+def test_time_gap_loaded_from_config():
+    # time_gap 미지정 → config(spc.time_gap_threshold_hours=72) 로드 (헌법 6-1)
+    eng = NelsonEngine(limits=LIMITS, whitelist=WL)
+    assert eng.time_gap_sec == 72 * 3600
+
+
+def test_time_gap_injection_overrides_config():
+    eng = NelsonEngine(limits=LIMITS, whitelist=WL, time_gap_hours=10)
+    assert eng.time_gap_sec == 10 * 3600
+
+
 def test_nan_value_skipped_no_crash():
     eng = NelsonEngine(limits=LIMITS, whitelist=WL)
     assert eng.feed(_pt(math.nan)) == []
@@ -197,3 +221,61 @@ def test_rebaseline_sigma_zero_no_crash_no_zone_emit():
     out = eng.feed(_pt(6, wafer="W5", ts="2026-07-13T10:20:00.000Z", ver="v2"))  # rebaseline(σ=0)+평가
     assert not any(x["rule_id"] in ("N1", "N5", "N6", "N7", "N8") for x in out)   # σ-존 헛발동 없음
     assert any(x["rule_id"] == "N3" for x in out)      # zone-무관은 σ=0에서도 발화
+
+
+# ── 결정 A·B 조합②: KEEP* 분위수 그룹 (헌법 1-1 예외 2) ────────────────────
+GKQ = ("SIM_CH_1", "C6_0", 4, "settled", "C61")   # KEEP* 비대칭 그룹(분위수 관리선)
+# 분위수 상/하한이 ucl/lcl(활성 관리선)에 저장 — 비대칭. sigma는 참고 통계(판정 미사용).
+LIMITS_Q = {GKQ: {"center": 0.0, "sigma": 1.0, "ucl": 5.0, "lcl": -2.0,
+                  "method": "quantile", "limit_version": "v1"}}
+WLQ = {GKQ}
+
+
+def _ptq(value, wafer="W1", ts="2026-07-13T10:00:00.000Z", pm=1, ver="v1"):
+    return Point(group_key=GKQ, wafer_id=wafer, timestamp=ts, value=value, pm_count=pm, limit_version=ver)
+
+
+def _feed_seq_q(eng, values, ver="v1", pm=1, base_min=0):
+    out = []
+    for i, v in enumerate(values):
+        ts = f"2026-07-13T10:{base_min + i:02d}:00.000Z"
+        out = eng.feed(_ptq(v, wafer=f"W{i}", ts=ts, pm=pm, ver=ver))
+    return out
+
+
+def test_quantile_n1_fires_outside_bounds_reports_quantile_limits():
+    # 분위수 상한(ucl=5) 밖 → N1 발화, 위반 레코드에 분위수 관리선(ucl/lcl)이 실림
+    eng = NelsonEngine(limits=LIMITS_Q, whitelist=WLQ)
+    out = eng.feed(_ptq(6.0))
+    v = next(x for x in out if x["rule_id"] == "N1")
+    assert v["control_limit_upper"] == 5.0 and v["control_limit_lower"] == -2.0
+
+
+def test_quantile_n1_within_bounds_no_fire():
+    # 밴드(-2..5) 안이면 N1 미발화 — σ=1 대칭 ±3σ였다면 4.0은 발화했을 값(분위수 거동 차이)
+    eng = NelsonEngine(limits=LIMITS_Q, whitelist=WLQ)
+    assert not any(x["rule_id"] == "N1" for x in eng.feed(_ptq(4.0)))
+
+
+def test_quantile_n1_asymmetric_lower_bound():
+    # 비대칭: 하한 lcl=-2 밖(-3)이면 N1 발화 (대칭 ±3σ와 다른 하한)
+    eng = NelsonEngine(limits=LIMITS_Q, whitelist=WLQ)
+    assert any(x["rule_id"] == "N1" for x in eng.feed(_ptq(-3.0)))
+
+
+def test_quantile_excludes_sigma_zone_rules_vs_sigma_group():
+    # 동일 값이 σ 그룹(σ=1)에선 N5 발화하나, 분위수 그룹은 N5~N8 제외로 미발화 (결정 B-2)
+    vals = [2.5, 2.5, 0.0]
+    sig = _feed_seq(NelsonEngine(limits=LIMITS, whitelist=WL), vals)     # 대조군: σ 그룹
+    assert any(x["rule_id"] == "N5" for x in sig)
+    q = _feed_seq_q(NelsonEngine(limits=LIMITS_Q, whitelist=WLQ), vals)  # 분위수 그룹
+    assert not any(x["rule_id"] in ("N5", "N6", "N7", "N8") for x in q)
+
+
+def test_quantile_keeps_zone_free_rules_n2_n3():
+    # σ-무관 룰(N2 9점 동일측 / N3 6점 단조)은 분위수 그룹에서도 유지·발화
+    out_n2 = _feed_seq_q(NelsonEngine(limits=LIMITS_Q, whitelist=WLQ), [1.0] * 9)
+    assert any(x["rule_id"] == "N2" for x in out_n2)
+    out_n3 = _feed_seq_q(NelsonEngine(limits=LIMITS_Q, whitelist=WLQ),
+                         [0.1, 0.2, 0.3, 0.4, 0.45, 0.48])
+    assert any(x["rule_id"] == "N3" for x in out_n3)

@@ -37,6 +37,22 @@ class Zones:
             s3p=center + 3 * sigma, s3m=center - 3 * sigma,
         )
 
+    @classmethod
+    def from_quantile(cls, center: float, lcl: float, ucl: float) -> "Zones":
+        """분위수 관리선 → N1 판정용 경계 (s3m/s3p = lcl/ucl). 결정 A 조합②(헌법 1-1 예외 2).
+
+        KEEP* 비대칭 그룹은 ±3σ 대신 분위수 상/하한(q_low/q_high로 산출된 lcl/ucl)을 N1
+        경계로 쓴다. σ-존(±1/2σ)은 이 그룹에서 미사용(N5~N8 제외)이라 NaN으로 둔다 — 혹시
+        σ-존 룰이 평가돼도 NaN 비교는 항상 False라 헛발동하지 않는다(방어).
+        """
+        nan = float("nan")
+        return cls(
+            center=center,
+            s1p=nan, s1m=nan,
+            s2p=nan, s2m=nan,
+            s3p=ucl, s3m=lcl,
+        )
+
 
 def rule_n1(values: list[float], zones: Zones) -> bool:
     """N1: 최신 1점이 ±3σ 밖(strict) 이면 True."""
