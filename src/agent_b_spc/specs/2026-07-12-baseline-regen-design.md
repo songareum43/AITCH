@@ -12,6 +12,9 @@
 - **리뷰 반영 (2026-07-12, 팀원 B 5차 — 2건, 실측 검증)**: C54/C56 정착 실측 — step4만 신호(나머지 상수0) ·
   step5 부분보고(n≈2,397)·물리 확인 백로그를 `qa_report`/`meta`에 메모(§8). ~~step4 bimodal→modality 게이트~~
   **(6차서 정정)**.
+- **리뷰 반영 (2026-07-13, 팀원 B 8차 — 헌법 6-1)**: 사전 게이트 임계 100 하드코딩 → **config `min_trim_n` 로드·재사용**
+  (§4 표·§4-2 ⓐ 8키·§5). `min_trim_n`은 "코드 제거"가 아니라 "트림 가드에서 제거 → 게이트 임계로 재사용". 7차서 §5·§9는
+  이미 하드 실패로 변경됨(원안 "가드 유지"에서 fail-fast로 전환 — 근거 §5 본문 명기) → plan 인용문만 정리.
 - **리뷰 반영 (2026-07-13, 팀원 B 6차 — R5차2 정정, 실데이터 재검증)**: modality 게이트 **폐기** — 실데이터서
   게이트가 타깃을 못 잡음(center_density 25~29% > valley 15% → `bimodal=False`, dead code)이고, step4는 **KEEP**
   (회의 결정·데이터 정합)이지 EXCLUDE 아님. §3-2 재검증: steps 1·5·6·7=EXCLUDE(zero_sigma) · **step4=KEEP(광폭
@@ -160,12 +163,13 @@ upstream sync로 8개가 `params.yaml`(`spc`)에 등재됨. **8개 처리 = 5 �
 | `cv_warn` (0.5) | `spc` | initial_limits | config 로드 |
 | `activity_min` (0.05) | `spc` | whitelist | config 로드 |
 | `mag_min` (0.10) | `spc` | whitelist | config 로드 |
-| `min_trim_n` (100) | `spc` | ~~initial_limits~~ | **코드 제거**(§5). config는 B4-3용 존치 |
+| `min_trim_n` (100) | `spc` | initial_limits(게이트) | **트림 가드에서 제거 → 사전 게이트 임계로 로드·재사용**(§5, 헌법 6-1) |
 | `min_group_n` (30) | `spc` | ~~initial_limits~~ | **코드 제거**(§5). config는 B4-3용 존치 |
 | `time_gap_threshold_hours` (72) | `spc` | 넬슨 엔진 | **이 task 밖** (엔진 하드코딩 이관은 B3-1) |
 
 - **로드 방식**: `spc` 섹션 로더 추가. 키 부재 시 매직넘버 대체 없이 명시적 실패(§4-2).
-- **`min_trim_n`·`min_group_n`은 config에서 삭제하지 않는다** — PM 승인 영역이고 B4-3 재사용 예정. 코드만 사용 중단.
+- **`min_trim_n`은 트림 가드에서 빼되 사전 게이트 임계(`cfg.min_trim_n`)로 로드·재사용**(하드코딩 금지, 헌법 6-1).
+  `min_group_n`만 코드 미사용(B4-3용). 둘 다 config에서 삭제하지 않는다(PM 승인 영역).
 
 ### 4-1. ⚙️ q_low/q_high — 이 PR서 등재+로드 (리뷰 R8·R3차3, 격상)
 - 회의 승인(브리핑 20260711): "q값·pred_weight = **B, 구현 착수 시 등재**" — **지금이 착수 시점.**
@@ -176,9 +180,9 @@ upstream sync로 8개가 `params.yaml`(`spc`)에 등재됨. **8개 처리 = 5 �
 ### 4-2. Fail-Fast 스코프 & 테스트 환경 (리뷰 R2)
 - **실측 (2026-07-12)**: pytest CI 워크플로 없음(`.github/workflows/`엔 `claude-review.yml`(LLM 리뷰)만).
   기존 테스트는 이 두 모듈을 import하지 않음 → "config 키 누락 → Red 빌드"는 **현재 실재하지 않음**(잠재).
-- **원칙 반영**: ⓐ **이 task가 로드하는 7키**(이관 5 + `q_low`/`q_high`) 존재·값 일치 확인 — CI는 repo 파일 사용,
-  별도 mock 불필요. (`min_trim_n`·`min_group_n`(코드 미사용·B4-3용)·`time_gap_threshold_hours`(엔진)는 이 코드가
-  안 쓰므로 존재 검사에서 **제외** — 안 쓰는 키에 결합 방지. 8키 전수 검사가 필요하면 "config 무결성 테스트"로 별도 목적화.)
+- **원칙 반영**: ⓐ **이 task가 로드하는 8키**(이관 5 + `q_low`/`q_high` + `min_trim_n`[게이트]) 존재·값 일치 확인 —
+  CI는 repo 파일 사용, 별도 mock 불필요. (`min_group_n`(코드 미사용·B4-3용)·`time_gap_threshold_hours`(엔진)는 이 코드가
+  안 쓰므로 존재 검사에서 **제외** — 안 쓰는 키에 결합 방지.)
   ⓑ 로더는 **누락 키 이름을 담은 명시적 에러** ⓒ config는 **import 부작용 아닌 호출 시점**(main/함수) 로드 +
   `compute_limits`/`classify`에 **주입** → 신규 유닛테스트 hermetic. 기존 top-level `_LIMIT_CFG` 즉시 로드도 이 패턴으로 정리.
 
@@ -189,7 +193,8 @@ upstream sync로 8개가 `params.yaml`(`spc`)에 등재됨. **8개 처리 = 5 �
 C6_1(유일한 소표본 n<100) 제외 후 복귀 블록만 쓰면 전 그룹 표본이 `ROLLING_N`(500) 도달 → 무발동.
 **두 가드 제거는 반드시 C6_1 제외와 같은 커밋 ②** (커밋 ①에서 제거하면 C6_1 그룹이 트림돼 diff≠0 — §9):
 
-- **`MIN_TRIM_N` 가드 제거**: `if n_raw >= MIN_TRIM_N` 분기 삭제, 트림 항상 적용(σ-track만).
+- **`MIN_TRIM_N` 트림 가드 제거**: `if n_raw >= MIN_TRIM_N` 분기 삭제, 트림 항상 적용(σ-track만). 임계값 100은
+  버리지 않고 **사전 게이트 임계 `cfg.min_trim_n`으로 재사용**(config 단일 소스, 헌법 6-1 — 하드코딩 금지).
 - **`MIN_GROUP_N`/`low_n` QA 플래그 제거**: 미발동 죽은 코드. 소표본 가드는 라이브 재산정(B4-3) 책임.
 
 **선검증 게이트 2종 (성격 구분 — 리뷰 R4차3)**:

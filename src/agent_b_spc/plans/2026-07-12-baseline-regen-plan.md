@@ -499,19 +499,21 @@ def determine_sample_wafers(df: pd.DataFrame, cfg: LimitConfig) -> tuple[list[st
 
 - [ ] **Step 4: `compute_limits` 죽은 코드 제거 (n≥100 게이트)**
 
-`compute_limits`에서 `if n_raw >= MIN_TRIM_N: ... else: trimmed = values` 분기를 **항상 트림**으로 교체하고, `low_n` 플래그 생성 줄을 제거. **루프 진입 전 n≥100 사전 스캔 게이트**를 하드 실패로 둔다(설계 §5 — "미달 시 제거 강행 안 함 = 중단"). t0 연속성 게이트(§5 ②)는 R1 복귀블록 필터가 갭을 **구조적으로 차단**하므로 별도 미구현(spec §5 ② redundant):
+`compute_limits`에서 `if n_raw >= MIN_TRIM_N: ... else: trimmed = values` 분기를 **항상 트림**으로 교체하고, `low_n` 플래그 생성 줄을 제거. **루프 진입 전 사전 스캔 게이트**를 하드 실패로 둔다(설계 §5 — 미달 시 하드 실패 중단). **임계값 100은 하드코딩하지 않고 config `min_trim_n`을 로드해 재사용**(헌법 6-1 — 트림 가드에서 제거하되 게이트 임계로 살림). t0 연속성 게이트(§5 ②)는 R1 복귀블록 필터가 갭을 **구조적으로 차단**하므로 별도 미구현(spec §5 ② redundant).
+
+> **`LimitConfig` 확장**: `min_trim_n: int` 필드 + `load()`에 `min_trim_n=int(_key(spc, "min_trim_n", "spc", path))` 한 줄. 테스트 `_write_cfg` spc 기본값에 `"min_trim_n": 100` 추가(누락 시 fail-fast).
 
 ```python
     group_cols = ["C24", "C6", "C7", "sensor_window", "sensor_id"]
 
-    # 선검증 게이트 ① (설계 §5): 전 그룹 n≥100 — 미달 시 가드 제거 무효화(하드 실패 중단).
+    # 선검증 게이트 ① (설계 §5): 전 그룹 n≥cfg.min_trim_n — 미달 시 하드 실패 중단.
     #   소표본을 조용히 트림해 왜곡하지 않는다. 현 데이터는 전 그룹 ≥500이라 무발동(미래 안전망).
-    #   게이트 ② t0 연속성은 R1 복귀블록 필터로 구조 보장 → 별도 미구현(§5 ② redundant).
+    #   임계는 config min_trim_n 재사용(헌법 6-1). 게이트 ② t0 연속성은 R1 필터로 구조 보장 → 미구현(§5 ② redundant).
     sizes = summaries.groupby(group_cols).size()
-    small = sizes[sizes < 100]
+    small = sizes[sizes < cfg.min_trim_n]
     if len(small):
         raise RuntimeError(
-            f"n<100 그룹 {len(small)}건 — MIN_TRIM_N 가드 제거 가정 위반, 재검토 필요: {small.to_dict()}")
+            f"n<{cfg.min_trim_n} 그룹 {len(small)}건 — 트림 항상-적용 가정 위반, 재검토 필요: {small.to_dict()}")
 
     rows = []
     for keys, g in summaries.groupby(group_cols):
@@ -529,7 +531,7 @@ def determine_sample_wafers(df: pd.DataFrame, cfg: LimitConfig) -> tuple[list[st
         ...
 ```
 
-이어서 모듈 상단 `MIN_TRIM_N = 100`·`MIN_GROUP_N = 30` 상수 2줄 삭제. `compute_limits` docstring의 `MIN_TRIM_N` 언급도 정리.
+이어서 모듈 상단 `MIN_TRIM_N = 100`·`MIN_GROUP_N = 30` 상수 2줄 삭제(값 100은 `cfg.min_trim_n`으로 이동, `MIN_GROUP_N`은 완전 폐기). `compute_limits` docstring의 `MIN_TRIM_N` 언급도 정리.
 
 > **테스트 보강**: Step 5의 `test_compute_limits_always_trims`에 더해, **n<100 그룹이 있으면 `RuntimeError`가 나는지** 검증하는 테스트를 추가한다:
 > ```python
