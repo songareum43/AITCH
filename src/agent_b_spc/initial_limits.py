@@ -365,6 +365,11 @@ def main() -> None:
         "sensors_settled": SENSORS_SETTLED + DERIVED_SETTLED,
         "sensors_transient_only": SENSORS_TRANSIENT_ONLY,
         "limit_version": INITIAL_LIMIT_VERSION,
+        "decisions_applied": ["C6_1_baseline_excluded", "C54_C56_settled", "D_CH5960_excluded",
+                              "combo2_quantile_2track", "config_migration"],
+        "notes": ["C54/C56 정착 step4=KEEP(광폭 ±3σ, self-FA 0% — 사실상 무력, W7 백로그), "
+                  "step1/5/6/7=상수0(zero_sigma→EXCLUDE). step5 부분보고 n≈2,397(값 0). "
+                  "물리 확인 백로그: step4 광폭이 신호인지 두 위치 분산인지(W7 감시 유효성 재검토)."],
     }
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
 
