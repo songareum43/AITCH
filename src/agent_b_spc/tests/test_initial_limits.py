@@ -24,6 +24,7 @@ def _write_cfg(tmp_path: Path, spc: dict | None = None, limit_engine: dict | Non
             "cv_warn": 0.5,
             "q_low": 0.00135,
             "q_high": 0.99865,
+            "min_trim_n": 100,
             **(spc or {}),
         },
     }
@@ -54,3 +55,60 @@ def test_limitconfig_missing_key_names_the_key(tmp_path):
     p.write_text(yaml.safe_dump(data), encoding="utf-8")
     with pytest.raises(KeyError, match="cv_warn"):
         il.LimitConfig.load(p)
+
+
+def _synthetic_reset_df():
+    """PM 리셋 후 C6_0(전)→C6_1(실험)→C6_0(복귀) 3블록 합성."""
+    rows = []
+    wid = 0
+    def block(recipe, n, t0, c33):
+        nonlocal wid
+        for i in range(n):
+            wid += 1
+            # 각 wafer 1 step(4)·settled 1점 — 값은 recipe로 구분
+            rows.append(dict(C64=f"W{wid:04d}", C6=recipe, C7=4, C42=0, C24="C24_0",
+                             C10=t0 + wid, C33=c33, C11=-220.0, C12=-5.0, C59=50.0, C60=60.0,
+                             C15=1.0, C16=1.0, C17=50.0, C9=50.0, C31=100.0, C32=1.0,
+                             C57=1.0, C58=1.0, C61=-10.0, C62=100.0, C63=5.0,
+                             C18=1.0, C27=1.0, C54=1.0, C56=1.0, C20=0, C6_dummy=0))
+    block("C6_0", 20, 1_000, c33=5)     # 실험 前 (리셋 직후 → c33 상승 지점)
+    block("C6_1", 5, 2_000, c33=5)      # 실험
+    block("C6_0", 600, 3_000, c33=5)    # 복귀
+    df = pd.DataFrame(rows)
+    # 리셋 지점 생성: 첫 블록 앞에 c33 큰 wafer 하나
+    head = df.iloc[:1].copy(); head["C64"] = "W0000"; head["C33"] = 99; head["C10"] = 0
+    return pd.concat([head, df], ignore_index=True)
+
+
+def test_sample_is_return_block_only(tmp_path):
+    cfg = il.LimitConfig.load(_write_cfg(tmp_path))
+    df = _synthetic_reset_df()
+    sample, meta = il.determine_sample_wafers(df, cfg)
+    sample_recipes = df[df.C64.isin(sample)].groupby("C64")["C6"].first()
+    assert (sample_recipes == "C6_0").all()                 # C6_1 없음
+    # 복귀 블록만 (실험 前 20장 제외)
+    assert meta["excluded_experimental"]["C6_1"]["n"] == 5
+    assert meta["excluded_experimental"]["C6_0_pre_experiment"]["n"] == 20
+
+
+def test_compute_limits_always_trims(tmp_path):
+    cfg = il.LimitConfig.load(_write_cfg(tmp_path))
+    # n=150(게이트 통과) — 극단치 2개가 트림돼 σ 작아지고 low_n 플래그 없음
+    vals = [10.0] * 148 + [1000.0, -1000.0]
+    summ = pd.DataFrame({
+        "C24": "C24_0", "C6": "C6_0", "C7": 4, "sensor_window": "settled",
+        "sensor_id": "C11", "C64": [f"W{i}" for i in range(150)],
+        "t0": range(150), "value": vals,
+    })
+    out = il.compute_limits(summ, cfg)
+    row = out.iloc[0]
+    assert row["sigma"] < 50            # 극단치 트림됨 → σ 작음
+    assert "low_n" not in row["qa_flags"]   # low_n 플래그 제거됨
+
+
+def test_small_group_raises(tmp_path):
+    cfg = il.LimitConfig.load(_write_cfg(tmp_path))
+    summ = pd.DataFrame({"C24":"C24_0","C6":"C6_0","C7":4,"sensor_window":"settled",
+        "sensor_id":"C11","C64":[f"W{i}" for i in range(50)],"t0":range(50),"value":[10.0]*50})
+    with pytest.raises(RuntimeError, match="n<100"):
+        il.compute_limits(summ, cfg)

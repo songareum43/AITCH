@@ -59,6 +59,7 @@ class LimitConfig:
     cv_warn: float
     q_low: float
     q_high: float
+    min_trim_n: int
 
     @classmethod
     def load(cls, path=CONFIG_PATH) -> "LimitConfig":
@@ -75,12 +76,10 @@ class LimitConfig:
             cv_warn=float(_key(spc, "cv_warn", "spc", path)),
             q_low=float(_key(spc, "q_low", "spc", path)),
             q_high=float(_key(spc, "q_high", "spc", path)),
+            min_trim_n=int(_key(spc, "min_trim_n", "spc", path)),
         )
 
 
-# 죽은 코드 아님 — Stage B(Task 4)에서 제거. Stage A는 기존 동작 유지.
-MIN_TRIM_N = 100
-MIN_GROUP_N = 30
 INITIAL_LIMIT_VERSION = "v1"
 
 # SPC 대상 센서 (API_Contract_명세서.md 0절 "SPC 대상 ✅" 기준)
@@ -120,23 +119,37 @@ def load_data(path: Path) -> pd.DataFrame:
 
 
 def determine_sample_wafers(df: pd.DataFrame, cfg: LimitConfig) -> tuple[list[str], dict]:
-    """표본 구간 확정 (A8 + A7).
+    """표본 구간 확정 (A8+A7 + R1 복귀 블록).
 
-    마지막 C33 리셋(PM) 이후 세그먼트에서 seasoning(첫 cfg.seasoning_wafers장)을
-    제외한 wafer ID 목록과 메타 정보를 반환한다.
+    마지막 PM 리셋(C33 증가) 세그먼트에서, C6_1 실험 블록 **이후**의 연속 C6_0(복귀 블록)만
+    표본으로 쓴다. 실험 前 C6_0는 '현재 레짐 창 밖'으로 제외(갭 가로지름 방지 — 설계 R1).
+    seasoning(A7)은 복귀 블록엔 post-PM wafer가 없어 의미상 N/A이나 코드 일관성 위해 유지(무영향).
     """
-    w = (
-        df.groupby("C64")
-        .agg(t0=("C10", "min"), c33=("C33", "max"))
-        .sort_values("t0")
-        .reset_index()
-    )
+    w = (df.groupby("C64")
+         .agg(t0=("C10", "min"), c33=("C33", "max"), recipe=("C6", "first"))
+         .sort_values("t0").reset_index())
     reset_idx = w.index[w["c33"] < w["c33"].shift(1)].tolist()
     if not reset_idx:
         raise ValueError("C33 리셋 지점을 찾지 못했습니다 — 표본 구간(A8)을 확정할 수 없습니다.")
     last_reset = reset_idx[-1]
     segment = w.iloc[last_reset:]
-    sample = segment.iloc[cfg.seasoning_wafers:]
+
+    exp = segment[segment["recipe"] == "C6_1"]
+    if not exp.empty:
+        last_exp_t0 = exp["t0"].max()
+        return_block = segment[(segment["recipe"] == "C6_0") & (segment["t0"] > last_exp_t0)]
+        pre_exp = segment[(segment["recipe"] == "C6_0") & (segment["t0"] < exp["t0"].min())]
+    else:
+        return_block = segment[segment["recipe"] == "C6_0"]
+        pre_exp = segment.iloc[0:0]
+
+    sample = return_block.iloc[cfg.seasoning_wafers:]
+
+    def _period(s):
+        if s.empty:
+            return [None, None]
+        return [str(pd.to_datetime(s["t0"].min(), unit="s")),
+                str(pd.to_datetime(s["t0"].max(), unit="s"))]
 
     meta = {
         "reset_wafer": str(w.loc[last_reset, "C64"]),
@@ -144,15 +157,15 @@ def determine_sample_wafers(df: pd.DataFrame, cfg: LimitConfig) -> tuple[list[st
         "segment_wafers": int(len(segment)),
         "seasoning_excluded": cfg.seasoning_wafers,
         "sample_wafers": int(len(sample)),
-        "sample_period": [
-            str(pd.to_datetime(sample["t0"].min(), unit="s")),
-            str(pd.to_datetime(sample["t0"].max(), unit="s")),
-        ],
+        "sample_period": _period(sample),
+        "excluded_experimental": {
+            "C6_1": {"n": int(len(exp)), "period": _period(exp)},
+            "C6_0_pre_experiment": {"n": int(len(pre_exp)), "period": _period(pre_exp),
+                                    "reason": "현재 레짐 창 밖(실험 前 생산)"},
+        },
     }
-    logger.info(
-        "표본 구간: 리셋 wafer=%s(%d번째) → 세그먼트 %d장 − seasoning %d장 = 표본 %d장",
-        meta["reset_wafer"], last_reset, len(segment), cfg.seasoning_wafers, len(sample),
-    )
+    logger.info("표본(복귀 블록): C6_0 %d장 − seasoning %d = %d장 / 제외 C6_1 %d·실험前 C6_0 %d",
+                len(return_block), cfg.seasoning_wafers, len(sample), len(exp), len(pre_exp))
     return sample["C64"].tolist(), meta
 
 
@@ -203,20 +216,27 @@ def compute_limits(summaries: pd.DataFrame, cfg: LimitConfig) -> pd.DataFrame:
 
     표본은 그룹별 시간순 최근 min(cfg.rolling_n, n)장 — 멘토 산식("최근 N 표본
     rolling mean ± 3σ", A4)을 t=0에 적용한 결과가 초기값이 되도록 한다.
-    표본이 MIN_TRIM_N 이상이면 양쪽 cfg.trim_quantile씩 트림 후 재계산해
-    극단치로 인한 σ 부풀림을 방지한다. 가성알람율(트림 전 표본의 한계
-    이탈 비율)을 함께 산출해 QA에 사용한다.
+    양쪽 cfg.trim_quantile씩 항상 트림 후 재계산해 극단치로 인한 σ 부풀림을
+    방지한다(선검증 게이트로 소표본은 사전 차단하므로 트림은 항상 적용).
+    가성알람율(트림 전 표본의 한계 이탈 비율)을 함께 산출해 QA에 사용한다.
     """
-    rows = []
     group_cols = ["C24", "C6", "C7", "sensor_window", "sensor_id"]
+
+    # 선검증 게이트 ① (설계 §5): 전 그룹 n≥cfg.min_trim_n — 미달 시 하드 실패 중단.
+    #   소표본을 조용히 트림해 왜곡하지 않는다. 현 데이터는 전 그룹 ≥500이라 무발동(미래 안전망).
+    #   임계는 config min_trim_n 재사용(헌법 6-1). 게이트 ② t0 연속성은 R1 필터로 구조 보장 → 미구현(§5 ② redundant).
+    sizes = summaries.groupby(group_cols).size()
+    small = sizes[sizes < cfg.min_trim_n]
+    if len(small):
+        raise RuntimeError(
+            f"n<{cfg.min_trim_n} 그룹 {len(small)}건 — 트림 항상-적용 가정 위반, 재검토 필요: {small.to_dict()}")
+
+    rows = []
     for keys, g in summaries.groupby(group_cols):
         values = g.sort_values("t0")["value"].to_numpy()[-cfg.rolling_n:]
         n_raw = len(values)
-        if n_raw >= MIN_TRIM_N:
-            lo, hi = np.quantile(values, [cfg.trim_quantile, 1 - cfg.trim_quantile])
-            trimmed = values[(values >= lo) & (values <= hi)]
-        else:
-            trimmed = values
+        lo, hi = np.quantile(values, [cfg.trim_quantile, 1 - cfg.trim_quantile])
+        trimmed = values[(values >= lo) & (values <= hi)]      # 트림은 σ-track 전용
         mu = float(np.mean(trimmed))
         sigma = float(np.std(trimmed, ddof=1)) if len(trimmed) > 1 else 0.0
         ucl = mu + cfg.k_sigma * sigma
@@ -231,8 +251,7 @@ def compute_limits(summaries: pd.DataFrame, cfg: LimitConfig) -> pd.DataFrame:
         cv = abs(sigma / mu) if mu != 0 else float("inf")
 
         flags = []
-        if n_raw < MIN_GROUP_N:
-            flags.append("low_n")
+        # low_n 제거 (MIN_GROUP_N 죽은 코드) — 소표본 가드는 B4-3
         if sigma == 0.0 or not np.isfinite(sigma):
             flags.append("zero_sigma")
         if false_alarm_pct > cfg.false_alarm_warn_pct:
