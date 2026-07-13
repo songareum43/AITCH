@@ -33,8 +33,8 @@
        C54/C56은 과도 전용에서 정착 센서로 재분류(아래 회의 결정 참조).
 ```
 
-실행: `python -m src.agent_b_spc.initial_limits` (파라미터는 파일 상단 상수 —
-`config/params.yaml` 생성 시 이관 예정)
+실행: `python -m src.agent_b_spc.initial_limits` (파라미터는 `config/params.yaml`에서
+로드 — `LimitConfig`)
 
 ## QA 플래그 (5종)
 
@@ -94,7 +94,8 @@ KEEP      : 활성·정상. [감시]
   분위수)** 대상. D_VDC_RES는 F14 판단(2026-07-10)으로 EXCLUDE(감시 가치 없음 — 계산은
   드리프트 트리거 후보로 보존).
 
-**신규 파라미터**(B 권한 — config 확인 필요): `ACTIVITY_MIN=0.05`, `MAG_MIN=0.10`.
+**파라미터**: `activity_min=0.05`, `mag_min=0.10` — `config/params.yaml`(spc)에 등재되어
+`WhitelistConfig`로 로드.
 
 실행: `python -m src.agent_b_spc.monitoring_whitelist`
 
@@ -244,9 +245,9 @@ C6_0  6824장  (2019-01-01 ~ 02-08)   생산 복귀
 - [ ] **결정 B = B-2** → B2-1 아닌 **B3-1 엔진**(`nelson_engine.py`)에 반영 (KEEP\* 그룹은 σ-존 룰 N5~N8 제외·N1 분위수) — **미착수**, 엔진은 아직 `method`/`q_low`/`q_high`를 안 읽음.
 - [x] 재생성 → `initial_limits_v1.csv`/화이트리스트/QA 갱신 (초기 baseline = `v1`, 77그룹).
 
-**2단계 — config 이관 (담당 B + PM)** — *부분 완료 (2026-07-08)*
+**2단계 — config 이관 (담당 B + PM)** — *✅ 완료*
 - [x] **확정 3종(k=3.0·N=500·seasoning=10) → `initial_limits.py`가 `config/params.yaml`(limit_engine) 로드**. 합의안 v1.7에서 B 확정, `load_limit_config()` 추가 (헌법 6-1).
-- [ ] **신규 파라미터를 `config/params.yaml`에 추가 제안 (PM 협의) — 아직 미진행.** `TRIM_QUANTILE·MIN_TRIM_N·MIN_GROUP_N·FALSE_ALARM_WARN_PCT·CV_WARN`(initial_limits) + `ACTIVITY_MIN·MAG_MIN`(monitoring_whitelist)은 config 미등재 → 현재 코드 상수(TODO 표기). PM에게 config 등재 **제안 필요**. 등재 후 코드가 config 참조하도록 교체.
+- [x] **신규 파라미터를 `config/params.yaml`에 등재 완료.** `trim_quantile·false_alarm_warn_pct·cv_warn`(+`q_low`/`q_high`, 조합② 분위수)은 `LimitConfig`(`initial_limits.py`)가, `activity_min·mag_min`은 `WhitelistConfig`(`monitoring_whitelist.py`)가 `config/params.yaml`(spc)에서 로드한다. `min_trim_n`도 트림 게이트 임계로 `LimitConfig`가 로드해 사용 중. `min_group_n`은 config에는 등재되어 있으나 현재 코드에서 참조하지 않음(C6_1 제외 이후 low_n 미발동 — 위 1단계 참조, 재검토 대상).
 - [ ] **A4 N=500 근거 재검토 (B 소유 — `사이클_정의_v1.md` F1)**: 처리율이 **170→231 wafer/일**로 정정되어 N=500이 "3일치"가 아니라 **약 2일치**로 짧아짐. 값(500)은 유지하되 "최근 구간" 의도 유지 위해 창 길이 재확인. config 주석("3일치")도 갱신 대상(PM 소유 파일).
 
 **3단계 — 챔버 매핑 (PM 협의, 담당 B + PM)** — *방식 확인됨 (2026-07-08)*
