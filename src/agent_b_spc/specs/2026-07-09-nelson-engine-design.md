@@ -3,7 +3,7 @@
 - **작성**: 팀원 B (송아름), 2026-07-09
 - **task**: B3-1 (Nelson N1~N8 + Window 단위 집계) — 선행 B2-1 완료
 - **DoD**: 유닛테스트 8/8 룰 통과
-- **상태**: 설계 승인 완료 → 구현 계획 단계로
+- **상태**: ✅ **구현 완료** — 원엔진 N1~N8(47 tests) + **조합②(결정 B) 반영**(PR #23, 2026-07-13): method='quantile'→N1 분위수경계·N5~N8 제외 + skip 로그·time_gap config. 72 tests.
 - **개정(2026-07-09, 스펙 리뷰 반영)**: N1 level-trigger(기획서 4-3), N3/N4 동점·경계 strict,
   zone-less 룰 관리선 필드, 리셋 ② = 버퍼유지+silent re-baseline(헌법 1-1), time-gap 느슨한 안전망,
   동시성 모델(파티션당 인스턴스·lock-free) 추가. F14 C11 주의·time-gap 근거(231/일·48h).

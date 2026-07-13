@@ -1,5 +1,7 @@
 # Nelson Rule 판정 엔진 (B3-1) Implementation Plan
 
+> **✅ 완료** — 원엔진 N1~N8·버퍼·리셋·trigger 구현(47 tests) + 후속 정리(refactor/nelson-minor-cleanup) + **조합②(결정 B) 반영(PR #23, 2026-07-13)**. 라이브 배선(DB조회·alert·Kafka)은 B3-2/B4-1/D0-2로 분리.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** `fdc.raw` 센서값 + B2-1 관리선을 입력으로 Nelson Rule N1~N8을 실시간 판정해 위반(pre-alert) 목록을 내는, Kafka·DB·alert와 분리된 순수·상태 엔진을 구현한다.
