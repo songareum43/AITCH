@@ -91,6 +91,12 @@ def test_sample_is_return_block_only(tmp_path):
     assert meta["excluded_experimental"]["C6_0_pre_experiment"]["n"] == 20
 
 
+def test_meta_returnblock_arithmetic_consistent(tmp_path):
+    cfg = il.LimitConfig.load(_write_cfg(tmp_path))
+    _sample, meta = il.determine_sample_wafers(_synthetic_reset_df(), cfg)
+    assert meta["return_block_wafers"] - meta["seasoning_excluded"] == meta["sample_wafers"]
+
+
 def test_compute_limits_always_trims(tmp_path):
     cfg = il.LimitConfig.load(_write_cfg(tmp_path))
     # n=150(게이트 통과) — 극단치 2개가 트림돼 σ 작아지고 low_n 플래그 없음

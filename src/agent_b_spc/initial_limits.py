@@ -155,6 +155,7 @@ def determine_sample_wafers(df: pd.DataFrame, cfg: LimitConfig) -> tuple[list[st
         "reset_wafer": str(w.loc[last_reset, "C64"]),
         "reset_position": int(last_reset),
         "segment_wafers": int(len(segment)),
+        "return_block_wafers": int(len(return_block)),
         "seasoning_excluded": cfg.seasoning_wafers,
         "sample_wafers": int(len(sample)),
         "sample_period": _period(sample),
@@ -298,9 +299,11 @@ def write_qa_report(limits: pd.DataFrame, meta: dict, path: Path) -> None:
         "# 초기 실력치 v1 — QA 리포트",
         "",
         f"- 생성: {datetime.now(timezone.utc).isoformat()}",
-        f"- 표본: PM 리셋({meta['reset_wafer']}) 이후 {meta['segment_wafers']}장 − "
+        f"- 표본: PM 리셋({meta['reset_wafer']}) 이후 복귀 블록 {meta['return_block_wafers']}장 − "
         f"seasoning {meta['seasoning_excluded']}장 = {meta['sample_wafers']}장 "
         f"({meta['sample_period'][0]} ~ {meta['sample_period'][1]})",
+        f"- 제외(실험구간): C6_1 {meta['excluded_experimental']['C6_1']['n']}장 · "
+        f"실험前 C6_0 {meta['excluded_experimental']['C6_0_pre_experiment']['n']}장",
         f"- 관리선 그룹 수: {len(limits)} / QA 플래그 그룹: {len(flagged)}",
         "",
         "## 플래그 요약",
