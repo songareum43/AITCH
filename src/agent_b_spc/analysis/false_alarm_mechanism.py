@@ -8,6 +8,9 @@
   - 분위수 관리선으로 바꾸면 그 오탐이 사라지나
 
 표본 = 복귀 블록(설계 R1 정합, 2026-07-12)
+σ-FA는 **배포 관리선과 동일**하게 산출한다(최근 500장·1% 트림 σ) — untrimmed 전-wafer σ로 재면
+밴드가 넓어 오탐이 과소평가돼 "일부 그룹은 σ가 낫다"는 오해를 만든다(정정 2026-07-13). 트림 기준으로는
+6그룹 전부 σ-FA(2.6~4.2%) > 분위수-FA(0.2~0.4%).
 """
 import numpy as np
 import pandas as pd
@@ -32,13 +35,17 @@ def skew(x):
 
 print(f"{'그룹':10s} {'skew':>6s} {'평균-중앙값(σ)':>12s} "
       f"{'오탐%':>6s} {'└위쪽':>6s} {'└아래':>6s} {'꼬리쪽?':>7s} {'분위수후%':>8s}")
+# 배포 관리선과 동일 산출(params.yaml 값): 최근 ROLLING_N·σ는 1% 트림 표본·FA는 트림 전 v에 적용
+ROLLING_N, TRIM_Q, Q_LOW, Q_HIGH = 500, 0.01, 0.00135, 0.99865
 for sen, st in groups:
     g = df[(df.C7==st)&(df.C42==0)&(df.C6=="C6_0")&(df.C64.isin(post))]
-    # wafer 요약(정착 평균) — baseline 단위
-    v = g.groupby("C64")[sen].mean().dropna().to_numpy()
+    # wafer 요약(정착 평균) — baseline 단위, 최근 ROLLING_N장(배포 롤링 창)
+    v = g.groupby("C64")[sen].mean().dropna().to_numpy()[-ROLLING_N:]
     if len(v) < 30:
         continue
-    mu, sd = v.mean(), v.std()
+    lo_t, hi_t = np.quantile(v, [TRIM_Q, 1-TRIM_Q])
+    vt = v[(v>=lo_t)&(v<=hi_t)]                       # 1% 트림(σ-track 전용)
+    mu, sd = vt.mean(), vt.std(ddof=1)                # 배포 center/σ = 트림 표본에서
     med = np.median(v)
     ucl, lcl = mu+3*sd, mu-3*sd
     hi = (v > ucl).mean()*100
@@ -47,8 +54,8 @@ for sen, st in groups:
     sk = skew(v)
     # 오탐이 skew 긴 꼬리쪽에 쏠렸나
     tail = "위(우꼬리)" if (sk>0 and hi>=lo) else ("아래(좌꼬리)" if (sk<0 and lo>=hi) else "혼합")
-    # 분위수 관리선(0.135%~99.865%)으로 바꾸면 자기표본 오탐
-    qlo, qhi = np.quantile(v,0.00135), np.quantile(v,0.99865)
+    # 분위수 관리선(0.135%~99.865%, 트림 전 v)으로 바꾸면 자기표본 오탐
+    qlo, qhi = np.quantile(v, [Q_LOW, Q_HIGH])
     fa_q = ((v<qlo)|(v>qhi)).mean()*100
     print(f"{sen}-s{st:<6d} {sk:>6.2f} {(mu-med)/sd:>12.2f} "
           f"{fa:>6.2f} {hi:>6.2f} {lo:>6.2f} {tail:>7s} {fa_q:>8.2f}")
