@@ -14,7 +14,7 @@ limit_engine:
   reset_delta_max_pct: 5.0              # A2 1회 재설정 폭 상한 (정기 자동 적용 한계 겸함)
   reset_cum_max_pct_per_cycle: 10.0     # A3 PM 사이클 내 누적 상한
   recalc_method: rolling_mean_3sigma    # A4 [멘토확정] EWMA 폐기
-  rolling_window_n: 500                 # A4 ≈3일치 "최근 구간" (E2 확정 후 재점검)
+  rolling_window_n: 500                 # A4 값 유지 확정 (B4-4, 2026-07-11) — 처리율 231 정정으로 ≈2일치, "최근 구간" 의도 유지
   shadow_eval_wafers: 30                # A5 (승인 필요 재설정만 섀도 평가)
   shadow_pass_missed_detection_max: 0   # A6
   shadow_pass_false_alarm_reduction_min_pct: 35.0  # A6 (M5 지표 동일)
@@ -33,6 +33,18 @@ spc:
   crazy_wafer:                          # B9 [데이터확정] 1장 spot → 자동 HOLD → 승인 스크랩
     predicted_c65_threshold: 1572       #    train P99 (오발동 실측 후 P99.9=상향 재검토)
     anomaly_score_multiplier: 3.0       #    OR 조건 유지 (미탐 비용 > 오탐 비용)
+  # --- B 신규 등재 (2026-07-10 PM 승인 — 코드 상수 → config 이관, 헌법 6-1. 출처: B 목록) ---
+  trim_quantile: 0.01                   # 그룹 내 극단치 트림 비율 (양쪽 각 1% — σ 부풀림 방지, initial_limits)
+  min_trim_n: 100                       # 트림 적용 최소 표본 수 (이하면 원본 그대로)
+  min_group_n: 30                       # 표본 부족 QA 플래그(low_n) 기준
+  false_alarm_warn_pct: 2.0             # 자기표본 재적용 오탐율 경고 기준(%) — initial_limits·monitoring_whitelist 공용 (단일 등재)
+  cv_warn: 0.5                          # 변동계수(σ/|center|) 경고 기준 (넓은 한계 감지)
+  activity_min: 0.05                    # 준-꺼짐 판정 — 센서 최대 range 대비 활성도 임계
+  mag_min: 0.10                         # 준-꺼짐 판정 — 센서 최대 |center| 대비 크기 임계
+  time_gap_threshold_hours: 72          # Nelson 버퍼 리셋 시간공백 임계(h — >관측 최대 양성공백)
+  context_score_pred_weight: null       # B7 후속 [TODO — B4-1 착수 시 B 확정] predicted_c65 심각도 가중치.
+                                        #   단독 알람 불가·센서 알람에만 가산 + 가한계 Phase 0~1 구간 가중 0 (2026-07-10 확정).
+                                        #   ※ B 제안의 별도 context_score: 섹션 대신 spc 내 등재 — context_score_agent_min(B7)과 나란히 (섹션 통일)
 
 incident:                               # PM 권한
   merge_window_wafers: 20               # B5 같은 chamber 병합 창
@@ -42,19 +54,22 @@ incident:                               # PM 권한
 qual:
   wafer_count: 5                        # C1
   pass_ae_max: 0.2                      # C2
-  pass_tttm_gap_max_pct: 1.0            # C2
+  pass_sigma_gap_max: 3.0               # C2 ✅교체 확정 (2026-07-11 회의) — 구 pass_tttm_gap_max_pct(1.0%) 폐기.
+                                        #    σ-갭 판정식: 기준 산포 = 직전 사이클 전체·C12 제외·과도 제외 (사이클_정의 F12·R1)
   pass_nelson_violations_max: 0         # C2
-  pass_c65_max: 1404                    # C2 train P95
+  pass_c65_max: 1404                    # C2 train P95 — ⚠ 운영 C65는 proxy 예측값(Qual은 WT 미경유): 과도기 기여 없음 명시 (7/11)
 
 ct:
-  ct1_trigger: null                     # C3 ⏸ 보류 — (안) pm_cycle_end. 오늘(7/7) 회의에서 A 모델 결론과 함께 확정
-  ct1_window_cycles: null               # C4 ⏸ 보류 — (안) 3 (최근 3개월 상당 sliding window)
+  ct1_trigger: pm_cycle_end             # C3 ✅멘토 확정 (2026-07-11 — 선진행 값 그대로) C33 리셋 감지
+  ct1_window_cycles: 3                  # C4 ✅멘토 확정 (7/11) 최근 3개월 상당 sliding window (K=3)
   ct1_promote_min_rmse_gain_pct: 3.0    # C5 champion–challenger 승격 기준
   ae_anomaly_threshold: 0.2             # C6 (Qual 기준과 동일값 출발)
-  model_r2r:                            # C7·C8 ⏸ 보류 — PM 제안(당 사이클 rolling bias, 검증 완료)은 회의 확정 대기
-    bias_max_rmse_ratio: null           # C7 — (안) 1.0 (|bias| ≤ 1.0×train RMSE clamp, 초과 = Incident)
-    residual_window_n: null             # C8 — (안) 500 (당 사이클 fdc.actual 잔차 rolling mean 창)
-    reset_on_pm: null                   # C8 — (안) true (PM 시 bias=0 리셋)
+  model_r2r:                            # C7·C8 ✅멘토 확정 (7/11 — 데이터 검증: 무보정 513 / 당레짐 rolling 85)
+    bias_max_rmse_ratio: 1.0            # C7 |bias| ≤ 1.0 × train RMSE clamp, 초과분 = Incident 신호
+    residual_window_n: 500              # C8 "마지막 요란 PM 이후" fdc.actual 잔차 rolling mean 창
+    reset_on: loud_pm_verdict           # C8 요란 판정 PM에서만 bias=0 리셋, 소정비·조용 PM은 bias 연속 (신규 결정 5)
+                                        #    ※ 구 placeholder 'reset_on_pm: bool'은 全PM 리셋 의미 — 신규 결정 5와 모순이라 키 교체
+    min_labels_for_auto: 50             # 자동 적용 최소 표본 (SE≈σ/√50≈10.7 — 사이클_정의 §4). ✅ 회의 확정 (2026-07-11, C3478와 함께)
 
 # --- D. Agent / LLM (C 신은비) --------------------------------------------------
 agent:
@@ -68,10 +83,11 @@ agent:
   recipe_delta_max_pct: 3.0             # D6 setpoint ±3% / 1회 (초과 제안 = 에스컬레이션)
 
 llm:                                    # 운용 방침: 로컬 LLM + AWS GPU 셀프호스팅 (외부 API 미사용)
-  embedding_model: BAAI/bge-m3          # D7 ✅확정 hybrid. 단일소스=kb_schema.yaml embedding.model.
-                                        #   벤치 2026-07-09(5컬렉션 47문항): bge-m3 hybrid MRR 0.901·hit@3 0.96 1위 → KORPatent·Qwen3 탈락
-  kb_seed_target_chunks: 10000          # D8 KB 5종 합산 (배분 비율 미정 · 현재 시딩 1,372: em624/hc500/lim170/rcp78, pk0=DRAM 보류)
-  gen_model: qwen3:30b-a3b              # D9 ✅확정(2026-07-10 재대결): 판정정확도 11/12 vs exaone 9/12 + 순수지연 1.8s(warmup후) + enum준수 1.0. ※자유텍스트 리포트는 사고과정 억제(/no_think + num_predict↑) 프롬프트 필요 — 리포트 에이전트에서 적용
+  embedding_model: bge-m3               # D7 ✅확정 (C 벤치 2026-07-09, g6e — 골든셋 47문항 MRR 0.901 1위, hybrid dense+sparse)
+  embedding_mode: hybrid                # D7 dense+sparse (dense 단독 0.890 대비 우위)
+  kb_seed_target_chunks: 10000          # D8 KB 5타입 합산 목표 — ✅달성 (7/11 실측 13,481청크, W6 목표 3주 선행)
+  gen_model: qwen3:30b-a3b              # D9 ✅확정 (C 재대결 2026-07-10 — 판정 11/12·action 12/12·순수지연 1.8s, exaone 9/12 대비). exaone3.5:32b = 리포트 폴백 보류
+                                        #   ※ 리포트 영어 사고과정 누출은 /no_think + num_predict 상향으로 해결 (JSON 출력엔 무영향). ⚠ 최종 LLM 재확인 중(사용자)
   temperature: 0.15                     # D10 (0.1~0.2 — 벤치로 최종화)
   max_output_tokens: 2000               # D11 (리포트 템플릿 확정 후 재조정)
   seed: 42                              # D12 시연 재현성
@@ -99,13 +115,14 @@ simulator:
   chamber_count: 6                      # E1
   demo_speedup: 30                      # E2 (3초 → 0.1초)
   chamber_offset_sigma: 0.5             # E3 실데이터 센서 std 대비 랜덤 오프셋 폭
-  throughput_wafers_per_day: 170        # 근거: train 세그먼트 날짜 (3,692/23일 · 8,247/47일)
+  chamber_noise_sigma: 0.05             # E3-보조 행 단위 노이즈 폭 (센서 std 비율) — 코드 매직넘버 이관 (헌법 6-1)
+  throughput_wafers_per_day: 231        # 근거: 3분할 합산 15,919장÷69일=230.7 실측 (구 170은 train 단독 과소집계, 2026-07-08 정정)
   pm_cycle_months: 4                    # 기본 챔버 PM 주기 (equipment_02는 3 — EAL pm_config에서 오버라이드)
   label_delay:                          # E6 [비율 정의 — 스케일 불변]
     months: 2                           #    fail bit(C65)는 fab out 후 확보 가정
     cycle_ratio_pm4mo: 0.5              #    = 2/4 (PM 4개월 챔버)
     cycle_ratio_pm3mo: 0.667            #    = 2/3 (PM 3개월 챔버)
-    approx_wafers_fullscale: 10200      #    참고: 170/일 × 60일 (데모 축소 시 비율로 재계산)
+    approx_wafers_fullscale: 13900      #    참고: 231/일 × 60일 (데모 축소 시 비율로 재계산 — 2026-07-08 처리율 정정)
 
 operations:
   pending_timeout_h: 24                 # E4 (데모 모드에서는 비활성)

@@ -31,8 +31,8 @@
 | A3-3 | A | AE Drift/Anomaly Score 산출 연동 (→ Context Score 입력으로 공급) | A3-1 | 스코어가 fdc.alert 입력으로 공급 |
 | B3-1 | B | Nelson N1~N8 전체 구현 + **Window 단위 집계**(C42 기반 2윈도우). **입력 = fdc.raw만 (C65 불필요)** *(v3)* | B2-1 *(A 무관)* | 유닛테스트 8/8 룰 통과 |
 | B3-2 | B | spc_violations·tttm_comparisons DB 적재 | B3-1 | 라이브 적재 확인 |
-| C3-1 | C | Qdrant 마이그레이션 완료 + 4종 KB 컬렉션 생성 (payload 스키마: equipment/chamber/sensor/rule_id/PM근접) | C2-1 | 필터+벡터 검색 쿼리 동작 |
-| C3-2 | C | Cold Start 시딩 — 공개 매뉴얼(**PDF/PPT 페이지 청킹→Vision LLM, 임베딩 Qwen** — v4.5 멘토 조언) + 시뮬레이션 사례 적재 (**사례 생성은 PM 제공**, W6까지 누적 합성 ≥1만 건 목표) | C3-1, P3-1 | KB별 최소 문서 수 확보 |
+| C3-1 | C | Qdrant 마이그레이션 완료 + KB 구축 — **5타입 체계** *(2026-07-07 C 제안 채택)*: 벡터 3컬렉션(error_manual·process_knowledge·historical_case, `_v1`) + PG 이력 2종(limit·recipe corrections) 겸용 (payload: equipment/chamber/sensor/rule_id/PM근접 + **doc_id/case_id 페어링 키**) | C2-1 | 필터+벡터 검색 쿼리 동작 |
+| C3-2 | C | Cold Start 시딩 — 공개 매뉴얼(**페이지 청킹→Vision LLM 캡션→적재**, 파서·임베딩은 C 벤치 후 확정 — D7 위임) + 시뮬레이션 사례 적재 (**사례 생성은 PM 제공** — `generate_synthetic_cases.py` 전달됨, W6까지 누적 합성 ≥1만 건 목표) | C3-1, P3-1 | KB별 최소 문서 수 확보 |
 | P3-1 | PM | 시뮬레이터 확장 1차: 멀티챔버 복제(오프셋+노이즈) + 시나리오 주입기(YAML) | P2-2 | drift 시나리오 1개 주입 → B의 알람 발생 |
 | P3-2 | PM | React 스캐폴드 + FastAPI Gateway 뼈대 + WebSocket/SSE 채널 | — | S0 레이아웃 + /health 연동 |
 
@@ -128,3 +128,19 @@
 6. **주간 게이트**: 매주 금요일 마일스톤 점검 — 2주 연속 지연 항목은 Won't로 강등 (PM 결정)
 7. ~~멘토 답변 대기~~ **전 항목 해소 (7/6)**: 참조 방식(Box Plot)·관리 단위(Step)·산식(rolling±3σ)·재학습(Cycle)·R2R(부활) 확정. 이후 신규 답변은 W5 이전 도착분만 설계 반영
 8. **B5-4(Recipe 정량 엔진)는 회의에서 B 본인 동의 필요** — 부담 시 폴백: A가 모델 what-if 방식으로 산출 (Model R2R과 묶음)
+
+---
+
+## 빌드 백로그 — 기획 마감(2026-07-08) 시 이월된 구현 항목
+
+> 사이클 세계관은 `사이클_정의_v1.md`로 동결됨. 아래는 설계는 확정됐고 **해당 task 착수 시 자연 편입**될 구현 세부 — 미리 스키마/코드를 뜯지 말고, 착수 시점에 반영한다. (잊음 방지용 고정 메모)
+
+| # | 항목 | 붙는 task | 내용 |
+|---|------|----------|------|
+| BL1 | **incidents.incident_type 컬럼 추가** | P4-3 / P6-1 (Incident 백엔드) | 신규 결정 10(레짐 전환 Incident) — `incident_type` 컬럼 신설(ALTER, 헌법 3-2 허용), `regime_transition` 값 사용. 종결 = Phase 2 + R9 완료 |
+| BL2 | **전이 원장 테이블 신설** | A4-3 (Model R2R) | 신규 결정 9(라벨-프리 프라이어) — 요란 전이마다 (Δ채널 벡터·ΔY 점근·τ·A) 기록 → 기울기·템플릿·임계 재캘리브레이션. 신규 테이블(헌법 3-2 허용), CHANGELOG 기록 |
+| BL3 | **프라이어 주입 서브태스크** | A4-3 (bias 초기값) / P5-3 (시뮬 QUAL) | 신규 결정 9 — 요란 판정 시 C17 프라이어를 bias 초기값으로 주입 + '추정' 플래그, D+60 라벨 도착 시 rolling 인수. 스크립트 검증분(check_c17_prior·check_prior_ensemble v1·v2·check_transient_tracker) 재료 활용 |
+| BL4 | **hour 프로파일 적용** | P5-3 / 합성 Y 생성기 | `config/hour_profile_v1.csv`(진폭 41) — **합성 Y 생성 단계에서만** 적용(리플레이엔 이중 계상 금지, 사이클_정의 §3) |
+| BL5 | **pm_log verdict 필드 + 플래그 트리거 전환** | A 모델링 (리네임) | `is_high_regime` 트리거를 유형(major) → **Qual 요란 판정**으로. pm_log에 verdict 필드 추가. 현 데이터 값 동일 — 민지님 모델링 완료 후 |
+
+> 외부 확정 대기(멘토 Q5·Q6, B의 P1 σ-단위, C25 채택)는 `사이클_정의_v1.md` §5-1 보류 칸 참조 — 도착 시 config·문서 갱신.

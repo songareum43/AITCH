@@ -12,6 +12,9 @@
 >
 > **v4.4 개정 요지 (팀 리뷰 반영)**: ① SHAP-Nelson 분리(모델 근거와 통계 근거의 독립 채널화), ② Pipeline B Autoencoder 확정, ③ Pipeline C=판정·기록 / E=원인 추론의 역할 경계 명확화, ④ VM → C65 Proxy Metrology 명명(CD 라벨 부재의 정직한 반영), ⑤ E를 fast-path(동기·규칙)/slow-path(비동기·RAG+LLM)로 분리한 7-Layer 아키텍처, ⑥ CT 재학습 2종 분리(LightGBM 자동 / Autoencoder Qual 검증+승인) 및 PM 후 Qual Wafer 검증 절차 신설, ⑦ 시연 시나리오 2종 확정.
 > **v4.5 개정 요지 (멘토 정정 반영 — 2026-07-06)**: ① **Recipe R2R 부활** — v4.3의 "Recipe 보정 전면 금지"는 멘토 발언의 오해였음이 확인됨. 정정된 원칙: **무승인 자동 적용만 금지**, SHAP 기반 Recipe Tuning 제안 → 엔지니어 승인 → 적용(시뮬레이터 반영) → 효과 검증의 전체 루프를 서비스에 포함 (현업은 Agent가 레거시 DB API로 R2R을 자동 진행하나, 본 시스템은 HITL 게이트 유지 — 차별점). ② **Model R2R 신설** — PM Cycle 초반 실측-예측 격차(Residual)만큼 Bias를 모델에 자동 update (상한 clamp + 기록, 초과분은 Incident 신호). ③ **CT① 재정의** — 트리거 = PM Cycle(C33 리셋 간격) 종료, sliding window(최근 3개월 상당) 재학습, 3 Cycle 예측. ④ **Supervisor 4지선다** (Recipe Tuning 옵션 추가). ⑤ **신호-조치 라우팅 경계** — 모델 신호(SHAP)는 Recipe 제안으로, 실력치는 SPC 통계로만. ⑥ wafer 라우팅 룰(crazy wafer 1장=HOLD→승인 스크랩 / 연속=R2R / 연속 심각=RTD+BM), R² 지표 추가, RAG 개정(Vision LLM 페이지 청킹·Qwen 임베딩·사례 1만+건), C33=RF time 정정.
+> **v4.6 개정 요지 (사이클 정의 확정 + 데이터 재검증 — 2026-07-08)**: **PM 사이클 세계관의 단일 소스는 `docs/사이클_정의_v1.md`** (시뮬레이터·CT·Model R2R·실력치·Qual 공유). 핵심 확정: ① **레짐 대응은 작업 유형(소정비/대PM)이 아니라 Qual 판정(조용/요란)에 건다** — 대PM의 ~70%는 조용이므로 유형 기반 트리거 금지. 피처 `is_post_pm → is_post_loud_pm`(요란 판정 이후), `pm_log.json`에 요란 판정 PM만 기록. ② **처리율 231 wafer/일 정정** (구 170은 train 단독 과소집계 → 3분할 합산 15,919÷69=230.7 실측; label_delay 절대환산 10,200→13,900). ③ **Qual σ-갭 판정식** — 건강 센서 8종(C11·C15·C16·C17·C31·C61·C62·C63, C12 제외) 3σ, 기준=직전 사이클 전체 산포. 운영 주력 = σ-갭 + AE. ④ **시간피처(hour) 실측 확정** — 날짜·배치 통제 후 잔존(진폭 41), 시뮬 재현(합성 Y 생성 시 적용). ⑤ **재분할은 시간(레짐) 기준** — 랜덤 재섞기는 시간피처 성능 착시. ⑥ ~~C25 within-급등 신호(+0.459) 보류~~ → **기각 확정 (2026-07-10, A)**: 레짐 통제 전 confound(레짐 프록시) — M2 gain 23위·직접 투입 CV +3.31 악화, 시뮬 C25-Y 결합 불요. ⑦ **라벨-프리 레벨 프라이어(신규 결정 9)** — 요란 후 예측 천장 문제를 D+0 C17 프라이어(추정)→D+60 rolling bias(실측)→재학습의 3단 릴레이로 해소, 커버리지 486→64 실측(인샘플). ⑧ **레짐 전환 Incident 명시 개설(신규 결정 10/P2)** + **헌법 1-4 "동시 pending 1건" 해석(P3)**. ⑨ 레시피 R2R = 크기를 찾아가는 루프(교락은 split-run 실험 원장으로 점진 해소, F16). **🔒 2026-07-08 사이클 세계관 기획 마감** — 이후 변경은 Incident 방식 재오픈만, 보류 항목은 `docs/사이클_정의_v1.md` §5-1.
+> **확정 추가 (2026-07-10~11 — 빌드 단계 확정, 세계관 불변)**: ① **모델·인프라 확정** — 임베딩 bge-m3 hybrid·생성 qwen3:30b-a3b·g5.xlarge 단일 (C 벤치, dual/g6e 불필요). ② **레시피 손잡이 확정** — 파워=C1·가스=C4/C5·시간=C41만(C12·C17·C31 금지), temp·pressure setpoint는 데이터 수집 밖 → 에스컬(temp는 목표 지정형 BL8, W5). ③ **C3478 멘토 확정**(CT①=Cycle 종료·3 cycle / Model R2R clamp ±1×RMSE·요란후 rolling500). ④ **결정 A·B 조합②**(KEEP* 6그룹 분위수 — 헌법 1-1 예외 2, 멘토 확인). ⑤ **DB v4.6** — control_limits 신설(16테이블). ⑥ **C25 기각**(레짐 프록시). 상세는 `일정_v4_task단위.md`·`config_파라미터_합의안_v1.md`·`회의_브리핑_20260711.md`.
+> **v4.6-a 멘토 확인 반영 (2026-07-09)**: ⓐ **Recipe R2R 손잡이 = 가변 para(temp·gas유량·pressure, temp 1순위)** 멘토 확정 — SHAP가 지목한 축을 이 가변 para로 변환하는 Process KB 매핑이 옵션① Recipe Tuning의 근거 계층 (temp 가변 시 EPD·장비 상태 para 연동 변화 = 교락의 정상 원인, F16). ⓑ **조치 성공 지표 의미 = "1회 해결"이 아니라 "불량률 개선"** (멘토: "한 번에 해결 불가·구조불량 상존") — 합성 사례 `is_success` 재정의, R2R 튜닝 루프(소폭 조정→검증→재조정)와 정합. ⓒ 정기 리캘리(무이상 시 recal)·BM 사고성은 기존 A1·A4와 정합 — 변경 없음.
 
 ---
 
@@ -65,27 +68,48 @@ v3가 "감지하고, 분석하고, 제어하는" ML 파이프라인 중심이었
 
 ### PROBLEM 01 · ATTACK 지속 — Inline 공정 중 불량 Attack 누적
 
-Wafer Inline 공정은 약 **4개월**이 소요된다. Etch 공정에서 CD(Critical Dimension) 불량이나 Profile 이상이 발생하더라도 Fab-Out까지 추가로 약 **2개월**이 경과되며, 이 기간 동안 원인 Chamber가 방치되어 동일 불량이 연쇄 확산된다. 업계 분석에 따르면, 40k WSPM급 Fab에서 단일 미감지 Excursion이 발생할 경우 **$1M 이상의 WIP 손실**이 단일 이벤트로 발생하며, Excursion 해소 시간을 60일에서 30일로 단축하면 연간 약 **$37M(약 500억 원)**의 매출 손실을 방지할 수 있다 (Industry Analysis, 2023–2025). 특히 3nm 이하 선단 공정에서는 Wafer 단가가 **$15,000~$22,000** 수준까지 상승하여, 불량 Excursion의 재무적 리스크가 기하급수적으로 커지고 있다.
+Wafer Inline 공정은 통상 **24주(약 6개월)** 가 소요된다 (Flexciton). Etch 공정에서 CD(Critical Dimension) 불량이나 Profile 이상이 발생하더라도 Fab-Out(Wafer Test)까지 추가로 약 **2개월**이 경과되며, 이 기간 동안 원인 Chamber가 방치되어 동일 불량이 연쇄 확산된다. KLA-Tencor의 분석에 따르면, **25k WSPM급 Fab에서 미감지 Excursion을 인라인(<1일)이 아닌 end-of-line(+30일)에서 잡으면 건당 약 $21M(발생당)의 손실**이 발생하며, 소량·장기 excursion에서는 수천~수만 장이 노출되는 일이 드물지 않다 (KLA-Tencor, 2014). 특히 3nm 이하 선단 공정에서는 파운드리 Wafer 단가가 **약 $20,000**(2nm은 $30,000+) 수준으로, 불량 Excursion의 재무적 리스크가 기하급수적으로 커지고 있다 (TrendForce, 2025.09 — 애널리스트 추정).
 
-> "The bottleneck is not just the defect itself, but decision latency — the time taken by engineers to identify the root cause." — Industry Analysis, 2024
+> "가장 비싼 결함은 인라인에서 잡히지 않은 결함이다(The most expensive defect is the one that wasn't detected inline)." — KLA-Tencor, 2014
 
 Etch 공정은 특히 위험하다. Plasma로 패턴을 한 번 잘못 깎으면, 그 Wafer는 되돌릴 수 없다. 그리고 그 사실을 아는 건 수 주에서 수 개월 뒤다. 특히 Chamber가 다수(6대 이상)로 늘어나면, 동일 Recipe로 운영하더라도 Chamber 간 편차가 불량의 또 다른 축이 된다.
 
 ### PROBLEM 02 · DATA DRIFT — PM 이후 예측 모델 성능 열화
 
-Fab-Out 이전 장비에서 초 단위로 측정되는 FDC Trace로 불량을 예측할 수 있게 되었으나, Chamber 예방정비(PM, Chamber Cleaning + Part 교체) 이후 센서 분포가 틀어지며 모델 성능이 급격히 열화되는 치명적 문제가 발생한다. Etch의 경우 Chamber Wall 상태, Focus Ring 마모, Showerhead 막힘 등이 PM 전후로 RF Impedance, DC Bias, Gas Flow 패턴을 크게 변화시킨다. PM 주기는 통상 3~4개월로, 20대 Chamber 기준 연간 60~80회의 수동 재학습이 필요하다. AI PoC의 70% 이상이 파일럿 단계에서 정체되는 이유이기도 하다 (Intel Rao Desineni, 2025).
+Fab-Out 이전 장비에서 초 단위로 측정되는 FDC Trace로 불량을 예측할 수 있게 되었으나, Chamber 예방정비(PM, Chamber Cleaning + Part 교체) 이후 센서 분포가 틀어지며 모델 성능이 급격히 열화되는 치명적 문제가 발생한다. Etch의 경우 Chamber Wall 상태, Focus Ring 마모, Showerhead 막힘 등이 PM 전후로 RF Impedance, DC Bias, Gas Flow 패턴을 크게 변화시킨다. PM 주기는 통상 3~4개월로, 20대 Chamber 기준 연간 수십 회의 수동 재학습이 필요하다. 학술적으로도 **drift(마모에 의한 점진 열화)와 shift(정비에 의한 급변)** 는 구분되며(MDPI *Applied Sciences*, 2025), FDC 전문가들은 "FDC는 엔지니어가 상시 재학습·감시해야 하는 프로세스이며, 임계값이 빡빡하면 알람 폭주·느슨하면 미탐"이라 지적한다(Semiconductor Engineering, 2025.10). 즉 PM 후 재학습은 예외가 아니라 **상시 과제**다.
 
 **현업 확인** *(멘토, 2026-07-06)*: "PM 이후 열화가 안 되는 상황은 없다. 다만 그 열화가 WT(Wafer Test)에 드러나는 경우도, 드러나지 않는 경우도 있다." — 최종 검사만으로는 열화를 다 잡지 못하므로 FDC 기반 조기 감지가 필요하다는 본 프로젝트의 전제를 현업이 확인. 또한 현업은 엔지니어가 decode한 일부 센서만 SPC에 올리며 PM 초기·말기에 문제가 집중되는데, 불량이 난 센서가 SPC 감시 목록에 없었을 수도 있다 — 본 시스템은 **전 센서 모니터링**으로 이 사각을 제거한다.
 
 ### PROBLEM 03 · EQUIPMENT SILOS — Chamber 간 단절과 공정 수평 확장의 부재
 
-현재 FDC 시스템은 Chamber별로 독립 운영된다. 단일 Etch Chamber의 센서 데이터는 그 Chamber 안에서만 의미를 가질 뿐, 같은 Equipment(설비) 내 다른 Chamber와의 편차를 추적할 수 없다. 또한 이상 발생 시 과거 유사 사례 검색이나 공정 매뉴얼 참조가 수동으로 이루어지며, 엔지니어의 경험과 기억에 의존한다. Chamber 간 편차를 분석하고, Fleet 수준에서 공정 안정성을 통계적으로 모니터링하며, **과거 지식을 자동으로 검색·활용하는 지능형 운영 플랫폼**이 필요하다.
+현재 FDC 시스템은 Chamber별로 독립 운영된다. 단일 Etch Chamber의 센서 데이터는 그 Chamber 안에서만 의미를 가질 뿐, 같은 Equipment(설비) 내 다른 Chamber와의 편차를 추적할 수 없다. TTTM(Tool-to-Tool Matching)은 챔버 간 차이를 정량화하는 표준 방법론으로, 특정 기준 챔버(golden reference)를 지정하는 대신 **동일 공정 챔버 전체 분포(fleet median) 대비 편차**로 판정하는 것이 최신 방향이다 — 불일치 장비일수록 데이터 분산·모드 수가 커진다는 가설 하에 최적 단변량 기법이 분산과 0.95+ 상관을 달성했고(arXiv:2507.10564, 2025.07), AI 챔버 매칭으로 최저 수율 챔버를 0.50→0.81로 끌어올린 실증도 있다(ASMC 2024). 또한 이상 발생 시 과거 유사 사례 검색이나 공정 매뉴얼 참조가 수동으로 이루어지며, 엔지니어의 경험과 기억에 의존한다. Chamber 간 편차를 fleet 수준에서 통계적으로 모니터링하고, **과거 지식을 자동으로 검색·활용하는 지능형 운영 플랫폼**이 필요하다.
 
 | Problem | 핵심 질문 | v3 대응 | v4 대응 |
 |---------|-----------|---------|---------|
 | **P01** Attack | "Etch 불량을 얼마나 빨리 알 수 있는가?" | Pipeline A + SPC 조기 경보 | Pipeline A + **SPC 조기 경보** + **Agent 기반 즉시 대응 Brief** + **이상 wafer 스크랩 Disposition** |
 | **P02** Drift | "Chamber PM 이후 모델이 무너지면 어떻게 하는가?" | Pipeline B + SPC 패턴 감지 + APC 자동 보정 | Pipeline B + **SPC 패턴 감지** + **FDC 실력치 보정 제안** + **RAG 과거 PM 사례 검색** |
 | **P03** Silos | "Chamber A의 이상이 Chamber B에 어떤 영향을 주는가?" | Pipeline C (Smart SPC) + Pipeline D (보정 Controller) | Pipeline C + D + **Pipeline E (AI Agent + RAG 통합 의사결정 지원)** |
+
+---
+
+## 2-1. 차별점 — 왜 "능동형(Active)"인가
+
+**기존 솔루션은 "감지"까지고, AITCH는 "판정 → 조치 제안 → 승인 → 적용 → 효과 검증"까지 닫는다.** 이것이 프로젝트명 "**능동형**"의 실체다. 개별 기능은 대부분 이미 상용화되어 있음을 우리는 정직하게 인정한다 — 우리의 차별점은 그것들을 **단일 닫힌 루프로 통합하고, Human-in-the-Loop 승인 게이트로 감사 추적을 확보한 것**이다.
+
+| 기능 | 이미 상용화된 사례 (실증) | 성격 |
+|---|---|---|
+| C65 예측 (Proxy Metrology) | 삼성 SAIT — 300mm 팹 114,774장 Etch CD 가상계측 (Springer, 2025) | 감지(수동) |
+| SPC · TTTM 챔버 매칭 | SandBox Semiconductor 수율 0.50→0.81 (ASMC 2024) · arXiv 분산 기반 TTTM 0.95+ (2025) | 감지(수동) |
+| RAG 지식 검색 | Applied SmartFactory · SK하이닉스 Gaia — 부서·업무별 에이전트 (2025~2026) | 감지(수동) |
+| **조치 제안 + 승인 + 효과검증 닫힌 루프** | **← AITCH의 통합 지점** | **능동(Active)** |
+
+**"감지"와 "능동"의 차이**: 감지는 "이상이 있습니다"에서 멈춘다. Nelson 위반·TTTM Gap·SHAP 기여도는 전부 "**뭔가 잘못됐다**"는 신호일 뿐, "**무엇을 어떻게 조치할지**"는 알려주지 않는다 — 그 판단은 여전히 사람의 경험·인맥·기억에 의존한다. AITCH는 여기서 한 걸음 더 나아가, 하나의 이상 신호를 **Supervisor Agent가 4지선다로 판정**한다: ① 진짜 장비 이상(→ 정비 + 스크랩), ② 공정 조건 이탈(→ Recipe R2R 튜닝안), ③ 관리 기준선 노후(→ 실력치 재설정), ④ 모두 아님(→ 공정 검토 에스컬레이션). 각 조치안은 **SHAP·유사 사례·매뉴얼 근거(Evidence Card)와 함께 제안**되고, **엔지니어 승인 후에만 적용**되며, 적용 결과가 **효과 검증**되어 다시 학습 자산(Approval Log)이 된다.
+
+**"AI가 조치를 제안한다"만으로도 차별화가 아니다 — 핵심은 승인 루프다.** 조치 제안 자체는 일부 상용 플랫폼도 시도한다. AITCH의 진짜 차별점은 **무승인 자동 적용을 금지하되, 제안 → 승인 → 적용 → 효과 검증 → 승인 이력 학습까지 하나로 닫고, HITL 승인 게이트를 아키텍처의 first-class 요소로 두어 전량 감사 추적을 확보**하는 데 있다. 현업 R2R은 레거시 DB API로 자동 실행되지만 설명·감사 추적이 없다. 이는 최근 업계 모범사례로 정착 중인 방향과 정확히 일치한다 — "레시피·장비 파라미터·품질 홀드를 바꾸는 모든 에이전트 행위는 사람 인가 필수 + 전량 로깅(bounded autonomy)"(Athena, 2026), 그리고 "Critic 에이전트가 후보안을 물리적 타당성·안전 한계로 판정해 {accept·revise·escalate}로 중재하고, 판단 불가 시 구조화 리포트를 사람 승인으로 넘긴다"(MAKA, arXiv 2026).
+
+> **한 문장 요약**: *"기존은 감지까지, AITCH는 근거 있는 조치 제안과 그 검증까지 — 사람이 승인하는 능동형 닫힌 루프."*
+>
+> 상세 근거(페르소나 4종·Pain Point 10축·실증 출처 31건)는 `페르소나_반도체_공정_엔지니어_v4.6.md` 참조.
 
 ---
 
@@ -135,9 +159,9 @@ Fab-Out 이전 장비에서 초 단위로 측정되는 FDC Trace로 불량을 �
 - **원인 추론** *(v4.4: E의 존재 이유 명확화)*: Pipeline C가 기록한 위반 사실(`spc_violations`, `tttm_comparisons`)에 **Process Knowledge DB**(Etch 공정 원리, 센서 의미, 파라미터 영향)를 RAG로 결합하여 원인 후보를 추론 (예: "DC Bias에서 N3 위반" + Process Knowledge → "Focus Ring 마모 가능성")
 - **fast-path / slow-path 분리** *(v4.4)*: 심각도 평가·자동 동작(inhibit/HOLD)은 **규칙 기반 동기 경로(sub-second, LLM 미사용)**, RAG 검색·원인 추론·Brief 생성은 **비동기 경로(RAG+LLM)** — 알람 대응 속도와 분석 깊이를 분리
 - **옵션 리포트 3종 병렬 생성** *(v4.5)*: ① Recipe Tuning(**delta 수치는 B의 튜닝 엔진 API**, C는 Process KB 근거+서술), ② 실력치 재설정(수치는 B 엔진 API), ③ 정비(Error Manual RAG) → Supervisor가 4지선다 판정 + 순위. **정량은 B·근거는 C** 패턴을 옵션 전반에 일관 적용
-- **RAG 기반 근거 검색**: 4종 지식베이스(Error Manual / Historical Case / Limit Change Log / Process Knowledge)에서 유사 사례 자동 검색
-- **인제스트 파이프라인** *(v4.5 — 멘토 조언 / 2026-07-06 C 검토 정정)*: PDF/PPT는 **페이지(장) 단위 청킹 → Vision LLM 해석 → Qdrant 적재**. 임베딩 모델은 **기본 BAAI/bge-m3 (dense+sparse 하이브리드)** — "Qwen 계열" 표기는 생성 LLM과 혼동되어 정정 (임베딩 전용 대안 = Qwen3-Embedding, 한국어 후보 KORPatent-BGE는 hit@k 실측 후 결정. config 합의안 D7 · 멘토 재확인 예정). 표기: 공정명·step명 영어, 설명 한글
-- **KB 시딩 규모 목표** *(v4.5 / 2026-07-06 D8 재정의)*: **KB 4종 합산 ≈ 10,000 청크(Qdrant)** — Historical Case 단독 1만이 아님 (멘토 "1만" = KB 전체 청크 수 해석, 재확인 예정). Historical Case는 엔지니어 실제 조치내역 확보 불가 → 시뮬레이터 시나리오 기반 합성 사례로 시딩 (현업 참고: 25만 건, 정확도 ~50%). 4종 배분 비율 미정 · near-duplicate 대량 생성 금지 · provenance 라벨(pm_anchored/domain_case/simulator) 유지
+- **RAG 기반 근거 검색**: **지식베이스 5타입**(Error Manual / Process Knowledge / Historical Case / Limit Change Log / **Recipe R2R 이력** — 2026-07-07 C 제안 채택)에서 유사 사례·이력 자동 검색. 물리 저장은 Qdrant 벡터 3컬렉션 + PostgreSQL 이력 테이블 (5-1절)
+- **인제스트 파이프라인** *(v4.5 — 멘토 조언 / 2026-07-06 C 검토 정정)*: PDF/PPT는 **페이지(장) 단위 청킹 → Vision LLM 해석 → Qdrant 적재**. 임베딩 모델 = **bge-m3 (dense+sparse 하이브리드) ✅확정 (C 벤치 2026-07-09 — 골든셋 47문항 MRR 0.901 1위, Qwen3-Embedding 0.887·KORPatent 0.808 탈락)**. 생성 LLM = **qwen3:30b-a3b ✅확정 (재대결 7/10)**, 운영 = **g5.xlarge 단일** (config D7·D9·D20). 표기: 공정명·step명 영어, 설명 한글
+- **KB 시딩 규모** *(✅달성 2026-07-11)*: **KB 5타입 합산 13,481청크** (목표 1만 3주 선행 — 벡터 3컬렉션 error_manual 586·process_knowledge 106·historical_case 10,000 + PG 로그 limit 1,709·recipe 1,080). Historical Case는 실제 조치내역 확보 불가 → 시뮬레이터 시나리오 기반 합성(P4-5 v2 — is_success='개선', 손잡이 C1/C4/C5, D6 상한). near-duplicate 대량 생성 금지 · provenance 라벨 유지
 - **Evidence Card 기반 근거 제시**: 검색 결과를 구조화된 형태로 엔지니어에게 제공
 - **승인용 Brief 자동 생성**: 원인 후보, 과거 사례, 위험도, 추천 조치를 요약한 Approval Report 생성
 - **CT 재학습 필요성 판단 보조**: Drift, 검증 성능, 불량 데이터 기반 재학습 Trigger 제안
@@ -154,7 +178,7 @@ Etch FDC 센서 데이터
         E · fast-path (규칙 기반 심각도 평가, 동기, sub-second) ◄──┘
           ├─ 자동 동작: 의심 윈도우 계산 → wafer HOLD, Critical 시 chamber inhibit
           └─ Incident 그룹핑 (승인 요청은 사건당 1건)
-                     ↓ (이진 분기가 아님 — 두 옵션을 항상 병렬 탐색)
+                     ↓ (이진 분기가 아님 — 리포트 3종을 항상 병렬 탐색: Recipe·실력치·정비)
         ┌────────────────────────────────────────────────────┐
         │ 옵션①: Recipe R2R — SHAP+Process KB 튜닝안 (v4.5)  │
         │ 옵션②: 실력치 재산정(mean±3σ) + Limit Simulation   │
@@ -272,14 +296,14 @@ Etch FDC 센서 데이터
 │   하드알람/인터락 판별 · 실력치 재설정 폭 상한 체크 · SHAP/TTTM   │
 │   위반 센서 판별 → 심각도 평가 (sub-second)                       │
 │   자동 동작: 의심 윈도우 → wafer HOLD · Critical 시 inhibit       │
-│   Incident 그룹핑 → 두 옵션 병렬 탐색 개시 (L5 + L6)              │
+│   Incident 그룹핑 → 리포트 3종 병렬 탐색 개시 (Recipe·실력치·정비) │
 └──────────┬───────────────────────────────────┬──────────────────┘
            ▼ (동기)                             ▼ (비동기)
 ┌──────────────────────────────┐  ┌───────────────────────────────┐
 │ LAYER 5 · CORRECTION         │  │ LAYER 6 · DECISION SUPPORT    │
-│ (Limit Control) [옵션①]      │  │ — E slow-path (RAG+LLM)       │
+│ (Limit Control) [옵션②]      │  │ — E slow-path (RAG+LLM)       │
 │  실력치 재산정 (mean±3σ)     │─▶│  Root Cause (Process KB)      │
-│  Limit Simulation            │  │  옵션② 정비안 (Error Manual)  │
+│  Limit Simulation            │  │  옵션③ 정비안 (Error Manual)  │
 │  C65 Proxy Metrology         │  │  유사 Case·Limit Log 검색     │
 │  (→ Disposition 근거)        │  │  Evidence Card · CT Advisor   │
 └──────────────────────────────┘  │        ▼                      │
@@ -324,8 +348,8 @@ Etch FDC 센서 데이터
 | L2 → L3 | C65 예측값 + SHAP + Drift/Anomaly Score | 매 Wafer 처리 완료 시 | 동기 |
 | L3 → L4 | Nelson Rule 위반 + TTTM Gap + SHAP 근거 | Rule 위반 즉시 | 동기 |
 | L4 자동 동작 | 의심 윈도우 → wafer HOLD (LOT 파생) · Critical 시 chamber inhibit | 심각도 평가 즉시 (승인 불요) | 동기 |
-| L4 → L5 + L6 (병렬) | 심각도 점수 + Incident Context | 두 옵션 탐색 동시 개시 | L5 동기 / L6 비동기 |
-| L5 → Approval Gate | 옵션① 실력치 재산정값 + Limit Simulation 결과 | 재산정값 산출 시 | 동기 |
+| L4 → L5 + L6 (병렬) | 심각도 점수 + Incident Context | 리포트 3종 탐색 동시 개시 | L5 동기 / L6 비동기 |
+| L5 → Approval Gate | 옵션② 실력치 재산정값 + Limit Simulation 결과 | 재산정값 산출 시 | 동기 |
 | L6 → Approval Gate | 옵션①(Recipe)+②(실력치)+③(정비) Evidence + Disposition 권고 + **순위 추천 (4지선다)** | RAG 검색 + LLM 생성 완료 시 | 비동기 |
 | Approval Gate → 엔지니어 (L7) | Approval Brief (Incident당 1건) | 합류 완료 시 | — |
 | 엔지니어 → 조치 | 실력치 반영 **또는** 정비 실행 **또는** 에스컬레이션 + wafer SCRAP/RELEASE | **엔지니어 최종 선택** 시 (승인/수정/반려) | — |
@@ -433,7 +457,7 @@ Threshold: TTTM Score > 2.0 → Warning, > 3.0 → Critical
 **TTTM 참조 방식** *(멘토 확인 완료 — 2026-07-03)*: 현업은 특정 golden chamber를 지정하지 않고, **동일 공정을 수행하는 챔버·장비 전체(장비 4~5대, 챔버 ~20대)의 FDC Summary 값을 Box Plot 분포로 비교**하며, 챔버별 실력치가 다르므로 공정 엔지니어가 도메인 지식으로 판단한다. 본 시스템은 이를 그대로 구현한다:
 
 - **주 방법**: 동일 공정 챔버 분포 비교 — Box Plot 시각화(S2), 정량화 지표는 fleet median 대비 편차(TTTM Score). *"엔지니어의 도메인 지식 판단"을 Agent가 근거와 함께 보조하는 것이 본 시스템의 역할*
-- **보조 방법**: 각 챔버의 **Qual 통과 시점 스냅샷 대비 절대 비교** — 전체 챔버가 함께 drift하는 공통 원인 케이스는 상호 비교(Box Plot)로 잡히지 않으므로, 자기 과거 지문 대비 비교가 유일한 감지 수단 (역방향 룰 4-5절의 근거). Qual 판정 "TTTM 갭 < 1%"도 이 스냅샷 기준
+- **보조 방법**: 각 챔버의 **Qual 통과 시점 스냅샷 대비 절대 비교** — 전체 챔버가 함께 drift하는 공통 원인 케이스는 상호 비교(Box Plot)로 잡히지 않으므로, 자기 과거 지문 대비 비교가 유일한 감지 수단 (역방향 룰 4-5절의 근거). Qual 판정 **σ-갭 < 3σ** *(2026-07-11 교체 — 구 "TTTM 갭 < 1%")*도 이 스냅샷 기준
 - ~~지정 golden chamber 참조~~ **제거** (멘토 답변 반영 — 현업 방식 아님)
 
 > **참고**: Cp/Cpk(공정능력지수) 산출은 USL/LSL 사양 한계가 데이터에 포함되어 있지 않아 현 데이터셋으로는 한계가 있으므로 MVP 범위에서 제외한다. 향후 실제 Fab 연동 시 Spec Limit이 확보되면 추가 구현 가능하다.
@@ -479,9 +503,9 @@ Dashboard에 Qual 결과 요약 제시
 | 검증 항목 | 기준 | 출처 Pipeline | 판정 목적 |
 |-----------|------|--------------|----------|
 | AE Anomaly Score (Qual 평균) | < 0.2 | B | 기존 AE 기준으로 극단적 이상이 아닌지 확인 |
-| TTTM 갭 (Ref 대비) | < 1% | B · C | PM 후 설비가 Ref 수준으로 복귀했는지 |
-| Nelson Rule 위반 | 0건 | C | 통계적 이상 패턴 없음 확인 |
-| C65 예측 | 정상 범위 내 | A | 불량 칩 예측이 비정상적이지 않은지 |
+| **σ-갭** (스냅샷 대비) | **< 3σ** | B | *(2026-07-11 교체 — 구 "TTTM 갭 < 1%")* 기준 산포=직전 사이클 전체·C12 제외·과도 제외 (F12). 운영 주력 = σ-갭+AE |
+| Nelson Rule 위반 | 0건 | C(→B) | 통계적 이상 패턴 없음 확인 |
+| C65 예측 | 정상 범위 내 | A | ⚠ proxy 예측값(Qual은 WT 미경유) — 과도기 기여 없음 |
 
 > **핵심**: Qual 검증은 "PM이 잘 됐는가"의 확인 절차이고, 통과 시 Qual 데이터가 AE 재학습의 학습 데이터이자 실력치 재산정의 표본이 된다. 재학습·재산정 여부는 **엔지니어가 최종 승인**한다 (Human-in-the-Loop).
 
@@ -617,8 +641,7 @@ def simulate_limit_adjustment(
 ```
 인터락/Alert 발생 (fdc.alert)
     → AI 분석: TTTM·SPC 관점 이상 예측 및 원인 추정
-    → 팀원 C: FDC 실력치 수정 제안 (정량) ┐ 병렬
-    → 팀원 D: 정비 조치사항 제안 (매뉴얼)  ┘
+    → 통합 Agent Service(C): 리포트 3종 병렬 — Recipe 튜닝·실력치 수정·정비 조치 (수치=B 엔진 API, 근거=C RAG) *(4인 재편 2026-07-03 — 구 C·D 통합)*
     → Supervisor Agent 통합 → 승인용 Brief
     → 엔지니어 확인 → 승인/거절/수정
     → 조치 실행 (실력치 반영 / 정비 / 스크랩)
@@ -655,16 +678,19 @@ Supervisor의 핵심 판단은 **4지선다**다 *(v4.5 — Recipe R2R 부활)*:
 
 ## 5. RAG 기반 Manufacturing Knowledge Layer *(v4 신규)*
 
-### 5-1. RAG 지식베이스 4종 분리
+### 5-1. RAG 지식베이스 5타입 분리 *(2026-07-07 개정 — C 제안 채택: Recipe R2R 부활(v4.5)에 따라 recipe_r2r 이력 타입 추가)*
 
-단순 Error Manual RAG를 넘어, **제조 운영 지식베이스**를 4종으로 분리하여 검색 정확도와 설명력을 높인다.
+단순 Error Manual RAG를 넘어, **제조 운영 지식베이스**를 5타입으로 분리하여 검색 정확도와 설명력을 높인다. kb_type은 논리 분류 라벨이며, **물리 저장·검색은 2원화**한다: 문서·사례형은 Qdrant 벡터(의미 검색), 이력형은 PostgreSQL(정확 필터·통계 — 운영 테이블 겸용).
 
-| RAG DB | 내용 | 활용 목적 |
-|--------|------|-----------|
-| **Error Manual DB** | 장비 알람, Trouble Shooting Guide, 조치 매뉴얼 | ErrorOccurred 대응 |
-| **Historical Case DB** | 과거 SPC 위반, Outlier, 실력치 보정·정비 조치 결과 | 유사 Case 검색 |
-| **Limit Change Log DB** | 과거 실력치 변경 이력, 승인자, 가성알람 감소 실적 | 보정안 신뢰도 판단 |
-| **Process Knowledge DB** | Etch 공정 원리, 센서 의미, 파라미터 영향 | 설명 생성 및 원인 추론 |
+| kb_type | 내용 | 활용 목적 | 물리 저장 |
+|--------|------|-----------|-----------|
+| **error_manual** | 장비 알람, Trouble Shooting Guide, 조치 매뉴얼 | ErrorOccurred 대응 | Qdrant 컬렉션 |
+| **process_knowledge** | Etch 공정 원리, 센서 의미, 파라미터 영향 | 설명 생성 및 원인 추론 | Qdrant 컬렉션 |
+| **historical_case** | 과거 SPC 위반, Outlier, 조치 결과 사례 | 유사 Case 검색 + 성공률 통계 | **양쪽** — Qdrant(서술 유사검색) + PG `historical_cases`(통계) |
+| **limit_change_log** | 과거 실력치 변경 이력, 승인자, 가성알람 감소 실적 | 보정안 신뢰도 판단 | PG `limit_corrections` 겸용 (벡터 없음 — 센서·챔버 정확필터) |
+| **recipe_r2r** *(신규)* | 과거 Recipe setpoint 변경 이력·효과 검증 결과 | Recipe 튜닝안 신뢰도 판단 | PG `recipe_corrections` 겸용 (벡터 없음) |
+
+> Qdrant 컬렉션은 **3개**(error_manual / process_knowledge / historical_case)이며 헌법 4-2에 따라 `_v1` 버전 접미사로 생성한다. Qdrant payload에는 페어링 키(`doc_id` 또는 `case_id`)를 필수 포함하여 PG 메타(`rag_documents`)·통계(`historical_cases`)와 조인 가능해야 한다.
 
 **Cold Start 시딩** *(v4.3)*: 현업 투입 초기에는 Historical Case DB가 비어 있어 RAG 근거가 빈약하다. 시뮬레이션으로 생성한 이상 시나리오 사례 + 공정 지식 문서(센서 원리, 파라미터 영향)를 **초기 시딩**하여 첫날부터 Evidence Card가 동작하도록 한다. 이후 approval_records 축적으로 실사례가 시딩 사례를 점진 대체한다.
 
@@ -770,14 +796,15 @@ AI Agent는 **Tool-Using Agent**로 설계한다. 단순 LLM 답변이 아니라
 
 | Agent (논리적 역할) | 경로 | 역할 | 입력 | 출력 |
 |---------------------|------|------|------|------|
-| **Severity Assessor** | **fast-path (동기, LLM 미사용)** | 하드알람/재설정 폭 상한/SHAP·TTTM 기반 **심각도 평가** + 자동 동작(HOLD/inhibit) + Incident 그룹핑 + 두 옵션 병렬 탐색 개시 | `fdc.alert` + SHAP Top-3 + TTTM Score | 심각도 점수 + L5·L6 병렬 트리거 (sub-second) |
+| **Severity Assessor** | **fast-path (동기, LLM 미사용)** | 하드알람/재설정 폭 상한/SHAP·TTTM 기반 **심각도 평가** + 자동 동작(HOLD/inhibit) + Incident 그룹핑 + **리포트 3종 병렬 탐색** 개시 | `fdc.alert` + SHAP Top-3 + TTTM Score | 심각도 점수 + L5·L6 병렬 트리거 (sub-second) |
 | **Root Cause Analysis** | slow-path (비동기) | C의 판정 사실 + Process Knowledge DB를 결합하여 **원인 후보 추론** | `spc_violations` + `tttm_comparisons` + Process Knowledge DB (RAG) | 원인 후보 목록 + 근거 |
-| **Limit Correction Agent (팀원 C)** | slow-path (비동기) | **옵션① 실력치 재설정안** 탐색 + 과거 성공률 검색 (정량 계산) | Historical Case DB + Limit Change Log DB (RAG) | 실력치 재설정 권고안 + Evidence Card |
-| **Maintenance Agent (팀원 D)** | slow-path (비동기) | **옵션② 설비 점검안** 탐색 | Error Manual DB (RAG) | 정비 매뉴얼 권고안 + Evidence Card |
+| **Recipe Tuning Agent (통합 Agent Service tool① — C)** *(v4.5 신설)* | slow-path (비동기) | **옵션① Recipe 튜닝안** — SHAP 축→손잡이(C1/C4/C5) 변환 + delta(수치=B5-4 엔진) + Process KB 근거 | Process Knowledge DB + Recipe R2R Log (RAG) | Recipe 튜닝 권고안 + Evidence Card |
+| **Limit Correction Agent (통합 Agent Service tool② — C)** | slow-path (비동기) | **옵션② 실력치 재설정안** 탐색 + 과거 성공률 검색 (수치=B 엔진) | Historical Case DB + Limit Change Log DB (RAG) | 실력치 재설정 권고안 + Evidence Card |
+| **Maintenance Agent (통합 Agent Service tool③ — C)** *(4인 재편 — 구 팀원 D)* | slow-path (비동기) | **옵션③ 설비 점검안** 탐색 | Error Manual DB (RAG) | 정비 매뉴얼 권고안 + Evidence Card |
 | **Supervisor Agent** | slow-path (비동기) | 세 옵션의 **순위를 매기고** 하나의 Brief로 통합 — 4지선다 판정("진짜 이상 / 공정 조건 이탈(Recipe) / 기준선 노후 / 모두 아님→에스컬레이션") | Root Cause + 옵션 3종 출력 | Approval Brief (순위 + 각 옵션 근거 + Disposition 권고) → 엔지니어가 최종 선택 |
 | **CT Decision Advisor** | slow-path (비동기) | 재학습 필요성 판단 | Drift, Valid 성능 | CT Trigger 제안 |
 
-> **핵심** *(v4.4)*: 팀원 C와 D의 Agent는 **항상 병렬 실행**된다. Supervisor가 순위를 매기지만 두 옵션 모두 Evidence Card와 함께 엔지니어에게 제시되어 **엔지니어가 최종 선택**한다.
+> **핵심** *(v4.5 — 4인 재편·Recipe R2R 반영)*: 통합 Agent Service(C)의 **tool 3종(Recipe·실력치·정비)은 항상 병렬 실행**된다. Supervisor가 순위를 매기지만 세 옵션 모두 Evidence Card와 함께 엔지니어에게 제시되어 **엔지니어가 최종 선택**한다.
 
 > **구현 참고**: 실제 구현은 하나의 Agent Service 안에 `tools`로 구현하고, 발표에서는 논리적 Agent 역할로 설명한다. Severity Assessor는 LLM 미사용(규칙 기반), 나머지는 RAG+LLM 기반.
 
@@ -1183,6 +1210,7 @@ fdc.mlops         # CT 재학습 권고 및 실행 결과
 | ~~LLM 온프레미스/로컬 전환~~ → **즉시 구현으로 승격** *(2026-07-06 PM 확정)*: 로컬(오픈소스) LLM을 **AWS GPU 인스턴스에 셀프호스팅** (vLLM, 단일 EC2 + Docker Compose — config 합의안 D9~D22) | 외부 LLM API 미사용. 프롬프트 데이터 마스킹만 확장으로 유지 |
 | Cross-Bay Chamber Assignment 추천 (Scenario B) | Fleet View 부가 기능 |
 | Kafka → Spark 실시간 파이프라인 | Airflow Micro-Batch로 대체 가능 |
+| **Inline 계측(검사공정) 연동 — 레벨-모양 분리 완성** *(2026-07-08 추가)* | 현 데이터엔 fail bit(WT, ~2개월 지연)뿐이라 요란 PM 후 라벨 공백 동안 Y 레벨 추적이 늦음. 현업처럼 검사공정(CD-SEM·파티클 인스펙션, 수시간~수일) 신호가 들어오면 레벨은 inline+bias 계층이 빠르게 전담, 모델은 레짐 내 변동(모양)만 학습하는 구조로 완성됨. 데이터 부재로 확장 보류 — 공백 완화는 당장은 C17 전이 프라이어(검증 중)·가한계·재학습 3단이 담당 |
 
 ### Won't-have (명시적 배제)
 
@@ -1227,7 +1255,7 @@ Phase 3-4 (4주): "FDC → SPC → 실력치 보정 → Agent가 하나의 Close
   ├─ ★ 시연 시나리오 1 — Drift 전체 Loop (v4.4 확정):
   │    FDC 유입 → A(예측) + B(감지) 병렬
   │    → C(Nelson 판정 + TTTM 기록) → E fast-path(심각도 평가, wafer HOLD)
-  │    → 옵션① 실력치 재설정(D) + 옵션② 정비안 병렬 탐색
+  │    → 리포트 3종 병렬 탐색: 옵션① Recipe 튜닝 + 옵션② 실력치 재설정 + 옵션③ 정비안
   │    → E slow-path(RAG + Evidence Card + 순위 Brief) 비동기 합류
   │    → Approval Gate → 엔지니어 선택 → 실력치 반영(SPC 한계 갱신)
   │    + wafer RELEASE → 피드백 축적
@@ -1254,9 +1282,9 @@ Phase 3-4 (4주): "FDC → SPC → 실력치 보정 → Agent가 하나의 Close
 
 | 지표 | As-Is | To-Be | 기대 개선 |
 |------|-------|-------|-----------|
-| **가성 알람 비율** | 70% (FDC Interlock) | AI-SPC 1차 필터링 + **실력치 능동 보정** → 38~46% 감소 | 연간 엔지니어 1,200시간 절감 |
-| **PM 후 모델 복구 시간** | 수동 재학습 + 수동 한계 재설정 3~5일 | Qual 검증 + 엔지니어 승인 → AE 재학습 + 실력치 재산정 완료까지 수 시간 이내 *(v4.4)* | Chamber Downtime 60% 감소 |
-| **Blind Attack 기간** | Fab-Out까지 2개월 | SPC 조기 경보 + VM → 2주 이내 감지 | Excursion당 $1M+ 리스크 대폭 감소 |
+| **가성 알람 비율** | 가성 86% (FDC Interlock, SNU 2020) | AI-SPC 1차 필터링 + **실력치 능동 보정** → 가성알람 40% 이상 감소 (AI-SPC, IJSRM 2025) | 엔지니어 확인 부담 대폭 절감 |
+| **PM 후 모델 복구 시간** | 수동 재학습 + 수동 한계 재설정 3~5일 | Qual 검증 + 엔지니어 승인 → AE 재학습 + 실력치 재산정 완료까지 수 시간 이내 *(v4.4)* | Chamber Downtime 대폭 감소 |
+| **Blind Attack 기간** | Fab-Out까지 2개월 | SPC 조기 경보 + Proxy Metrology → 조기 감지 | 미감지 excursion 건당 $21M 리스크(KLA 2014) 대폭 감소 |
 | **이상 대응 시간** | 엔지니어 수동 과거 사례 검색 30분+ | Agent RAG 자동 검색 + Brief 생성 → 1분 이내 | 의사결정 속도 30× 향상 |
 | **조치 신뢰도** | 엔지니어 개인 경험 의존 | 과거 성공률 + Evidence Card 기반 정량적 근거 | 승인 의사결정 품질 향상 |
 
@@ -1264,7 +1292,7 @@ Phase 3-4 (4주): "FDC → SPC → 실력치 보정 → Agent가 하나의 Close
 
 - **FDC → SPC → 실력치 보정 → Agent Closed Loop**의 완전한 오픈소스 레퍼런스
 - **Tool-Using AI Agent** — "말만 하는 AI"가 아니라 제조 데이터 파이프라인 위에서 행동하는 AI
-- **RAG 기반 Manufacturing Knowledge Layer** — 단순 매뉴얼 검색을 넘어 4종 지식베이스 통합 검색
+- **RAG 기반 Manufacturing Knowledge Layer** — 단순 매뉴얼 검색을 넘어 5타입 지식베이스 통합 검색
 - **Human-in-the-Loop** — "모든 걸 자동화"가 아닌 "엔지니어의 판단을 데이터로 지원"
 - **Approval Log as Knowledge Asset** — 승인/반려/수정 이력 자체가 Agent 학습 데이터가 되는 선순환 구조
 
