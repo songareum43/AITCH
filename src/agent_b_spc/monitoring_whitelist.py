@@ -39,7 +39,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from src.agent_b_spc.initial_limits import _section, _key
+from src.agent_b_spc.config_util import _section, _key
 
 logger = logging.getLogger(__name__)
 
