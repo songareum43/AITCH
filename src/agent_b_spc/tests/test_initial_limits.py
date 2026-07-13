@@ -22,6 +22,8 @@ def _write_cfg(tmp_path: Path, spc: dict | None = None, limit_engine: dict | Non
             "trim_quantile": 0.01,
             "false_alarm_warn_pct": 2.0,
             "cv_warn": 0.5,
+            "q_low": 0.00135,
+            "q_high": 0.99865,
             **(spc or {}),
         },
     }
@@ -37,6 +39,12 @@ def test_limitconfig_load_reads_both_sections(tmp_path):
     assert cfg.trim_quantile == 0.01
     assert cfg.false_alarm_warn_pct == 2.0
     assert cfg.cv_warn == 0.5
+
+
+def test_limitconfig_loads_quantile_levels(tmp_path):
+    cfg = il.LimitConfig.load(_write_cfg(tmp_path))
+    assert cfg.q_low == 0.00135
+    assert cfg.q_high == 0.99865
 
 
 def test_limitconfig_missing_key_names_the_key(tmp_path):

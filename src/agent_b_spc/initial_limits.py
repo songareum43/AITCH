@@ -57,6 +57,8 @@ class LimitConfig:
     trim_quantile: float
     false_alarm_warn_pct: float
     cv_warn: float
+    q_low: float
+    q_high: float
 
     @classmethod
     def load(cls, path=CONFIG_PATH) -> "LimitConfig":
@@ -71,6 +73,8 @@ class LimitConfig:
             trim_quantile=float(_key(spc, "trim_quantile", "spc", path)),
             false_alarm_warn_pct=float(_key(spc, "false_alarm_warn_pct", "spc", path)),
             cv_warn=float(_key(spc, "cv_warn", "spc", path)),
+            q_low=float(_key(spc, "q_low", "spc", path)),
+            q_high=float(_key(spc, "q_high", "spc", path)),
         )
 
 
