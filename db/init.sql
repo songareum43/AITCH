@@ -240,7 +240,7 @@ CREATE TABLE IF NOT EXISTS approval_records (
     id              BIGSERIAL PRIMARY KEY,
     incident_id     VARCHAR(64)   NOT NULL,
     request_type    VARCHAR(32)   NOT NULL,
-    status          VARCHAR(16)   NOT NULL DEFAULT 'PENDING',
+    status          VARCHAR(16)   NOT NULL DEFAULT 'PENDING',  -- PENDING/APPROVED/MODIFIED/REJECTED/ESCALATED (P4-1 A안)
     selected_option VARCHAR(32),
     original_value  JSONB,
     modified_value  JSONB,
