@@ -15,7 +15,7 @@ from pathlib import Path
 
 import yaml
 
-from src.agent_b_spc.initial_limits import _section, _key
+from src.agent_b_spc.config_util import _section, _key
 from src.agent_b_spc.nelson_rules import RULES, MAX_WINDOW, RuleSpec, Zones
 
 logger = logging.getLogger(__name__)

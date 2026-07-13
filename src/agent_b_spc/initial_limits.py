@@ -27,25 +27,12 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from src.agent_b_spc.config_util import _section, _key
+
 logger = logging.getLogger(__name__)
 
 # 저장소 루트의 공유 파라미터 파일 (헌법 6-1: 하드코딩 금지)
 CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "params.yaml"
-
-
-def _section(cfg: dict, name: str, path) -> dict:
-    """params.yaml의 최상위 섹션을 반환. 부재 시 명시적 실패 (헌법 6-1)."""
-    sec = cfg.get(name)
-    if not sec:
-        raise RuntimeError(f"config에 [{name}] 섹션이 없습니다: {path}")
-    return sec
-
-
-def _key(sec: dict, key: str, section: str, path):
-    """섹션에서 키를 꺼낸다. 부재 시 누락 키 이름을 담아 실패 (헌법 6-1)."""
-    if key not in sec:
-        raise KeyError(f"config [{section}]에 '{key}' 키가 없습니다: {path}")
-    return sec[key]
 
 
 @dataclass(frozen=True)
