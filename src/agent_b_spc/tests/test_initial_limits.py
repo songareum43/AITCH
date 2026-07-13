@@ -120,6 +120,23 @@ def test_small_group_raises(tmp_path):
         il.compute_limits(summ, cfg)
 
 
+def test_quantile_bounds_from_pretrim_values(tmp_path):
+    cfg = il.LimitConfig.load(_write_cfg(tmp_path))
+    # 최솟값이 극단 — 트림 후엔 사라지지만 분위수(트림 전)엔 반영돼야
+    vals = [-9999.0] + [10.0] * 498 + [9999.0]     # n=500
+    summ = pd.DataFrame({
+        "C24": "C24_0", "C6": "C6_0", "C7": 4, "sensor_window": "settled",
+        "sensor_id": "C11", "C64": [f"W{i}" for i in range(500)],
+        "t0": range(500), "value": vals,
+    })
+    row = il.compute_limits(summ, cfg).iloc[0]
+    assert row["q_low"] == 0.00135 and row["q_high"] == 0.99865
+    # 트림 전 분위수라 경계가 극단쪽으로 넓음 (트림된 표본이면 ±10 근처로 붕괴)
+    assert row["q_lcl"] < -100 and row["q_ucl"] > 100
+    # σ는 트림 후라 좁음 (분리 확인)
+    assert abs(row["sigma"]) < 50
+
+
 def test_sensor_lists_reflect_decisions():
     assert "C54" in il.SENSORS_SETTLED and "C56" in il.SENSORS_SETTLED
     assert "C54" not in il.SENSORS_TRANSIENT_ONLY and "C56" not in il.SENSORS_TRANSIENT_ONLY

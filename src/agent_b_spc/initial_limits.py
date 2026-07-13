@@ -238,6 +238,9 @@ def compute_limits(summaries: pd.DataFrame, cfg: LimitConfig) -> pd.DataFrame:
         n_raw = len(values)
         lo, hi = np.quantile(values, [cfg.trim_quantile, 1 - cfg.trim_quantile])
         trimmed = values[(values >= lo) & (values <= hi)]      # 트림은 σ-track 전용
+        # 분위수 관리선 (조합②) — 반드시 트림 전 values에서 (트림된 표본이면 경계 붕괴)
+        q_lcl = float(np.quantile(values, cfg.q_low))
+        q_ucl = float(np.quantile(values, cfg.q_high))
         mu = float(np.mean(trimmed))
         sigma = float(np.std(trimmed, ddof=1)) if len(trimmed) > 1 else 0.0
         ucl = mu + cfg.k_sigma * sigma
@@ -284,6 +287,10 @@ def compute_limits(summaries: pd.DataFrame, cfg: LimitConfig) -> pd.DataFrame:
                 "trigger_type": "initial",
                 "calc_window_n": len(trimmed),
                 "k_sigma": cfg.k_sigma,
+                "q_low": cfg.q_low,
+                "q_high": cfg.q_high,
+                "q_lcl": q_lcl,
+                "q_ucl": q_ucl,
             }
         )
     limits = pd.DataFrame(rows)

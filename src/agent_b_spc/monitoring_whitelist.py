@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import yaml
 
@@ -125,7 +126,9 @@ def classify(limits: pd.DataFrame, cfg: WhitelistConfig) -> pd.DataFrame:
 
     decided = df.apply(decide, axis=1, result_type="expand")
     df["decision"], df["decision_reason"] = decided[0], decided[1]
-    return apply_overrides(df)
+    df = apply_overrides(df)
+    df["method"] = np.where(df["decision"] == "KEEP*", "quantile", "sigma")
+    return df
 
 
 def apply_overrides(df: pd.DataFrame) -> pd.DataFrame:
@@ -211,7 +214,7 @@ def main() -> None:
     wl = classify(limits, cfg)
 
     cols = ["chamber_id", "recipe_id", "step", "sensor_window", "sensor_id",
-            "decision", "decision_reason", "activity_ratio", "mag_ratio", "n_distinct",
+            "decision", "method", "decision_reason", "activity_ratio", "mag_ratio", "n_distinct",
             "range", "sigma", "cv", "false_alarm_pct", "qa_flags"]
     out_csv = Path(args.out_dir) / "monitoring_whitelist_v1.csv"
     wl[cols].to_csv(out_csv, index=False, encoding="utf-8")
