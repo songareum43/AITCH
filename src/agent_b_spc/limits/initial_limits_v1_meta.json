@@ -2,12 +2,30 @@
   "reset_wafer": "C64_9664",
   "reset_position": 3692,
   "segment_wafers": 8247,
+  "return_block_wafers": 6824,
   "seasoning_excluded": 10,
-  "sample_wafers": 8237,
+  "sample_wafers": 6814,
   "sample_period": [
-    "2018-12-24 04:11:02.099999905",
+    "2019-01-01 04:07:22.900000095",
     "2019-02-08 00:42:35.900000095"
   ],
+  "excluded_experimental": {
+    "C6_1": {
+      "n": 93,
+      "period": [
+        "2018-12-31 03:59:53.500000",
+        "2019-01-01 00:36:39.299999952"
+      ]
+    },
+    "C6_0_pre_experiment": {
+      "n": 1330,
+      "period": [
+        "2018-12-23 16:31:22.700000048",
+        "2018-12-31 00:46:29.400000095"
+      ],
+      "reason": "현재 레짐 창 밖(실험 前 생산)"
+    }
+  },
   "k_sigma": 3.0,
   "rolling_n": 500,
   "trim_quantile": 0.01,
@@ -24,14 +42,13 @@
     "C57",
     "C58",
     "C63",
-    "D_VDC_RES",
-    "D_CH5960"
+    "C54",
+    "C56",
+    "D_VDC_RES"
   ],
   "sensors_transient_only": [
     "C18",
-    "C27",
-    "C54",
-    "C56"
+    "C27"
   ],
   "limit_version": "v1"
 }

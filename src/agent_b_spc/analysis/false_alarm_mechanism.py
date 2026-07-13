@@ -6,6 +6,8 @@
   - skew 부호와 같은 쪽인가 (같으면 = 긴 꼬리의 정상점이 밖으로)
   - 중앙값 vs 평균 위치 (평균이 꼬리로 끌려갔나)
   - 분위수 관리선으로 바꾸면 그 오탐이 사라지나
+
+표본 = 복귀 블록(설계 R1 정합, 2026-07-12)
 """
 import numpy as np
 import pandas as pd
@@ -17,7 +19,9 @@ df = df.sort_values("C10")
 # post-reset C6_0만 (baseline 표본)
 w = df.groupby("C64").agg(t0=("C10","min"), c33=("C33","max")).sort_values("t0").reset_index()
 ri = w.index[w["c33"] < w["c33"].shift(1)].tolist()[-1]
-post = set(w.iloc[ri:]["C64"])
+seg = w.iloc[ri:].merge(df.groupby("C64")["C6"].first().rename("c6"), on="C64")
+last_c61 = seg[seg.c6 == "C6_1"]["t0"].max()
+post = set(seg[(seg.c6 == "C6_0") & (seg.t0 > last_c61)]["C64"])   # 복귀 블록(최근 레짐) — 스펙 R1 정합
 
 # C6_0 KEEP* 6그룹: (sensor, step)
 groups = [("C61",1),("C57",4),("C58",4),("C31",5),("C61",6),("C61",7)]
