@@ -39,6 +39,8 @@ spc:
   min_group_n: 30                       # 표본 부족 QA 플래그(low_n) 기준
   false_alarm_warn_pct: 2.0             # 자기표본 재적용 오탐율 경고 기준(%) — initial_limits·monitoring_whitelist 공용 (단일 등재)
   cv_warn: 0.5                          # 변동계수(σ/|center|) 경고 기준 (넓은 한계 감지)
+  q_low: 0.00135                        # 조합② 분위수 하한 레벨 (±3σ 등가 0.135% — KEEP* 분위수 관리선, B 등재 2026-07-12)
+  q_high: 0.99865                       # 조합② 분위수 상한 레벨 (±3σ 등가 99.865%)
   activity_min: 0.05                    # 준-꺼짐 판정 — 센서 최대 range 대비 활성도 임계
   mag_min: 0.10                         # 준-꺼짐 판정 — 센서 최대 |center| 대비 크기 임계
   time_gap_threshold_hours: 72          # Nelson 버퍼 리셋 시간공백 임계(h — >관측 최대 양성공백)

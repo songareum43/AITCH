@@ -8,7 +8,7 @@
 | 파일 | 내용 | 상태 |
 |---|---|---|
 | `initial_limits.py` | **B2-1**: 초기 실력치 테이블 산출 (train PM 리셋 이후 세그먼트 기반) | ✅ |
-| `limits/initial_limits_v1.csv` | 산출된 초기 관리선 148그룹 (limit_version=v1) | ✅ |
+| `limits/initial_limits_v1.csv` | 산출된 초기 관리선 77그룹 (limit_version=v1, 2026-07-13 재생성) | ✅ |
 | `limits/initial_limits_v1_meta.json` | 표본 구간·파라미터 메타 | ✅ |
 | `limits/qa_report_v1.md` | 그룹별 QA (표본 수·σ·CV·가성알람·한계 폭 sanity) | ✅ |
 | `monitoring_whitelist.py` | **B2-1 보완①**: 센서×step×window 감시 대상 판정 (초안) | ✅ |
@@ -19,26 +19,30 @@
 ## 초기 실력치 산출 방법 (B2-1)
 
 ```
-표본:  마지막 C33 리셋(C64_9664, 3692번째 wafer) 이후 세그먼트 8,247장
-       − seasoning 첫 10장 (A7)                        [A8: PM 리셋 이후 안정 구간]
+표본:  마지막 C33 리셋(C64_9664, 3692번째 wafer) 이후 복귀 블록 6,824장
+       (실험구간 C6_1 93장 + 실험前 C6_0 1,330장 제외 — 2026-07-11 회의 결정)
+       − seasoning 첫 10장 (A7) = 6,814장 실사용            [A8: PM 리셋 이후 안정 구간]
 지표:  wafer × Step × Window(C42 과도/정착) 단위 센서 평균 (summary indicator)
 산식:  그룹별 시간순 최근 min(500, n)장 → 양쪽 1% 트림 → mean ± 3σ
+       (KEEP\* 6그룹은 분위수 — 2-track, 아래 회의 결정 참조)
        [A1 k=3.0, A4 rolling N=500 — 멘토 확정 산식을 t=0에 적용]
-그룹:  Chamber(C24) × Recipe(C6) × Step(C7) × Window × 센서 = 148그룹
-센서:  API Contract 0절 "SPC 대상 ✅" 12종 + 파생 2종(D_VDC_RES=C11−C12,
-       D_CH5960=C59/C60 재구성) + 매칭 4종(C18/C27/C54/C56 — 과도 window만)
+그룹:  Chamber(C24) × Recipe(C6_0만, C6_1 실험구간 제외) × Step(C7) × Window × 센서
+       = 77그룹 (2026-07-13 재생성 — 종전 148그룹에서 recipe 축 절반 + D_CH5960 제외)
+센서:  API Contract 0절 "SPC 대상 ✅" 12종 + 파생 1종(D_VDC_RES=C11−C12) +
+       매칭 2종(C18/C27 — 과도 window만). D_CH5960(C59/C60 재구성)은 SPC 미적용 제외,
+       C54/C56은 과도 전용에서 정착 센서로 재분류(아래 회의 결정 참조).
 ```
 
-실행: `python -m src.agent_b_spc.initial_limits` (파라미터는 파일 상단 상수 —
-`config/params.yaml` 생성 시 이관 예정)
+실행: `python -m src.agent_b_spc.initial_limits` (파라미터는 `config/params.yaml`에서
+로드 — `LimitConfig`)
 
-## QA 플래그 (5종)
+## QA 플래그 (4종)
 
 `compute_limits`가 그룹별로 자동 진단. 자동 탈락이 아니라 **엔지니어(B) 검토용 표식**.
+(구 `low_n`(표본<30)은 C6_1 제외 후 전 그룹 n=500이라 미발동 → 삭제. 소표본 가드는 B4-3.)
 
 | 플래그 | 조건 | 의미 |
 |---|---|---|
-| `low_n` | 표본 < 30장 | 통계 불안정 |
 | `zero_sigma` | σ = 0 | 해당 step에서 센서가 상수(물리적 OFF) |
 | `high_false_alarm` | 자기 표본 이탈율 > 2% | ±3σ 정규 가정이 약함(알람 과다 예상) |
 | `wide_limits` | 한쪽 부호 센서인데 ±3σ 밴드가 0을 넘어감 | 정규 가정 붕괴 — 한계가 물리적으로 무의미 |
@@ -48,14 +52,16 @@
 > "알람 과다"만 봤을 뿐 "한계가 쓸모없이 넓어 아무 알람도 안 나는" 경우를 못 잡았음
 > (`false_alarm_pct=0`이라 통과처럼 보임). 이제 자동으로 표식된다.
 
-## QA 결과 요약 (v1)
+## QA 결과 요약 (v1, 2026-07-13 재생성 — 77그룹 중 39그룹 플래그)
 
-- **zero_sigma 29그룹** — RF(C31/C32)·가스(C15/C16)·C57이 비활성 step에서 상수인 물리적
-  OFF 조합. 모니터링 대상 제외 권고.
-- **high_false_alarm 20 / wide_limits 28 / high_cv 24그룹** — 대부분 해당 step에서
+- **zero_sigma 23그룹** — RF(C31/C32)·가스(C15/C16)·C54/C56·C57이 비활성 step에서 상수인
+  물리적 OFF 조합. 모니터링 대상 제외 권고.
+- **high_false_alarm 8 / wide_limits 9 / high_cv 7그룹** — 대부분 해당 step에서
   꺼져있거나 0 근처인 센서(C32 정착 시 반사파≈0 등). 진짜 플라즈마 활성 센서
-  (C11 step4 CV 0.16 등)는 무플래그.
-- **C6_1 표본 얇음** — 리셋 이후 93장(step5는 33장). low_n(30) 기준은 넘지만 신뢰도 낮음.
+  (C11 step4 등)는 무플래그.
+- **C6_1 실험구간 — 표본 얇음 문제 자체가 소멸**: "표본 부족(더 모으면 해결)"이 아니라
+  "실험 구간이라 baseline 부적절"로 재정의(2026-07-11 회의) → v1 baseline은 복귀 블록
+  6,824장(C6_0)만 사용, C6_1(93장)은 애초에 표본에서 제외.
 
 > **F14 감시 피처 재검토 — ✅ 완료(2026-07-10)**: raw C11 정착 평균 vs `D_VDC_RES`(C11−C12) 비교 →
 > **raw C11 유지**(교체 기각). step4에서 D_VDC_RES가 열등하고, step5·6·7의 높은 corr(−0.78)는 챔버 노후
@@ -64,7 +70,7 @@
 
 ## 보완① — 모니터링 화이트리스트 (센서×step×window 감시 대상)
 
-**목적**: 148그룹을 그대로 Nelson 엔진(B3-1)에 먹이면 꺼진 센서에서 가성알람이 폭증하므로,
+**목적**: 77그룹을 그대로 Nelson 엔진(B3-1)에 먹이면 꺼진 센서에서 가성알람이 폭증하므로,
 감시 대상을 명시적으로 확정한다. `monitoring_whitelist.py`가 **초안**을 자동 판정하고,
 **B가 `monitoring_whitelist_v1.csv`의 `decision`을 검토·수정해 확정**한다.
 
@@ -78,14 +84,18 @@ KEEP      : 활성·정상. [감시]
 > range만 보면 C62/C63처럼 **높은 값에 안정적으로 활성**인 센서(range 작음)가 "꺼짐"으로
 > 오판됨 → 크기 조건을 함께 걸어 해결 (C62 step4·C63 step4 정상 KEEP 확인).
 
-**결과**: KEEP 94 / KEEP\* 17 / EXCLUDE 29 / EXCLUDE? 8 → **감시 대상(KEEP+KEEP\*) 111그룹**
+**결과 (v1 재생성, 2026-07-13)**: KEEP 39 / KEEP\* 6 / EXCLUDE 28 / EXCLUDE? 4 (총 77그룹)
+→ **감시 대상(KEEP+KEEP\*) 45그룹**
 - **소비 규칙**: B3-1 Nelson 엔진은 `KEEP`·`KEEP*`만 감시. EXCLUDE·EXCLUDE?는 제외.
-- **EXCLUDE? 8그룹 = C11(Vdc) 비플라즈마 step(1·5·6·7) → 제외 확정** (B, 2026-07-07).
+- **EXCLUDE? 4그룹 = C11(Vdc) 비플라즈마 step(1·5·6·7) → 제외 확정** (B, 2026-07-07).
   Vdc는 플라즈마 ON에서만 유효 — 오탐 4~6%가 alert·Incident 오염. **사각지대(예상치 못한
   점화 등)는 별도 고정임계 규칙으로 대비** → `monitoring_whitelist_v1.md`의 "향후 감시 조건" 참조.
-- KEEP\* 17그룹 = C61·C31·C57·C58·D_VDC_RES 등 → **보완②(관리선 방식)** 대상.
+- KEEP\* 6그룹 = C61(step1·6·7)·C57(step4)·C58(step4)·C31(step5) → **보완②(관리선 방식,
+  분위수)** 대상. D_VDC_RES는 F14 판단(2026-07-10)으로 EXCLUDE(감시 가치 없음 — 계산은
+  드리프트 트리거 후보로 보존).
 
-**신규 파라미터**(B 권한 — config 확인 필요): `ACTIVITY_MIN=0.05`, `MAG_MIN=0.10`.
+**파라미터**: `activity_min=0.05`, `mag_min=0.10` — `config/params.yaml`(spc)에 등재되어
+`WhitelistConfig`로 로드.
 
 실행: `python -m src.agent_b_spc.monitoring_whitelist`
 
@@ -173,6 +183,11 @@ Step 4 실측 검증 결과 **C54·C56은 정착 구간에서도 신호가 살�
   정착에도 유효. 과도 전용 분류 시 **정착 값 모니터링 누락**(틀린 값 아님 — 커버리지 갭).
 - **✅ 결정(2026-07-11)**: C54·C56을 **정착으로 이동**(`SENSORS_TRANSIENT_ONLY`에서 제거). C18·C27은 현행 유지. **양쪽 관리는 안 함** — 과도 구간 오탐 리스크. → **W7 Scorecard에서 "정착-only" 미탐이 보이면 그때 양쪽으로 확장.**
 - **후속**: ⚙️ 재생성(B) · 👑 **API Contract line 44** "과도 Window만"→"정착" 갱신(PM 승인) · 🔌 C(소비자) 통보.
+- **정착 실측 결과 (v1 재생성, 2026-07-13)** — 정직하게: step1/5/6/7은 상수0(`zero_sigma`) →
+  `EXCLUDE` 자동 확정. step4는 `KEEP`이나 ±3σ 밴드가 광폭(자기 표본 가성알람 0%) — **감시
+  자체는 살아있지만 사실상 무력**(한계가 느슨해 이상이 나도 안 걸릴 가능성). 광폭이 "진짜 넓은
+  정상 변동"인지 "두 위치가 섞인 것"인지는 미확인 → **W7 백로그**(과도 병행 재검토 여부는
+  Scorecard 미탐 관찰 후 판단). C54/C56 실질 감시 강화는 팀·W7에 위임한다.
 
 ## ✅ 회의 결정 (2026-07-11) — C6_1 실험 구간 baseline 제외
 
@@ -188,13 +203,19 @@ C6_0  6824장  (2019-01-01 ~ 02-08)   생산 복귀
 - **프레임 전환**: 기존 "표본 33~93장이라 불안정(데이터 더 모으면 해결)" → **"실험 구간이라
   정상 생산 baseline이 아님"**. 실력치는 "정상 생산이 평소 내는 범위"이므로 실험 wafer로
   baseline을 만드는 것 자체가 부적절. 표본 부족은 원인이 아니라 실험의 증상.
-- **제안**: C6_1을 v1 실력치에서 **제외**, C6_0만 감시 (8,144장·전 step N=500·오염 없음 —
+- **제안**: C6_1을 v1 실력치에서 **제외**, C6_0만 감시 (전 step N=500·오염 없음 —
   C6_0 최근 500장은 실험 블록 이후 1~2월 구간).
+- **✅ 표본 정의 확정(v1 재생성, 2026-07-13)**: 실제로는 C6_1(93장)뿐 아니라 **실험 前
+  C6_0(1,330장, 2018-12-23~12-31)도 함께 제외** — 현재 레짐 창(복귀 블록)만 사용하는 게
+  일관되므로. 최종 표본 = **복귀 블록 6,824장**(`return_block_wafers`, `excluded_experimental`:
+  C6_1 93장 + 실험前 C6_0 1,330장). 산출 결과는 **무영향** — 그룹별 최근 500장은 어차피
+  복귀 블록 안에서 채워지므로(위 표 참조), "8,144(전 C6_0)" 표기는 폐기하고 6,824(복귀 블록)로
+  통일한다.
 - **효과**: 보완 3(얇은 표본) 해소 + **결정 A·B 축소** — KEEP\* 17→**6그룹**(전부 C6_0·n=500).
   분위수 불안정의 주범이던 C6_1(n=93) 케이스 소멸.
 - **제외 시 코드 정리**: C6_1이 유일한 소표본(n<100) 그룹이므로, 제외되면 전 그룹 n=500 →
-  `MIN_TRIM_N`(트림 가드)이 **한 번도 발동 안 함 → initial_limits에서 제거**(YAGNI, 죽은 코드).
-  `MIN_GROUP_N`(low_n QA 플래그)도 미발동 → 재검토(제거 or 값싼 조언으로 유지).
+  `MIN_TRIM_N`(트림 가드)이 **한 번도 발동 안 함 → 트림 가드에서 제거, 값은 사전 게이트 임계 `cfg.min_trim_n`로 재활용**.
+  `MIN_GROUP_N`(low_n QA 플래그)도 미발동 → **제거 완료**(low_n 플래그와 함께 삭제).
   **소표본 가드는 여기(1회성 초기 baseline)가 아니라 라이브 재산정(B4-3)에서 필요 시 별도 처리** —
   "방어용으로 여기 남기기"는 정작 B4-3가 이 파일을 안 쓰므로 성립 안 함.
 - **✅ 결정(2026-07-11)**: **baseline 제외 확정**(C6_0만 감시). 시뮬레이터 리플레이 여부는 미확인이나 **안전측으로 감시 skip**("실험 → baseline 없음 → skip", `is_experimental` 식). 재생 안 하면 자연히 무시됨.
@@ -216,17 +237,17 @@ C6_0  6824장  (2019-01-01 ~ 02-08)   생산 복귀
 
 회의(2026-07-11)에서 **전 안건 결정 완료**. 실제 반영·연동은 아래 순서로 진행한다. (담당/의존 표기)
 
-**1단계 — 결정 반영 (코드/산출물 갱신, 담당 B)** — *결정 완료, 실행 대기*
-- [ ] **C6_1 제외** → `initial_limits.py` recipe 필터 + `excluded_experimental` 마킹(삭제 아님) + 리플레이 skip 로직. 동반: `MIN_TRIM_N` 제거(미발동)·`MIN_GROUP_N` 재검토. 소표본 가드는 B4-3에서 별도.
-- [ ] **C54·C56 정착 이동** → `SENSORS_TRANSIENT_ONLY`에서 제거.
-- [ ] **D_CH5960 제외** → `DERIVED_SETTLED`에서 제거.
-- [ ] **결정 A = 조합②** → KEEP\* 6그룹에 분위수 산식(`limit_method` 컬럼 + `q_low`/`q_high`), 나머지는 ±3σ 유지(**2-track**).
-- [ ] **결정 B = B-2** → B2-1 아닌 **B3-1 엔진**에 반영 (KEEP\* 그룹은 σ-존 룰 N5~N8 제외·N1 분위수).
-- [ ] 재생성 → `initial_limits_v1.csv`/화이트리스트/QA 갱신 (초기 baseline = `v1`).
+**1단계 — 결정 반영 (코드/산출물 갱신, 담당 B)** — *✅ 완료 (2026-07-13, baseline 재생성)*
+- [x] **C6_1 제외** → `initial_limits.py` recipe 필터 + `excluded_experimental` 마킹(삭제 아님) 완료. **리플레이 skip 로직(런타임)은 미착수** — B3-1/라이브 컨슈머가 아직 없어 대상 코드가 없음(회의안건_요약_B.md 후속 3). 동반: `MIN_TRIM_N` 상수 제거(값은 게이트 임계 `cfg.min_trim_n`로 재활용)·`MIN_GROUP_N`+`low_n` 제거. 소표본 가드는 B4-3에서 별도.
+- [x] **C54·C56 정착 이동** → `SENSORS_TRANSIENT_ONLY`에서 제거.
+- [x] **D_CH5960 제외** → `DERIVED_SETTLED`에서 제거.
+- [x] **결정 A = 조합②** → KEEP\* 6그룹에 분위수 산식(`method` 컬럼 + `q_low`/`q_high`), 나머지는 ±3σ 유지(**2-track**).
+- [ ] **결정 B = B-2** → B2-1 아닌 **B3-1 엔진**(`nelson_engine.py`)에 반영 (KEEP\* 그룹은 σ-존 룰 N5~N8 제외·N1 분위수) — **미착수**, 엔진은 아직 `method`/`q_low`/`q_high`를 안 읽음.
+- [x] 재생성 → `initial_limits_v1.csv`/화이트리스트/QA 갱신 (초기 baseline = `v1`, 77그룹).
 
-**2단계 — config 이관 (담당 B + PM)** — *부분 완료 (2026-07-08)*
+**2단계 — config 이관 (담당 B + PM)** — *✅ 완료*
 - [x] **확정 3종(k=3.0·N=500·seasoning=10) → `initial_limits.py`가 `config/params.yaml`(limit_engine) 로드**. 합의안 v1.7에서 B 확정, `load_limit_config()` 추가 (헌법 6-1).
-- [ ] **신규 파라미터를 `config/params.yaml`에 추가 제안 (PM 협의) — 아직 미진행.** `TRIM_QUANTILE·MIN_TRIM_N·MIN_GROUP_N·FALSE_ALARM_WARN_PCT·CV_WARN`(initial_limits) + `ACTIVITY_MIN·MAG_MIN`(monitoring_whitelist)은 config 미등재 → 현재 코드 상수(TODO 표기). PM에게 config 등재 **제안 필요**. 등재 후 코드가 config 참조하도록 교체.
+- [x] **신규 파라미터를 `config/params.yaml`에 등재 완료.** `trim_quantile·false_alarm_warn_pct·cv_warn`(+`q_low`/`q_high`, 조합② 분위수)은 `LimitConfig`(`initial_limits.py`)가, `activity_min·mag_min`은 `WhitelistConfig`(`monitoring_whitelist.py`)가 `config/params.yaml`(spc)에서 로드한다. `min_trim_n`도 트림 게이트 임계로 `LimitConfig`가 로드해 사용 중. `min_group_n`은 config에는 등재되어 있으나 현재 코드에서 참조하지 않음(C6_1 제외 이후 low_n 미발동 — 위 1단계 참조, 재검토 대상).
 - [ ] **A4 N=500 근거 재검토 (B 소유 — `사이클_정의_v1.md` F1)**: 처리율이 **170→231 wafer/일**로 정정되어 N=500이 "3일치"가 아니라 **약 2일치**로 짧아짐. 값(500)은 유지하되 "최근 구간" 의도 유지 위해 창 길이 재확인. config 주석("3일치")도 갱신 대상(PM 소유 파일).
 
 **3단계 — 챔버 매핑 (PM 협의, 담당 B + PM)** — *방식 확인됨 (2026-07-08)*

@@ -2,12 +2,30 @@
   "reset_wafer": "C64_9664",
   "reset_position": 3692,
   "segment_wafers": 8247,
+  "return_block_wafers": 6824,
   "seasoning_excluded": 10,
-  "sample_wafers": 8237,
+  "sample_wafers": 6814,
   "sample_period": [
-    "2018-12-24 04:11:02.099999905",
+    "2019-01-01 04:07:22.900000095",
     "2019-02-08 00:42:35.900000095"
   ],
+  "excluded_experimental": {
+    "C6_1": {
+      "n": 93,
+      "period": [
+        "2018-12-31 03:59:53.500000",
+        "2019-01-01 00:36:39.299999952"
+      ]
+    },
+    "C6_0_pre_experiment": {
+      "n": 1330,
+      "period": [
+        "2018-12-23 16:31:22.700000048",
+        "2018-12-31 00:46:29.400000095"
+      ],
+      "reason": "현재 레짐 창 밖(실험 前 생산)"
+    }
+  },
   "k_sigma": 3.0,
   "rolling_n": 500,
   "trim_quantile": 0.01,
@@ -24,14 +42,23 @@
     "C57",
     "C58",
     "C63",
-    "D_VDC_RES",
-    "D_CH5960"
+    "C54",
+    "C56",
+    "D_VDC_RES"
   ],
   "sensors_transient_only": [
     "C18",
-    "C27",
-    "C54",
-    "C56"
+    "C27"
   ],
-  "limit_version": "v1"
+  "limit_version": "v1",
+  "decisions_applied": [
+    "C6_1_baseline_excluded",
+    "C54_C56_settled",
+    "D_CH5960_excluded",
+    "combo2_quantile_2track",
+    "config_migration"
+  ],
+  "notes": [
+    "C54/C56 정착 step4=KEEP(광폭 ±3σ, self-FA 0% — 사실상 무력, W7 백로그), step1/5/6/7=상수0(zero_sigma→EXCLUDE). step5 부분보고 n≈2,397(값 0). 물리 확인 백로그: step4 광폭이 신호인지 두 위치 분산인지(W7 감시 유효성 재검토)."
+  ]
 }
