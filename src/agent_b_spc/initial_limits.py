@@ -144,6 +144,14 @@ def determine_sample_wafers(df: pd.DataFrame, cfg: LimitConfig) -> tuple[list[st
         return_block = segment[segment["recipe"] == "C6_0"]
         pre_exp = segment.iloc[0:0]
 
+    # 정산 무결성 (silent 데이터 손실 방지): C6_1이 비연속(다중 에피소드)이면 에피소드 사이 C6_0가
+    #   pre/exp/return 어디에도 안 들어가 조용히 사라진다 → 하드 실패로 잡는다(현 데이터는 단일 블록이라 무발동).
+    accounted = len(pre_exp) + len(exp) + len(return_block)
+    if accounted != len(segment):
+        raise RuntimeError(
+            f"세그먼트 정산 불일치: pre {len(pre_exp)} + C6_1 {len(exp)} + 복귀 {len(return_block)} "
+            f"= {accounted} ≠ segment {len(segment)} — C6_1 비연속(다중 에피소드) 또는 예상 밖 recipe. 재검토 필요.")
+
     sample = return_block.iloc[cfg.seasoning_wafers:]
 
     def _period(s):
@@ -223,10 +231,11 @@ def compute_limits(summaries: pd.DataFrame, cfg: LimitConfig) -> pd.DataFrame:
     """
     group_cols = ["C24", "C6", "C7", "sensor_window", "sensor_id"]
 
-    # 선검증 게이트 ① (설계 §5): 전 그룹 n≥cfg.min_trim_n — 미달 시 하드 실패 중단.
+    # 선검증 게이트 ① (설계 §5): 실제 트림 표본 n≥cfg.min_trim_n — 미달 시 하드 실패 중단.
     #   소표본을 조용히 트림해 왜곡하지 않는다. 현 데이터는 전 그룹 ≥500이라 무발동(미래 안전망).
+    #   실제 표본 = min(그룹크기, rolling_n)로 검사 → rolling_n<min_trim_n여도 정확(config 결합 방지).
     #   임계는 config min_trim_n 재사용(헌법 6-1). 게이트 ② t0 연속성은 R1 필터로 구조 보장 → 미구현(§5 ② redundant).
-    sizes = summaries.groupby(group_cols).size()
+    sizes = summaries.groupby(group_cols).size().clip(upper=cfg.rolling_n)
     small = sizes[sizes < cfg.min_trim_n]
     if len(small):
         raise RuntimeError(
@@ -316,7 +325,7 @@ def write_qa_report(limits: pd.DataFrame, meta: dict, path: Path) -> None:
         "## 플래그 요약",
         "",
     ]
-    for flag in ["low_n", "zero_sigma", "high_false_alarm", "wide_limits", "high_cv"]:
+    for flag in ["zero_sigma", "high_false_alarm", "wide_limits", "high_cv"]:
         cnt = limits["qa_flags"].str.contains(flag).sum()
         lines.append(f"- `{flag}`: {cnt}건")
     lines += ["", "## 플래그 상세", ""]

@@ -120,6 +120,32 @@ def test_small_group_raises(tmp_path):
         il.compute_limits(summ, cfg)
 
 
+def test_noncontiguous_c6_1_raises(tmp_path):
+    """C6_1이 비연속(다중 에피소드)이면 에피소드 사이 C6_0가 손실 → 하드 실패 (silent 손실 방지, 설계 §5 하드닝)."""
+    cfg = il.LimitConfig.load(_write_cfg(tmp_path))
+    recipes = ["C6_0"]*10 + ["C6_1"]*5 + ["C6_0"]*10 + ["C6_1"]*5 + ["C6_0"]*10  # 인터리브 → 중간 C6_0 손실
+    n = len(recipes)
+    df = pd.DataFrame({
+        "C64": [f"W{i:04d}" for i in range(1, n + 1)],
+        "C6": recipes, "C10": range(1, n + 1), "C33": [5] * n,
+    })
+    head = pd.DataFrame({"C64": ["W0000"], "C6": ["C6_0"], "C10": [0], "C33": [99]})  # 리셋 지점
+    df = pd.concat([head, df], ignore_index=True)
+    with pytest.raises(RuntimeError, match="정산 불일치"):
+        il.determine_sample_wafers(df, cfg)
+
+
+def test_gate_uses_actual_trim_size(tmp_path):
+    """게이트는 그룹 크기가 아니라 실제 트림 표본 min(size, rolling_n)로 검사 (config 결합 방지, A②)."""
+    cfg = il.LimitConfig.load(_write_cfg(
+        tmp_path, limit_engine={"rolling_window_n": 100}, spc={"min_trim_n": 150}))
+    # 그룹 크기 500이나 실제 트림 표본은 rolling_n=100 < min_trim_n=150 → 하드 실패 (미클립 게이트면 통과했을 것)
+    summ = pd.DataFrame({"C24":"C24_0","C6":"C6_0","C7":4,"sensor_window":"settled",
+        "sensor_id":"C11","C64":[f"W{i}" for i in range(500)],"t0":range(500),"value":[10.0]*500})
+    with pytest.raises(RuntimeError, match="n<150"):
+        il.compute_limits(summ, cfg)
+
+
 def test_quantile_bounds_from_pretrim_values(tmp_path):
     cfg = il.LimitConfig.load(_write_cfg(tmp_path))
     # 최솟값이 극단 — 트림 후엔 사라지지만 분위수(트림 전)엔 반영돼야

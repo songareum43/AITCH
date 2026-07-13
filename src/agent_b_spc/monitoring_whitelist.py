@@ -13,7 +13,7 @@ initial_limits_v1.csv(77그룹)를 읽어, 각 그룹을 Nelson 엔진(B3-1)의 
   ※ 두 조건을 함께 봐야 "꺼짐(0 근처)"과 "안정적 활성(높은 값에 고정 — range 작음)"이 갈린다.
     range만 보면 C62/C63처럼 step4에서 안정적으로 활성인 센서가 오판된다.
   - EXCLUDE      : σ=0 (상수 — 물리적으로 꺼짐). 감시 불가. [자동 확정]
-  - EXCLUDE?     : activity_ratio < ACTIVITY_MIN 그리고 mag_ratio < MAG_MIN (준-꺼짐). [제외 제안]
+  - EXCLUDE?     : activity_ratio < activity_min 그리고 mag_ratio < mag_min (준-꺼짐). [제외 제안]
   - KEEP*        : 활성이나 false_alarm > 임계 (비정규 분포 — 보완②에서 관리선 방식 재검토). [유지]
   - KEEP         : 활성·정상. [유지]
   * 자동 판정 뒤 MANUAL_OVERRIDES(엔지니어 도메인 확정)를 적용한다. 예: F14로 D_VDC_RES
