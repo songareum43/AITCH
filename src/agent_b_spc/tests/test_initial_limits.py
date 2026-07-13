@@ -118,3 +118,18 @@ def test_small_group_raises(tmp_path):
         "sensor_id":"C11","C64":[f"W{i}" for i in range(50)],"t0":range(50),"value":[10.0]*50})
     with pytest.raises(RuntimeError, match="n<100"):
         il.compute_limits(summ, cfg)
+
+
+def test_sensor_lists_reflect_decisions():
+    assert "C54" in il.SENSORS_SETTLED and "C56" in il.SENSORS_SETTLED
+    assert "C54" not in il.SENSORS_TRANSIENT_ONLY and "C56" not in il.SENSORS_TRANSIENT_ONLY
+    assert il.SENSORS_TRANSIENT_ONLY == ["C18", "C27"]
+    assert "D_CH5960" not in il.DERIVED_SETTLED
+    assert il.DERIVED_SETTLED == ["D_VDC_RES"]
+
+
+def test_derived_features_no_ch5960():
+    df = pd.DataFrame({"C11": [-220.0], "C12": [-5.0]})
+    out = il.add_derived_features(df)
+    assert "D_VDC_RES" in out.columns
+    assert "D_CH5960" not in out.columns

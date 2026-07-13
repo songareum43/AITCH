@@ -96,14 +96,15 @@ SENSORS_SETTLED = [
     "C57",   # He Backside 제어
     "C58",   # He Backside 압력
     "C63",   # 미상 아날로그 (step별 운전점 + 드리프트)
+    "C54",   # Match 축 위치(정착 준고정)
+    "C56",   # Match 축 위치(정착 준고정)
 ]
 # 매칭 계열 — 점화 과도(C42=1) window에서만 의미 (계약: "과도 Window만")
-SENSORS_TRANSIENT_ONLY = ["C18", "C27", "C54", "C56"]
+SENSORS_TRANSIENT_ONLY = ["C18", "C27"]
 
 # 파생 지표 (데이터 사전 모델링 노트 3·본 작업 설계)
 #  - D_VDC_RES : C11 − C12 (Vdc 실측 − step 기준값 잔차)
-#  - D_CH5960  : C59/C60 상호배타 2채널 재구성 active value
-DERIVED_SETTLED = ["D_VDC_RES", "D_CH5960"]
+DERIVED_SETTLED = ["D_VDC_RES"]
 
 ID_COLS = ["C64", "C20", "C6", "C7", "C10", "C24", "C33", "C42"]
 
@@ -111,7 +112,7 @@ ID_COLS = ["C64", "C20", "C6", "C7", "C10", "C24", "C33", "C42"]
 def load_data(path: Path) -> pd.DataFrame:
     """train CSV를 읽어 시간순(C10)으로 정렬해 반환한다."""
     logger.info("데이터 로드: %s", path)
-    usecols = sorted(set(ID_COLS + SENSORS_SETTLED + SENSORS_TRANSIENT_ONLY + ["C12", "C59", "C60"]))
+    usecols = sorted(set(ID_COLS + SENSORS_SETTLED + SENSORS_TRANSIENT_ONLY + ["C12"]))
     df = pd.read_csv(path, usecols=usecols)
     df = df.sort_values("C10").reset_index(drop=True)
     logger.info("rows=%d, wafers=%d", len(df), df["C64"].nunique())
@@ -171,10 +172,9 @@ def determine_sample_wafers(df: pd.DataFrame, cfg: LimitConfig) -> tuple[list[st
 
 
 def add_derived_features(df: pd.DataFrame) -> pd.DataFrame:
-    """가공 피처를 각 row에 추가한다 (D_VDC_RES, D_CH5960)."""
+    """가공 피처를 각 row에 추가한다 (D_VDC_RES)."""
     df = df.copy()
     df["D_VDC_RES"] = df["C11"] - df["C12"]
-    df["D_CH5960"] = np.where(df["C59"] > 1000, df["C59"], df["C60"])
     return df
 
 
@@ -245,7 +245,7 @@ def compute_limits(summaries: pd.DataFrame, cfg: LimitConfig) -> pd.DataFrame:
         false_alarm_pct = float(((values > ucl) | (values < lcl)).mean() * 100)
 
         # 분포 형태 진단 — bimodal/비정규 센서는 ±3σ가 깨져 한계가 무의미하게 넓어진다.
-        # (예: D_CH5960 재구성값 — false_alarm이 0이라 high_false_alarm으로는 안 잡힘)
+        # (예: 상호배타 다채널 재구성값 — false_alarm이 0이라 high_false_alarm으로는 안 잡힘)
         s_min = float(np.min(trimmed))
         s_max = float(np.max(trimmed))
         crosses_zero = s_min < 0 < s_max
