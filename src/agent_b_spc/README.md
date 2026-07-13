@@ -14,7 +14,7 @@
 | `monitoring_whitelist.py` | **B2-1 보완①**: 센서×step×window 감시 대상 판정 (초안) | ✅ |
 | `limits/monitoring_whitelist_v1.csv` | 그룹별 감시 판정 (**B가 검토·수정할 원본**) | 🔶 초안 |
 | `limits/monitoring_whitelist_v1.md` | 판정 카테고리별 요약 | ✅ |
-| `limits/control_limits_ddl_proposal.sql` | `control_limits` 테이블 DDL **제안** (PM 승인 대기) | 🕐 |
+| `limits/control_limits_ddl_proposal.sql` | `control_limits` 테이블 DDL 제안 — **PM 승인·반영 완료** (`db/init.sql` v4.6, `method`/`q_low`/`q_high` 포함, 2026-07-13 확인) | ✅ |
 
 ## 초기 실력치 산출 방법 (B2-1)
 
@@ -231,7 +231,7 @@ C6_0  6824장  (2019-01-01 ~ 02-08)   생산 복귀
 4. **C54·C56 → 정착 이동**(양쪽 관리 X, W7 미탐 시 확장). → 👑 API Contract line 44 갱신.
 5. **B7 → predicted_c65 가중+HOLD만** (단독 알람 X, 센서 주 채널).
 6. **chamber_id 매핑 → 복제 + 오프셋 shift** — PM이 `chamber_offsets.json` 제공(수령). B2-1 baseline center를 챔버 오프셋만큼 평행이동해 시딩.
-7. **👑 PM 처리**: `control_limits` DDL(`db/init.sql`) + **신규 파라미터 8개 config 등재** (`TRIM_QUANTILE·MIN_TRIM_N·MIN_GROUP_N·FALSE_ALARM_WARN_PCT·CV_WARN·ACTIVITY_MIN·MAG_MIN·TIME_GAP_THRESHOLD_HOURS`) + **분위수 `q_low`/`q_high`**. 확정 3종(k·N·seasoning)은 이미 config 로드 완료.
+7. **👑 PM 처리 → ✅ 완료 (2026-07-13 확인)**: `control_limits` DDL(`db/init.sql` v4.6 반영) + **신규 파라미터 8개 config 등재** (`TRIM_QUANTILE·MIN_TRIM_N·MIN_GROUP_N·FALSE_ALARM_WARN_PCT·CV_WARN·ACTIVITY_MIN·MAG_MIN·TIME_GAP_THRESHOLD_HOURS` — `config/params.yaml` 반영 확인) + **분위수 `q_low`/`q_high`**(등재 확인). 확정 3종(k·N·seasoning)은 이미 config 로드 완료.
 
 ## 회의 후 진행 절차 (B2-1 마무리 로드맵)
 
@@ -255,8 +255,9 @@ C6_0  6824장  (2019-01-01 ~ 02-08)   생산 복귀
 - [ ] 현재 단일 챔버 `C24_0` 기준 baseline → 가상 챔버 `SIM_CH_1~6` 반영 방식 확정 (챔버별 복제 vs 라이브 재산정 위임) — 결정·구현 남음
 - [ ] 시뮬레이터 리플레이 범위(C6_1 실험 블록 포함 여부)와 정합
 
-**4단계 — DB 시딩 (PM DDL 승인 후, 담당 B)**
-- [ ] PM이 `control_limits` 테이블 생성(`db/init.sql`) → 확정 baseline을 DB 적재 (현재는 CSV)
+**4단계 — DB 시딩 (담당 B)** — *DDL 반영 완료(PM), 실제 시딩만 남음*
+- [x] PM이 `control_limits` 테이블 생성(`db/init.sql`) — ✅ **확인(2026-07-13)**: v4.6로 반영됨, `method`/`q_low`/`q_high`(조합② 분위수) 컬럼 포함. *(`limits/control_limits_ddl_proposal.sql`은 7/7자 구버전 — 분위수 컬럼 없음, init.sql이 최신·단일 소스)*
+- [ ] 확정 baseline을 DB 적재 (현재는 CSV) — `initial_limits_v1.csv` + `chamber_offsets.json` shift 시딩 (B3-2, 착수 가능)
 - [ ] Nelson 엔진(B3-1)이 DB에서 관리선 조회하도록 연동
 
 **5단계 — 문서 동기화 (헌법 4-3, 담당 B + PM)**
