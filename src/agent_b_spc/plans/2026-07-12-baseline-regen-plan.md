@@ -4,7 +4,12 @@
 
 **Goal:** 2026-07-11 회의 결정 4건(C6_1 제외·C54/C56 정착 이동·D_CH5960 제외·조합② 분위수 2-track)을 `initial_limits.py`·`monitoring_whitelist.py`에 반영하고 `v1` 산출물을 재생성하며, config 마이그레이션으로 헌법 6-1 잔여 위반을 해소한다.
 
-**Architecture:** 2단 커밋 — **Stage A**(config 이관, 출력 불변 → diff=0 증명) → **Stage B**(4결정 + 죽은 코드 제거 + modality 게이트 + q 등재 → 기대 diff만). config는 import 부작용이 아니라 호출 시점에 로드해 함수에 주입(hermetic 테스트). 분위수 경계는 **트림 전 표본**에서 산출(트림은 σ-track 전용).
+**Architecture:** 2단 커밋 — **Stage A**(config 이관, 출력 불변 → diff=0 증명) → **Stage B**(4결정 + 죽은 코드 제거 + q 등재 → 기대 diff만). config는 import 부작용이 아니라 호출 시점에 로드해 함수에 주입(hermetic 테스트). 분위수 경계는 **트림 전 표본**에서 산출(트림은 σ-track 전용).
+
+> **리뷰 R6차 정정 (2026-07-13)**: 초안의 Task 7(modality 게이트)은 **제거**. 실데이터서 C54/C56 step4 정착은
+> `bimodal=False`(center_density 25~29% > valley 15%)라 게이트가 dead code이고, whitelist 판정은 **KEEP**(광폭
+> ±3σ, self-FA 0%)이 회의 결정·데이터와 정합. Task 8 DoD를 step4=KEEP으로 정정. "광폭 밴드 무력"은 W7 백로그
+> (스펙 §3-2). Task 1~6은 초안 그대로 유효.
 
 **Tech Stack:** Python 3.14, pandas, numpy, PyYAML, pytest. 설계 근거: `src/agent_b_spc/specs/2026-07-12-baseline-regen-design.md`.
 
@@ -26,9 +31,9 @@
 
 | 파일 | 책임 | 변경 |
 |---|---|---|
-| `config/params.yaml` | 파라미터 단일 소스 | `spc`에 `q_low`/`q_high`(+modality 2키) 등재 |
-| `src/agent_b_spc/initial_limits.py` | 초기 실력치 산출 (σ + 분위수 2-track) | 4결정·config 로드/주입·죽은코드·modality |
-| `src/agent_b_spc/monitoring_whitelist.py` | 감시 판정 + `method` 부여 | config 로드/주입·`method`·bimodal EXCLUDE |
+| `config/params.yaml` | 파라미터 단일 소스 | `spc`에 `q_low`/`q_high` 등재 |
+| `src/agent_b_spc/initial_limits.py` | 초기 실력치 산출 (σ + 분위수 2-track) | 4결정·config 로드/주입·죽은코드 제거 |
+| `src/agent_b_spc/monitoring_whitelist.py` | 감시 판정 + `method` 부여 | config 로드/주입·`method` 부여 |
 | `src/agent_b_spc/analysis/false_alarm_mechanism.py` | KEEP\* 오탐 근거 스크립트 | 복귀 블록(최근 500) 기준으로 갱신 |
 | `src/agent_b_spc/tests/test_initial_limits.py` | (신규) initial_limits 유닛테스트 | 생성 |
 | `src/agent_b_spc/tests/test_monitoring_whitelist.py` | (신규) whitelist 유닛테스트 | 생성 |
@@ -262,7 +267,7 @@ Expected: FAIL — `AttributeError: ... 'WhitelistConfig'`
 
 - [ ] **Step 3: `WhitelistConfig` 구현**
 
-`monitoring_whitelist.py` 상단 상수 3종(`ACTIVITY_MIN`·`MAG_MIN`·`FALSE_ALARM_WARN_PCT`, 현재 43~45행)을 교체. `import`에 `from dataclasses import dataclass`, `from pathlib import Path`, `import yaml` 추가하고 `CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "params.yaml"` 정의. `_section`·`_key`는 `initial_limits`에서 재사용(`from .initial_limits import _section, _key`).
+`monitoring_whitelist.py` 상단 상수 3종(`ACTIVITY_MIN`·`MAG_MIN`·`FALSE_ALARM_WARN_PCT`, 현재 43~45행)을 교체. `import`에 `from dataclasses import dataclass`, `from pathlib import Path`, `import yaml` 추가하고 `CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "params.yaml"` 정의. `_section`·`_key`는 `initial_limits`에서 재사용 — **절대 임포트**(코드베이스 컨벤션, `nelson_engine.py` 정합): `from src.agent_b_spc.initial_limits import _section, _key`.
 
 ```python
 @dataclass(frozen=True)
@@ -323,7 +328,7 @@ git commit -m "refactor: monitoring_whitelist config 이관(WhitelistConfig 주�
 
 ---
 
-# Stage B — 4결정 + 죽은 코드 + modality + q 등재 (기대 diff)
+# Stage B — 4결정 + 죽은 코드 제거 + q 등재 (기대 diff)
 
 ### Task 3: q_low/q_high config 등재 + `LimitConfig` 확장
 
@@ -542,7 +547,7 @@ def test_compute_limits_always_trims(tmp_path):
 
 - [ ] **Step 6: 테스트 통과 + main 정합**
 
-`main()`의 `determine_sample_wafers(df, cfg)`는 Task 1에서 이미 반영됨. Run:
+`main()`은 원래부터 `sample_wafers, meta = determine_sample_wafers(...)`로 **튜플 언패킹**(원함수가 이미 `return ..., meta`)이며, Task 1에서 `cfg` 인자만 추가됨. Task 4는 반환 arity를 바꾸지 않고(여전히 `(list, dict)`) `meta`만 `excluded_experimental`로 확장 → main 무변경. `meta` 저장 시 `initial_limits_v1_meta.json`에 `excluded_experimental`가 실리는지 확인. Run:
 `python -m pytest src/agent_b_spc/tests/test_initial_limits.py -v`
 Expected: PASS (전체)
 
@@ -558,6 +563,11 @@ git commit -m "feat: C6_1 실험구간 baseline 제외(복귀 블록) + MIN_TRIM
 ### Task 5: C54·C56 정착 이동 + D_CH5960 제외
 
 센서 목록 상수만 변경 + 파생 계산·로드 정리.
+
+> **실측 결과 (정직 기록 — 리뷰 R6차)**: C54/C56을 정착으로 옮기면 **steps 1·5·6·7=상수0(zero_sigma→EXCLUDE) +
+> step4=KEEP(광폭 ±3σ, self-FA 0%)** = 8 EXCLUDE + 2 KEEP. step4 KEEP이나 밴드가 광폭이라 **사실상 무력**.
+> 이 순효과(과도 감시 제거 + 정착 광폭 무력 = C54/C56 실질 감시 약화)는 **W7 백로그·팀 재검토**(스펙 §3-2).
+> 이 Task는 회의 결정(정착 이동)을 그대로 구현하고 결과를 DoD·meta에 정직하게 반영할 뿐, EXCLUDE로 강제하지 않는다.
 
 **Files:**
 - Modify: `src/agent_b_spc/initial_limits.py`
@@ -712,117 +722,14 @@ git commit -m "feat: 조합② 2-track — 분위수 컬럼(트림 전 산출) +
 
 ---
 
-### Task 7: modality 게이트 — bimodal 0-교차 EXCLUDE (D_CH5960 대칭)
+### Task 7: (제거됨 — 리뷰 R6차)
 
-0을 가로지르며 중앙 밀도가 낮은 bimodal(C54/C56 step4 정착 실측)을 감지하는 `bimodal` QA 플래그를 추가하고, whitelist가 이를 EXCLUDE로 판정. 현 `wide_limits`·`high_cv`는 one-sign 전제라 못 잡는 사각을 메운다.
-
-**Files:**
-- Modify: `config/params.yaml`, `src/agent_b_spc/initial_limits.py`, `src/agent_b_spc/monitoring_whitelist.py`
-- Test: 양쪽
-
-**Interfaces:**
-- Produces: `initial_limits_v1.csv` `qa_flags`에 `bimodal` 가능. whitelist `decision`=EXCLUDE(사유 `bimodal_zero_crossing`).
-
-- [ ] **Step 1: params.yaml 등재 + LimitConfig 확장**
-
-`config/params.yaml` `spc:`에 추가:
-```yaml
-  modality_band_frac: 0.10              # bimodal 감지 — 중앙 밴드 폭 = range의 10% (조합② modality 게이트)
-  modality_valley_max: 0.15             # 중앙 밴드 밀도 < 15%면 골(bimodal) — 0-교차 센서 대상
-```
-`LimitConfig`에 `modality_band_frac: float`, `modality_valley_max: float` 필드 + `load()`에 두 줄 추가(패턴 동일).
-
-- [ ] **Step 2: 실패 테스트 — bimodal 감지**
-
-```python
-def test_bimodal_zero_crossing_flagged(tmp_path):
-    cfg = il.LimitConfig.load(_write_cfg(tmp_path, spc={"q_low":0.00135,"q_high":0.99865,
-                              "modality_band_frac":0.10,"modality_valley_max":0.15}))
-    # 두 무리(-500 근처 / +500 근처), 중앙 비어있음 = bimodal
-    v = np.concatenate([np.full(250, -500.0), np.full(250, 500.0)])
-    summ = pd.DataFrame({"C24":"C24_0","C6":"C6_0","C7":4,"sensor_window":"settled",
-        "sensor_id":"C54","C64":[f"W{i}" for i in range(500)],"t0":range(500),"value":v})
-    row = il.compute_limits(summ, cfg).iloc[0]
-    assert "bimodal" in row["qa_flags"]
-
-
-def test_unimodal_zero_centered_not_flagged(tmp_path):
-    cfg = il.LimitConfig.load(_write_cfg(tmp_path, spc={"q_low":0.00135,"q_high":0.99865,
-                              "modality_band_frac":0.10,"modality_valley_max":0.15}))
-    rng = np.random.default_rng(0)
-    v = rng.normal(0, 100, 500)                 # 0 중심 단봉 (D_VDC_RES류) — 안 걸림
-    summ = pd.DataFrame({"C24":"C24_0","C6":"C6_0","C7":4,"sensor_window":"settled",
-        "sensor_id":"D_VDC_RES","C64":[f"W{i}" for i in range(500)],"t0":range(500),"value":v})
-    row = il.compute_limits(summ, cfg).iloc[0]
-    assert "bimodal" not in row["qa_flags"]
-```
-
-- [ ] **Step 3: 실패 확인**
-
-Run: `python -m pytest src/agent_b_spc/tests/test_initial_limits.py -k bimodal -v`
-Expected: FAIL
-
-- [ ] **Step 4: `is_bimodal_crossing_zero` + 플래그 구현**
-
-`initial_limits.py`에 함수 추가:
-
-```python
-def is_bimodal_crossing_zero(values: np.ndarray, band_frac: float, valley_max: float) -> bool:
-    """0을 가로지르며 중앙(중앙값 주변) 밀도가 낮은 bimodal 분포 여부.
-
-    D_CH5960·C54/C56 step4 정착 같은 병리를 잡는다. wide_limits·high_cv는 one-sign 전제라
-    0-교차 분포를 못 잡으므로 별도 감지 (설계 §3-2). 단봉·0중심 잔차(D_VDC_RES)는 중앙 밀도가
-    높아 걸리지 않는다.
-    """
-    v = np.asarray(values, float)
-    vmin, vmax = v.min(), v.max()
-    if not (vmin < 0 < vmax):
-        return False                                   # one-sign은 wide_limits/high_cv 담당
-    band = band_frac * (vmax - vmin)
-    center_density = float((np.abs(v - np.median(v)) < band).mean())
-    return center_density < valley_max
-```
-
-`compute_limits`의 flags 블록에 추가(트림 전 `values` 사용):
-
-```python
-        if is_bimodal_crossing_zero(values, cfg.modality_band_frac, cfg.modality_valley_max):
-            flags.append("bimodal")
-```
-
-- [ ] **Step 5: whitelist EXCLUDE 분기 실패 테스트**
-
-`test_monitoring_whitelist.py`:
-
-```python
-def test_bimodal_flag_excluded(tmp_path):
-    cfg = mw.WhitelistConfig.load(_write_cfg(tmp_path))
-    limits = pd.DataFrame([_limits_row(sensor_id="C54", qa_flags="bimodal",
-                                       sample_min=-500.0, sample_max=500.0, false_alarm_pct=5.0)])
-    out = mw.classify(limits, cfg)
-    assert out.iloc[0]["decision"] == "EXCLUDE"
-    assert "bimodal" in out.iloc[0]["decision_reason"]
-```
-
-- [ ] **Step 6: `decide`에 bimodal → EXCLUDE 추가**
-
-`monitoring_whitelist.py`의 `decide` 클로저 맨 앞(σ=0 검사 다음)에:
-
-```python
-        if isinstance(r.get("qa_flags"), str) and "bimodal" in r["qa_flags"]:
-            return "EXCLUDE", "bimodal_zero_crossing(분위수도 무의미 — D_CH5960 대칭 명시 제외)"
-```
-docstring 판정 규칙에 `EXCLUDE: bimodal(0-교차) — SPC 부적합` 한 줄 추가.
-
-- [ ] **Step 7: 통과 + 커밋**
-
-Run: `python -m pytest src/agent_b_spc/tests/ -q`
-Expected: 전체 PASS
-
-```bash
-git add config/params.yaml src/agent_b_spc/initial_limits.py src/agent_b_spc/monitoring_whitelist.py src/agent_b_spc/tests/
-git commit -m "feat: modality 게이트 — bimodal 0-교차 EXCLUDE 분기(C54/C56 step4·D_CH5960 대칭) + config 등재"
-```
+> **modality 게이트 폐기.** 초안은 "C54/C56 step4 정착 = bimodal → EXCLUDE"를 전제했으나, `is_bimodal_crossing_zero`
+> (band 0.10·valley 0.15)를 실데이터에 돌리면 **`bimodal=False`**(center_density C54-s4 25.4%·C56-s4 29.0% > 15%).
+> step4는 깨끗한 이봉이 아니라 광범위 다봉/skew라 게이트가 **타깃을 못 잡는 dead code**이고, whitelist 판정은
+> **KEEP**(광폭 ±3σ, self-FA 0%)이 회의 결정("정착 신호 감시")·데이터와 정합. valley 임계를 올리면 정상 광폭까지
+> 오탐. → **게이트·config 2키·함수 전부 미도입.** "광폭 밴드 무력" 문제는 별개 도메인 판단으로 **W7 백로그**(스펙 §3-2).
+> Task 번호는 유지(8·9)한다.
 
 ---
 
@@ -857,9 +764,13 @@ assert len(lim) == 77, f"총 그룹 {len(lim)} != 77"
 # 2) C6_1 0건 (전 decision 포함)
 assert (wl["recipe_id"] == "C6_1").sum() == 0, "C6_1 잔존"
 assert (lim["recipe_id"] == "C6_1").sum() == 0
-# 3) C54/C56 정착 → 전부 EXCLUDE (bimodal or zero_sigma)
+# 3) C54/C56 정착 (실측 R6차): step1/5/6/7 = zero_sigma EXCLUDE / step4 = KEEP(광폭)
 c5456 = wl[(wl.sensor_id.isin(["C54","C56"])) & (wl.sensor_window=="settled")]
-assert (c5456["decision"].isin(["EXCLUDE"])).all(), c5456[["sensor_id","step","decision"]].to_dict("records")
+excl = c5456[c5456.step.isin([1,5,6,7])]
+s4 = c5456[c5456.step == 4]
+assert (excl["decision"] == "EXCLUDE").all(), f"상수0 step이 EXCLUDE 아님: {excl[['sensor_id','step','decision']].to_dict('records')}"
+assert (s4["decision"].isin(["KEEP","KEEP*"])).all(), f"step4가 감시 대상 아님: {s4[['sensor_id','step','decision']].to_dict('records')}"
+# step4는 밴드 광폭이라 사실상 무력 — W7 백로그(스펙 §3-2). 여기선 KEEP 기록만.
 # 4) 기존 KEEP* 6그룹 재현 확인 (이탈 시 기록)
 known = {("C61",1),("C61",6),("C61",7),("C57",4),("C58",4),("C31",5)}
 keepstar = set(zip(wl[wl.decision=="KEEP*"].sensor_id, wl[wl.decision=="KEEP*"].step))
@@ -905,14 +816,15 @@ git commit -m "feat: v1 baseline 재생성(4결정·2-track·77그룹) + false_a
         ...
         "decisions_applied": ["C6_1_baseline_excluded", "C54_C56_settled", "D_CH5960_excluded",
                               "combo2_quantile_2track", "config_migration"],
-        "notes": ["C54/C56 정착 step4=bimodal→EXCLUDE, step1/5/6/7=상수0(zero_sigma). "
-                  "step5 부분보고 n≈2,397(값 0). 물리 확인 백로그: 매칭 축 2위치 정착 이유(W7 해석용)."],
+        "notes": ["C54/C56 정착 step4=KEEP(광폭 ±3σ, self-FA 0% — 사실상 무력, W7 백로그), "
+                  "step1/5/6/7=상수0(zero_sigma→EXCLUDE). step5 부분보고 n≈2,397(값 0). "
+                  "물리 확인 백로그: step4 광폭이 신호인지 두 위치 분산인지(W7 감시 유효성 재검토)."],
     }
 ```
 재생성 후 `initial_limits_v1_meta.json`에 반영되면 커밋:
 ```bash
 git add src/agent_b_spc/initial_limits.py src/agent_b_spc/limits/initial_limits_v1_meta.json
-git commit -m "docs: meta에 decisions_applied·C54/C56 modality 실측 메모 기록"
+git commit -m "docs: meta에 decisions_applied·C54/C56 정착 실측 메모(step4 KEEP 광폭·step1/5/6/7 EXCLUDE) 기록"
 ```
 
 ---
@@ -929,7 +841,7 @@ git commit -m "docs: meta에 decisions_applied·C54/C56 modality 실측 메모 �
 - 표본 정의 `8,144(전 C6_0)` → `6,824(복귀 블록)` 정합 (excluded_experimental 1,330과 일치, 산출 무영향 명시).
 - 센서 구성: C54·C56 정착·D_CH5960 제외 반영, `SENSORS_TRANSIENT_ONLY`를 `[C18,C27]`로.
 - 2-track: `limit_method` 표기를 DDL 정합 `method`로 통일.
-- C54/C56 정착 bimodal→EXCLUDE 실측 한 줄 추가.
+- C54/C56 정착 실측 한 줄 추가: step1/5/6/7=EXCLUDE(상수0), step4=KEEP(광폭 ±3σ, 사실상 무력 — W7 백로그).
 
 - [ ] **Step 2: 회의안건 요약 체크박스**
 
@@ -939,7 +851,7 @@ git commit -m "docs: meta에 decisions_applied·C54/C56 modality 실측 메모 �
 
 ```bash
 git add src/agent_b_spc/README.md src/agent_b_spc/회의안건_요약_B.md
-git commit -m "docs: baseline 재생성 반영 — README(77그룹·6,824·method·bimodal) + 회의안건 1단계 체크"
+git commit -m "docs: baseline 재생성 반영 — README(77그룹·6,824·method·C54C56 실측) + 회의안건 1단계 체크"
 ```
 
 - [ ] **Step 4: 최종 회귀**
@@ -951,6 +863,6 @@ Expected: 전체 PASS (기존 47 + 신규)
 
 ## Self-Review (완료)
 
-- **Spec coverage**: §2 2-track(Task 6)·§3-1 C6_1 복귀블록(Task 4)·§3-2 C54/56+modality(Task 5·7)·§3-3 D_CH5960(Task 5)·§4 config 이관(Task 1·2)+q등재(Task 3)·§5 죽은코드/게이트(Task 4)·§6 DoD(Task 8)·§7 문서(Task 9)·§9 커밋 2단(Stage A/B) 전부 대응.
+- **Spec coverage**: §2 2-track(Task 6)·§3-1 C6_1 복귀블록(Task 4)·§3-2 C54/56 정착·**modality 게이트 폐기·W7 위임**(Task 5)·§3-3 D_CH5960(Task 5)·§4 config 이관(Task 1·2)+q등재(Task 3)·§5 죽은코드/게이트(Task 4)·§6 DoD(Task 8)·§7 문서(Task 9)·§9 커밋 2단(Stage A/B) 전부 대응.
 - **Placeholder scan**: 각 코드 스텝에 실제 코드·명령·기대출력 포함. 없음.
-- **Type consistency**: `LimitConfig`(Task 1, Task 3서 q_low/q_high·Task 7서 modality_* 추가)·`WhitelistConfig`(Task 2)·`compute_limits(summaries, cfg)`·`classify(limits, cfg)`·`determine_sample_wafers(df, cfg)`·`is_bimodal_crossing_zero(values, band_frac, valley_max)` 시그니처 태스크 간 일치.
+- **Type consistency**: `LimitConfig`(Task 1, Task 3서 q_low/q_high 추가)·`WhitelistConfig`(Task 2)·`compute_limits(summaries, cfg)`·`classify(limits, cfg)`·`determine_sample_wafers(df, cfg)` 시그니처 태스크 간 일치. (Task 7 modality 함수 폐기 — 미도입.)
