@@ -267,7 +267,7 @@ Expected: FAIL — `AttributeError: ... 'WhitelistConfig'`
 
 - [ ] **Step 3: `WhitelistConfig` 구현**
 
-`monitoring_whitelist.py` 상단 상수 3종(`ACTIVITY_MIN`·`MAG_MIN`·`FALSE_ALARM_WARN_PCT`, 현재 43~45행)을 교체. `import`에 `from dataclasses import dataclass`, `from pathlib import Path`, `import yaml` 추가하고 `CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "params.yaml"` 정의. `_section`·`_key`는 `initial_limits`에서 재사용 — **절대 임포트**(코드베이스 컨벤션, `nelson_engine.py` 정합): `from src.agent_b_spc.initial_limits import _section, _key`.
+`monitoring_whitelist.py` 상단 상수 3종(`ACTIVITY_MIN`·`MAG_MIN`·`FALSE_ALARM_WARN_PCT`, 현재 43~45행)을 교체. `import`에 `from dataclasses import dataclass`, `import yaml` 추가(**`from pathlib import Path`는 현재 35행에 이미 있음** — 추가 불필요)하고 `CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "params.yaml"` 정의. `_section`·`_key`는 `initial_limits`에서 재사용 — **절대 임포트**(코드베이스 컨벤션, `nelson_engine.py` 정합): `from src.agent_b_spc.initial_limits import _section, _key`.
 
 ```python
 @dataclass(frozen=True)
@@ -499,17 +499,24 @@ def determine_sample_wafers(df: pd.DataFrame, cfg: LimitConfig) -> tuple[list[st
 
 - [ ] **Step 4: `compute_limits` 죽은 코드 제거 (n≥100 게이트)**
 
-`compute_limits`에서 `if n_raw >= MIN_TRIM_N: ... else: trimmed = values` 분기를 **항상 트림**으로 교체하고, `low_n` 플래그 생성 줄을 제거. n≥100 게이트를 추가:
+`compute_limits`에서 `if n_raw >= MIN_TRIM_N: ... else: trimmed = values` 분기를 **항상 트림**으로 교체하고, `low_n` 플래그 생성 줄을 제거. **루프 진입 전 n≥100 사전 스캔 게이트**를 하드 실패로 둔다(설계 §5 — "미달 시 제거 강행 안 함 = 중단"). t0 연속성 게이트(§5 ②)는 R1 복귀블록 필터가 갭을 **구조적으로 차단**하므로 별도 미구현(spec §5 ② redundant):
 
 ```python
-    rows = []
-    small_groups = []           # n<100 — 게이트 위반(설계상 없어야 정상)
     group_cols = ["C24", "C6", "C7", "sensor_window", "sensor_id"]
+
+    # 선검증 게이트 ① (설계 §5): 전 그룹 n≥100 — 미달 시 가드 제거 무효화(하드 실패 중단).
+    #   소표본을 조용히 트림해 왜곡하지 않는다. 현 데이터는 전 그룹 ≥500이라 무발동(미래 안전망).
+    #   게이트 ② t0 연속성은 R1 복귀블록 필터로 구조 보장 → 별도 미구현(§5 ② redundant).
+    sizes = summaries.groupby(group_cols).size()
+    small = sizes[sizes < 100]
+    if len(small):
+        raise RuntimeError(
+            f"n<100 그룹 {len(small)}건 — MIN_TRIM_N 가드 제거 가정 위반, 재검토 필요: {small.to_dict()}")
+
+    rows = []
     for keys, g in summaries.groupby(group_cols):
         values = g.sort_values("t0")["value"].to_numpy()[-cfg.rolling_n:]
         n_raw = len(values)
-        if n_raw < 100:
-            small_groups.append((keys, n_raw))
         lo, hi = np.quantile(values, [cfg.trim_quantile, 1 - cfg.trim_quantile])
         trimmed = values[(values >= lo) & (values <= hi)]      # 트림은 σ-track 전용
         mu = float(np.mean(trimmed))
@@ -520,24 +527,32 @@ def determine_sample_wafers(df: pd.DataFrame, cfg: LimitConfig) -> tuple[list[st
         if sigma == 0.0 or not np.isfinite(sigma):
             flags.append("zero_sigma")
         ...
-    if small_groups:
-        logger.warning("n<100 그룹 %d건 — 트림 항상-적용 가정 위반, 검토 필요: %s",
-                       len(small_groups), small_groups[:5])
 ```
 
 이어서 모듈 상단 `MIN_TRIM_N = 100`·`MIN_GROUP_N = 30` 상수 2줄 삭제. `compute_limits` docstring의 `MIN_TRIM_N` 언급도 정리.
+
+> **테스트 보강**: Step 5의 `test_compute_limits_always_trims`에 더해, **n<100 그룹이 있으면 `RuntimeError`가 나는지** 검증하는 테스트를 추가한다:
+> ```python
+> def test_small_group_raises(tmp_path):
+>     cfg = il.LimitConfig.load(_write_cfg(tmp_path))
+>     summ = pd.DataFrame({"C24":"C24_0","C6":"C6_0","C7":4,"sensor_window":"settled",
+>         "sensor_id":"C11","C64":[f"W{i}" for i in range(50)],"t0":range(50),"value":[10.0]*50})
+>     with pytest.raises(RuntimeError, match="n<100"):
+>         il.compute_limits(summ, cfg)
+> ```
+> (Step 5의 `test_compute_limits_always_trims`는 게이트를 통과하도록 **n=150**으로 둔다 — n<100이면 위 게이트에 걸려 `RuntimeError`가 나므로.)
 
 - [ ] **Step 5: 트림 항상-적용 테스트**
 
 ```python
 def test_compute_limits_always_trims(tmp_path):
     cfg = il.LimitConfig.load(_write_cfg(tmp_path))
-    # 극단치 1개가 있는 소표본(50) — 예전엔 트림 안 됨, 이제 트림됨
-    vals = [10.0] * 49 + [1000.0]
+    # n=150(게이트 통과) — 극단치 2개가 트림돼 σ 작아지고 low_n 플래그 없음
+    vals = [10.0] * 148 + [1000.0, -1000.0]
     summ = pd.DataFrame({
         "C24": "C24_0", "C6": "C6_0", "C7": 4, "sensor_window": "settled",
-        "sensor_id": "C11", "C64": [f"W{i}" for i in range(50)],
-        "t0": range(50), "value": vals,
+        "sensor_id": "C11", "C64": [f"W{i}" for i in range(150)],
+        "t0": range(150), "value": vals,
     })
     out = il.compute_limits(summ, cfg)
     row = out.iloc[0]
@@ -699,14 +714,26 @@ def test_method_quantile_for_keepstar(tmp_path):
     m = dict(zip(out["sensor_id"], out["method"]))
     assert m["C11"] == "sigma"
     assert m["C61"] == "quantile"
+
+
+def test_constant_sensor_excluded(tmp_path):
+    """상수(σ=0/range=0) 센서 → EXCLUDE. Task 8 DoD가 C54/C56 step1/5/6/7에 hard-assert하는 경로."""
+    cfg = mw.WhitelistConfig.load(_write_cfg(tmp_path))
+    limits = pd.DataFrame([_limits_row(sensor_id="C54", step=1, sigma=0.0,
+                                        center=0.0, sample_min=0.0, sample_max=0.0)])
+    out = mw.classify(limits, cfg)
+    assert out.iloc[0]["decision"] == "EXCLUDE"
 ```
+> `_limits_row`에 `range=sample_max-sample_min`이 없으면 `classify`가 `range`를 `sample_max-sample_min`로 계산하므로(현행 코드) 위 상수 행은 `range=0`·`sigma=0` → decide()의 `EXCLUDE` 분기에 걸린다.
 
 - [ ] **Step 5: whitelist `method` 부여 구현**
 
-`classify`에서 `apply_overrides` 호출 전에 `method` 컬럼 부여:
+`classify`에서 **`apply_overrides` 이후**(최종 decision 기준)에 `method` 컬럼 부여 — 오버라이드가 KEEP\*를 EXCLUDE로 바꿔도 정합(현재 오버라이드는 D_VDC_RES→EXCLUDE 하나뿐이나 견고성). `classify` 말미 `return apply_overrides(df)`를 아래로 교체:
 
 ```python
+    df = apply_overrides(df)
     df["method"] = np.where(df["decision"] == "KEEP*", "quantile", "sigma")
+    return df
 ```
 `import numpy as np` 추가. `main()`의 출력 `cols` 리스트에 `"method"` 추가(`decision` 뒤).
 
@@ -761,6 +788,8 @@ wl = pd.read_csv("src/agent_b_spc/limits/monitoring_whitelist_v1.csv")
 
 # 1) 총 그룹 수 = 77
 assert len(lim) == 77, f"총 그룹 {len(lim)} != 77"
+# 1b) 선검증 게이트 ① — 전 그룹 n≥100 (설계 §6 DoD 5). ②(t0 연속성)은 R1 필터로 구조 보장(미구현).
+assert (lim["n_wafers"] >= 100).all(), f"n<100 그룹: {lim[lim.n_wafers<100][['sensor_id','step']].to_dict('records')}"
 # 2) C6_1 0건 (전 decision 포함)
 assert (wl["recipe_id"] == "C6_1").sum() == 0, "C6_1 잔존"
 assert (lim["recipe_id"] == "C6_1").sum() == 0
@@ -769,7 +798,7 @@ c5456 = wl[(wl.sensor_id.isin(["C54","C56"])) & (wl.sensor_window=="settled")]
 excl = c5456[c5456.step.isin([1,5,6,7])]
 s4 = c5456[c5456.step == 4]
 assert (excl["decision"] == "EXCLUDE").all(), f"상수0 step이 EXCLUDE 아님: {excl[['sensor_id','step','decision']].to_dict('records')}"
-assert (s4["decision"].isin(["KEEP","KEEP*"])).all(), f"step4가 감시 대상 아님: {s4[['sensor_id','step','decision']].to_dict('records')}"
+assert (s4["decision"] == "KEEP").all(), f"step4가 KEEP 아님(스펙: sigma KEEP·KEEP* 무추가): {s4[['sensor_id','step','decision']].to_dict('records')}"
 # step4는 밴드 광폭이라 사실상 무력 — W7 백로그(스펙 §3-2). 여기선 KEEP 기록만.
 # 4) 기존 KEEP* 6그룹 재현 확인 (이탈 시 기록)
 known = {("C61",1),("C61",6),("C61",7),("C57",4),("C58",4),("C31",5)}
@@ -779,12 +808,13 @@ print("KEEP* 재현:", sorted(keepstar), "| 이탈(2% 미만 하락 등):", sort
 # 5) method 정합
 assert (wl[wl.decision=="KEEP*"]["method"] == "quantile").all()
 assert (wl[wl.decision=="KEEP"]["method"] == "sigma").all()
-# 6) 분위수 vs σ 오탐 (복귀 500 동일표본) — KEEP*에서 q가 낮은지 (indicative)
+# 6) KEEP* σ-FA 요약 (CSV 기준). 분위수 vs σ 동일표본 완전비교는 Step 3의
+#    false_alarm_mechanism.py가 6그룹에서 σ-FA·분위수-FA를 함께 산출(설계 §6-1).
 ks = lim.merge(wl[["sensor_id","step","sensor_window","decision"]],
                on=["sensor_id","step","sensor_window"])
 ks = ks[ks.decision=="KEEP*"]
-print("KEEP* σ-FA 평균:", round(ks["false_alarm_pct"].mean(),2), "%  (분위수 경계 자기표본 재적용은 구성상 ~0.27%)")
-print("DoD OK — 총 77·C6_1 0·C54/C56 EXCLUDE·method 정합")
+print("KEEP* σ-FA 평균:", round(ks["false_alarm_pct"].mean(),2), "% (분위수 FA 완전비교는 false_alarm_mechanism.py)")
+print("DoD OK — 총 77·n≥100·C6_1 0·C54/C56(step4 KEEP·나머지 EXCLUDE)·method 정합")
 PY
 ```
 Expected: `DoD OK ...`. 실패 시 해당 assert 지점 조사(총 그룹 수 어긋나면 §6-3 정산식 재점검).
@@ -799,6 +829,11 @@ last_c61 = seg[seg.c6 == "C6_1"]["t0"].max()
 post = set(seg[(seg.c6 == "C6_0") & (seg.t0 > last_c61)]["C64"])   # 복귀 블록(최근 레짐) — 스펙 R1 정합
 ```
 헤더 docstring에 "표본 = 복귀 블록(설계 R1 정합, 2026-07-12)" 한 줄 추가.
+
+이어서 **실행해 σ-FA·분위수-FA를 동일 표본에서 함께 산출**(설계 §6-1 완전 근거)하고, 6그룹 전부 분위수-FA ≤ σ-FA인지 눈으로 확인:
+
+Run: `python -m src.agent_b_spc.analysis.false_alarm_mechanism`
+Expected: 표에 `오탐%`(σ) 대비 `분위수후%`가 각 그룹에서 낮음(구성상 ~0.27% 부근). 인용 정합 확인.
 
 - [ ] **Step 4: 재생성물 + 스크립트 커밋**
 
