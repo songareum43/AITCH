@@ -31,18 +31,38 @@ from __future__ import annotations
 
 import argparse
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
+import yaml
+
+from src.agent_b_spc.initial_limits import _section, _key
 
 logger = logging.getLogger(__name__)
 
-# 준-꺼짐 판정 임계 — 활성도(range 비율)와 크기(|center| 비율)가 둘 다 낮을 때만 제외 제안
-# TODO: config/params.yaml 이관 (B 권한 — 보완 1 신규 파라미터, 회의 확인 필요)
-ACTIVITY_MIN = 0.05           # 센서 최대 range 대비 5% 미만 = 거의 안 움직임
-MAG_MIN = 0.10                # 센서 최대 |center| 대비 10% 미만 = 값도 작음(off floor 근처)
-FALSE_ALARM_WARN_PCT = 2.0    # initial_limits와 동일 (비정규 판정)
+# 저장소 루트의 공유 파라미터 파일 (헌법 6-1: 하드코딩 금지)
+CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "params.yaml"
+
+
+@dataclass(frozen=True)
+class WhitelistConfig:
+    """whitelist 판정 임계 (params.yaml `spc` 단일 소스)."""
+    activity_min: float
+    mag_min: float
+    false_alarm_warn_pct: float
+
+    @classmethod
+    def load(cls, path=CONFIG_PATH) -> "WhitelistConfig":
+        with open(path, encoding="utf-8") as f:
+            cfg = yaml.safe_load(f) or {}
+        spc = _section(cfg, "spc", path)
+        return cls(
+            activity_min=float(_key(spc, "activity_min", "spc", path)),
+            mag_min=float(_key(spc, "mag_min", "spc", path)),
+            false_alarm_warn_pct=float(_key(spc, "false_alarm_warn_pct", "spc", path)),
+        )
 
 # 엔지니어 도메인 확정 오버라이드 — 자동 판정(decide) 이후 적용해 재현성 확보.
 # 자동 규칙만으로 안 걸러지는 도메인 판단을 코드에 명시(헌법 4-3). 근거는 각 사유·docs.
@@ -80,7 +100,7 @@ C11 비플라즈마 step 제외로 놓치는 상황은 **±3σ가 아닌 별도 
 """
 
 
-def classify(limits: pd.DataFrame) -> pd.DataFrame:
+def classify(limits: pd.DataFrame, cfg: WhitelistConfig) -> pd.DataFrame:
     """실력치 테이블에 모니터링 판정(decision·reason·activity_ratio)을 붙인다."""
     df = limits.copy()
     df["range"] = df["sample_max"] - df["sample_min"]
@@ -96,10 +116,10 @@ def classify(limits: pd.DataFrame) -> pd.DataFrame:
     def decide(r: pd.Series) -> tuple[str, str]:
         if r["sigma"] == 0 or r["range"] == 0:
             return "EXCLUDE", "dead(상수 — 물리적 OFF)"
-        if r["activity_ratio"] < ACTIVITY_MIN and r["mag_ratio"] < MAG_MIN:
+        if r["activity_ratio"] < cfg.activity_min and r["mag_ratio"] < cfg.mag_min:
             return "EXCLUDE?", (f"quasi_off(활성도 {r['activity_ratio']:.1%}·크기 "
                                f"{r['mag_ratio']:.1%} — 해당 step 비활성)")
-        if r["false_alarm_pct"] > FALSE_ALARM_WARN_PCT:
+        if r["false_alarm_pct"] > cfg.false_alarm_warn_pct:
             return "KEEP*", "active_nonnormal(→보완② 관리선 방식 재검토)"
         return "KEEP", "active_normal"
 
@@ -186,8 +206,9 @@ def main() -> None:
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    cfg = WhitelistConfig.load()
     limits = pd.read_csv(args.limits)
-    wl = classify(limits)
+    wl = classify(limits, cfg)
 
     cols = ["chamber_id", "recipe_id", "step", "sensor_window", "sensor_id",
             "decision", "decision_reason", "activity_ratio", "mag_ratio", "n_distinct",
