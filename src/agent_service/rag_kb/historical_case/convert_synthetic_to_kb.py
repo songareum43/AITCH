@@ -91,16 +91,21 @@ def to_record(rec: dict, incident_id: str) -> dict:
         "pattern": rec.get("pattern"),
         "cycle_phase": rec.get("cycle_phase"),
         "magnitude_sigma": rec.get("magnitude_sigma"),
+        # ── v2 손잡이 어휘(생성기 직접 발급 — derive_postgres_logs 가 소비) ──
+        #   v1 소스엔 없음 → None 통과(정직). v2 recipe 사례만 실존 setpoint C코드 보유.
+        "knob_param": rec.get("knob_param"),
+        "knob_value_before": rec.get("knob_value_before"),
+        "knob_value_after": rec.get("knob_value_after"),
     }
 
 
-def build() -> list:
+def build(src: Path) -> list:
     """전 케이스를 변환한다. incident_id 는 챔버별 1:1 순번으로 발번."""
-    if not SRC.exists():
-        raise SystemExit(f"[중단] 소스 없음: {SRC}")
+    if not src.exists():
+        raise SystemExit(f"[중단] 소스 없음: {src}")
     seq = defaultdict(int)      # 챔버별 순번 카운터
     out = []
-    with open(SRC, encoding="utf-8") as f:
+    with open(src, encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if not line:
@@ -115,11 +120,18 @@ def build() -> list:
 
 
 if __name__ == "__main__":
-    recs = build()
-    with open(OUT, "w", encoding="utf-8") as f:
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--src", default=str(SRC), help="raw cases jsonl (기본 v1)")
+    ap.add_argument("--out", default=str(OUT), help="변환 KB jsonl 출력 (기본 v1)")
+    args = ap.parse_args()
+    out = Path(args.out)
+    stem = out.stem            # 예: historical_cases_synthetic_v2
+    recs = build(Path(args.src))
+    with open(out, "w", encoding="utf-8") as f:
         for r in recs:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
-    with open(HERE / "historical_cases_synthetic_v1_sample.json", "w", encoding="utf-8") as f:
+    with open(out.with_name(f"{stem}_sample.json"), "w", encoding="utf-8") as f:
         json.dump(recs[:5], f, ensure_ascii=False, indent=2)
     stats = {
         "total": len(recs), "kb_type": KB_TYPE,
@@ -127,7 +139,8 @@ if __name__ == "__main__":
         "by_action_type": dict(Counter(r["action_type"] for r in recs)),
         "by_wafer_disposition": dict(Counter(r["wafer_disposition"] for r in recs)),
         "by_provenance": dict(Counter(r["provenance"] for r in recs)),
+        "with_knob_param": sum(1 for r in recs if r.get("knob_param")),
     }
-    with open(HERE / "historical_cases_synthetic_v1_stats.json", "w", encoding="utf-8") as f:
+    with open(out.with_name(f"{stem}_stats.json"), "w", encoding="utf-8") as f:
         json.dump(stats, f, ensure_ascii=False, indent=2)
     print(json.dumps(stats, ensure_ascii=False, indent=2))

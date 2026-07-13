@@ -3,8 +3,8 @@
   "kb_type": "process_knowledge",
   "card_type": "tuning_axis",
   "by_confidence_grade": {
-    "🔶": 4,
-    "✅": 1
+    "🔶": 3,
+    "✅": 2
   },
   "by_shap_axis": {
     "온도": 1,
@@ -15,9 +15,15 @@
   },
   "knob_params": {
     "온도": "temp_setpoint",
-    "가스": "gas_flow_setpoint(C48)",
-    "압력": "pressure_setpoint(C57)",
-    "플라즈마/이온에너지": "Vdc_setpoint(C12)·RF_power(C31)",
+    "가스": [
+      "C4(가스유량_Setpoint_A)",
+      "C5(가스유량_Setpoint_B)",
+      "C48(Main_Gas_Flow_Set)"
+    ],
+    "압력": "미확정",
+    "플라즈마/이온에너지": [
+      "C1(RF_Power_Set)"
+    ],
     "식각 시간": "step_time(C41)"
   }
 }

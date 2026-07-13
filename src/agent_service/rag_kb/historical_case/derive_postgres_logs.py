@@ -86,17 +86,20 @@ def recipe_row(hc: dict, step: int, seq: int) -> dict:
     """recipe_r2r 케이스 → recipe_corrections 행 (db/init.sql 컬럼 형태)."""
     ch, d8 = hc["chamber_id"], hc["created_at"][:10].replace("-", "")
     sensor = hc["sensor_id"]
+    # ③축 손잡이: v2 는 생성기가 발급한 knob_param(실존 setpoint C코드)을 그대로 사용.
+    #   v1(knob_param 없음)은 옛 sensor→손잡이 표로 폴백(하위호환). C12·C17 금지는 v2 원천에서 보장.
+    knob = hc.get("knob_param") or KNOB_BY_SENSOR.get(sensor, sensor)
     return {
         "recipe_correction_id": f"RCP-{d8}-{ch}-{seq:04d}",
         "incident_id": hc["incident_id"],
         "chamber_id": ch,
         "recipe_id": RECIPE_ID,
         "step": step,
-        "parameter_id": KNOB_BY_SENSOR.get(sensor, sensor),   # ③축 손잡이 유도
-        "value_before": None,           # 소스에 setpoint 실측 없음
-        "value_after": None,
+        "parameter_id": knob,
+        "value_before": hc.get("knob_value_before"),   # v2: 생성기 발급 setpoint 값(있으면)
+        "value_after": hc.get("knob_value_after"),
         "delta_pct": hc.get("delta_pct"),
-        "shap_basis": {"top_sensor": sensor, "tuned_param": KNOB_BY_SENSOR.get(sensor, sensor)},
+        "shap_basis": {"top_sensor": sensor, "tuned_param": knob},
         "rag_evidence": None,
         "status": "VERIFIED",
         "verify_result": {
@@ -107,14 +110,14 @@ def recipe_row(hc: dict, step: int, seq: int) -> dict:
     }
 
 
-def build():
+def build(src: Path = SRC):
     """변환 케이스를 읽어 limit/recipe 로그를 파생한다. seq는 챔버별."""
-    if not SRC.exists():
-        raise SystemExit(f"[중단] 소스 없음 (먼저 convert_synthetic_to_kb.py 실행): {SRC}")
+    if not src.exists():
+        raise SystemExit(f"[중단] 소스 없음 (먼저 convert_synthetic_to_kb.py 실행): {src}")
     smap = json.load(open(SENSOR_MAP, encoding="utf-8"))["sensors"]
     lim_seq, rcp_seq = defaultdict(int), defaultdict(int)
     limits, recipes = [], []
-    with open(SRC, encoding="utf-8") as f:
+    with open(src, encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if not line:
@@ -131,8 +134,14 @@ def build():
 
 
 if __name__ == "__main__":
-    limits, recipes = build()
-    for path, rows in ((OUT_LIMIT, limits), (OUT_RECIPE, recipes)):
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--src", default=str(SRC), help="변환 KB jsonl (기본 v1)")
+    ap.add_argument("--out-limit", default=str(OUT_LIMIT), help="limit 로그 출력")
+    ap.add_argument("--out-recipe", default=str(OUT_RECIPE), help="recipe 로그 출력")
+    args = ap.parse_args()
+    limits, recipes = build(Path(args.src))
+    for path, rows in ((Path(args.out_limit), limits), (Path(args.out_recipe), recipes)):
         with open(path, "w", encoding="utf-8") as f:
             for r in rows:
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
