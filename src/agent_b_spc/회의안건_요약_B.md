@@ -12,7 +12,7 @@
    함께 제외 — v1 재생성 확정치, "8,144"는 폐기). 리플레이 시 **감시 skip**(안전측).
 3. **D_CH5960 → SPC 미적용** — bimodal이라 제외. **API Contract 파생지표 표기 불필요**(안건 소멸).
 4. **C54·C56 → 정착으로 이동** — 양쪽 관리는 안 함(과도 오탐 리스크). **W7 Scorecard서 정착-only 미탐 보이면 확장.**
-5. **DDL·config 등재 → PM 처리** — `control_limits` DDL + 신규 파라미터 8개 + **`q_low`/`q_high`**.
+5. **DDL·config 등재 → PM 처리 → ✅ 완료 (2026-07-13 확인)** — `control_limits` DDL(`db/init.sql` v4.6) + 신규 파라미터 8개 + **`q_low`/`q_high`**(`config/params.yaml`) 반영 확인.
 6. **회의 전 이미 확정** — F14(raw C11 유지) · A4(N=500) · B5-4(B 수임) · B7(가중+HOLD) · chamber 매핑(복제+오프셋 shift).
 
 > ⚠️ **조합② 최우선 주의**: N5~N8(σ-존 조기경고)를 버린 타협이라 **판단기준①(미탐>오탐)과 충돌** → **W7 Scorecard에서 미탐 0건 확인이 필수**(미탐 시 롤백). 상세 주의 7건은 §1.
@@ -25,7 +25,7 @@
 | 2 | C6_1 실험구간 | **baseline 제외** + 리플레이 시 **감시 skip** | ⚙️ 재생성·skip 로직 |
 | 3 | D_CH5960 SPC | **미적용(제외)** → API 표기 불필요 | ⚙️ 제거·재생성 |
 | 4 | C54·C56 window | **정착 이동** (양쪽 관리 X) | ⚙️ 재생성 · 👑 API Contract · W7 확장검토 |
-| 5 | control_limits DDL · config 등재 | **PM 처리** | 👑 PM (q_low/q_high 포함) |
+| 5 | control_limits DDL · config 등재 | **PM 처리 → ✅ 완료 (2026-07-13 확인)** | 👑 init.sql v4.6 + params.yaml 반영 |
 
 ---
 
@@ -93,13 +93,13 @@
 
 ---
 
-## 5. PM 처리 — DDL · config 등재
+## 5. PM 처리 — DDL · config 등재 ✅ (2026-07-13 확인: 완료)
 
-**PM이 따로 처리하기로 함.**
-- **control_limits 테이블 DDL** 문서 작성 → `db/init.sql` 반영. *(6대 × 오프셋 shift된 관리선을 담음 — chamber 매핑 연동.)*
-- **신규 파라미터 config 등재(8개)** + **q_low/q_high**(분위수 구현 착수 시).
+**PM 처리 완료 확인.**
+- ✅ **control_limits 테이블 DDL** → `db/init.sql` 반영 완료 (v4.6, 16테이블). `method`/`q_low`/`q_high`(조합② 분위수) 컬럼 포함. *(6대 × 오프셋 shift는 시딩 단계에서 B가 반영 — B3-2.)*
+- ✅ **신규 파라미터 config 등재(8개)** + **q_low/q_high** → `config/params.yaml`(spc) 반영 확인.
   - 8개: `trim_quantile · min_trim_n · min_group_n · false_alarm_warn_pct · cv_warn · activity_min · mag_min · time_gap_threshold_hours`.
-  - B7 가중치(`context_score_pred_weight`)는 값 미정 → B4-1 착수 시 확정.
+  - ⬜ B7 가중치(`context_score_pred_weight`)는 값 미정 → B4-1 착수 시 확정 (**미완 — 유일 잔여**).
 
 ---
 
@@ -122,4 +122,4 @@
 5. **W7 Scorecard 검증.** ⚠️ **조합② 미탐 0건** + C54/56 **정착-only 미탐** 감시(특히 step4 광폭
    무력 이슈 — README §"정착 실측 결과" 참조) → 미탐 시 롤백(조합②)/확장(C54·56).
 
-> **의존성**: control_limits DDL(👑 PM)이 서야 분위수 관리선을 저장·조회할 수 있음 → **1·2단계 코드는 지금 준비 가능**하지만 라이브 반영은 DDL·Kafka 배선 이후.
+> **의존성**: control_limits DDL(👑 PM)이 서야 분위수 관리선을 저장·조회 가능 → **✅ DDL 반영 완료(`db/init.sql` v4.6, 2026-07-13 확인) → 시딩(B3-2) 착수 가능.** 라이브 반영은 Kafka 배선(B4-1) 이후.
