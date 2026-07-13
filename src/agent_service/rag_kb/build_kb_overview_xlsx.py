@@ -47,7 +47,7 @@ COLLECTIONS = [
     ),
     (
         "historical_case",
-        ["historical_case/historical_cases_synthetic_v1.jsonl"],
+        ["historical_case/historical_cases_synthetic_v2.jsonl"],
         "event",
         "유사 사건 검색 — 조치 고르기 전 판단(4지선다) 참조",
         "historical_cases",
@@ -55,7 +55,7 @@ COLLECTIONS = [
     ),
     (
         "limit_change_log",
-        ["limit_change_log/limit_corrections_from_synthetic.jsonl"],
+        ["limit_change_log/limit_corrections_from_synthetic_v2.jsonl"],
         "action_log",
         "실력치(관리한계) 재설정 근거·이력 (옵션② precedent)",
         "limit_corrections",
@@ -63,7 +63,7 @@ COLLECTIONS = [
     ),
     (
         "recipe_r2r_log",
-        ["recipe_r2r_log/recipe_corrections_from_synthetic.jsonl"],
+        ["recipe_r2r_log/recipe_corrections_from_synthetic_v2.jsonl"],
         "action_log",
         "검증된 recipe setpoint 튜닝 사례 (옵션① 값 결정 근거)",
         "recipe_corrections",
@@ -86,6 +86,14 @@ CHANGELOG = [
      "건수 불변 · 공통 봉투 chamber·rule_id 필드만 제거"),
     ("v1", "2026-07-10", "(공통 payload)", "14 → 12 필드",
      "전건 null·db 근거 없는 chamber·rule_id 삭제 · payload_indexes에 chamber_id 추가 (db/init.sql 상위법 정렬)"),
+    ("v2", "2026-07-13", "process_knowledge", "tuning 카드 정정",
+     "104 플라즈마 knob C12·C31 → C1(RF_Power_Set) · 103 압력 knob → 미확정(에스컬레이션) · 102 가스 knob C48 → C4·C5·C48(✅)"),
+    ("v2", "2026-07-13", "historical_case", "v1 → v2 재시딩 (10,000)",
+     "PM v2 생성기: knob_param 직접 발급(C12·C17 제외, temp·pressure는 recipe서 제외) · v1은 _archive"),
+    ("v2", "2026-07-13", "recipe_r2r_log", "1,080 → 648",
+     "from_synthetic_v2: parameter_id=C1/C4/C5만(C12·C17 0건) · delta 음수포함·|D6|≤3% · 옛 E14 seed _archive"),
+    ("v2", "2026-07-13", "limit_change_log", "1,709 → 1,775",
+     "from_synthetic_v2: delta 음수포함·|A2|≤5% · 옛 E14 seed _archive"),
 ]
 
 
