@@ -128,3 +128,15 @@ def test_n5_below_side_fires():
 
 def test_n6_below_side_fires():
     assert rule_n6([-1.5, -1.5, -1.5, -1.5, 0.0], Z) is True   # 4점 −1σ 밖 (below 분기)
+
+
+# ── 결정 A 조합②: 분위수 zones (헌법 1-1 예외 2) ──────────────────────────
+def test_from_quantile_n1_uses_bounds_and_sigma_zones_nan():
+    # 분위수 관리선 → s3=ucl/lcl(비대칭), σ-존(s1/s2)은 NaN(미사용 — N5~N8 제외 대상).
+    zq = Zones.from_quantile(center=0.0, lcl=-2.0, ucl=5.0)
+    assert zq.s3p == 5.0 and zq.s3m == -2.0
+    assert rule_n1([6.0], zq) is True and rule_n1([-3.0], zq) is True   # 상/하한 밖
+    assert rule_n1([4.0], zq) is False                                  # 밴드 안(±3σ면 밖일 값)
+    # σ-존 NaN → σ-존 룰은 항상 False (방어: 혹시 평가돼도 헛발동 없음)
+    assert rule_n5([2.5, 2.5, 2.5], zq) is False
+    assert rule_n7([0.5] * 15, zq) is False

@@ -11,13 +11,27 @@ import math
 from collections import deque, namedtuple
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 
+import yaml
+
+from src.agent_b_spc.initial_limits import _section, _key
 from src.agent_b_spc.nelson_rules import RULES, MAX_WINDOW, RuleSpec, Zones
 
 logger = logging.getLogger(__name__)
 
-# TODO: config/params.yaml 등재(PM 협의) — 신규 파라미터. >53h(관측 최대 양성 공백)
-TIME_GAP_THRESHOLD_HOURS = 72
+CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "params.yaml"
+
+
+def load_time_gap_hours(path: Path = CONFIG_PATH) -> float:
+    """config `spc.time_gap_threshold_hours`(Nelson 버퍼 리셋 시간공백 임계, h)를 로드한다.
+
+    키 부재 시 매직넘버 대체 없이 명시적 실패(헌법 6-1). 값 72 = 관측 최대 양성 공백 >53h 근거.
+    """
+    with open(path, encoding="utf-8") as f:
+        cfg = yaml.safe_load(f) or {}
+    spc = _section(cfg, "spc", path)
+    return float(_key(spc, "time_gap_threshold_hours", "spc", path))
 
 BufPoint = namedtuple("BufPoint", "wafer_id value timestamp")
 
@@ -49,13 +63,19 @@ class NelsonEngine:
     """Nelson 판정 엔진. feed(point) → 새로 발행된 위반 목록."""
 
     def __init__(self, limits: dict, whitelist: set,
-                 active_rules=RULES, time_gap_hours: float = TIME_GAP_THRESHOLD_HOURS) -> None:
-        """limits·whitelist 주입. 화이트리스트 각 그룹의 관리선 존재를 __init__에서 점검."""
+                 active_rules=RULES, time_gap_hours: float | None = None) -> None:
+        """limits·whitelist 주입. 화이트리스트 각 그룹의 관리선 존재를 __init__에서 점검.
+
+        `time_gap_hours` 미지정 시 config(`spc.time_gap_threshold_hours`)에서 로드(헌법 6-1,
+        호출 시점 로드 — import 부작용 없음). 테스트는 값을 주입해 hermetic하게 둘 수 있다.
+        """
         self.limits = limits
         self.whitelist = set(whitelist)
         self.active_rules = active_rules
-        self.time_gap_sec = time_gap_hours * 3600
+        gap = time_gap_hours if time_gap_hours is not None else load_time_gap_hours()
+        self.time_gap_sec = gap * 3600
         self._state: dict[tuple, _GroupState] = {}
+        self._skip_logged: set = set()          # 감시 대상 아닌 그룹 skip 로그 (그룹당 1회)
         self._warn_missing_limits(self.whitelist)
 
     def _warn_missing_limits(self, groups: set) -> None:
@@ -65,9 +85,33 @@ class NelsonEngine:
                 logger.warning("화이트리스트 그룹에 관리선 없음(config 갭): %s", gk)
 
     def _zones(self, gk: tuple) -> Zones:
-        """그룹 관리선에서 Zones 계산 (결정 A 오면 이 메서드만 교체)."""
+        """그룹 관리선에서 Zones 계산 — method별 분기 (결정 A 조합②).
+
+        method='quantile'(KEEP* 6그룹, 헌법 1-1 예외 2): N1 경계 = 분위수 상/하한(ucl/lcl,
+        DB control_limits의 활성 관리선). 그 외(sigma): center±1/2/3σ. method 키 부재 시
+        'sigma'로 폴백(하위 호환 — 기존 주입 dict·테스트 무영향).
+        """
         lim = self.limits[gk]
+        if lim.get("method") == "quantile":
+            return Zones.from_quantile(lim["center"], lim["lcl"], lim["ucl"])
         return Zones.from_limit(lim["center"], lim["sigma"])
+
+    def _active_specs(self, gk: tuple) -> list[RuleSpec]:
+        """그룹 method·σ에 따라 평가할 룰 목록 (결정 B-2 필터 / σ=0 가드 통합).
+
+        - method='quantile'(조합②): σ-존 룰 N5~N8 제외(zone∈{1σ,2σ}), N1(분위수 경계)·
+          N2·N3·N4 유지. ⚠️ N5~N8 조기경고 상실 — W7 Scorecard 미탐 0건 확인 필수
+          (회의안건_요약_B §1).
+        - method='sigma'이고 σ≤0(붕괴): σ-존 룰(1/2/3σ) 전부 스킵(헛발동 방지 — 기존 동작).
+        - 그 외: 전체 active_rules.
+        """
+        lim = self.limits[gk]
+        if lim.get("method") == "quantile":
+            return [s for s in self.active_rules if s.zone not in ("1sigma", "2sigma")]
+        if lim["sigma"] <= 0:
+            logger.warning("σ=0 그룹 — σ-존 룰 스킵(헛발동 방지): %s", gk)
+            return [s for s in self.active_rules if s.zone not in ("1sigma", "2sigma", "3sigma")]
+        return list(self.active_rules)
 
     def feed(self, point: Point) -> list[dict]:
         """점 1개 처리 → 새로 발행된 위반 목록.
@@ -78,6 +122,9 @@ class NelsonEngine:
         """
         gk = point.group_key
         if gk not in self.whitelist:
+            if gk not in self._skip_logged:      # 회의 결정: baseline 없는 그룹 감시 skip+로그
+                logger.info("감시 대상 아님 — skip (그룹당 최초 1회, 오설정 그룹키 감지 겸용): %s", gk)
+                self._skip_logged.add(gk)
             return []
         # 입력 방어
         if point.value is None or (isinstance(point.value, float) and math.isnan(point.value)):
@@ -131,33 +178,27 @@ class NelsonEngine:
     def _rebaseline(self, gk: tuple, st: _GroupState) -> None:
         """limit_version 변경 시 zones 재계산 + 에피소드 silent 재기준(발행 없음).
 
-        σ≤0이면 σ-존 룰은 재기준에서 제외 — _evaluate와 동일 가드로 두 경로 일관성 유지.
+        평가와 동일한 _active_specs 필터를 써 두 경로의 룰셋을 일관되게 유지한다
+        (method='quantile'이면 N5~N8 제외, method='sigma'·σ=0이면 σ-존 제외).
         """
         zones = self._zones(gk)
         values = [bp.value for bp in st.buffer]
-        sigma_ok = self.limits[gk]["sigma"] > 0
-        for spec in self.active_rules:
+        for spec in self._active_specs(gk):
             if spec.trigger != "edge":
-                continue
-            if not sigma_ok and spec.zone in ("1sigma", "2sigma", "3sigma"):
                 continue
             st.episodes[spec.id] = spec.fn(values, zones)
 
     def _evaluate(self, gk: tuple, st: _GroupState) -> list[dict]:
-        """활성 룰을 버퍼에 평가하고 trigger(N1 level / 나머지 edge)로 위반 생성.
+        """활성 룰(_active_specs)을 버퍼에 평가하고 trigger(N1 level / 나머지 edge)로 위반 생성.
 
-        σ≤0(붕괴)이면 σ-존 룰(1/2/3σ 의존)을 스킵한다 — zones가 center로 붕괴해
-        헛발동(N1 폭풍)하는 것 방지 (스펙 §5 defense-in-depth). N2(center)/N3/N4는 무관.
+        method·σ에 따른 룰 필터는 _active_specs가 담당한다: method='quantile'이면 σ-존
+        룰(N5~N8) 제외(N1은 분위수 경계), method='sigma'·σ≤0(붕괴)이면 σ-존 룰(1/2/3σ)을
+        스킵해 zones 붕괴에 의한 헛발동(N1 폭풍)을 막는다 (스펙 §5 defense-in-depth).
         """
         zones = self._zones(gk)
         values = [bp.value for bp in st.buffer]
-        sigma_ok = self.limits[gk]["sigma"] > 0
-        if not sigma_ok:
-            logger.warning("σ=0 그룹 — σ-존 룰 스킵(헛발동 방지): %s", gk)
         emitted: list[dict] = []
-        for spec in self.active_rules:
-            if not sigma_ok and spec.zone in ("1sigma", "2sigma", "3sigma"):
-                continue
+        for spec in self._active_specs(gk):
             fired = spec.fn(values, zones)
             if spec.trigger == "level":
                 if fired:
