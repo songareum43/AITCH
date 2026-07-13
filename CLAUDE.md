@@ -76,6 +76,7 @@
 | `src/agent_a_mlops/` | 팀원 A | A 리뷰 필수 |
 | `src/agent_b_spc/` | 팀원 B | B 리뷰 필수 |
 | `src/agent_service/` | 팀원 C (신은비) | C 리뷰 필수 — *구 `agent_c_r2r`+`agent_d_manual` 통합 (2026-07-03, PM 승인). 통합 Agent Service: Recipe·실력치·정비 Agent(tool 3종 병렬 — v4.5) + Supervisor 판단 로직* |
+| `src/orchestrator/` | PM/PO | PM 승인 필수 — *신규 (2026-07-13, P4-3): Incident 그루퍼 + LangGraph 승인 게이트(P4-1). 계약 §4 "[PM 백엔드]"* |
 | `db/init.sql` | PM/PO | PM 승인 필수 |
 | `docs/` | PM/PO | PM 승인 필수 |
 
