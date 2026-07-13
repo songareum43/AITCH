@@ -22,7 +22,7 @@ class ActualPublisher:
     """label_delay 큐 기반 실측 C65 지연 발행기."""
 
     def __init__(self, producer, topic: str = "fdc.actual",
-                 label_delay_wafers: int = 10200, enabled: bool = False):
+                 label_delay_wafers: int = 13900, enabled: bool = False):
         self.producer = producer
         self.topic = topic
         self.delay = label_delay_wafers
@@ -34,9 +34,13 @@ class ActualPublisher:
             log.info("fdc.actual 비활성 (계약 초안 — A 리뷰 후 활성화)")
 
     def on_wafer_complete(self, wafer_id: str, lot_id: str, chamber_id: str,
-                          actual_c65: float | None, pm_count: int):
-        """wafer 처리 완료 훅 — 큐에 넣고, 지연 경과분을 발행."""
-        if not self.enabled or actual_c65 is None:
+                          actual_c65: float | None, pm_count: int,
+                          is_qual: bool = False):
+        """wafer 처리 완료 훅 — 큐에 넣고, 지연 경과분을 발행.
+
+        is_qual=True는 무조건 스킵 — Qual wafer는 WT 미경유라 실측 없음 (계약 1-B).
+        """
+        if not self.enabled or actual_c65 is None or is_qual:
             return
         self._queue.append({
             "wafer_id": wafer_id,
