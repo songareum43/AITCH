@@ -8,7 +8,8 @@
 ## 🗒️ 회의에서 정한 것 (2026-07-11) — 한눈 리스트
 
 1. **결정 A·B → 조합②** — KEEP\* 비대칭 6그룹은 **분위수 관리선**, Nelson은 **σ-무관 룰만**(N1 분위수 + N2·N3·N4, **N5~N8 제외**).
-2. **C6_1 실험구간 → baseline 제외** — C6_0만 감시(8,144장). 리플레이 시 **감시 skip**(안전측).
+2. **C6_1 실험구간 → baseline 제외** — C6_0 복귀 블록만 감시(**6,824장**, 실험前 C6_0 1,330장도
+   함께 제외 — v1 재생성 확정치, "8,144"는 폐기). 리플레이 시 **감시 skip**(안전측).
 3. **D_CH5960 → SPC 미적용** — bimodal이라 제외. **API Contract 파생지표 표기 불필요**(안건 소멸).
 4. **C54·C56 → 정착으로 이동** — 양쪽 관리는 안 함(과도 오탐 리스크). **W7 Scorecard서 정착-only 미탐 보이면 확장.**
 5. **DDL·config 등재 → PM 처리** — `control_limits` DDL + 신규 파라미터 8개 + **`q_low`/`q_high`**.
@@ -55,7 +56,9 @@
 ## 2. C6_1 실험구간 — baseline 제외 + 리플레이 skip
 
 **선택지.** 포함 vs 제외.
-**✅ 결정: 제외.** C6_1(93장)은 실험구간이라 정상 생산 baseline이 아님(멘토 확인). C6_0만 감시(8,144장). → **KEEP\* 대상이 6그룹(전부 C6_0)으로 확정.**
+**✅ 결정: 제외.** C6_1(93장)은 실험구간이라 정상 생산 baseline이 아님(멘토 확인). C6_0 복귀
+블록만 감시(**6,824장** — 실험前 C6_0 1,330장도 함께 제외한 v1 재생성 확정치). → **KEEP\* 대상이
+6그룹(전부 C6_0)으로 확정.**
 **✅ 리플레이 처리: 감시 skip.** 시뮬레이터가 C6_1을 리플레이하는지는 미확인이나, **안전측으로 "baseline 없음 → 감시 skip"**(`is_experimental` 식)으로 처리. 리플레이 안 하면 자연히 무시됨.
 
 **후속**
@@ -102,10 +105,21 @@
 
 ## B 후속 실행 순서 (앞으로 할 일)
 
-1. **baseline 재생성 (1건에 묶기).** C6_1 제외 + D_CH5960 제거 + C54·C56 정착 이동 → `initial_limits`/`whitelist`/`qa`/`meta` 한 번에 재생성. → KEEP\* 6그룹 확정.
-2. **분위수 관리선 구현 (조합②).** KEEP\* 6그룹 분위수 + N1 재정의 + σ-존 룰(N5~N8) 제외 + `q_low`/`q_high` config 등재. 엔진 2-track(국소 수정).
-3. **런타임 skip 로직.** C6_1 리플레이 대비.
-4. **문서 동기화.** 👑 API Contract(C54/56 window, PM 승인) · 데이터 사전(C6_1, PM).
-5. **W7 Scorecard 검증.** ⚠️ **조합② 미탐 0건** + C54/56 **정착-only 미탐** 감시 → 미탐 시 롤백(조합②)/확장(C54·56).
+1. [x] **baseline 재생성 (1건에 묶기).** ✅ **완료 (2026-07-13)** — C6_1 제외(복귀 블록 6,824장) +
+   D_CH5960 제거 + C54·C56 정착 이동 + 조합② 2-track(`method`/`q_low`/`q_high` 컬럼) →
+   `initial_limits`/`whitelist`/`qa`/`meta` 한 번에 재생성. 148→**77그룹**(KEEP 39 / KEEP\* 6 /
+   EXCLUDE? 4 / EXCLUDE 28) 확정. 산출물: `limits/initial_limits_v1.csv`·`monitoring_whitelist_v1.csv`·
+   `qa_report_v1.md`·`initial_limits_v1_meta.json`.
+2. **분위수 관리선 구현 (조합②).** ⏳ **부분 완료** — 데이터 레이어(`method`/`q_low`/`q_high` 산출·config
+   등재)는 1단계에서 완료. **N1 재정의 + σ-존 룰(N5~N8) 제외는 미착수**(`nelson_engine.py`가 아직
+   `method`를 안 읽음) — B3-1 엔진 쪽 국소 수정 남음.
+3. **런타임 skip 로직.** C6_1 리플레이 대비. 미착수(라이브 컨슈머 없음).
+4. **문서 동기화.** 👑 API Contract(C54/56 window, PM 승인) · 데이터 사전(C6_1, PM). 🔌 **C(fdc.alert
+   소비자) 통보 — C54/C56이 이제 settled window로도 alert에 뜸**: baseline 재생성으로
+   `SENSORS_TRANSIENT_ONLY`가 실제로 `[C18, C27]`로 좁혀졌고 C54/C56 settled 그룹(step4=KEEP,
+   step1/5/6/7=EXCLUDE)이 확정됐으므로, C가 `fdc.alert` 소비 로직에서 C54/C56 settled 판정을
+   반영하도록 **지금 통보 필요**(README §"C54·C56 정착으로 이동" 참조).
+5. **W7 Scorecard 검증.** ⚠️ **조합② 미탐 0건** + C54/56 **정착-only 미탐** 감시(특히 step4 광폭
+   무력 이슈 — README §"정착 실측 결과" 참조) → 미탐 시 롤백(조합②)/확장(C54·56).
 
 > **의존성**: control_limits DDL(👑 PM)이 서야 분위수 관리선을 저장·조회할 수 있음 → **1·2단계 코드는 지금 준비 가능**하지만 라이브 반영은 DDL·Kafka 배선 이후.
