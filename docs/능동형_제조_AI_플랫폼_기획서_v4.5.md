@@ -927,7 +927,8 @@ graph.add_node("reject_and_learn", reject_and_learn)
 graph.add_edge("merge_reports", "approval_gate")
 graph.add_conditional_edges(
     "approval_gate", lambda s: s["decision"],
-    {"approve": "apply_correction", "reject": "reject_and_learn"}
+    {"approve": "apply_correction", "modify": "apply_correction",
+     "reject": "reject_and_learn", "escalate": "escalate"}  # A안 4액션 (계약 §6, 2026-07-13 P4-1)
 )
 app = graph.compile(checkpointer=PostgresSaver.from_conn_string(DB_URI))
 ```

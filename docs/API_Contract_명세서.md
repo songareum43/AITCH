@@ -41,7 +41,7 @@
 | **C48** | Main Gas Flow **설정값** (~~실측~~ 반전 정정) | Gas_B_Set | 설정값 |
 | **C4 / C5** | 가스 Setpoint A/B ✅확정 (recipe·step 함수) | Gas_Set_A/B | 설정값 |
 | **C57 / C58** | He Backside 제어/압력 후보 (~~챔버 압력~~ 기각) | He_Valve / He_Pressure | ✅ |
-| **C18 / C27 / C54 / C56** | 매칭 과도편차 ✅ / 잔류편차 / Match 축 위치 | Match_* | C18·C27 과도 Window / **C54·C56 정착 Window (2026-07-10 정정 — 정착 준고정 위치값, B 제안·PM 승인)** |
+| **C18 / C27 / C54 / C56** | 매칭 과도편차 ✅ / 잔류편차 / Match 축 위치 | Match_* | C18·C27 과도 Window / **C54·C56 과도 Window (2026-07-12 재정정 — B raw-std 오류 발견: wafer-mean 기준 정착 480 vs 과도 148, 정착 ±3σ 광폭·타 step dead. 7/10 정착 이동 번복·PM 승인)** |
 | **C25** | 베이스라인 드리프트 지표 (노후도 보조) | Baseline_Drift | 참고용 |
 | **C59/C60** | 2채널 교대 판독 (상호배타) — `active=where(C59>1000,C59,C60)` + 채널 플래그로 재구성 | DualCh_Value | 재구성 후 |
 | **C63** | 미상 (step별 운전점 계단 + 상승 드리프트) | Aux_63 | ✅ |
@@ -200,6 +200,8 @@ PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드
 ```json
 { "incident_id": "INC-20260713-SIMCH3-001", "chamber_id": "SIM_CH_3", "alert_ids": ["ALERT-...-001","ALERT-...-002"], "lifecycle": "analyzing", "claimed_by": null, "reopen_count": 0 }
 ```
+
+> **멤버십 저장 (P4-3, 2026-07-13)**: 알람↔Incident 편입은 `incident_alerts`(신규 테이블 — **정본**)에 기록. `spc_violations.incident_id`는 B 엔진 가동 후 옵션 스탬프(정본 아님). 병합축은 dev에서 **시간**(params `incident.merge_gap_sec`) — mock `timestamp`=wall-clock이라 wafer-gap(B5) literal 불가, 실물 정합은 params 주석. 채번 `INC-<YYYYMMDD>-<CHAMBER>-<SEQ>`, 구현 `src/orchestrator/incident_grouper.py`(PM 소유). 오프셋 at-least-once(수동 커밋) + `alert_id` UNIQUE로 idempotent.
 
 ## 5. 🔧 [C 통합 Agent → Supervisor 노드] 병렬 리포트 3종 *(v4.5)*
 

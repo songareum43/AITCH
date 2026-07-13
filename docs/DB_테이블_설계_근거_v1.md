@@ -37,6 +37,8 @@
 | `approval_records` | PENDING → APPROVED/MODIFIED/REJECTED (이후 불변 — 감사 추적) | 승인 워크플로 | 〃 + **헌법 1-1이 명시 요구** ("체크포인터로 대체 불가") — 불변 감사 로그는 가변 작업 테이블과 물리적으로 분리하는 게 감사의 기본 |
 | `wafer_dispositions` | HOLD → SCRAP/RELEASE | 승인 워크플로 | 〃 (wafer 단위 — incident 단위와 grain도 다름) |
 
+> **`incident_alerts` (신규 P4-3, 2026-07-13)**: `incidents`의 자식 — 알람↔Incident 멤버십 **정본**(그룹핑=PM 소관). `spc_violations.incident_id`(B 테이블)는 mock 단계엔 비어 있고 소유 경계상 옵션 스탬프. 1:N(incident 1 : alert N), `alert_id` UNIQUE로 재전달 idempotent. 그루퍼 `src/orchestrator/incident_grouper.py`.
+
 ### 조치 이력 2종 + Agent 리포트 — P2(writer)·소비자로 분리
 
 | 테이블 | Writer → Reader | 왜 못 합치나 |

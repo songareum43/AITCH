@@ -2,6 +2,11 @@
 -- 능동형 제조 AI 플랫폼 v4.5 — PostgreSQL 초기 테이블 스키마
 -- Docker Compose 기동 시 자동 실행됨 (docker-entrypoint-initdb.d)
 --
+-- [v4.6 개정 — 2026-07-13, PM (헌법 3-2: 신규 테이블 사유 명시)]
+--   · 신규: incident_alerts (P4-3 그루퍼 멤버십 — fdc.alert→incident 편입 기록.
+--     멤버십 정본=이 테이블(그룹핑=PM 소관). spc_violations.incident_id는 B 엔진 후 옵션 스탬프(정본 아님))
+--   · 테이블 수(개정): 16 → 17
+--
 -- [v4.5 → v4.6 개정 — 2026-07-10, PM 승인 (헌법 3-1/3-2)]
 --   · 신규: control_limits (B 송아름 제안 — 현행 관리선 저장소. limit_corrections는
 --     이력만 기록, Nelson 엔진이 조회할 현행 선 부재 해소. PM 수정 3건 반영:
@@ -101,9 +106,32 @@ CREATE TABLE IF NOT EXISTS incidents (
     reopen_count    SMALLINT      NOT NULL DEFAULT 0,
     is_escalated    BOOLEAN       NOT NULL DEFAULT FALSE,
     created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
+    updated_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW(),   -- P4-3: 집계 갱신 시각 (감사)
     closed_at       TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_incidents_lifecycle ON incidents (lifecycle, priority_score DESC);
+CREATE INDEX IF NOT EXISTS idx_incidents_chamber ON incidents (chamber_id, lifecycle);  -- P4-3 그루퍼 병합 조회 핫패스
+
+-- 4a. Incident 멤버십 — 그루퍼(P4-3)가 fdc.alert를 incident에 편입한 기록 --------
+--   [신규 v4.6 개정 2026-07-13, PM] 원래 멤버십은 spc_violations.incident_id 소급 예정이나
+--   현 dev는 mock_alert_publisher가 fdc.alert 메시지만 위조하고 spc_violations 미기록 →
+--   멤버십 정본=이 테이블(그룹핑은 PM 소관). mock은 임시 대역(B 엔진 뜨면 제거)이나 이 표는 영구.
+--   spc_violations.incident_id는 B 엔진 후 조회 편의용 옵션 스탬프(정본 아님).
+CREATE TABLE IF NOT EXISTS incident_alerts (
+    id              BIGSERIAL PRIMARY KEY,
+    incident_id     VARCHAR(64)   NOT NULL REFERENCES incidents (incident_id),
+    alert_id        VARCHAR(64)   NOT NULL UNIQUE,   -- 재편입 방지(idempotent) — 계약 §3 ALERT-...
+    chamber_id      VARCHAR(32)   NOT NULL,
+    severity        VARCHAR(16),                     -- violations[] 중 최고 severity
+    context_score   SMALLINT,                        -- 계약 §3 (agent 가동 <31 게이팅 근거)
+    alert_ts        TIMESTAMPTZ   NOT NULL,          -- fdc.alert.timestamp (시각근접 그룹핑 축)
+    suspect_start   VARCHAR(32),                     -- alert.suspect_window.start_wafer
+    suspect_end     VARCHAR(32),                     -- alert.suspect_window.end_wafer
+    raw             JSONB,                           -- 원본 payload 보존 (감사·재처리)
+    created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_incident_alerts_incident ON incident_alerts (incident_id);
+CREATE INDEX IF NOT EXISTS idx_incident_alerts_chamber_ts ON incident_alerts (chamber_id, alert_ts DESC);
 
 -- 5. Pipeline D(B 소유): 실력치 재설정 이력 (구 r2r_recommendations 대체) ----
 CREATE TABLE IF NOT EXISTS limit_corrections (
@@ -212,7 +240,7 @@ CREATE TABLE IF NOT EXISTS approval_records (
     id              BIGSERIAL PRIMARY KEY,
     incident_id     VARCHAR(64)   NOT NULL,
     request_type    VARCHAR(32)   NOT NULL,
-    status          VARCHAR(16)   NOT NULL DEFAULT 'PENDING',
+    status          VARCHAR(16)   NOT NULL DEFAULT 'PENDING',  -- PENDING/APPROVED/MODIFIED/REJECTED/ESCALATED (P4-1 A안)
     selected_option VARCHAR(32),
     original_value  JSONB,
     modified_value  JSONB,
