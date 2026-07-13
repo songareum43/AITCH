@@ -1,0 +1,152 @@
+"""fdc.alert 수신 계약 — AlertModel (Pydantic v2).
+
+단일 소스: docs/API_Contract_명세서.md §3 (B → C, PM · 단일 경보 채널).
+- 팀원 B 가 발행하는 fdc.alert 를 통합 Agent Service 가 수신할 때 이 모델로 파싱한다.
+- fdc.alert 는 유일한 이상 경보 채널이므로(헌법 1-2), 이 모델의 필드 계약은
+  Contract §3 과 100% 정합해야 한다. 필드 이름 변경·삭제 금지(헌법 2-2).
+
+파싱 정책 (헌법 6-2 정합):
+- `extra="ignore"` — 계약은 "새 필드 추가 가능"(2-2)이므로, 소비자(C)는 미래에 추가될
+  필드에 대해 관대해야 한다(전방 호환). 알 수 없는 필드로 파이프라인이 죽지 않는다.
+- 단, **정의된 필드의 타입·범위·enum 은 엄격히 검증**한다 — 손상 메시지는 스킵/로그(6-2)로
+  걸러낼 수 있어야 하기 때문. (역직렬화 실패 = 스킵+로그는 Consumer 계층에서 처리)
+
+함정 대응:
+- `chamber_id` 는 SIM_CH_1~6 만 허용 (Contract §3·db/init.sql·데이터 전부 SIM_CH).
+  옛 E14 표기는 deprecated — 패턴으로 원천 차단.
+- `trigger_signal` 은 Contract 본문에 없는 필드 → B 규격확인 전까지 **optional 파싱**
+  (있으면 보존, 없으면 None). extra="ignore" 로 삼켜지지 않도록 명시 선언한다.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+# --- 공통 enum/리터럴 (계약 문구 기준) ------------------------------------------
+Severity = Literal["INFO", "WARNING", "CRITICAL"]
+Window = Literal["transient", "settled"]  # C42=1(과도) / 정착 — Window 축 (v4.4)
+
+CHAMBER_ID_PATTERN = r"^SIM_CH_[1-6]$"  # 가상 챔버 6개 (E1). E14 = deprecated
+
+
+class Violation(BaseModel):
+    """violations[] 원소 — 개별 Nelson/관리한계 위반 (Contract §3)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    rule_id: str = Field(..., description="Nelson Rule 식별자 (예: N1, N3, N5)")
+    sensor: str = Field(..., description="C코드 센서 ID (예: C11) — 판정은 C코드로(6-4)")
+    # sensor_name: 정본(Contract §3, 최신)에는 **포함** 필드다 → fixtures 는 계약을 따라 넣는다.
+    # 다만 파서는 optional 로 관용한다: 현행 발행기(P4-4 mock_alert_publisher, 7/10)가 아직
+    # 이 필드를 안 넣기 때문. required 로 막으면 그 실입력에서 C 가 죽어 헌법 6-2("역직렬화
+    # 실패해도 파이프라인 무중단")를 위반한다. 발행기가 계약 정합(sensor_name 추가)되면 required
+    # 승격 검토. 표시명 단일 소스는 config/sensor_map.yaml(6-4)이라 없으면 그쪽에서 조회.
+    sensor_name: Optional[str] = Field(default=None, description="표시용 이름(정본 有) — 미도착 시 sensor_map 조회(6-4)")
+    window: Window = Field(..., description="transient(C42=1) / settled")
+    severity: Severity = Field(..., description="변경 금지 필드 (헌법 2-1)")
+    description: str = Field(..., description="위반 패턴 서술 (예: 6 points continuously increasing)")
+    current_value: float = Field(..., description="위반 시점 센서 실측값")
+    limit_version: str = Field(..., description="관리한계 버전 (예: v1)")
+    control_limit_upper: float
+    control_limit_lower: float
+
+    @field_validator("sensor")
+    @classmethod
+    def _sensor_is_c_code(cls, v: str) -> str:
+        """센서는 반드시 C코드(C+숫자)여야 한다 — 발표용 이름 하드코딩 차단 (6-4)."""
+        if not (v.startswith("C") and v[1:].isdigit()):
+            raise ValueError(f"sensor 는 C코드여야 함 (받음: {v!r})")
+        return v
+
+
+class Tttm(BaseModel):
+    """tttm — fleet median 대비 이탈 정량 (Contract §3)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    reference: str = Field(..., description="비교 기준 (예: fleet_median) — B2")
+    score: float
+    top_gap_sensor: str
+    gap_pct: float
+    reference_suspect: bool = Field(
+        ..., description="true = 다수 챔버 동시 이탈 → 참조/공통 원인 의심 (역방향 룰)"
+    )
+
+
+class SuspectWindow(BaseModel):
+    """suspect_window — 위반 추세 소급 구간 (Contract §3, optional)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    start_wafer: str
+    end_wafer: str
+    basis: str
+
+
+class SpcFlag(BaseModel):
+    """prediction_context.spc_flags[] — SHAP 와 독립된 Nelson 병렬 채널 (헌법 3-3)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    sensor: str
+    rule: str
+
+
+class PredictionContext(BaseModel):
+    """prediction_context — A 예측 결과 스냅샷 (Contract §3).
+
+    shap_top3 는 §3 alert 안에서는 센서 C코드 리스트(["C11","C62","C17"]).
+    (§2 fdc.prediction 의 객체형과 다름 — 알람에는 요약형만 실림.)
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    wafer_id: str
+    predicted_c65: float
+    shap_top3: list[str] = Field(..., description="SHAP 상위 3 센서 C코드")
+    spc_flags: list[SpcFlag] = Field(default_factory=list)
+
+
+class AlertModel(BaseModel):
+    """fdc.alert 단일 경보 메시지 (Contract §3 / DB spc_violations).
+
+    변경 금지 필드 (헌법 2-1): wafer_id, chamber_id, rule_id, severity, context_score.
+    (wafer_id·rule_id·severity 는 하위 객체에 위치 — prediction_context / violations[])
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    alert_id: str = Field(..., description="ALERT-<YYYYMMDD>-<CHAMBER>-<SEQ> (6-4)")
+    timestamp: datetime
+    chamber_id: str = Field(..., pattern=CHAMBER_ID_PATTERN, description="SIM_CH_1~6 (E14 deprecated)")
+    violations: list[Violation] = Field(..., min_length=1, description="위반 1건 이상")
+    tttm: Tttm
+    context_score: int = Field(
+        ..., ge=0, le=100,
+        description="0~100. < 31 이면 Agent 미가동(기록만) — B7. 변경 금지 필드",
+    )
+    suspect_window: Optional[SuspectWindow] = None
+    prediction_context: PredictionContext
+
+    # 계약 본문에 없는 필드 — B 규격확인 전까지 optional 파싱 (있으면 보존).
+    # extra="ignore" 에 삼켜지지 않도록 명시 선언.
+    trigger_signal: Optional[Any] = Field(
+        default=None, description="[B 규격확인 대기] Contract 본문 미정의 — optional"
+    )
+
+    # --- 파생 헬퍼 (게이트·라우팅 편의) ---
+    @property
+    def agent_gate_open(self) -> bool:
+        """Context Score 게이트 — B7(>=31) 미만은 Agent 미가동(기록만)."""
+        # 임계값은 config(params.yaml agent.fast_slow_cutoff / spc.context_score_agent_min)에서
+        # 주입받는 것이 정본. 여기서는 계약 명문(31)을 헬퍼 기본값으로만 둔다.
+        return self.context_score >= 31
+
+    @property
+    def max_severity(self) -> Severity:
+        """violations 중 최고 심각도 — Incident/Inhibit 판단 보조."""
+        order = {"INFO": 0, "WARNING": 1, "CRITICAL": 2}
+        return max((v.severity for v in self.violations), key=lambda s: order[s])

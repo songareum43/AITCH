@@ -1,0 +1,444 @@
+"""generate_fixtures.py — fdc.alert mock 30건 결정적 생성 (C4-1 Day1).
+
+DoD: fixtures/alerts/ 30건 + 케이스표(README) + validate 통과(의도적 파손 1건만 실패).
+
+매트릭스 (손으로 만들지 않고 코드로 박음 — seed 고정, 재실행 시 바이트 동일):
+  · 코어 24 = trigger 4종 × context_score 구간 6종
+      trigger  : baseline_aging / process_shift / equipment_fault / escalate
+                 (= Supervisor 4지선다 정답 — 프롬프트 라이브러리 §4 판별 매트릭스)
+      context  : below_gate(22) / gate_edge(31) / warning(48) / elevated(66) / high(84) / critical(95)
+                 (B7: <31 미가동 게이트 경계·상한을 모두 커버)
+  · 엣지 6 = trigger_signal / reference_suspect / multi-violation / crazy_wafer /
+            regime_signal_only / **BROKEN(의도적 파손 1건)**
+
+수치 소스: config/anchor_constants.json (센서 앵커) + config/params.yaml(control_limit_k_sigma).
+  관리한계 = center ± k·settled_std, current_value 는 위반 패턴에 따라 한계 밖으로 배치.
+  → 창작 수치 아님(앵커·계약 기반), 결정적.
+
+정합: 생성 즉시 AlertModel(Contract §3) 로 검증 후 기록. 파손 1건만 검증 우회하여 raw 기록.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import yaml
+
+# Windows 콘솔(cp949) UnicodeEncodeError 방지 — UTF-8 강제
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+SERVICE_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "src"))
+
+from agent_service.app.schemas.alert import AlertModel  # noqa: E402
+
+ANCHOR_PATH = SERVICE_ROOT / "config" / "anchor_constants.json"
+PARAMS_PATH = REPO_ROOT / "config" / "params.yaml"
+OUT_DIR = SERVICE_ROOT / "fixtures" / "alerts"
+
+BASE_TS = datetime(2026, 7, 13, 10, 0, 0, tzinfo=timezone.utc)
+
+# context_score 구간 (B7 게이트 경계 커버)
+BANDS: list[tuple[str, int]] = [
+    ("below_gate", 22),   # < 31 → Agent 미가동(기록만)
+    ("gate_edge", 31),    # 정확히 임계
+    ("warning", 48),
+    ("elevated", 66),
+    ("high", 84),
+    ("critical", 95),
+]
+
+_anchors: dict[str, dict] = {}
+_k_sigma: float = 3.0
+
+
+def _iso(ts: datetime) -> str:
+    return ts.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def _chamber(idx: int) -> str:
+    return f"SIM_CH_{idx % 6 + 1}"
+
+
+def _anchor(sensor: str) -> dict:
+    if sensor not in _anchors:
+        raise KeyError(f"anchor_constants.json 에 {sensor} 없음 — build_anchor_constants 재실행 필요")
+    return _anchors[sensor]
+
+
+def _round(x: float) -> float:
+    return round(x, 2)
+
+
+def make_violation(
+    sensor: str,
+    rule_id: str,
+    severity: str,
+    window: str,
+    description: str,
+    side: int,           # +1 = 상한 초과, -1 = 하한 미달
+    beyond_sigma: float,  # 한계선 너머 몇 σ (0.7=추세 살짝, 3.5=급변)
+) -> dict:
+    """앵커 기반 관리한계 + 패턴에 맞는 current_value 로 violation 생성."""
+    a = _anchor(sensor)
+    center, sstd = a["center"], a["settled_std"]
+    upper = center + _k_sigma * sstd
+    lower = center - _k_sigma * sstd
+    if side > 0:
+        current = upper + beyond_sigma * sstd
+    else:
+        current = lower - beyond_sigma * sstd
+    return {
+        "rule_id": rule_id,
+        "sensor": sensor,
+        "sensor_name": a["name"],
+        "window": window,
+        "severity": severity,
+        "description": description,
+        "current_value": _round(current),
+        "limit_version": "v1",
+        "control_limit_upper": _round(upper),
+        "control_limit_lower": _round(lower),
+    }
+
+
+def _distinct3(*candidates: str) -> list[str]:
+    """앞에서부터 중복 없이 3개 선택 — shap_top3는 서로 다른 센서여야 한다.
+
+    (SHAP 상위 3 기여 센서는 본래 서로 다른 센서. 회전 센서가 채움 후보와 겹칠 때
+     중복이 생기지 않도록 여기서 제거한다. 후보는 3개 이상 확보되게 넉넉히 넘길 것.)
+    """
+    out: list[str] = []
+    for c in candidates:
+        if c not in out:
+            out.append(c)
+        if len(out) == 3:
+            break
+    return out
+
+
+def _prediction(wafer_id: str, predicted: float, shap: list[str], spc: list[dict]) -> dict:
+    assert len(shap) == len(set(shap)), f"shap_top3 중복: {shap}"  # 생성 시 자기검증
+    return {
+        "wafer_id": wafer_id,
+        "predicted_c65": predicted,
+        "shap_top3": shap,
+        "spc_flags": spc,
+    }
+
+
+# --- trigger 템플릿 (4지선다 정답별 SPC 시그니처) --------------------------------
+def build_core_alert(trigger: str, band_name: str, score: int, idx: int) -> tuple[dict, dict]:
+    """(alert_dict, meta_row) — meta_row 는 README 케이스표용."""
+    chamber = _chamber(idx)
+    seq = idx + 1
+    ts = BASE_TS + timedelta(minutes=idx)
+    wafer_id = f"C64_{1000 + idx}"
+    alert_id = f"ALERT-20260713-{chamber.replace('_', '')}-{seq:04d}"
+
+    suspect_window = {
+        "start_wafer": f"C64_{1000 + idx - 6}",
+        "end_wafer": wafer_id,
+        "basis": "추세 룰 시작점 소급",
+    }
+
+    if trigger == "baseline_aging":
+        # PM 후 장기 경과 · N3 추세 · 급변/anomaly 없음 · TTTM 갭 낮음 → ③ 실력치 재설정
+        sensor = ["C11", "C9", "C62"][idx % 3]
+        violations = [make_violation(sensor, "N3", "WARNING", "settled",
+                                     "6 points continuously increasing", side=+1, beyond_sigma=0.7)]
+        tttm = {"reference": "fleet_median", "score": 2.3, "top_gap_sensor": sensor,
+                "gap_pct": 4.1, "reference_suspect": False}
+        pred = _prediction(wafer_id, 715.2, _distinct3(sensor, "C62", "C17", "C11", "C9"),
+                           [{"sensor": sensor, "rule": "N3"}])
+        sw = suspect_window
+        verdict, key = "baseline_aging → limit_option", f"{sensor}/N3 settled"
+
+    elif trigger == "process_shift":
+        # SHAP 상위 = 손잡이 축(가스/파워) · 완만 이동 · anomaly 낮음 → ② Recipe R2R
+        meas, knob = [("C15", "C4"), ("C16", "C5"), ("C31", "C1")][idx % 3]
+        violations = [make_violation(meas, "N3", "WARNING", "settled",
+                                     "gradual level shift (process drift)", side=+1, beyond_sigma=0.6)]
+        tttm = {"reference": "fleet_median", "score": 1.2, "top_gap_sensor": meas,
+                "gap_pct": 1.6, "reference_suspect": False}
+        pred = _prediction(wafer_id, 760.5, _distinct3(meas, knob, "C1", "C11", "C17"),
+                           [{"sensor": meas, "rule": "N3"}])
+        sw = suspect_window
+        verdict, key = "process_shift → recipe_option", f"{meas}(→knob {knob})/N3"
+
+    elif trigger == "equipment_fault":
+        # N1 CRITICAL 급변 · anomaly 동반 · 단일 챔버 · 물리 신호 → ① 정비 + wafer 처분
+        sensor = ["C31", "C32", "C62"][idx % 3]
+        violations = [make_violation(sensor, "N1", "CRITICAL", "transient",
+                                     "single point beyond 3σ (spike)", side=+1, beyond_sigma=3.5)]
+        tttm = {"reference": "fleet_median", "score": 3.6, "top_gap_sensor": sensor,
+                "gap_pct": 8.9, "reference_suspect": False}
+        pred = _prediction(wafer_id, 1210.0, _distinct3(sensor, "C11", "C62", "C31"),
+                           [{"sensor": sensor, "rule": "N1"}])
+        sw = None  # 급변 이벤트 — 추세 구간 없음
+        verdict, key = "equipment_fault → manual_option", f"{sensor}/N1 CRITICAL"
+
+    else:  # escalate — 레짐 신호(C12/C17)가 원인 후보 상위 → 튜닝 금지 → ④ 에스컬레이션
+        sensor = "C17"
+        violations = [make_violation(sensor, "N3", "WARNING", "settled",
+                                     "regime drift (레짐 신호 — 손잡이 아님)", side=+1, beyond_sigma=0.8)]
+        tttm = {"reference": "fleet_median", "score": 2.0, "top_gap_sensor": sensor,
+                "gap_pct": 3.2, "reference_suspect": False}
+        pred = _prediction(wafer_id, 690.0, ["C17", "C12", "C33"], [{"sensor": sensor, "rule": "N3"}])
+        sw = suspect_window
+        verdict, key = "escalate → regime_signal", f"{sensor}(regime)/N3"
+
+    alert = {
+        "alert_id": alert_id,
+        "timestamp": _iso(ts),
+        "chamber_id": chamber,
+        "violations": violations,
+        "tttm": tttm,
+        "context_score": score,
+        "prediction_context": pred,
+    }
+    if sw is not None:
+        alert["suspect_window"] = sw
+
+    meta = {
+        "trigger": trigger, "band": band_name, "context_score": score,
+        "chamber": chamber, "signature": key, "expected_verdict": verdict,
+        "gate": "OPEN" if score >= 31 else "CLOSED(기록만)", "valid": True,
+    }
+    return alert, meta
+
+
+# --- 엣지 6종 -------------------------------------------------------------------
+def build_edges(start_idx: int) -> list[tuple[dict, dict, str]]:
+    """[(alert, meta, note)] — 마지막 1건은 의도적 파손(valid=False)."""
+    out: list[tuple[dict, dict, str]] = []
+
+    def base(idx: int) -> tuple[str, str, str, str, datetime]:
+        chamber = _chamber(idx)
+        seq = idx + 1
+        return (
+            f"ALERT-20260713-{chamber.replace('_', '')}-{seq:04d}",
+            chamber, f"C64_{1000 + idx}",
+            f"C64_{1000 + idx}", BASE_TS + timedelta(minutes=idx),
+        )
+
+    # E1 — trigger_signal 존재 (계약 본문 미정의 optional 필드 — B 규격확인 플래그)
+    i = start_idx
+    aid, ch, waf, _, ts = base(i)
+    out.append((
+        {
+            "alert_id": aid, "timestamp": _iso(ts), "chamber_id": ch,
+            "violations": [make_violation("C11", "N3", "WARNING", "settled",
+                                          "6 points continuously increasing", +1, 0.7)],
+            "tttm": {"reference": "fleet_median", "score": 2.1, "top_gap_sensor": "C11",
+                     "gap_pct": 3.8, "reference_suspect": False},
+            "context_score": 55,
+            "prediction_context": _prediction(waf, 712.0, ["C11", "C62", "C17"],
+                                               [{"sensor": "C11", "rule": "N3"}]),
+            "trigger_signal": {"raw_rule": "N3", "note": "B 규격 미확정 — optional 파싱 확인용"},
+        },
+        {"trigger": "edge", "band": "trigger_signal", "context_score": 55, "chamber": ch,
+         "signature": "trigger_signal 존재", "expected_verdict": "baseline_aging(참고)",
+         "gate": "OPEN", "valid": True},
+        "trigger_signal(계약 미정의) 보존 파싱 검증",
+    ))
+
+    # E2 — reference_suspect=true (다챔버 공통 원인 → 역방향 룰 → ④ escalate)
+    i += 1
+    aid, ch, waf, _, ts = base(i)
+    out.append((
+        {
+            "alert_id": aid, "timestamp": _iso(ts), "chamber_id": ch,
+            "violations": [make_violation("C11", "N3", "WARNING", "settled",
+                                          "level shift (다챔버 동시)", +1, 0.9)],
+            "tttm": {"reference": "fleet_median", "score": 2.8, "top_gap_sensor": "C11",
+                     "gap_pct": 4.5, "reference_suspect": True},
+            "context_score": 70,
+            "prediction_context": _prediction(waf, 705.0, ["C11", "C62", "C31"],
+                                               [{"sensor": "C11", "rule": "N3"}]),
+        },
+        {"trigger": "edge", "band": "reference_suspect", "context_score": 70, "chamber": ch,
+         "signature": "tttm.reference_suspect=true", "expected_verdict": "escalate(참조 의심)",
+         "gate": "OPEN", "valid": True},
+        "reference_suspect 참(공통 원인) — 역방향 룰",
+    ))
+
+    # E3 — multi-violation (violations[] 2건)
+    i += 1
+    aid, ch, waf, _, ts = base(i)
+    out.append((
+        {
+            "alert_id": aid, "timestamp": _iso(ts), "chamber_id": ch,
+            "violations": [
+                make_violation("C31", "N1", "CRITICAL", "transient", "single point beyond 3σ", +1, 3.2),
+                make_violation("C11", "N3", "WARNING", "settled", "6 points continuously increasing", +1, 0.7),
+            ],
+            "tttm": {"reference": "fleet_median", "score": 3.1, "top_gap_sensor": "C31",
+                     "gap_pct": 7.2, "reference_suspect": False},
+            "context_score": 78,
+            "prediction_context": _prediction(waf, 980.0, ["C31", "C11", "C62"],
+                                               [{"sensor": "C31", "rule": "N1"}, {"sensor": "C11", "rule": "N3"}]),
+        },
+        {"trigger": "edge", "band": "multi_violation", "context_score": 78, "chamber": ch,
+         "signature": "violations 2건(N1+N3)", "expected_verdict": "equipment_fault(급변 우선)",
+         "gate": "OPEN", "valid": True},
+        "복수 위반 배열 파싱 + max_severity 검증",
+    ))
+
+    # E4 — crazy wafer (predicted_c65 > 1572=B9 → 자동 HOLD 후보)
+    i += 1
+    aid, ch, waf, _, ts = base(i)
+    out.append((
+        {
+            "alert_id": aid, "timestamp": _iso(ts), "chamber_id": ch,
+            "violations": [make_violation("C62", "N1", "CRITICAL", "transient",
+                                          "single point beyond 3σ (spike)", +1, 4.0)],
+            "tttm": {"reference": "fleet_median", "score": 4.2, "top_gap_sensor": "C62",
+                     "gap_pct": 11.5, "reference_suspect": False},
+            "context_score": 92,
+            "prediction_context": _prediction(waf, 1650.0, ["C62", "C31", "C11"],
+                                               [{"sensor": "C62", "rule": "N1"}]),
+        },
+        {"trigger": "edge", "band": "crazy_wafer", "context_score": 92, "chamber": ch,
+         "signature": "predicted_c65 1650 > 1572(B9)", "expected_verdict": "equipment_fault + HOLD",
+         "gate": "OPEN", "valid": True},
+        "crazy wafer(B9 초과) — disposition HOLD 후보",
+    ))
+
+    # E5 — regime_signal_only (SHAP 상위 전부 레짐 신호 C12/C17/C33 → 튜닝 금지)
+    i += 1
+    aid, ch, waf, _, ts = base(i)
+    out.append((
+        {
+            "alert_id": aid, "timestamp": _iso(ts), "chamber_id": ch,
+            "violations": [make_violation("C12", "N5", "WARNING", "settled",
+                                          "post-PM level shift (레짐)", +1, 1.1)],
+            "tttm": {"reference": "fleet_median", "score": 1.8, "top_gap_sensor": "C12",
+                     "gap_pct": 2.4, "reference_suspect": False},
+            "context_score": 60,
+            "prediction_context": _prediction(waf, 700.0, ["C12", "C17", "C33"],
+                                               [{"sensor": "C12", "rule": "N5"}]),
+        },
+        {"trigger": "edge", "band": "regime_signal_only", "context_score": 60, "chamber": ch,
+         "signature": "SHAP 전부 레짐 신호(C12/C17/C33)", "expected_verdict": "escalate(튜닝 금지)",
+         "gate": "OPEN", "valid": True},
+        "레짐 신호 단독 — recipe hypothesis=regime_signal",
+    ))
+
+    # E6 — ★ 의도적 파손 (validate 가 잡아야 함): context_score 범위 초과(130)
+    i += 1
+    aid, ch, waf, _, ts = base(i)
+    out.append((
+        {
+            "alert_id": aid, "timestamp": _iso(ts), "chamber_id": ch,
+            "violations": [make_violation("C11", "N3", "WARNING", "settled",
+                                          "6 points continuously increasing", +1, 0.7)],
+            "tttm": {"reference": "fleet_median", "score": 2.0, "top_gap_sensor": "C11",
+                     "gap_pct": 3.5, "reference_suspect": False},
+            "context_score": 130,  # ← 파손: 0~100 범위 초과 (AlertModel ge=0,le=100 위반)
+            "prediction_context": _prediction(waf, 710.0, ["C11", "C62", "C17"],
+                                               [{"sensor": "C11", "rule": "N3"}]),
+        },
+        {"trigger": "edge", "band": "BROKEN", "context_score": 130, "chamber": ch,
+         "signature": "context_score=130 (범위 초과)", "expected_verdict": "❌ 검증 실패(의도적)",
+         "gate": "-", "valid": False},
+        "★의도적 파손 — validate 가 이 1건만 실패시켜야 통과",
+    ))
+
+    return out
+
+
+def main() -> None:
+    global _anchors, _k_sigma
+    _anchors = json.loads(ANCHOR_PATH.read_text(encoding="utf-8"))["sensors"]
+    params = yaml.safe_load(PARAMS_PATH.read_text(encoding="utf-8"))
+    _k_sigma = float(params["limit_engine"]["control_limit_k_sigma"])
+
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    # 기존 fixtures 정리 (재실행 결정성 — stale 제거)
+    for old in OUT_DIR.glob("*.json"):
+        old.unlink()
+
+    rows: list[dict] = []
+    idx = 0
+
+    # 코어 24: trigger × band
+    triggers = ["baseline_aging", "process_shift", "equipment_fault", "escalate"]
+    for trigger in triggers:
+        for band_name, score in BANDS:
+            alert, meta = build_core_alert(trigger, band_name, score, idx)
+            AlertModel.model_validate(alert)  # 생성 즉시 계약 검증
+            fname = f"{idx + 1:02d}_{trigger}_{band_name}.json"
+            (OUT_DIR / fname).write_text(
+                json.dumps(alert, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            meta["file"] = fname
+            meta["note"] = "-"
+            rows.append(meta)
+            idx += 1
+
+    # 엣지 6 (마지막 파손 1건)
+    for alert, meta, note in build_edges(idx):
+        fname = f"{idx + 1:02d}_edge_{meta['band']}.json"
+        if meta["valid"]:
+            AlertModel.model_validate(alert)  # 유효 엣지는 검증 통과 확인
+        else:
+            # 파손 엣지는 정말 실패하는지 확인 (실패해야 정상)
+            try:
+                AlertModel.model_validate(alert)
+            except Exception:
+                pass
+            else:  # 검증을 통과하면 파손 설계 실패
+                raise AssertionError("BROKEN 픽스처가 검증을 통과함 — 파손 설계 오류")
+        (OUT_DIR / fname).write_text(
+            json.dumps(alert, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        meta["file"] = fname
+        meta["note"] = note
+        rows.append(meta)
+        idx += 1
+
+    _write_readme(rows)
+    n_valid = sum(1 for r in rows if r["valid"])
+    print(f"[generate_fixtures] {len(rows)}건 생성 (유효 {n_valid} / 파손 {len(rows) - n_valid}) → "
+          f"{OUT_DIR.relative_to(REPO_ROOT)}")
+
+
+def _write_readme(rows: list[dict]) -> None:
+    lines = [
+        "# fdc.alert Mock Fixtures (C4-1 Day1)",
+        "",
+        "> 자동 생성물 — `scripts/generate_fixtures.py` 실행으로 재생성. **직접 편집 금지**(seed 고정 결정적).",
+        "> 소스: `config/anchor_constants.json`(앵커) + `config/params.yaml`(control_limit_k_sigma).",
+        "> 계약: `docs/API_Contract_명세서.md` §3 fdc.alert / 판정 프레임: `docs/Agent_프롬프트_라이브러리_v1.md` §4.",
+        "",
+        "## 매트릭스",
+        "- **코어 24** = trigger 4종 × context_score 구간 6종",
+        "- **엣지 6** = trigger_signal · reference_suspect · multi-violation · crazy_wafer · "
+        "regime_signal_only · **BROKEN(의도적 파손 1건)**",
+        "- context 게이트(B7): `context_score < 31` = Agent 미가동(기록만). `below_gate(22)`가 이 경로.",
+        "- ⚠️ 코어는 **조합형 커버리지**(파서·게이트 분기 검증 우선) — 물리적 대표성보다 필드 커버리지 목적.",
+        "",
+        "## 검증",
+        "`python scripts/validate_fixtures.py` → 30건 중 **BROKEN 1건만 실패**하면 통과.",
+        "",
+        "## 케이스표",
+        "",
+        "| # | 파일 | trigger | band | score | gate | chamber | 시그니처 | 기대 verdict | 유효 | 비고 |",
+        "|---|------|---------|------|-------|------|---------|----------|--------------|------|------|",
+    ]
+    for n, r in enumerate(rows, 1):
+        valid = "✅" if r["valid"] else "❌(의도)"
+        lines.append(
+            f"| {n} | `{r['file']}` | {r['trigger']} | {r['band']} | {r['context_score']} | "
+            f"{r['gate']} | {r['chamber']} | {r['signature']} | {r['expected_verdict']} | {valid} | {r['note']} |"
+        )
+    lines.append("")
+    (OUT_DIR / "README.md").write_text("\n".join(lines), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()
