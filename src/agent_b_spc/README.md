@@ -242,7 +242,7 @@ C6_0  6824장  (2019-01-01 ~ 02-08)   생산 복귀
 - [x] **C54·C56 정착 이동** → `SENSORS_TRANSIENT_ONLY`에서 제거.
 - [x] **D_CH5960 제외** → `DERIVED_SETTLED`에서 제거.
 - [x] **결정 A = 조합②** → KEEP\* 6그룹에 분위수 산식(`method` 컬럼 + `q_low`/`q_high`), 나머지는 ±3σ 유지(**2-track**).
-- [ ] **결정 B = B-2** → B2-1 아닌 **B3-1 엔진**(`nelson_engine.py`)에 반영 (KEEP\* 그룹은 σ-존 룰 N5~N8 제외·N1 분위수) — **미착수**, 엔진은 아직 `method`/`q_low`/`q_high`를 안 읽음.
+- [x] **결정 B = B-2** → **B3-1 엔진**(`nelson_engine.py`)에 반영 **완료 (2026-07-13)**: `method='quantile'` 그룹은 N1을 분위수 경계(ucl/lcl)로 판정하고 σ-존 룰 N5~N8 제외, N2·N3·N4 유지 (`_zones` method 분기 + `_active_specs` 필터 + `Zones.from_quantile`). 엔진은 `method`+`ucl`/`lcl`(활성 분위수 관리선)만 소비하고 `q_low`/`q_high`(레벨)는 compute/시딩 계층 몫 — DB `control_limits` 정합. 테스트 6종 추가 → **53 passed**(기존 47 회귀 0). ⚠️ W7 Scorecard 미탐 0건 검증 조건 유효.
 - [x] 재생성 → `initial_limits_v1.csv`/화이트리스트/QA 갱신 (초기 baseline = `v1`, 77그룹).
 
 **2단계 — config 이관 (담당 B + PM)** — *✅ 완료*

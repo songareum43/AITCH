@@ -105,15 +105,17 @@
 
 ## B 후속 실행 순서 (앞으로 할 일)
 
-1. [x] **baseline 재생성 (1건에 묶기).** ✅ **완료 (2026-07-13)** — C6_1 제외(복귀 블록 6,824장) +
+1. **baseline 재생성 (1건에 묶기).** ✅ **완료 (2026-07-13)** — C6_1 제외(복귀 블록 6,824장) +
    D_CH5960 제거 + C54·C56 정착 이동 + 조합② 2-track(`method`/`q_low`/`q_high` 컬럼) →
    `initial_limits`/`whitelist`/`qa`/`meta` 한 번에 재생성. 148→**77그룹**(KEEP 39 / KEEP\* 6 /
    EXCLUDE? 4 / EXCLUDE 28) 확정. 산출물: `limits/initial_limits_v1.csv`·`monitoring_whitelist_v1.csv`·
    `qa_report_v1.md`·`initial_limits_v1_meta.json`.
-2. **분위수 관리선 구현 (조합②).** ⏳ **부분 완료** — 데이터 레이어(`method`/`q_low`/`q_high` 산출·config
-   등재)는 1단계에서 완료. **N1 재정의 + σ-존 룰(N5~N8) 제외는 미착수**(`nelson_engine.py`가 아직
-   `method`를 안 읽음) — B3-1 엔진 쪽 국소 수정 남음.
-3. **런타임 skip 로직.** C6_1 리플레이 대비. 미착수(라이브 컨슈머 없음).
+2. **분위수 관리선 구현 (조합②).** ✅ **완료 (2026-07-13)** — 데이터 레이어(1단계)에 더해 **엔진
+   (`nelson_engine.py`) 반영 완료**: `method='quantile'` 그룹은 N1을 분위수 경계(ucl/lcl)로,
+   σ-존 룰 N5~N8 제외, N2·N3·N4 유지 (`_zones`/`_active_specs` 국소 수정 + `Zones.from_quantile`).
+   테스트 6종 추가 → **53 passed**(기존 47 회귀 0). q_low/q_high(레벨)는 compute/시딩 계층 소비,
+   엔진은 method+ucl/lcl 소비. ⚠️ W7 Scorecard 미탐 0건 검증 조건 유효.
+3. **런타임 skip 로직.** ✅ **엔진 구현 완료 (PR #23)** — 감시 대상 아닌 그룹(C6_1 포함)은 `feed()`에서 자동 skip + 그룹당 최초 1회 로그(오설정 그룹키 감지 겸). 라이브 컨슈머 배선(C6_1 리플레이 흐름)은 미착수.
 4. **문서 동기화.** 👑 API Contract(C54/56 window, PM 승인) · 데이터 사전(C6_1, PM). 🔌 **C(fdc.alert
    소비자) 통보 — C54/C56이 이제 settled window로도 alert에 뜸**: baseline 재생성으로
    `SENSORS_TRANSIENT_ONLY`가 실제로 `[C18, C27]`로 좁혀졌고 C54/C56 settled 그룹(step4=KEEP,

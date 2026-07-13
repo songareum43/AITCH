@@ -1,5 +1,7 @@
 # 초기 실력치 baseline 재생성 (B2-1 마무리) Implementation Plan
 
+> **✅ 완료 (2026-07-13, PR #21 머지)** — 전 태스크(Task 1~6·8·9; Task 7 폐기) 구현·검증 완료. 재생성물 77그룹(KEEP 39/KEEP\* 6/EXCLUDE? 4/EXCLUDE 28), 72 tests. 아래 step 체크박스는 실행 추적용으로 **전부 완료됨**.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 2026-07-11 회의 결정 4건(C6_1 제외·C54/C56 정착 이동·D_CH5960 제외·조합② 분위수 2-track)을 `initial_limits.py`·`monitoring_whitelist.py`에 반영하고 `v1` 산출물을 재생성하며, config 마이그레이션으로 헌법 6-1 잔여 위반을 해소한다.
