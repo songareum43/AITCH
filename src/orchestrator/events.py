@@ -13,7 +13,7 @@ log = logging.getLogger("gate-events")
 # event_type → 토픽. 미지정은 승인 워크플로 채널(fdc.agent).
 _TOPIC = {
     "CorrectionApplied": "fdc.correction",     # 계약 §6 line 280 (limit/recipe 적용)
-    "WaferDispositioned": "fdc.agent",         # 정비·스크랩 알림 (별 테이블 wafer_dispositions)
+    "WaferDispositioned": "fdc.correction",    # Event Contract(기획서 §7): wafer 스크랩/해제 판정 완료
 }
 DEFAULT_TOPIC = "fdc.agent"
 

@@ -63,12 +63,12 @@
 | C4-1 | C | fdc.alert 구독 + 병렬 tool 3종 뼈대 (Recipe Tuning·실력치·정비) — **의존 변경: mock alert(P4-4)로 조기 착수, B4-1 완료 대기 제거** | C3-1, **P4-4** | alert 1건 → 리포트 3건 생성 |
 | C4-2 | C | Evidence Card 포맷 + JSON 강제·재시도 (헌법 6-3) | C4-1 | 스키마 검증 통과율 측정 |
 | C4-3 🆕 | C | **LLM 서빙 인프라** — 로컬 셀프호스팅(외부 API 미사용). **모델·인스턴스 확정 (7/9~10 벤치)**: 임베딩 bge-m3 hybrid(D7)·생성 qwen3:30b-a3b(D9)·**g5.xlarge 단일**(D20 — dual/g6e 불필요). **잔여 = 운영 서빙 전환**: 벤치는 Ollama였음 → **vLLM+guided_json(D13)에서 qwen3 guided decoding 동작 검증** + 양자화(A10G AWQ/GGUF) 확정 (D21). 실험 인프라 destroy·과금 0. **지원 슬롯: P**(AWS 계정·비용) | — | W5 tool 실 LLM 콜 전 vLLM 서빙 엔드포인트 가동 |
-| P4-1 | PM | LangGraph 상태머신 (interrupt + Postgres 체크포인터) + approval_records 연동 | — | Pending 생성→resume 동작 |
-| P4-2 | PM | React S1(모니터링)·S2(SPC 차트) — A4-1 지연 시 mock 데이터로 선행 | A4-1, B3-2 | 라이브 차트 렌더 |
-| P4-3 | PM | Incident 그룹핑 백엔드 (chamber+시간창 → incident_id, 병합 규칙) — **mock alert(P4-4)로 조기 착수**. BL1(incident_type 컬럼)은 P6-1에서 | P4-4 | alarm storm 시나리오에서 Incident 1건 |
+| P4-1 ✅ | PM | LangGraph 상태머신 (interrupt + Postgres 체크포인터) + approval_records 연동 | — | ✅ **완료 (7/13)** — 상태머신·승인API·이벤트라우팅·트리거·풀·reject(엔지니어 주도). 3중 검증: 단위 20 · 실 PG(PostgresSaver) · HTTP 라이브 |
+| P4-2 | PM | React S1(모니터링)·S2(SPC 차트) — A4-1 지연 시 mock 데이터로 선행 | A4-1, B3-2 | 라이브 차트 렌더. **S1 기구현(AURA 벤토 클론)·디자인 확정 후 마감 — 현재 보류** |
+| P4-3 ✅ | PM | Incident 그룹핑 백엔드 (chamber+시간창 → incident_id, 병합 규칙) — **mock alert(P4-4)로 조기 착수**. BL1(incident_type 컬럼)은 P6-1에서 | P4-4 | ✅ **완료 (7/13)** — 그루퍼(시각근접 병합·채번·idempotent·at-least-once) + incident_alerts 테이블. Fake DB 4 + 실 PG 검증 |
 | P4-4 🆕 ✅ | PM | **mock fdc.alert publisher** — D0-1 계약 그대로 시뮬레이터에서 가짜 alert 발행 모드 (C4-1·P4-3 조기 착수용). **계약 포크 아님** — 발행 스키마 단일 소스(API Contract) 유지, 토픽도 실제 `fdc.alert` 사용(헌법 1-2 정합). **B4-1 완료 시 스위치 오프** — **선행 완료 (7/10, dry-run 5/5·4/4 PASS)**: 6모드(mix/drift/spike/storm/multi/quiet), B3·B7·B9 params 연동, 샘플 JSONL 제공(`mock_alerts_sample.jsonl`) | D0-1 | ~~7/14~~ 완료 |
 | P4-5 🆕 ✅ | PM | **합성 사례 재생성 — 완료 (7/11, 가드 검증 통과)**: ⓐ is_success='개선' 어휘 10,000/10,000 ⓑ **손잡이 어휘 정정** — 생성기가 knob을 직접 발급(knob_param·value_before/after 필드 신설 — C 파생 매핑 제거): **knob = C1·C4·C5 실존 setpoint만** (파워 손잡이 = C1(RF_Power_Set), ~~C31~~은 실측이라 제외 — 계약 §5 정합. C12·C17 금지 어휘 0건). **delta: recipe ±3%(D6)·limit ±5%(A2) signed, 음수 49%**. temp·압력·미대응 축의 recipe는 escalation 라우팅(2,605건 — ④ 재료 증가) ⓒ 어휘 = C6-3 단일 소스 → **`cases_synthetic_v2.jsonl` 생성·전달, C는 v2 컬렉션 재시딩** (4-2 덮어쓰기 금지) | — | ~~7/17~~ 완료 |
-| P4-6 🆕 | PM | **API Contract v4.6 확정 (소형)** — ⓐ `fdc.actual` 스키마 최종화(label_delay E6=2개월 · "마지막 요란 PM 이후" 라벨만 bias 사용 · **Qual wafer 미발행** 규칙) ⓑ **`QualVerdictConfirmed` 이벤트**(§8-B, 7/10 설계 확정 — 레짐 스위치 단일 소스: A는 is_post_loud_pm·bias 리셋, B는 가한계 Phase 전환. 복구=quals 조회) ⓒ **리포트·Brief 확장 필드**(verdict·evidence·rejected_because 등 — 프롬프트 라이브러리 v1 정의, 추가만) → **소비자 A·B·C 컨펌 (헌법 2-2 — 7/11 회의 후 월요일 슬랙 컨펌으로 대체 요청 발송)** → 병합 | — | 월요일 컨펌 즉시 병합 + actual publisher 온 (P5-3·A4-3·B6-3·C4-2의 계약 전제) |
+| P4-6 🆕 ✅ | PM | **API Contract v4.6 확정 (소형)** — ⓐ `fdc.actual` 스키마 최종화(label_delay E6=2개월 · "마지막 요란 PM 이후" 라벨만 bias 사용 · **Qual wafer 미발행** 규칙) ⓑ **`QualVerdictConfirmed` 이벤트**(§8-B, 7/10 설계 확정 — 레짐 스위치 단일 소스: A는 is_post_loud_pm·bias 리셋, B는 가한계 Phase 전환. 복구=quals 조회) ⓒ **리포트·Brief 확장 필드**(verdict·evidence·rejected_because 등 — 프롬프트 라이브러리 v1 정의, 추가만) → **소비자 A·B·C 컨펌 (헌법 2-2 — 7/11 회의 후 월요일 슬랙 컨펌으로 대체 요청 발송)** → 병합 | — | ✅ **완료 (7/13)** — A·B·C 컨펌 → 병합 + actual publisher 온(enabled=True). P5-3·A4-3·B6-3·C4-2 계약 전제 해소 |
 
 ## W5 (7/20~7/26) — ★M1 알람 관통 7/22(수) + 승인 루프 조립
 
@@ -84,9 +84,9 @@
 | C5-1 | C | Root Cause Analysis + Recipe Tuning 리포트 조립 (수치는 B5-4 API — B5-4 전이면 **인터페이스 스텁**으로 선행, C는 Process KB 근거+서술) | C4-1, (B5-4) | 원인 후보+튜닝안+근거 출력 |
 | C5-2 | C | 병렬 tool 3종 → Supervisor 입력 규격 확정 + 환각 제어 튜닝 | C4-2 | 스키마 검증 통과 |
 | C5-3 | C | **Supervisor Agent 판단 로직** — 4지선다 + 세 옵션 순위 + Approval Brief 통합 (헌법 1-4) | C5-2 | Brief 1건 생성 |
-| P5-1 | PM | LangGraph 그래프에 Supervisor 노드 탑재 + 승인 API (approve/modify/reject/escalate) 완성 | P4-1, C5-3 | 시나리오 1 알파 준비 완료 (게이트는 M2 7/29) |
+| P5-1 | PM | LangGraph 그래프에 Supervisor 노드 탑재 + 승인 API (approve/modify/reject/escalate) 완성 | P4-1, C5-3 | 시나리오 1 알파 준비 (게이트 M2 7/29). **승인 API(approve/modify/reject/escalate)는 P4-1과 함께 조기 완료(7/13, reject=엔지니어 주도) — Supervisor 노드 탑재만 C(agent_service) 대기** |
 | P5-2 | PM | React S3(승인 큐)·S4(Brief)·S5(수정 승인 모달) — S3에 `incident_type`(레짐 전환) 표시, S4는 **4지선다** Brief 구조 *(v4.5 파생 UI는 여기서 흡수 — P3-2 뼈대 영향 없음)* | P5-1 | 화면에서 승인 실행 |
-| P5-3 | PM | 시뮬레이터 확장 2차: QUAL 모드(모든 개방 후 5장·고정 표준 조건 R7) + qual_pass/fail 시나리오 + fdc.correction(recipe) 구독→setpoint 반영 + **fdc.actual publisher 활성화**(label_delay 2개월 — A4-3 입력, Qual wafer는 미발행) + **BL8 목표 지정형 temp 축** (7/11 채택 — C17 운전점 지정형 튜닝, 합성 Y의 C17-Y 앵커 결합과 동시 구현) *(선행분: QUAL 발행부·recipe 적용기 7/10 완료 — dry-run 검증됨)* | P3-1, P4-6 | 7/24 — is_qual 발행 + recipe 반영 + actual 발행 + temp 축 목표 지정 동작 |
+| P5-3 | PM | 시뮬레이터 확장 2차: QUAL 모드(모든 개방 후 5장·고정 표준 조건 R7) + qual_pass/fail 시나리오 + fdc.correction(recipe) 구독→setpoint 반영 + **fdc.actual publisher 활성화**(label_delay 2개월 — A4-3 입력, Qual wafer는 미발행) + **BL8 목표 지정형 temp 축** (7/11 채택 — C17 운전점 지정형 튜닝, 합성 Y의 C17-Y 앵커 결합과 동시 구현) *(선행분: QUAL 발행부·recipe 적용기 7/10 완료 — dry-run 검증됨)* | P3-1, P4-6 | 7/24 — is_qual 발행 + recipe 반영 + actual 발행 + temp 축 목표 지정 동작. **(fdc.actual publisher 활성화는 P4-6로 7/13 완료)** |
 
 ## W6 (7/27~8/2) — ★M2 승인 루프·시나리오1 알파 7/29(수) + 시나리오2·3 조립
 
