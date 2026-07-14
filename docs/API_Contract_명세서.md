@@ -276,7 +276,7 @@ PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드
 }
 ```
 
-- 승인 액션: `POST /incidents/{id}/decision` `{action: approve|modify|reject|escalate, option, modified_value?, reason?}` → LangGraph `Command(resume)`
+- 승인 액션: `POST /incidents/{id}/decision` `{action: approve|modify|reject|escalate, option, modified_value?(modify), reason(reject 필수), reanalyze?(reject 전용: true→analyzing 재분석 / false→closed 종료 — 엔지니어 선택, 자동 루프가드 없음)}` → LangGraph `Command(resume)`
 - 승인 시 → **`fdc.correction`에 CorrectionApplied 발행** (`correction_type` 포함): limit이면 **B가 한계 즉시 갱신**, recipe면 **시뮬레이터가 setpoint 반영 후 효과 검증 개시** (v4.5)
 - **변경 금지 필드** (`fdc.correction`): incident_id, correction_type, sensor, limit_version, effective_from (헌법 2-1)
 

@@ -11,6 +11,7 @@ from orchestrator.events import make_kafka_emit, route_topic  # noqa: E402
 
 def test_route_topic():
     assert route_topic("CorrectionApplied") == "fdc.correction"    # 적용 (계약 §6)
+    assert route_topic("WaferDispositioned") == "fdc.correction"   # Event Contract §7 (스크랩/해제)
     assert route_topic("ApprovalRequested") == "fdc.agent"         # 승인 워크플로
     assert route_topic("ApprovalCompleted") == "fdc.agent"
     assert route_topic("Escalated") == "fdc.agent"

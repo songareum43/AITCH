@@ -1,4 +1,4 @@
-# DB 네이밍 컨벤션 v1.2 *(2026-07-06: v4.5 — recipe_corrections·RCP 접두사·테이블 14개)*
+# DB 네이밍 컨벤션 v1.2 *(2026-07-06: v4.5 — recipe_corrections·RCP 접두사. 테이블 수 = init.sql 단일 소스(현 17개))*
 
 > 근거: 헌법 6-4 · 실제 적용: `db/init.sql` v4.4 · 위반 시 리뷰 차단
 > **이 문서 사용법: 아래 예제 테이블 하나만 이해하면 규칙의 90%를 아는 것.** 나머지는 필요할 때 참조.
@@ -60,7 +60,7 @@ CREATE INDEX idx_limit_corrections_key           -- ⑫ 인덱스: idx_<테이�
 
 ---
 
-## 부록: v4.5 테이블 14개 한눈에
+## 부록: 테이블 17개 한눈에 (init.sql 단일 소스)
 
 | 테이블 | 소유 | 업무키 | 한 줄 설명 |
 |--------|------|--------|-----------|
@@ -78,3 +78,6 @@ CREATE INDEX idx_limit_corrections_key           -- ⑫ 인덱스: idx_<테이�
 | ct_decisions | A | ct_id | 재학습 이력 (ct1/ct2) |
 | qual_snapshots | B | snapshot_id | Qual 시점 정상 지문 (TTTM 보조) |
 | sim_events | PM | event_id | 주입 정답 — **파이프라인 읽기 금지** |
+| quals | PM | qual_id | Qual 판정 마스터 (조용/요란 — 3테이블 참조 부모, v4.5) |
+| control_limits | B | (chamber+recipe+step+sensor+window) | 현행 실력치(관리선) — Nelson 조회 (is_active 1행, v4.6) |
+| incident_alerts | PM | alert_id | Incident 멤버십 정본 (알람↔incident 1:N, P4-3 2026-07-13) |

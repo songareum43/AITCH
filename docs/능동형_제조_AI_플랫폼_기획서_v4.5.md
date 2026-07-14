@@ -942,7 +942,7 @@ app.invoke(Command(resume={"action": "approve"}), config)   # → apply_correcti
 app.invoke(Command(resume={"action": "approve",
                            "modified_value": +3.0}), config) # 수정 승인 — 원안+수정값 모두 기록
 app.invoke(Command(resume={"action": "reject",
-                           "reason": "..."}), config)        # → reject_and_learn
+                           "reason": "...", "reanalyze": True}), config)   # → reject_and_learn (True=재분석 analyzing / False=종료 closed — 엔지니어 선택·사유 필수, 자동 루프가드 없음)
 ```
 
 **설계 원칙 및 제약**:
@@ -992,6 +992,8 @@ fdc.mlops         # CT 재학습 권고 및 실행 결과
 | `fdc.agent` | `AgentReportGenerated` | Agent 분석 리포트 완료 *(v4)* |
 | `fdc.agent` | `ApprovalRequested` | 엔지니어 승인 요청 *(v4)* |
 | `fdc.agent` | `ApprovalCompleted` | 승인/반려 결과 *(v4)* |
+| `fdc.agent` | `RejectionLearned` | 반려 사유 기록 → RAG 재투입 신호 *(2026-07-13 P4-1 — 추가만)* |
+| `fdc.agent` | `Escalated` | 에스컬레이션 — 근거 패키지 공정팀 전달 *(2026-07-13 P4-1 — 추가만)* |
 | `fdc.mlops` | `CTDecisionRecommended` | 재학습 권고 *(v4)* |
 
 ### JSON Contract 예시
