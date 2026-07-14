@@ -34,7 +34,7 @@
 ## Qdrant 컬렉션 (구 FAISS — v4.3에서 전환)
 
 ### (아직 생성되지 않음)
-- 팀원 C: 4종 KB 컬렉션 (Error Manual / Historical Case / Limit Change Log / Process Knowledge) — 임베딩 Qwen, 페이지 단위 청킹. 컬렉션 버전 규칙: 헌법 4-2
+- 팀원 C: KB 5타입 체계 *(2026-07-07 개정)* — Qdrant 벡터 3컬렉션(error_manual_v1 / process_knowledge_v1 / historical_case_v1) + PG 이력 2종(limit·recipe corrections 겸용). 임베딩 모델은 C 벤치 후 확정(D7), 페이지 단위 청킹. 컬렉션 버전 규칙: 헌법 4-2
 
 
 ---

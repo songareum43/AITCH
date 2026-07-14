@@ -79,6 +79,8 @@ frontend/dist/
 /prepm_to_postpm_predictions.csv
 /plot_valid_time_drift.py
 /sim_events.jsonl
+/sim_events_dryrun.jsonl
+/mock_alerts_sample.jsonl
 frontend/node_modules/
 frontend/dist/
 
@@ -97,3 +99,14 @@ src/agent_service/script/vision_pipeline/vision_out_test/
 # RAG 소스 크롤러 산출물/내려받은 원본 (재생성 가능)
 src/agent_service/script/rag_sources/error_manual_db/
 src/agent_service/script/rag_sources/process_knowledge_db/
+
+frontend/.vite/
+# 대용량 합성 시딩 산출물 — 생성기(scripts/generate_synthetic_cases.py)로 재생성. C 전달은 파일 직접
+/cases_synthetic_v1.jsonl
+/cases_synthetic_v2.jsonl
+# 잡파일·중복·zip·수신물 (커밋 제외)
+*.zip
+/generate_synthetic_cases.py
+/PS *.txt
+/EDA_v2/
+/kb_5collections_overview_v1.xlsx

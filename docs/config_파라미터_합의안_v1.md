@@ -49,7 +49,7 @@
 
 > ~~⏸ C3·C4·C7·C8 보류~~ **선진행 확정 (2026-07-10 PM)**: C3=pm_cycle_end / C4=3 cycle / C7=±1.0×RMSE clamp / C8=요란 후 rolling N=500·`reset_on: loud_pm_verdict`(키 교체 — 全PM 리셋은 신규 결정 5와 모순) + `min_labels_for_auto: 50`(값은 A 확인 잔여) — params.yaml 기입 완료. 멘토 확정 도착 시 값만 교체 (비블로킹).
 >
-> **B 신규 파라미터 9종 등재 (2026-07-10 PM 승인, 출처: B 목록)**: trim_quantile 0.01 / min_trim_n 100 / min_group_n 30 / false_alarm_warn_pct 2.0(2파일 공용 — 단일 등재) / cv_warn 0.5 / activity_min 0.05 / mag_min 0.10 / time_gap_threshold_hours 72 / **context_score_pred_weight null**(B7 후속 — B4-1 착수 시 B 확정, 단독 발동 불가·가한계 Phase 0~1 가중 0) — params.yaml `spc:` 섹션. **결정 A(분위수) q_low/q_high는 B 구현 착수 시 추가 등재 예정.**
+> **B 신규 파라미터 9종 등재 (2026-07-10 PM 승인, 출처: B 목록)**: trim_quantile 0.01 / min_trim_n 100 / min_group_n 30 / false_alarm_warn_pct 2.0(2파일 공용 — 단일 등재) / cv_warn 0.5 / activity_min 0.05 / mag_min 0.10 / time_gap_threshold_hours 72 / **context_score_pred_weight null**(B7 후속 — B4-1 착수 시 B 확정, 단독 발동 불가·가한계 Phase 0~1 가중 0) — params.yaml `spc:` 섹션. **결정 A(분위수) q_low/q_high 등재 완료 (2026-07-12 B): 0.00135 / 0.99865 (±3σ 등가).**
 
 ## D. Agent / LLM (조정 권한: C 신은비) *(2026-07-06 C 검토 반영 — 상태 범례: ✅ 확정 · 🔄 수정/미확정 · 🆕 신규(미확정) · ⏳ 검토 중)*
 
@@ -126,7 +126,8 @@
 | C1·C2·C5·C6·C9 | ⬜ 제안 — **A(김민지) 확인 대기** | |
 | C3·C4·C7·C8 | ✅ **멘토 확정 (2026-07-11 멘토링 — 선진행 값 그대로)** | 종결. min_labels_for_auto=50도 회의 컨펌 |
 | C2 | ✅ **σ-갭으로 교체 확정 (2026-07-11 회의)** | params.yaml `pass_sigma_gap_max: 3.0` 반영 완료 |
-| B 신규 9종 (trim~time_gap + pred_weight) | ✅ **등재 (2026-07-10 PM 승인)** | 출처: B 목록 — spc 섹션. q_low/q_high는 결정 A 구현 착수 시 B 추가 |
+| B 신규 9종 (trim~time_gap + pred_weight) | ✅ **등재 (2026-07-10 PM 승인)** | 출처: B 목록 — spc 섹션. ~~q_low/q_high는 결정 A 구현 착수 시 B 추가~~ → **✅ 등재 (2026-07-12 B)**: q_low 0.00135 / q_high 0.99865 (±3σ 등가 — KEEP\* 분위수 조합②) |
+| incident 신규 2종 (P4-3, PM 권한) | ✅ **등재 (2026-07-13 PM)** | `merge_gap_sec: 300` — 그루퍼 병합축(시간): mock timestamp=wall-clock이라 wafer 창(B5) literal 불가 → dev 시간축, 실물 정합식 ≈ merge_window_wafers×86400/231 (mock 캐던스 실측 후 튜닝). `initial_lifecycle: open` — 신규 incident 초기 상태 (open→analyzing→pending→actioned→verifying→closed) |
 | D1~D6 | ✅ **확정 (C 신은비, 2026-07-06)** | |
 | D7·D8 | ✅ **확정 (C 벤치 2026-07-09~11)** | **D7 = bge-m3 hybrid**(골든셋 47문항 MRR 0.901 1위, Qwen3-4B 0.887·KORPatent 0.808 탈락) / **D8 = 13,481청크 시딩 완료** (목표 1만 3주 선행). params.yaml 반영 완료 |
 | D9·D20·D21 | ✅ **확정 (C 재대결 2026-07-10)** | D9=qwen3:30b-a3b / D20=g5.xlarge 단일 / D21=벤치 Ollama·운영 vLLM 전환 검증만 잔여(C4-3) |

@@ -1,0 +1,365 @@
+# -*- coding: utf-8 -*-
+"""P4-1 — 승인 게이트 상태머신 (src/orchestrator, LangGraph).
+
+정본: 기획서 §6-5 (line 892-959) 스켈레톤 + 리뷰 교정(A안, 단일 게이트, 4액션).
+    merge_reports(Supervisor·C stub) → approval_gate(interrupt=PENDING)
+      → {approve/modify → apply_correction, reject → reject_and_learn, escalate → escalate}
+    thread_id = incident_id. 각 종단 → END.
+
+설계 근거:
+  · 헌법 1-1  HITL 필수 + approval_records는 체크포인터로 대체 불가 (interrupt 시 PENDING, resume 시 update).
+  · 헌법 1-4  게이트는 Supervisor 뒤 **한 곳**. Incident당 동시 PENDING 1건 (open_pending 가드).
+  · 계약 §6   4액션 approve/modify/reject/escalate.
+  · lifecycle open→analyzing→pending→actioned→verifying→closed/reopened (기획서 line 781).
+  · 적용 분기 실력치→correction(limit)→B / recipe→correction(recipe)→시뮬 / 진짜이상→정비+wafer_dispositions
+              / escalate→근거패키지·Reopen (기획서 line 654·673).
+
+원자성: 판정 기록 + lifecycle 전이는 `commit_decision` **단일 트랜잭션**. 이벤트는 **커밋 후** 발행
+    (dual-write 잔여 창 = 이벤트 유실 가능 → 트랜잭셔널 outbox는 후속 하드닝).
+테스트 가능성: **langgraph 의존은 `build_graph`에서만 지연 import.** 노드 로직·라우팅·DB 기록·멱등성은
+    langgraph 없이 단위 테스트. 그래프 실행(interrupt/resume·PostgresSaver)은 실 env/docker(#24).
+Supervisor(merge_reports)·3-리포트 fan-in은 C(신은비) 소관 — 여기선 stub seam.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from contextlib import contextmanager
+from typing import Any, Callable, Optional, TypedDict
+
+logging.basicConfig(level=logging.INFO,
+                    format="%(asctime)s │ %(levelname)-7s │ [gate] %(message)s")
+log = logging.getLogger("approval-gate")
+
+VALID_ACTIONS = {"approve", "modify", "reject", "escalate"}   # 계약 §6
+ACTION_STATUS = {"approve": "APPROVED", "modify": "MODIFIED",
+                 "reject": "REJECTED", "escalate": "ESCALATED"}
+
+
+class ApprovalState(TypedDict, total=False):
+    """LangGraph 상태 — 체크포인터에 자동 저장됨 (thread_id=incident_id)."""
+    incident_id: str
+    report: dict           # Supervisor Brief (selected_option·options·recommendation)
+    decision: str          # resume action (approve/modify/reject/escalate)
+    modified_value: Any
+    reanalyze: bool        # reject 시 재분석(True→analyzing)/종료(False→closed) — 엔지니어 선택
+    reason: str
+    approver: str
+    approver_role: str
+    result: dict
+
+
+# ===========================================================================
+# 순수 헬퍼 — langgraph/DB 무관, 단위 테스트 대상
+# ===========================================================================
+def route_decision(action: Optional[str]) -> str:
+    """approval_gate 조건부 엣지 — 4액션 → 다음 노드명 (미지값은 fail-closed=반려)."""
+    return {"approve": "apply_correction", "modify": "apply_correction",
+            "reject": "reject_and_learn", "escalate": "escalate"}.get(action or "", "reject_and_learn")
+
+
+def apply_target(option: Optional[str]) -> dict:
+    """승인된 4지선다 옵션 → 산출 토픽/이벤트/테이블 (기획서 line 654·계약 §)."""
+    return {
+        "limit_option":  {"topic": "fdc.correction", "correction_type": "limit",
+                          "consumer": "B", "table": "limit_corrections"},
+        "recipe_option": {"topic": "fdc.correction", "correction_type": "recipe",
+                          "consumer": "simulator", "table": "recipe_corrections"},
+        "manual_option": {"event": "WaferDispositioned", "table": "wafer_dispositions",
+                          "note": "정비 권고 + wafer 스크랩"},
+    }.get(option or "", {"note": "적용 없음 (미지/에스컬레이션 옵션)"})
+
+
+def request_type_for(option: Optional[str]) -> str:
+    """selected_option → approval_records.request_type (manual은 disposition)."""
+    return "disposition" if option == "manual_option" else "correction"
+
+
+def build_correction_payload(incident_id: str, option: Optional[str],
+                             report: Optional[dict] = None, modified_value: Any = None) -> dict:
+    """CorrectionApplied(fdc.correction) 페이로드 (계약 §6). 값은 승인된 리포트(LIM/RCP)에서 매핑,
+    미사용 필드는 null 유지(이름 삭제 금지 — 계약 line 285). manual은 Disposition 이벤트.
+
+    실값 소스(C의 리포트)가 아직이면 해당 필드 null — 형태(계약 준수)는 지금 확정.
+    """
+    report = report or {}
+    t = apply_target(option)
+    if t.get("topic") != "fdc.correction":
+        return {"event": t.get("event"), "incident_id": incident_id, "table": t.get("table")}
+    ctype = t["correction_type"]
+    payload = {"incident_id": incident_id, "correction_type": ctype, "effective_from": None,
+               "sensor": None, "limit_version": None,          # limit형 (계약 §6)
+               "parameter_id": None, "delta_pct": None,         # recipe형
+               "value_proposed": modified_value}                # 수정 승인 시 엔지니어 값 우선
+    if ctype == "limit":
+        la = report.get("limit_analysis") or {}
+        payload["sensor"] = la.get("sensor")
+        payload["limit_version"] = la.get("limit_version_current")
+        if payload["value_proposed"] is None:
+            payload["value_proposed"] = la.get("center_proposed")
+    else:  # recipe
+        rt = report.get("recipe_tuning") or {}
+        payload["parameter_id"] = rt.get("parameter_id")
+        payload["delta_pct"] = rt.get("delta_pct")
+        if payload["value_proposed"] is None:
+            payload["value_proposed"] = rt.get("value_proposed")
+    return payload
+
+
+def emit_event(event_type: str, payload: dict, producer: Optional[Callable] = None) -> None:
+    """Kafka 이벤트 발행 훅 (계약 §7). producer 미주입 시 로그 stub. **커밋 후 호출.**"""
+    if producer is not None:
+        producer(event_type, payload)
+    else:
+        log.info(f"[event·stub] {event_type} — {payload.get('incident_id')}")
+
+
+# ===========================================================================
+# DB 저장소 — approval_records(기록) + incidents(lifecycle). psycopg2 (grouper와 동일).
+# 판정 기록+lifecycle 전이는 단일 트랜잭션(commit_decision).
+# ===========================================================================
+class ApprovalStore:
+    """approval_records/incidents DML. 노드에 주입 (테스트는 동일 인터페이스 FakeStore).
+
+    conn(단일) 또는 pool(psycopg2 ThreadedConnectionPool) 주입 — pool이면 op당 acquire/release로
+    동시 resume(멀티스레드 gateway) 안전 (A6). conn 단독 모드는 기존과 동일 동작.
+    """
+
+    def __init__(self, conn=None, pool=None):
+        if conn is None and pool is None:
+            raise ValueError("ApprovalStore: conn 또는 pool 필요")
+        self._conn = conn
+        self._pool = pool
+
+    def _acquire(self):
+        return self._pool.getconn() if self._pool is not None else self._conn
+
+    def _release(self, conn):
+        if self._pool is not None:
+            self._pool.putconn(conn)
+
+    @contextmanager
+    def _txn(self):
+        """커넥션 획득 → 트랜잭션(with conn) → 커서 → 반납. pool/단일 공통."""
+        conn = self._acquire()
+        try:
+            with conn, conn.cursor() as cur:
+                yield cur
+        finally:
+            self._release(conn)
+
+    def set_lifecycle(self, incident_id: str, lifecycle: str) -> None:
+        """incidents.lifecycle 전이 (전이 주체 = 이 게이트, 기획서 line 781)."""
+        with self._txn() as cur:
+            cur.execute("UPDATE incidents SET lifecycle = %s, updated_at = NOW() "
+                        "WHERE incident_id = %s", (lifecycle, incident_id))
+
+    def open_pending(self, incident_id: str, request_type: str,
+                     selected_option: Optional[str], original_value: dict) -> bool:
+        """PENDING 없으면 [INSERT PENDING + lifecycle=pending] 원자 실행(True), 있으면 skip(False).
+
+        interrupt 노드 재실행/동시 승인 요청에 멱등 (헌법 1-4 '동시 1건').
+        """
+        with self._txn() as cur:
+            cur.execute("SELECT 1 FROM approval_records "
+                        "WHERE incident_id = %s AND status = 'PENDING'", (incident_id,))
+            if cur.fetchone():
+                return False
+            cur.execute(
+                """
+                INSERT INTO approval_records
+                    (incident_id, request_type, status, selected_option, original_value)
+                VALUES (%s, %s, 'PENDING', %s, %s::jsonb)
+                """,
+                (incident_id, request_type, selected_option,
+                 json.dumps(original_value, ensure_ascii=False)),
+            )
+            cur.execute("UPDATE incidents SET lifecycle = 'pending', updated_at = NOW() "
+                        "WHERE incident_id = %s", (incident_id,))
+            return True
+
+    def commit_decision(self, incident_id: str, action: str, modified_value: Any,
+                        reason: Optional[str], approver: Optional[str], approver_role: Optional[str],
+                        new_lifecycle: Optional[str] = None, bump_reopen: bool = False) -> bool:
+        """[PENDING→판정 + (옵션)lifecycle 전이 + (옵션)reopen_count++]를 **단일 트랜잭션**으로.
+
+        rowcount>0면 이번 resume가 승자(중복 승인 클릭 멱등 가드). 이벤트는 호출측이 커밋 후 발행.
+        """
+        status = ACTION_STATUS.get(action, "REJECTED")
+        mv = json.dumps(modified_value, ensure_ascii=False) if modified_value is not None else None
+        with self._txn() as cur:
+            cur.execute(
+                """
+                UPDATE approval_records
+                   SET status = %s, modified_value = %s::jsonb, decision_reason = %s,
+                       approver = %s, approver_role = %s, decided_at = NOW()
+                 WHERE incident_id = %s AND status = 'PENDING'
+                """,
+                (status, mv, reason, approver, approver_role, incident_id),
+            )
+            if cur.rowcount == 0:
+                return False
+            if new_lifecycle:
+                if bump_reopen:
+                    cur.execute("UPDATE incidents SET lifecycle = %s, "
+                                "reopen_count = reopen_count + 1, updated_at = NOW() "
+                                "WHERE incident_id = %s", (new_lifecycle, incident_id))
+                else:
+                    cur.execute("UPDATE incidents SET lifecycle = %s, updated_at = NOW() "
+                                "WHERE incident_id = %s", (new_lifecycle, incident_id))
+            return True
+
+
+# ===========================================================================
+# 노드 로직 — (state, store, emit) 시그니처, 단위 테스트 대상.
+# 모든 이벤트는 DB 커밋 이후 발행.
+# ===========================================================================
+def merge_reports(state: ApprovalState, store) -> dict:
+    """Supervisor 통합 (C stub) — 3리포트 → Brief. 여기선 state.report 통과 + lifecycle=analyzing."""
+    store.set_lifecycle(state["incident_id"], "analyzing")
+    return {"report": state.get("report", {})}
+
+
+def gate_ensure(state: ApprovalState, store, emit) -> bool:
+    """approval_gate 전처리 — [PENDING+pending] 원자 생성(멱등) 후 ApprovalRequested 발행."""
+    inc = state["incident_id"]
+    report = state.get("report", {}) or {}
+    option = report.get("selected_option")
+    created = store.open_pending(inc, request_type_for(option), option, report)
+    if created:
+        emit("ApprovalRequested", {"incident_id": inc, "selected_option": option})
+    return created
+
+
+def gate_parse(state: ApprovalState, resume_value: Optional[dict]) -> dict:
+    """resume 페이로드(계약 §6) → state. 미지 action은 경고 후 fail-closed(반려)."""
+    rv = resume_value or {}
+    action = rv.get("action")
+    if action not in VALID_ACTIONS:
+        log.warning(f"미지/누락 action '{action}' — 반려로 fail-closed (VALID={VALID_ACTIONS})")
+    return {"decision": action, "modified_value": rv.get("modified_value"),
+            "reanalyze": rv.get("reanalyze", True), "reason": rv.get("reason"),
+            "approver": rv.get("approver"), "approver_role": rv.get("approver_role")}
+
+
+def apply_correction(state: ApprovalState, store, emit) -> dict:
+    """approve/modify — [판정+actioned] 원자 커밋 후 옵션별 적용 신호 발행."""
+    inc = state["incident_id"]
+    action = state.get("decision", "approve")
+    if not store.commit_decision(inc, action, state.get("modified_value"), state.get("reason"),
+                                 state.get("approver"), state.get("approver_role"),
+                                 new_lifecycle="actioned"):
+        log.info(f"이미 판정됨 — apply 스킵 (멱등): {inc}")
+        return {"result": {"skipped": "already decided"}}
+    report = state.get("report") or {}
+    option = report.get("selected_option")
+    target = apply_target(option)
+    payload = build_correction_payload(inc, option, report=report, modified_value=state.get("modified_value"))
+    event = "CorrectionApplied" if target.get("topic") == "fdc.correction" else target.get("event", "Applied")
+    emit(event, payload)
+    emit("ApprovalCompleted", {"incident_id": inc, "action": action})
+    return {"result": target}
+
+
+def reject_and_learn(state: ApprovalState, store, emit) -> dict:
+    """reject — [판정 + lifecycle] 커밋 후 사유 기록 + RAG 재투입(seam). 기획서 line 918.
+
+    거취 = **엔지니어 선택**(엔지니어 주도, 2026-07-13): reanalyze=True→analyzing(재분석),
+    False→closed(오탐/조치불필요). 자동 루프가드 없음 — 반복 여부는 사람이 통제.
+    """
+    inc = state["incident_id"]
+    reject_lifecycle = "analyzing" if state.get("reanalyze", True) else "closed"
+    if not store.commit_decision(inc, "reject", None, state.get("reason"),
+                                 state.get("approver"), state.get("approver_role"),
+                                 new_lifecycle=reject_lifecycle):
+        return {"result": {"skipped": "already decided"}}
+    emit("RejectionLearned", {"incident_id": inc, "reason": state.get("reason")})
+    emit("ApprovalCompleted", {"incident_id": inc, "action": "reject"})
+    return {"result": {"rejected": True}}
+
+
+def escalate(state: ApprovalState, store, emit) -> dict:
+    """escalate — [판정+reopened+reopen_count++] 원자 커밋 후 근거 패키지 발행 (기획서 line 673)."""
+    inc = state["incident_id"]
+    if not store.commit_decision(inc, "escalate", None, state.get("reason"),
+                                 state.get("approver"), state.get("approver_role"),
+                                 new_lifecycle="reopened", bump_reopen=True):
+        return {"result": {"skipped": "already decided"}}
+    emit("Escalated", {"incident_id": inc})            # 근거 패키지 → 공정팀 seam
+    emit("ApprovalCompleted", {"incident_id": inc, "action": "escalate"})
+    return {"result": {"escalated": True}}
+
+
+# ===========================================================================
+# 그래프 조립 — langgraph 지연 import (프록시 차단 환경 대비).
+# ===========================================================================
+def build_graph(store: "ApprovalStore", checkpointer, emit: Callable = emit_event):
+    """기획서 §6-5 스켈레톤 조립 + A안(4액션·escalate). **checkpointer는 caller가 주입**.
+
+    체크포인터 lifecycle은 caller가 관리한다 (내부 자동생성 금지 — 커넥션 누수/setup 누락 방지).
+
+    prod (Postgres):
+        from langgraph.checkpoint.postgres import PostgresSaver
+        with PostgresSaver.from_conn_string(DB_URI) as cp:
+            cp.setup()                       # 최초 1회 — 체크포인터 테이블 생성
+            app = build_graph(store, cp)
+            app.invoke(initial_state, {"configurable": {"thread_id": incident_id}})  # with 블록 안에서
+    test:
+        from langgraph.checkpoint.memory import MemorySaver
+        app = build_graph(store, MemorySaver())
+    """
+    if checkpointer is None:
+        raise ValueError("checkpointer 필수 — PostgresSaver를 `with` 컨텍스트로 관리해 주입 "
+                         "(docstring 참조). 내부 자동생성은 커넥션 lifecycle 누수 위험이라 금지.")
+    from langgraph.graph import StateGraph, START, END      # 지연 import
+    from langgraph.types import interrupt
+
+    def _merge(s: ApprovalState) -> dict:
+        return merge_reports(s, store)
+
+    def _gate(s: ApprovalState) -> dict:
+        gate_ensure(s, store, emit)                          # 멱등: PENDING 1회 + ApprovalRequested
+        resume_value = interrupt({"type": "approval",
+                                  "incident_id": s["incident_id"],
+                                  "report": s.get("report", {})})
+        return gate_parse(s, resume_value)
+
+    def _apply(s: ApprovalState) -> dict:
+        return apply_correction(s, store, emit)
+
+    def _reject(s: ApprovalState) -> dict:
+        return reject_and_learn(s, store, emit)
+
+    def _esc(s: ApprovalState) -> dict:
+        return escalate(s, store, emit)
+
+    g = StateGraph(ApprovalState)
+    g.add_node("merge_reports", _merge)
+    g.add_node("approval_gate", _gate)
+    g.add_node("apply_correction", _apply)
+    g.add_node("reject_and_learn", _reject)
+    g.add_node("escalate", _esc)
+    g.add_edge(START, "merge_reports")
+    g.add_edge("merge_reports", "approval_gate")
+    g.add_conditional_edges(
+        "approval_gate",
+        lambda s: route_decision(s.get("decision")),
+        {"apply_correction": "apply_correction",
+         "reject_and_learn": "reject_and_learn",
+         "escalate": "escalate"},
+    )
+    g.add_edge("apply_correction", END)
+    g.add_edge("reject_and_learn", END)
+    g.add_edge("escalate", END)
+    return g.compile(checkpointer=checkpointer)
+
+
+def start_incident(app, incident_id: str, report: dict) -> None:
+    """트리거 — 리포트 3종 수합 완료 시 그래프 시작 (approval_gate에서 interrupt로 멈춤).
+
+    실 배선: C의 agent_service가 '리포트 3종 완료' 신호를 주면 이 함수를 호출 (지금은 진입점 seam).
+    app = build_graph(...) 결과, report = Supervisor Brief(selected_option 포함).
+    """
+    app.invoke({"incident_id": incident_id, "report": report or {}},
+               {"configurable": {"thread_id": incident_id}})
