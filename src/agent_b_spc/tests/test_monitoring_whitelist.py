@@ -51,7 +51,10 @@ def test_method_quantile_for_keepstar(tmp_path):
 
 
 def test_constant_sensor_excluded(tmp_path):
-    """상수(σ=0/range=0) 센서 → EXCLUDE. Task 8 DoD가 C54/C56 step1/5/6/7에 hard-assert하는 경로."""
+    """상수(σ=0/range=0) 센서 → EXCLUDE (일반 규칙). 합성 C54 step1 벡터로 검증.
+
+    구 근거는 C54/C56 정착 step1/5/6/7 상수0 경로였으나, C54/C56은 과도 재정정(2026-07-12)으로
+    settled에서 빠져 그 실데이터 경로는 사라졌다. 상수→EXCLUDE 규칙 자체는 유효해 합성 예시로 유지."""
     cfg = mw.WhitelistConfig.load(_write_cfg(tmp_path))
     limits = pd.DataFrame([_limits_row(sensor_id="C54", step=1, sigma=0.0,
                                         center=0.0, sample_min=0.0, sample_max=0.0)])

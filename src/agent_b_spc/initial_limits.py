@@ -83,11 +83,12 @@ SENSORS_SETTLED = [
     "C57",   # He Backside 제어
     "C58",   # He Backside 압력
     "C63",   # 미상 아날로그 (step별 운전점 + 드리프트)
-    "C54",   # Match 축 위치(정착 준고정)
-    "C56",   # Match 축 위치(정착 준고정)
 ]
 # 매칭 계열 — 점화 과도(C42=1) window에서만 의미 (계약: "과도 Window만")
-SENSORS_TRANSIENT_ONLY = ["C18", "C27"]
+#  - C54·C56: 2026-07-12 정착→과도 재정정(7/10 정착 이동 번복·PM 승인). raw 3초 std로 본
+#    "정착 std≈과도"가 오류였고, 관리선이 쓰는 wafer-mean 단위론 정착 480 vs 과도 148(3~4배)
+#    → 과도가 ±3σ ~2배 예민(오탐 둘 다 0%). 정착 타 step(1·5·6·7)은 상수 0 = 감시 불가(dead).
+SENSORS_TRANSIENT_ONLY = ["C18", "C27", "C54", "C56"]
 
 # 파생 지표 (데이터 사전 모델링 노트 3·본 작업 설계)
 #  - D_VDC_RES : C11 − C12 (Vdc 실측 − step 기준값 잔차)
@@ -361,11 +362,12 @@ def main() -> None:
         "sensors_settled": SENSORS_SETTLED + DERIVED_SETTLED,
         "sensors_transient_only": SENSORS_TRANSIENT_ONLY,
         "limit_version": INITIAL_LIMIT_VERSION,
-        "decisions_applied": ["C6_1_baseline_excluded", "C54_C56_settled", "D_CH5960_excluded",
+        "decisions_applied": ["C6_1_baseline_excluded", "C54_C56_transient", "D_CH5960_excluded",
                               "combo2_quantile_2track", "config_migration"],
-        "notes": ["C54/C56 정착 step4=KEEP(광폭 ±3σ, self-FA 0% — 사실상 무력, W7 백로그), "
-                  "step1/5/6/7=상수0(zero_sigma→EXCLUDE). step5 부분보고 n≈2,397(값 0). "
-                  "물리 확인 백로그: step4 광폭이 신호인지 두 위치 분산인지(W7 감시 유효성 재검토)."],
+        "notes": ["C54/C56 = 과도(transient) window 감시 (2026-07-12 재정정, 7/10 정착 이동 번복·PM 승인). "
+                  "관리선이 쓰는 wafer-mean 단위 std: 정착 480 vs 과도 148(3~4배) → 과도 ±3σ ~2배 예민, "
+                  "오탐 둘 다 0%. 정착의 타 step(1·5·6·7)은 상수0(dead)이라 정착 감시는 step4 광폭만 남아 무력이었음. "
+                  "※ C54/56은 C65 상관~0(움직임이 C62·C32 0.6~0.65에 반영) → 독립 감시 가치는 W7 Scorecard 관측 플래그."],
     }
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
 

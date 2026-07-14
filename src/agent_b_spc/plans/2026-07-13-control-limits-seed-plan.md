@@ -3,6 +3,8 @@
 > **개정 v2 (2026-07-13, 플랜 리뷰 반영)**: ① `k_sigma`·`q_low`·`q_high`는 **CSV 컬럼 carry**(매직넘버 하드코딩 제거 — 헌법 6-1) ② transform 방출 = **control_limits DDL 컬럼만**(CSV 잉여 컬럼 DROP) ③ 시드는 **`params.yaml` 미의존**(q 레벨=CSV) ④ delete-then-insert의 "사라진 그룹" 처리 명문화 ⑤ **시드 전 `--dry-run` 통과를 게이트로** DoD 추가 ⑥ 통합테스트 DB 정리.
 > **개정 v3 (2026-07-13, 2차 리뷰 반영)**: ① `limit_version`·`trigger_type`을 **명명 상수**(`LIMIT_VERSION`·`TRIGGER_INITIAL`)로 정의해 매핑·DELETE·가드 공용(인라인 'v1'/'initial' 제거 — 헌법 6-1) ② **빈 `qa_flags`(NaN)→NULL + numpy 타입 coercion**(INSERT 정확성) ③ 헌법 4-1 hard-delete 정당화 airtight ④ **stale 그룹 제거 테스트** 추가 ⑤ dry-run 출력 `logging` ⑥ 행 수 = `45×len(offsets)` 파생 ⑦ **DML-only** 명시(헌법 3-1/3-2) ⑧ 로더 time_gap 계약 명확화.
 > **개정 v4 (2026-07-13, 스펙 v3 sync)**: ① **가드 강한 술어**(`active AND NOT(trigger='initial' AND version=LIMIT_VERSION)`) — 예전 약한 `version!=v1` 교체(스펙 §5) ② **group_key 타입 계약**을 Task 3에 명시(스펙 §4) ③ 가드 함수명 `assert_no_active_v2`→`assert_no_conflicting_active`(동작 정합, 스펙 동일) ④ 행 수 `45×len(offsets)` 표기 통일.
+>
+> ⚠️ 후속(2026-07-14): C54/C56 정착→과도 재정정으로 baseline 재생성 → 총 69그룹·EXCLUDE 20(감시 45 불변). 이 문서의 77/28은 PR #21 당시 기록. 감시 45(및 이 문서의 `45×len(offsets)`=270행 시딩)는 C54/C56이 정착이든 과도든 step4 KEEP으로 계속 감시되므로 **영향 없음**.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: superpowers:subagent-driven-development (권장) 또는 superpowers:executing-plans로 task 단위 구현. Step은 체크박스(`- [ ]`)로 추적.
 

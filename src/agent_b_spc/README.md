@@ -8,7 +8,7 @@
 | 파일 | 내용 | 상태 |
 |---|---|---|
 | `initial_limits.py` | **B2-1**: 초기 실력치 테이블 산출 (train PM 리셋 이후 세그먼트 기반) | ✅ |
-| `limits/initial_limits_v1.csv` | 산출된 초기 관리선 77그룹 (limit_version=v1, 2026-07-13 재생성) | ✅ |
+| `limits/initial_limits_v1.csv` | 산출된 초기 관리선 69그룹 (limit_version=v1, 2026-07-14 재생성 — C54/C56 과도 재정정) | ✅ |
 | `limits/initial_limits_v1_meta.json` | 표본 구간·파라미터 메타 | ✅ |
 | `limits/qa_report_v1.md` | 그룹별 QA (표본 수·σ·CV·가성알람·한계 폭 sanity) | ✅ |
 | `monitoring_whitelist.py` | **B2-1 보완①**: 센서×step×window 감시 대상 판정 (초안) | ✅ |
@@ -27,10 +27,11 @@
        (KEEP\* 6그룹은 분위수 — 2-track, 아래 회의 결정 참조)
        [A1 k=3.0, A4 rolling N=500 — 멘토 확정 산식을 t=0에 적용]
 그룹:  Chamber(C24) × Recipe(C6_0만, C6_1 실험구간 제외) × Step(C7) × Window × 센서
-       = 77그룹 (2026-07-13 재생성 — 종전 148그룹에서 recipe 축 절반 + D_CH5960 제외)
+       = 69그룹 (2026-07-14 재생성 — 종전 148그룹에서 recipe 축 절반 + D_CH5960 제외 +
+       C54/C56 과도 재정정)
 센서:  API Contract 0절 "SPC 대상 ✅" 12종 + 파생 1종(D_VDC_RES=C11−C12) +
-       매칭 2종(C18/C27 — 과도 window만). D_CH5960(C59/C60 재구성)은 SPC 미적용 제외,
-       C54/C56은 과도 전용에서 정착 센서로 재분류(아래 회의 결정 참조).
+       매칭 4종(C18/C27/C54/C56 — 과도 window만). D_CH5960(C59/C60 재구성)은 SPC 미적용 제외.
+       (C54/C56은 2026-07-11 정착 재분류 결정을 2026-07-12 번복 — 아래 회의 결정 참조)
 ```
 
 실행: `python -m src.agent_b_spc.initial_limits` (파라미터는 `config/params.yaml`에서
@@ -52,10 +53,11 @@
 > "알람 과다"만 봤을 뿐 "한계가 쓸모없이 넓어 아무 알람도 안 나는" 경우를 못 잡았음
 > (`false_alarm_pct=0`이라 통과처럼 보임). 이제 자동으로 표식된다.
 
-## QA 결과 요약 (v1, 2026-07-13 재생성 — 77그룹 중 39그룹 플래그)
+## QA 결과 요약 (v1, 2026-07-14 재생성 — 69그룹 중 31그룹 플래그)
 
-- **zero_sigma 23그룹** — RF(C31/C32)·가스(C15/C16)·C54/C56·C57이 비활성 step에서 상수인
-  물리적 OFF 조합. 모니터링 대상 제외 권고.
+- **zero_sigma 15그룹** — RF(C31/C32)·가스(C15/C16)·C57이 비활성 step에서 상수인
+  물리적 OFF 조합. 모니터링 대상 제외 권고. (C54/C56 정착 zero_sigma 8그룹은 2026-07-12
+  과도 재정정으로 소멸 — 아래 회의 결정 참조)
 - **high_false_alarm 8 / wide_limits 9 / high_cv 7그룹** — 대부분 해당 step에서
   꺼져있거나 0 근처인 센서(C32 정착 시 반사파≈0 등). 진짜 플라즈마 활성 센서
   (C11 step4 등)는 무플래그.
@@ -70,7 +72,7 @@
 
 ## 보완① — 모니터링 화이트리스트 (센서×step×window 감시 대상)
 
-**목적**: 77그룹을 그대로 Nelson 엔진(B3-1)에 먹이면 꺼진 센서에서 가성알람이 폭증하므로,
+**목적**: 69그룹을 그대로 Nelson 엔진(B3-1)에 먹이면 꺼진 센서에서 가성알람이 폭증하므로,
 감시 대상을 명시적으로 확정한다. `monitoring_whitelist.py`가 **초안**을 자동 판정하고,
 **B가 `monitoring_whitelist_v1.csv`의 `decision`을 검토·수정해 확정**한다.
 
@@ -84,7 +86,7 @@ KEEP      : 활성·정상. [감시]
 > range만 보면 C62/C63처럼 **높은 값에 안정적으로 활성**인 센서(range 작음)가 "꺼짐"으로
 > 오판됨 → 크기 조건을 함께 걸어 해결 (C62 step4·C63 step4 정상 KEEP 확인).
 
-**결과 (v1 재생성, 2026-07-13)**: KEEP 39 / KEEP\* 6 / EXCLUDE 28 / EXCLUDE? 4 (총 77그룹)
+**결과 (v1 재생성, 2026-07-14)**: KEEP 39 / KEEP\* 6 / EXCLUDE 20 / EXCLUDE? 4 (총 69그룹)
 → **감시 대상(KEEP+KEEP\*) 45그룹**
 - **소비 규칙**: B3-1 Nelson 엔진은 `KEEP`·`KEEP*`만 감시. EXCLUDE·EXCLUDE?는 제외.
 - **EXCLUDE? 4그룹 = C11(Vdc) 비플라즈마 step(1·5·6·7) → 제외 확정** (B, 2026-07-07).
@@ -166,7 +168,7 @@ LCL ≈ −70만(원본은 전부 양수)으로 **물리적으로 무의미**. �
 - **✅ 결정(2026-07-11)**: v1에서 **제외 확정**(SPC 미적용) → `DERIVED_SETTLED`에서 D_CH5960 제거·재생성(**B 파일만, 타팀 무관**). **알람 파생지표 0개 → API Contract 파생지표 표기 불필요(안건 소멸).** C59/C60 재구성 개념은 데이터 사전에 유지(A는 raw C59/C60 사용, 별개).
 - 근거 데이터: `데이터_사전_v1.md`(C59/C60 상호배타 멀티플렉스, 물리량 미상).
 
-## ✅ 회의 결정 (2026-07-11) — C54·C56 정착으로 이동
+## ✅ 회의 결정 (2026-07-11 → 2026-07-12 번복) — C54·C56 과도(transient) 유지
 
 **발견(2026-07-07)**: 현재 `SENSORS_TRANSIENT_ONLY = [C18, C27, C54, C56]`은 API Contract
 센서표가 매칭 계열 4개를 한 묶음으로 "과도 Window만"으로 표기한 것을 따른 것. 그러나1
@@ -182,12 +184,20 @@ Step 4 실측 검증 결과 **C54·C56은 정착 구간에서도 신호가 살�
 - **원인**: C54·C56은 "매칭 축 **절대 위치**"값(`데이터_사전_v1.md`: "정착 구간 준고정")이라
   정착에도 유효. 과도 전용 분류 시 **정착 값 모니터링 누락**(틀린 값 아님 — 커버리지 갭).
 - **✅ 결정(2026-07-11)**: C54·C56을 **정착으로 이동**(`SENSORS_TRANSIENT_ONLY`에서 제거). C18·C27은 현행 유지. **양쪽 관리는 안 함** — 과도 구간 오탐 리스크. → **W7 Scorecard에서 "정착-only" 미탐이 보이면 그때 양쪽으로 확장.**
-- **후속**: ⚙️ 재생성(B) · 👑 **API Contract line 44** "과도 Window만"→"정착" 갱신(PM 승인) · 🔌 C(소비자) 통보.
+- **후속(당시)**: ⚙️ 재생성(B) · 👑 **API Contract line 44** "과도 Window만"→"정착" 갱신(PM 승인) · 🔌 C(소비자) 통보.
 - **정착 실측 결과 (v1 재생성, 2026-07-13)** — 정직하게: step1/5/6/7은 상수0(`zero_sigma`) →
   `EXCLUDE` 자동 확정. step4는 `KEEP`이나 ±3σ 밴드가 광폭(자기 표본 가성알람 0%) — **감시
   자체는 살아있지만 사실상 무력**(한계가 느슨해 이상이 나도 안 걸릴 가능성). 광폭이 "진짜 넓은
-  정상 변동"인지 "두 위치가 섞인 것"인지는 미확인 → **W7 백로그**(과도 병행 재검토 여부는
-  Scorecard 미탐 관찰 후 판단). C54/C56 실질 감시 강화는 팀·W7에 위임한다.
+  정상 변동"인지 "두 위치가 섞인 것"인지는 미확인.
+- **⚠️ 번복(2026-07-12, PM 승인)**: 위 "정착 이동" 결정을 **번복**. 근거였던 "정착 std≈과도"(위 표)는
+  **raw 3초 std**였고, 관리선이 쓰는 **wafer-mean** 단위론 정착 480 vs 과도 148(3~4배) → **과도가
+  ±3σ 약 2배 더 예민**(오탐 둘 다 0%). 게다가 정착의 타 step(1·5·6·7)은 상수0(dead)이라 정착 감시는
+  바로 위 "정착 실측 결과"가 보여주듯 step4 광폭 하나만 남아 **사실상 무력**이었음. → **C54·C56은
+  과도(transient)로 원복**(`SENSORS_TRANSIENT_ONLY = [C18, C27, C54, C56]`, step4 1그룹씩 KEEP —
+  정착 EXCLUDE 8그룹 소멸, 총 그룹 77→69). 멘토 사후 공유. 상세: `회의안건_요약_B.md` §4.
+- **후속(번복 반영)**: ⚙️ 재생성 완료(B, 2026-07-14) · 👑 **API Contract line 44 재갱신 필요**
+  ("정착"→"과도 Window만", PM 승인 대상) · 🔌 C(소비자)에 "C54/C56 settled 판정 철회, 과도만 유지"
+  재통보. C54/C56 실질 감시 강화(step4 광폭 무력 이슈)는 여전히 팀·W7에 위임한다.
 
 ## ✅ 회의 결정 (2026-07-11) — C6_1 실험 구간 baseline 제외
 
@@ -228,7 +238,7 @@ C6_0  6824장  (2019-01-01 ~ 02-08)   생산 복귀
 1. **결정 A·B → 조합②** (KEEP\* 분위수 + σ-무관 룰). ⚠️ W7 미탐 0건 검증 필수.
 2. **C6_1 실험구간 → baseline 제외** + 리플레이 감시 skip.
 3. **D_CH5960 → SPC 미적용**(제외). → 파생지표 alert 0개 → **API Contract 표기 불필요(안건 소멸)**.
-4. **C54·C56 → 정착 이동**(양쪽 관리 X, W7 미탐 시 확장). → 👑 API Contract line 44 갱신.
+4. **C54·C56 → 정착 이동 → 2026-07-12 번복(과도 유지)**(양쪽 관리 X, W7 미탐 시 확장). → 👑 API Contract line 44 재갱신.
 5. **B7 → predicted_c65 가중+HOLD만** (단독 알람 X, 센서 주 채널).
 6. **chamber_id 매핑 → 복제 + 오프셋 shift** — PM이 `chamber_offsets.json` 제공(수령). B2-1 baseline center를 챔버 오프셋만큼 평행이동해 시딩.
 7. **👑 PM 처리 → ✅ 완료 (2026-07-13 확인)**: `control_limits` DDL(`db/init.sql` v4.6 반영) + **신규 파라미터 8개 config 등재** (`TRIM_QUANTILE·MIN_TRIM_N·MIN_GROUP_N·FALSE_ALARM_WARN_PCT·CV_WARN·ACTIVITY_MIN·MAG_MIN·TIME_GAP_THRESHOLD_HOURS` — `config/params.yaml` 반영 확인) + **분위수 `q_low`/`q_high`**(등재 확인). 확정 3종(k·N·seasoning)은 이미 config 로드 완료.
@@ -239,11 +249,13 @@ C6_0  6824장  (2019-01-01 ~ 02-08)   생산 복귀
 
 **1단계 — 결정 반영 (코드/산출물 갱신, 담당 B)** — *✅ 완료 (2026-07-13, baseline 재생성)*
 - [x] **C6_1 제외** → `initial_limits.py` recipe 필터 + `excluded_experimental` 마킹(삭제 아님) 완료. **리플레이 skip 로직(런타임)은 미착수** — B3-1/라이브 컨슈머가 아직 없어 대상 코드가 없음(회의안건_요약_B.md 후속 3). 동반: `MIN_TRIM_N` 상수 제거(값은 게이트 임계 `cfg.min_trim_n`로 재활용)·`MIN_GROUP_N`+`low_n` 제거. 소표본 가드는 B4-3에서 별도.
-- [x] **C54·C56 정착 이동** → `SENSORS_TRANSIENT_ONLY`에서 제거.
+- [x] **C54·C56 정착 이동** → `SENSORS_TRANSIENT_ONLY`에서 제거. → **[x] 2026-07-12 번복** — 과도 유지로
+  `SENSORS_TRANSIENT_ONLY`에 재편입, 재생성 완료(69그룹).
 - [x] **D_CH5960 제외** → `DERIVED_SETTLED`에서 제거.
 - [x] **결정 A = 조합②** → KEEP\* 6그룹에 분위수 산식(`method` 컬럼 + `q_low`/`q_high`), 나머지는 ±3σ 유지(**2-track**).
 - [x] **결정 B = B-2** → **B3-1 엔진**(`nelson_engine.py`)에 반영 **완료 (2026-07-13)**: `method='quantile'` 그룹은 N1을 분위수 경계(ucl/lcl)로 판정하고 σ-존 룰 N5~N8 제외, N2·N3·N4 유지 (`_zones` method 분기 + `_active_specs` 필터 + `Zones.from_quantile`). 엔진은 `method`+`ucl`/`lcl`(활성 분위수 관리선)만 소비하고 `q_low`/`q_high`(레벨)는 compute/시딩 계층 몫 — DB `control_limits` 정합. 테스트 6종 추가 → **53 passed**(기존 47 회귀 0). ⚠️ W7 Scorecard 미탐 0건 검증 조건 유효.
-- [x] 재생성 → `initial_limits_v1.csv`/화이트리스트/QA 갱신 (초기 baseline = `v1`, 77그룹).
+- [x] 재생성 → `initial_limits_v1.csv`/화이트리스트/QA 갱신 (초기 baseline = `v1`, 69그룹 —
+  2026-07-14 C54/C56 과도 재정정 반영, 종전 77그룹).
 
 **2단계 — config 이관 (담당 B + PM)** — *✅ 완료*
 - [x] **확정 3종(k=3.0·N=500·seasoning=10) → `initial_limits.py`가 `config/params.yaml`(limit_engine) 로드**. 합의안 v1.7에서 B 확정, `load_limit_config()` 추가 (헌법 6-1).

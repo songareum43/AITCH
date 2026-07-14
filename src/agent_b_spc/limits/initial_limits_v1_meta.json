@@ -42,23 +42,23 @@
     "C57",
     "C58",
     "C63",
-    "C54",
-    "C56",
     "D_VDC_RES"
   ],
   "sensors_transient_only": [
     "C18",
-    "C27"
+    "C27",
+    "C54",
+    "C56"
   ],
   "limit_version": "v1",
   "decisions_applied": [
     "C6_1_baseline_excluded",
-    "C54_C56_settled",
+    "C54_C56_transient",
     "D_CH5960_excluded",
     "combo2_quantile_2track",
     "config_migration"
   ],
   "notes": [
-    "C54/C56 정착 step4=KEEP(광폭 ±3σ, self-FA 0% — 사실상 무력, W7 백로그), step1/5/6/7=상수0(zero_sigma→EXCLUDE). step5 부분보고 n≈2,397(값 0). 물리 확인 백로그: step4 광폭이 신호인지 두 위치 분산인지(W7 감시 유효성 재검토)."
+    "C54/C56 = 과도(transient) window 감시 (2026-07-12 재정정, 7/10 정착 이동 번복·PM 승인). 관리선이 쓰는 wafer-mean 단위 std: 정착 480 vs 과도 148(3~4배) → 과도 ±3σ ~2배 예민, 오탐 둘 다 0%. 정착의 타 step(1·5·6·7)은 상수0(dead)이라 정착 감시는 step4 광폭만 남아 무력이었음. ※ C54/56은 C65 상관~0(움직임이 C62·C32 0.6~0.65에 반영) → 독립 감시 가치는 W7 Scorecard 관측 플래그."
   ]
 }
