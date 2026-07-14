@@ -147,20 +147,59 @@ def test_chamber_offset_separates_control_limits(seeded_engine, rows):
 
 
 def test_quantile_group_n1_fires_and_excludes_sigma_zone_rules(seeded_engine, rows):
-    # quantile(KEEP*) 그룹: 분위수 상한 초과 1점 → N1 발동. 이어지는 시퀀스에서 발행되는
-    # rule_id는 {N1,N2,N3,N4} 안에만 있어야 하고 N5~N8(σ-존)은 한 번도 안 나와야 한다
-    # (조합② — σ-존 룰 제외 계약, 헌법 1-1 예외 2).
+    # (리뷰 반영) Zones.from_quantile은 s1p/s1m/s2p/s2m을 NaN으로 고정하므로 quantile
+    # 그룹에서 N5~N8은 애초에 어떤 시퀀스를 넣어도 발화할 수 없다 — "quantile 그룹에서
+    # N5~N8 미발행"만 확인하면 항상 참인 공허한 주장이라 아무것도 증명하지 못한다.
+    # 그래서 test_nelson_engine.test_quantile_excludes_sigma_zone_rules_vs_sigma_group과
+    # 동일한 패턴으로 sigma-method 대조군을 둔다: 같은 형태(center ± 2.5σ 2점 + center)의
+    # 시퀀스를 sigma 그룹에 먼저 흘려 N5~N8이 실제로 발화함을 확인해 "이 시퀀스는 진짜
+    # σ-존 트리거"임을 증명한 뒤, 그 시퀀스를 quantile 그룹 자신의 center/sigma로 그대로
+    # 유도해 흘렸을 때 N5~N8이 안 나오는 것을 확인해야 비로소 판별력 있는 검증이 된다.
+    # (N1 부분은 seed→load 왕복 후에도 quantile method·ucl이 유지되는지의 실제 신규
+    # 커버리지이므로 원안 그대로 유지한다.)
     limits, whitelist = load(seeded_engine)
+    sigma_gk = next(gk for gk, lim in limits.items() if lim["method"] == "sigma")
     quantile_gk = next(gk for gk, lim in limits.items() if lim["method"] == "quantile")
-    eng = NelsonEngine(limits, whitelist, time_gap_hours=72)
 
+    # 대조군: sigma 그룹에 2σ-존 트리거 시퀀스(2/3점이 +2σ 밖) → N5~N8 중 최소 하나 발화
+    sig_center = limits[sigma_gk]["center"]
+    sig_sigma = limits[sigma_gk]["sigma"]
+    ctrl_eng = NelsonEngine(limits, whitelist, time_gap_hours=72)
+    ctrl_seen: set[str] = set()
+    for i, v in enumerate([sig_center + 2.5 * sig_sigma, sig_center + 2.5 * sig_sigma, sig_center]):
+        out = ctrl_eng.feed(Point(
+            group_key=sigma_gk, wafer_id=f"CW{i}",
+            timestamp=f"2026-07-13T09:{i:02d}:00.000Z",
+            value=v, pm_count=1, limit_version=LIMIT_VERSION,
+        ))
+        ctrl_seen |= {x["rule_id"] for x in out}
+    assert ctrl_seen & {"N5", "N6", "N7", "N8"}   # 대조군 자체가 σ-존 미발화면 이 검증 전체가 무의미
+
+    # 판별 대상: 위와 동일한 형태의 시퀀스를 quantile 그룹 자신의 center/sigma로 유도해 흘림
+    q_sigma = limits[quantile_gk]["sigma"]
+    q_center = limits[quantile_gk]["center"]
+    zone_eng = NelsonEngine(limits, whitelist, time_gap_hours=72)
+    zone_seen: set[str] = set()
+    for i, v in enumerate([q_center + 2.5 * q_sigma, q_center + 2.5 * q_sigma, q_center]):
+        out = zone_eng.feed(Point(
+            group_key=quantile_gk, wafer_id=f"ZW{i}",
+            timestamp=f"2026-07-13T09:{i:02d}:00.000Z",
+            value=v, pm_count=1, limit_version=LIMIT_VERSION,
+        ))
+        zone_seen |= {x["rule_id"] for x in out}
+    assert not (zone_seen & {"N5", "N6", "N7", "N8"})   # 대조군은 발화, quantile은 미발화(판별력 있는 대비)
+
+    # N1: 분위수 상한 초과 1점 → N1 발동. 이어지는 시퀀스에서 발행되는 rule_id는
+    # {N1,N2,N3,N4} 안에만 있어야 하고 N5~N8(σ-존)은 한 번도 안 나와야 한다
+    # (조합② — σ-존 룰 제외 계약, 헌법 1-1 예외 2).
+    n1_eng = NelsonEngine(limits, whitelist, time_gap_hours=72)
     ucl = limits[quantile_gk]["ucl"]
     center = limits[quantile_gk]["center"]
     seq_values = [ucl + 1.0, ucl + 1.0, center, center, ucl + 1.0]
 
     seen_rule_ids: set[str] = set()
     for i, v in enumerate(seq_values):
-        out = eng.feed(Point(
+        out = n1_eng.feed(Point(
             group_key=quantile_gk, wafer_id=f"W{i}",
             timestamp=f"2026-07-13T10:{i:02d}:00.000Z",
             value=v, pm_count=1, limit_version=LIMIT_VERSION,
