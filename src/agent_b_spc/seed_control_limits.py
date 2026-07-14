@@ -14,15 +14,25 @@ shift 규칙 (설계 §3-3, 리뷰 v2):
 
 from __future__ import annotations
 
+import argparse
 import json
 import logging
+import os
+from collections import Counter
 from pathlib import Path
 
 import pandas as pd
+from dotenv import load_dotenv
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Engine
 
 from src.agent_b_spc import initial_limits
 
 logger = logging.getLogger(__name__)
+
+# 기본 경로 (repo 확인: src/agent_b_spc/limits/*.csv, config/chamber_offsets.json)
+_DEFAULT_CSV_DIR = Path(__file__).resolve().parent / "limits"
+_DEFAULT_OFFSETS_PATH = Path(__file__).resolve().parents[2] / "config" / "chamber_offsets.json"
 
 GROUP_KEYS = ["chamber_id", "recipe_id", "step", "sensor_window", "sensor_id"]
 
@@ -129,3 +139,110 @@ def build_seed_rows(limits_df: pd.DataFrame, whitelist_df: pd.DataFrame, offsets
             rows.append(_shift_row(r, ch, off))
 
     return rows
+
+
+def make_engine(database_url: str | None = None) -> Engine:
+    """SQLAlchemy 엔진을 생성한다.
+
+    URL은 인자 우선, 없으면 환경변수 `DATABASE_URL`을 사용한다(부재 시 명시적
+    `RuntimeError` — 헌법 6-1, 매직 폴백 금지). 설치된 SQLAlchemy가 1.4.54이므로
+    `future=True`로 만들어 2.0-스타일 `engine.begin()`/`conn.execute(text(...), rows)`가
+    1.4·2.0 양쪽에서 동작하게 한다.
+    """
+    if database_url is None:
+        load_dotenv()
+        database_url = os.environ.get("DATABASE_URL")
+    if not database_url:
+        raise RuntimeError(
+            "DATABASE_URL이 없습니다 — --database-url 인자 또는 .env의 DATABASE_URL을 설정하세요."
+        )
+    return create_engine(database_url, future=True)
+
+
+def assert_no_conflicting_active(conn) -> None:
+    """가드 ⓒ: 이번 시딩(trigger_type+limit_version)이 지우지 못할 다른 active 행이 있으면 즉시 실패한다.
+
+    delete-then-insert는 `trigger_type=TRIGGER_INITIAL AND limit_version=LIMIT_VERSION`
+    행만 지운다. 감시 그룹키가 겹치는 다른 active 행(다른 trigger/version)이 남아 있으면
+    UNIQUE(active 1개) 위반이나 이력 훼손으로 이어질 수 있으므로(헌법 4-1), 단순
+    `version != 'v1'` 비교가 아니라 이 강한 술어로 선제 차단한다.
+    """
+    row = conn.execute(
+        text(
+            "SELECT 1 FROM control_limits "
+            "WHERE is_active AND NOT (trigger_type = :t AND limit_version = :v) "
+            "LIMIT 1"
+        ),
+        {"t": TRIGGER_INITIAL, "v": LIMIT_VERSION},
+    ).first()
+    if row is not None:
+        raise RuntimeError(
+            "충돌하는 active 행이 존재합니다 — 다른 trigger_type/limit_version의 active 행이 "
+            "남아 있으면 이번 시딩(delete-then-insert)이 지우지 못해 UNIQUE(active 1개) 위반이나 "
+            "이력 훼손을 일으킬 수 있습니다(헌법 4-1). 해당 행을 먼저 정리하세요."
+        )
+
+
+def seed(engine: Engine, rows: list[dict]) -> int:
+    """`rows`(build_seed_rows 결과)를 하나의 트랜잭션으로 control_limits에 delete-then-insert한다.
+
+    순서: 가드(assert_no_conflicting_active) → DELETE(trigger_type+limit_version 기준) →
+    bulk INSERT(DDL_COLUMNS). 삭제 기준이 그룹키가 아니라 trigger_type+version이므로,
+    재생성으로 사라진 그룹의 옛 행도 통째로 제거·재구성된다. 반환값 = 적재 행 수(len(rows)).
+    """
+    columns_clause = ", ".join(DDL_COLUMNS)
+    params_clause = ", ".join(f":{col}" for col in DDL_COLUMNS)
+    insert_sql = text(
+        f"INSERT INTO control_limits ({columns_clause}) VALUES ({params_clause})"
+    )
+
+    with engine.begin() as conn:
+        assert_no_conflicting_active(conn)
+        conn.execute(
+            text("DELETE FROM control_limits WHERE trigger_type = :t AND limit_version = :v"),
+            {"t": TRIGGER_INITIAL, "v": LIMIT_VERSION},
+        )
+        conn.execute(insert_sql, rows)
+
+    return len(rows)
+
+
+def _log_summary(rows: list[dict]) -> None:
+    """dry-run·실적재 공통 요약(총 행수·챔버 수·method 분포)을 logging으로 출력한다(헌법 6-1 — print 금지)."""
+    chambers = {row["chamber_id"] for row in rows}
+    method_counts = Counter(row["method"] for row in rows)
+    logger.info(
+        "시딩 요약: 총 %d행, 챔버 %d개, method 분포=%s",
+        len(rows), len(chambers), dict(method_counts),
+    )
+
+
+def main() -> None:
+    """CLI 진입점: CSV·offsets를 읽어 build_seed_rows로 변환 후, --dry-run이면 요약만, 아니면 DB에 적재한다."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+    parser = argparse.ArgumentParser(description="control_limits 초기(v1) 시딩")
+    parser.add_argument("--dry-run", action="store_true", help="DB 미접속, build_seed_rows 결과 요약만 출력")
+    parser.add_argument("--csv-dir", type=Path, default=_DEFAULT_CSV_DIR, help="initial_limits_v1.csv·monitoring_whitelist_v1.csv가 있는 디렉토리")
+    parser.add_argument("--offsets", type=Path, default=_DEFAULT_OFFSETS_PATH, help="chamber_offsets.json 경로")
+    parser.add_argument("--database-url", type=str, default=None, help="미지정 시 .env의 DATABASE_URL 사용")
+    args = parser.parse_args()
+
+    limits_df = pd.read_csv(args.csv_dir / "initial_limits_v1.csv")
+    whitelist_df = pd.read_csv(args.csv_dir / "monitoring_whitelist_v1.csv")
+    offsets = load_offsets(args.offsets)
+
+    rows = build_seed_rows(limits_df, whitelist_df, offsets)
+    _log_summary(rows)
+
+    if args.dry_run:
+        logger.info("dry-run: DB 미접속, 종료합니다.")
+        return
+
+    engine = make_engine(args.database_url)
+    inserted = seed(engine, rows)
+    logger.info("적재 완료: %d행", inserted)
+
+
+if __name__ == "__main__":
+    main()
