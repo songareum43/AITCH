@@ -1,7 +1,7 @@
 # 모니터링 화이트리스트 v1
 
-- 생성: 2026-07-13T04:14:02.923201+00:00
-- 총 77그룹 → **감시(KEEP/KEEP\*) 45** / 제외(EXCLUDE?/EXCLUDE) 32
+- 생성: 2026-07-14T02:18:18.875896+00:00
+- 총 69그룹 → **감시(KEEP/KEEP\*) 45** / 제외(EXCLUDE?/EXCLUDE) 24
 
 > **소비 규칙**: Nelson 엔진(B3-1)은 `KEEP`·`KEEP*`만 감시한다. `EXCLUDE`·`EXCLUDE?`는 감시하지 않는다.
 
@@ -18,7 +18,7 @@
 | KEEP | 활성·정상 → 감시 | 39 |
 | KEEP* | 활성·비정규 → 감시하되 보완② | 6 |
 | EXCLUDE? | 준-꺼짐 → 제외 제안(검토) | 4 |
-| EXCLUDE | 상수 → 제외 확정 | 28 |
+| EXCLUDE | 상수 → 제외 확정 | 20 |
 
 ## KEEP (39그룹)
 
@@ -40,8 +40,8 @@
 | C6_0        |      4 | settled         | C31         |          160 |  109       |           1      |               0   | active_normal     |
 | C6_0        |      4 | settled         | C32         |            7 |    1.5     |           0.25   |               0.6 | active_normal     |
 | C6_0        |      5 | settled         | C32         |            5 |    6       |           1      |               1.2 | active_normal     |
-| C6_0        |      4 | settled         | C54         |           36 | 1567       |           1      |               0   | active_normal     |
-| C6_0        |      4 | settled         | C56         |           46 | 2424       |           1      |               0   | active_normal     |
+| C6_0        |      4 | transient       | C54         |           41 |  411.667   |           1      |               0   | active_normal     |
+| C6_0        |      4 | transient       | C56         |           46 |  469.333   |           1      |               0   | active_normal     |
 | C6_0        |      1 | settled         | C58         |            8 |    0.02    |           0.0494 |               0   | active_normal     |
 | C6_0        |      5 | settled         | C58         |           14 |    0.12    |           0.2963 |               0   | active_normal     |
 | C6_0        |      6 | settled         | C58         |            8 |    0.025   |           0.0617 |               0.2 | active_normal     |
@@ -84,7 +84,7 @@
 | C6_0        |      6 | settled         | C11         |            3 |     1   |           0.0074 |               0   | quasi_off(활성도 0.7%·크기 0.5% — 해당 step 비활성) |
 | C6_0        |      7 | settled         | C11         |            3 |     1   |           0.0074 |               4.2 | quasi_off(활성도 0.7%·크기 0.5% — 해당 step 비활성) |
 
-## EXCLUDE (28그룹)
+## EXCLUDE (20그룹)
 
 | recipe_id   |   step | sensor_window   | sensor_id   |   n_distinct |   range |   activity_ratio |   false_alarm_pct | decision_reason                                                 |
 |:------------|-------:|:----------------|:------------|-------------:|--------:|-----------------:|------------------:|:----------------------------------------------------------------|
@@ -99,14 +99,6 @@
 | C6_0        |      1 | settled         | C32         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
 | C6_0        |      6 | settled         | C32         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
 | C6_0        |      7 | settled         | C32         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
-| C6_0        |      1 | settled         | C54         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
-| C6_0        |      5 | settled         | C54         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
-| C6_0        |      6 | settled         | C54         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
-| C6_0        |      7 | settled         | C54         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
-| C6_0        |      1 | settled         | C56         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
-| C6_0        |      5 | settled         | C56         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
-| C6_0        |      6 | settled         | C56         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
-| C6_0        |      7 | settled         | C56         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
 | C6_0        |      1 | settled         | C57         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |
 | C6_0        |      5 | settled         | C57         |            2 |     0   |           0      |               0.2 | dead(상수 — 물리적 OFF)                                         |
 | C6_0        |      6 | settled         | C57         |            1 |     0   |           0      |               0   | dead(상수 — 물리적 OFF)                                         |

@@ -164,9 +164,10 @@ def test_quantile_bounds_from_pretrim_values(tmp_path):
 
 
 def test_sensor_lists_reflect_decisions():
-    assert "C54" in il.SENSORS_SETTLED and "C56" in il.SENSORS_SETTLED
-    assert "C54" not in il.SENSORS_TRANSIENT_ONLY and "C56" not in il.SENSORS_TRANSIENT_ONLY
-    assert il.SENSORS_TRANSIENT_ONLY == ["C18", "C27"]
+    # C54/C56 = 과도(transient) 재정정 (2026-07-12, 7/10 정착 이동 번복·PM 승인)
+    assert "C54" not in il.SENSORS_SETTLED and "C56" not in il.SENSORS_SETTLED
+    assert "C54" in il.SENSORS_TRANSIENT_ONLY and "C56" in il.SENSORS_TRANSIENT_ONLY
+    assert il.SENSORS_TRANSIENT_ONLY == ["C18", "C27", "C54", "C56"]
     assert "D_CH5960" not in il.DERIVED_SETTLED
     assert il.DERIVED_SETTLED == ["D_VDC_RES"]
 

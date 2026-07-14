@@ -1,6 +1,8 @@
 # 초기 실력치 baseline 재생성 (B2-1 마무리) Implementation Plan
 
 > **✅ 완료 (2026-07-13, PR #21 머지)** — 전 태스크(Task 1~6·8·9; Task 7 폐기) 구현·검증 완료. 재생성물 77그룹(KEEP 39/KEEP\* 6/EXCLUDE? 4/EXCLUDE 28), 72 tests. 아래 step 체크박스는 실행 추적용으로 **전부 완료됨**.
+>
+> ⚠️ 후속(2026-07-14): C54/C56 정착→과도 재정정으로 baseline 재생성 → 총 69그룹·EXCLUDE 20(감시 45 불변). 이 문서의 77/28은 PR #21 당시 기록.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 

@@ -11,7 +11,8 @@
 2. **C6_1 실험구간 → baseline 제외** — C6_0 복귀 블록만 감시(**6,824장**, 실험前 C6_0 1,330장도
    함께 제외 — v1 재생성 확정치, "8,144"는 폐기). 리플레이 시 **감시 skip**(안전측).
 3. **D_CH5960 → SPC 미적용** — bimodal이라 제외. **API Contract 파생지표 표기 불필요**(안건 소멸).
-4. **C54·C56 → 정착으로 이동** — 양쪽 관리는 안 함(과도 오탐 리스크). **W7 Scorecard서 정착-only 미탐 보이면 확장.**
+4. **C54·C56 → 정착으로 이동 → 2026-07-12 번복(과도 유지)** — wafer-mean 단위 재검토 결과 정착 감시가
+   사실상 무력이었음(§4-번복). 양쪽 관리는 안 함(과도 오탐 리스크).
 5. **DDL·config 등재 → PM 처리 → ✅ 완료 (2026-07-13 확인)** — `control_limits` DDL(`db/init.sql` v4.6) + 신규 파라미터 8개 + **`q_low`/`q_high`**(`config/params.yaml`) 반영 확인.
 6. **회의 전 이미 확정** — F14(raw C11 유지) · A4(N=500) · B5-4(B 수임) · B7(가중+HOLD) · chamber 매핑(복제+오프셋 shift).
 
@@ -24,7 +25,7 @@
 | 1 | 관리선·Nelson 룰 (A·B) | **조합②** — KEEP\* 분위수 + σ-무관 룰만 | ⚙️ 구현 + q값 config |
 | 2 | C6_1 실험구간 | **baseline 제외** + 리플레이 시 **감시 skip** | ⚙️ 재생성·skip 로직 |
 | 3 | D_CH5960 SPC | **미적용(제외)** → API 표기 불필요 | ⚙️ 제거·재생성 |
-| 4 | C54·C56 window | **정착 이동** (양쪽 관리 X) | ⚙️ 재생성 · 👑 API Contract · W7 확장검토 |
+| 4 | C54·C56 window | **정착 이동 → 2026-07-12 번복(과도 유지)** (양쪽 관리 X) | ⚙️ 재생성(69그룹) · 👑 API Contract 재갱신 · W7 확장검토 |
 | 5 | control_limits DDL · config 등재 | **PM 처리 → ✅ 완료 (2026-07-13 확인)** | 👑 init.sql v4.6 + params.yaml 반영 |
 
 ---
@@ -80,16 +81,47 @@
 
 ---
 
-## 4. C54·C56 — 정착으로 이동 (양쪽 관리 X)
+## 4. C54·C56 — 정착으로 이동 (양쪽 관리 X) → 2026-07-12 번복(과도 유지)
 
 **선택지.** 과도 전용(현행) / 정착 이동 / 양쪽 관리.
-**✅ 결정: 정착으로 이동.** Step4 실측상 정착에서도 신호가 살아있고(데이터 사전도 "정착 준고정" 인정), 과도 전용이면 커버리지 갭. **양쪽 관리는 안 함** — 과도 구간 오탐 리스크 때문.
-**✅ 확장 조건.** **W7 Scorecard에서 "정착-only" 미탐이 보이면 그때 양쪽으로 확장.**
+**✅ 결정(2026-07-11): 정착으로 이동.** Step4 실측상 정착에서도 신호가 살아있고(데이터 사전도 "정착 준고정" 인정), 과도 전용이면 커버리지 갭. **양쪽 관리는 안 함** — 과도 구간 오탐 리스크 때문.
+**✅ 확장 조건(2026-07-11).** **W7 Scorecard에서 "정착-only" 미탐이 보이면 그때 양쪽으로 확장.**
 
-**후속**
+**후속(당시)**
 - ⚙️ initial_limits.py `SENSORS_TRANSIENT_ONLY`에서 **C54·C56 제거** → 재생성 (B).
 - 👑 **API Contract line 44** "C54/C56 = 과도 Window만" → **정착**으로 갱신 (docs/ = PM 소유 → PM 승인).
 - 🔌 **C**(fdc.alert 소비자)에 "C54/C56이 이제 settled로도 뜸" 통보.
+
+---
+
+### ⚠️ 4-번복. C54·C56 — 2026-07-12 재정정(PM 승인): 정착 → 과도로 원복
+
+**✅ 결정(2026-07-12, PM 승인): 위 2026-07-11 "정착 이동" 결정을 번복 — C54·C56은 과도(transient)
+유지로 원복한다.**
+
+**근거.** 2026-07-11 결정의 근거였던 "정착 std≈과도 std"(Step4 실측 표)는 **raw 3초 std** 기준이었다.
+그러나 관리선이 실제로 쓰는 **wafer-mean** 단위로 다시 보면 **정착 480 vs 과도 148(3~4배)** 로 벌어져,
+**과도가 ±3σ 약 2배 더 예민**(오탐은 둘 다 0%)하다. 또한 정착 window의 타 step(1·5·6·7)은 상수 0(dead)이라
+"정착으로 이동"해도 실제로 살아있는 건 step4 하나뿐이었고, 그 step4조차 ±3σ 밴드가 광폭이라
+자기표본 오탐 0% = **사실상 무력**한 관리선이었다(정착 이동의 실효를 갉아먹는 사각지대).
+
+**결과.**
+- `SENSORS_TRANSIENT_ONLY`에 C54·C56 **재편입** — `[C18, C27, C54, C56]`으로 원복 (`[C18, C27]`이던
+  기간은 2026-07-11~07-12 사이의 임시 상태였음).
+- v1 baseline 재생성(2026-07-14): 정착 C54/C56 EXCLUDE 8그룹(step1·5·6·7 zero_sigma) 소멸,
+  과도 C54/C56 KEEP 각 1그룹(step4)으로 복귀. **총 그룹 77 → 69**(EXCLUDE 28 → 20, 감시 45는 불변 —
+  C54/C56 step4는 창만 옮겨 KEEP으로 계속 감시).
+- **감시 대상(KEEP+KEEP\*) 45그룹은 변화 없음.**
+
+**후속(번복 반영)**
+- ⚙️ initial_limits.py `SENSORS_TRANSIENT_ONLY`에 **C54·C56 재편입** → 재생성 완료 (B, 2026-07-14 —
+  69그룹, `limits/initial_limits_v1.csv`·`monitoring_whitelist_v1.csv`·`qa_report_v1.md`·
+  `initial_limits_v1_meta.json`).
+- 👑 **API Contract line 44** "C54/C56 = 정착" → **과도 Window만**으로 재갱신 필요 (docs/ = PM 소유 →
+  PM 승인 대상, 미반영이면 후속).
+- 🔌 **C**(fdc.alert 소비자)에 "C54/C56 settled 판정 철회 — 과도(transient)만 유지" 재통보.
+- 멘토에게는 **사후 공유**(2026-07-11 회의 결정과 동일하게 "설득력 있으면 우리가 정한다" 원칙 적용,
+  PM 승인 완료).
 
 ---
 
@@ -110,18 +142,23 @@
    `initial_limits`/`whitelist`/`qa`/`meta` 한 번에 재생성. 148→**77그룹**(KEEP 39 / KEEP\* 6 /
    EXCLUDE? 4 / EXCLUDE 28) 확정. 산출물: `limits/initial_limits_v1.csv`·`monitoring_whitelist_v1.csv`·
    `qa_report_v1.md`·`initial_limits_v1_meta.json`.
+   **⚠️ 후속(2026-07-12 번복 → 2026-07-14 재생성)**: C54·C56 정착→과도 재정정(§4-번복)으로
+   **재차 재생성 완료 — 총 69그룹**(KEEP 39 / KEEP\* 6 / EXCLUDE? 4 / EXCLUDE 20, 감시 45 불변).
+   위 77/28 수치는 07-13 시점 기록.
 2. **분위수 관리선 구현 (조합②).** ✅ **완료 (2026-07-13)** — 데이터 레이어(1단계)에 더해 **엔진
    (`nelson_engine.py`) 반영 완료**: `method='quantile'` 그룹은 N1을 분위수 경계(ucl/lcl)로,
    σ-존 룰 N5~N8 제외, N2·N3·N4 유지 (`_zones`/`_active_specs` 국소 수정 + `Zones.from_quantile`).
    테스트 6종 추가 → **53 passed**(기존 47 회귀 0). q_low/q_high(레벨)는 compute/시딩 계층 소비,
    엔진은 method+ucl/lcl 소비. ⚠️ W7 Scorecard 미탐 0건 검증 조건 유효.
 3. **런타임 skip 로직.** ✅ **엔진 구현 완료 (PR #23)** — 감시 대상 아닌 그룹(C6_1 포함)은 `feed()`에서 자동 skip + 그룹당 최초 1회 로그(오설정 그룹키 감지 겸). 라이브 컨슈머 배선(C6_1 리플레이 흐름)은 미착수.
-4. **문서 동기화.** 👑 API Contract(C54/56 window, PM 승인) · 데이터 사전(C6_1, PM). 🔌 **C(fdc.alert
-   소비자) 통보 — C54/C56이 이제 settled window로도 alert에 뜸**: baseline 재생성으로
-   `SENSORS_TRANSIENT_ONLY`가 실제로 `[C18, C27]`로 좁혀졌고 C54/C56 settled 그룹(step4=KEEP,
-   step1/5/6/7=EXCLUDE)이 확정됐으므로, C가 `fdc.alert` 소비 로직에서 C54/C56 settled 판정을
-   반영하도록 **지금 통보 필요**(README §"C54·C56 정착으로 이동" 참조).
-5. **W7 Scorecard 검증.** ⚠️ **조합② 미탐 0건** + C54/56 **정착-only 미탐** 감시(특히 step4 광폭
-   무력 이슈 — README §"정착 실측 결과" 참조) → 미탐 시 롤백(조합②)/확장(C54·56).
+4. **문서 동기화.** 👑 API Contract(C54/56 window, PM 승인 — **2026-07-12 번복으로 "정착"→"과도
+   Window만" 재갱신 필요**) · 데이터 사전(C6_1, PM). 🔌 **C(fdc.alert 소비자) 재통보 — C54/C56 settled
+   판정 철회, 과도(transient)만 유지**: `SENSORS_TRANSIENT_ONLY`가 다시 `[C18, C27, C54, C56]`으로
+   원복되고 C54/C56 settled 그룹(step4=KEEP, step1/5/6/7=EXCLUDE)이 소멸했으므로, C가 `fdc.alert`
+   소비 로직에서 C54/C56 settled 판정을 되돌리도록 **지금 통보 필요**(README §"C54·C56 과도(transient)
+   유지" 참조).
+5. **W7 Scorecard 검증.** ⚠️ **조합② 미탐 0건** 감시는 유효(과도/정착 window와 무관). C54/56
+   **정착-only 미탐** 감시는 **번복으로 소멸**(더 이상 정착 window가 없음) — 광폭 무력 이슈(step4)는
+   과도 window에서 계속 W7 백로그로 관찰(README §"정착 실측 결과" 참조) → 조합② 미탐 시 롤백.
 
 > **의존성**: control_limits DDL(👑 PM)이 서야 분위수 관리선을 저장·조회 가능 → **✅ DDL 반영 완료(`db/init.sql` v4.6, 2026-07-13 확인) → 시딩(B3-2) 착수 가능.** 라이브 반영은 Kafka 배선(B4-1) 이후.
