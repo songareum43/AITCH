@@ -1,6 +1,6 @@
 """B3-2 Task1: 순수 transform — (limits_df, whitelist_df, offsets) → control_limits 시딩 row.
 
-`initial_limits_v1.csv`(원 챔버 C24_0 placeholder, 77그룹)와 `monitoring_whitelist_v1.csv`
+`initial_limits_v1.csv`(원 챔버 C24_0 placeholder, 69그룹)와 `monitoring_whitelist_v1.csv`
 (decision/method)를 GROUP_KEYS로 조인해 감시 대상(KEEP/KEEP*)만 추린 뒤,
 `chamber_offsets.json`의 챔버별 센서 오프셋으로 밴드 전체를 shift해 SIM_CH_* 챔버로
 전개한다. DB·파일 IO가 없는 순수 함수 — Task2(DB 시딩)가 이 결과를 감싸 INSERT한다.
