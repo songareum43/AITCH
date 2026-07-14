@@ -252,13 +252,13 @@ C6_0  6824장  (2019-01-01 ~ 02-08)   생산 복귀
 
 **3단계 — 챔버 매핑 (PM 협의, 담당 B + PM)** — *방식 확인됨 (2026-07-08)*
 - [x] 가상 챔버 생성 방식 확인 — 시뮬레이터 `chamber_replicator.py`: 각 SIM_CH = 실데이터 + 센서별 고정 오프셋(std × ±offset_sigma, 시드 고정) + 행 노이즈.
-- [ ] 현재 단일 챔버 `C24_0` 기준 baseline → 가상 챔버 `SIM_CH_1~6` 반영 방식 확정 (챔버별 복제 vs 라이브 재산정 위임) — 결정·구현 남음
+- [x] 현재 단일 챔버 `C24_0` 기준 baseline → 가상 챔버 `SIM_CH_1~6` 반영 방식 **확정: 챔버별 복제(offset shift)** — B3-2 `seed_control_limits.build_seed_rows`가 `chamber_offsets.json`으로 밴드 전체를 평행이동해 6챔버 전개(구현·리뷰 완료 2026-07-14).
 - [ ] 시뮬레이터 리플레이 범위(C6_1 실험 블록 포함 여부)와 정합
 
-**4단계 — DB 시딩 (담당 B)** — *DDL 반영 완료(PM), 실제 시딩만 남음*
-- [x] PM이 `control_limits` 테이블 생성(`db/init.sql`) — ✅ **확인(2026-07-13)**: v4.6로 반영됨, `method`/`q_low`/`q_high`(조합② 분위수) 컬럼 포함. *(`limits/control_limits_ddl_proposal.sql`은 7/7자 구버전 — 분위수 컬럼 없음, init.sql이 최신·단일 소스)*
-- [ ] 확정 baseline을 DB 적재 (현재는 CSV) — `initial_limits_v1.csv` + `chamber_offsets.json` shift 시딩 (B3-2, 착수 가능)
-- [ ] Nelson 엔진(B3-1)이 DB에서 관리선 조회하도록 연동
+**4단계 — DB 시딩 (담당 B)** — *✅ 완료 (2026-07-14, 라이브 Postgres 적재·검증)*
+- [x] PM이 `control_limits` 테이블 생성(`db/init.sql`) — ✅ **확인(2026-07-13)**: v4.6로 반영됨, `method`/`q_low`/`q_high`(조합② 분위수) 컬럼 포함. *(`limits/control_limits_ddl_proposal.sql`은 7/7자 구버전 — 분위수 컬럼 없음, init.sql이 최신·단일 소스)* ⚠️ **dev 컨테이너 주의**: 기동이 v4.6 이전이면 최초-init에 이 테이블이 없을 수 있음 → `docker exec -i fdc-postgres psql -U fdc_admin -d fdc_platform < db/init.sql`(전부 `IF NOT EXISTS`, idempotent)로 보강.
+- [x] 확정 baseline을 DB 적재 (현재는 CSV) — **B3-2 시딩 도구 구현·리뷰 완료 + 라이브 적재 완료(2026-07-14)**: `seed_control_limits.py` = 순수 `build_seed_rows`(조인·감시필터·shift) + 멱등 `seed()`(delete-then-insert, active 충돌 가드) + `--dry-run` CLI. **라이브 Postgres 실적재 270행**(active 270 / 6챔버 / sigma 234 + quantile 36) 확인. 실행: `DATABASE_URL=... python -m src.agent_b_spc.seed_control_limits`.
+- [x] Nelson 엔진(B3-1)이 DB에서 관리선 조회하도록 연동 — **로더 `control_limits_loader.load()` 구현·리뷰 완료 + 라이브 왕복 검증**: `is_active` 행 → 엔진 소비 `(limits, whitelist)`(gk step=int 계약). seed→load→엔진 feed **왕복 통합테스트 6케이스**(챔버별 shift·quantile 판정·멱등·stale 제거) **라이브 6/6 PASS**. 실적재 후 `load()`→270그룹, C11 챔버별 ucl 상이 확인. 라이브 배선(Kafka)은 B4-1.
 
 **5단계 — 문서 동기화 (헌법 4-3, 담당 B + PM)**
 - [ ] C54/C56·파생 sensor_id가 alert에 실리면 → `API_Contract_명세서.md` 갱신 (소비자 리뷰)
