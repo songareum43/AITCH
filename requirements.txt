@@ -42,6 +42,11 @@ sentence-transformers>=2.3
 # --- LLM (팀원 C, D) ---
 openai>=1.10
 
+# --- LangGraph 승인 상태머신 (PM · P4-1) ---
+langgraph>=0.2                       # interrupt()/Command(resume) 상태머신 (헌법 1-1)
+langgraph-checkpoint-postgres>=2.0   # Postgres 체크포인터 (Pending = interrupt 상태 저장)
+psycopg[binary]>=3.1                 # 체크포인터가 psycopg3 요구 (grouper의 psycopg2와 공존)
+
 # --- 유틸리티 ---
 python-dotenv>=1.0
 pydantic>=2.5

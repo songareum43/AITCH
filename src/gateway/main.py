@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
-from fastapi import FastAPI
+from fastapi import Body, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
@@ -90,3 +90,90 @@ async def sse_stream():
 async def events() -> StreamingResponse:
     """SSE 푸시 채널 (S0 상단바 구독)."""
     return StreamingResponse(sse_stream(), media_type="text/event-stream")
+
+
+# ---- P4-1 승인 게이트 (지연 배선 — /health·/events는 deps 없이도 동작) -----------
+#   run: PYTHONPATH=src uvicorn gateway.main:app   (src를 path에 두고 실행)
+_gate: dict = {"app": None, "conn": None, "pool": None, "cm": None, "producer": None}
+
+
+@app.on_event("startup")
+def _wire_approval_gate() -> None:
+    """graph app + ApprovalStore + PostgresSaver 배선. 실패해도 /health 유지(경고만)."""
+    import os
+    try:
+        import psycopg2
+        from psycopg2.pool import ThreadedConnectionPool
+        from langgraph.checkpoint.postgres import PostgresSaver
+        from orchestrator.approval_graph import ApprovalStore, build_graph, emit_event
+        from orchestrator.events import build_producer, make_kafka_emit
+        dsn = os.environ["DATABASE_URL"]
+        pool = ThreadedConnectionPool(1, 8, dsn)     # A6: 동시 resume 대비 (op당 acquire/release)
+        conn = psycopg2.connect(dsn)                 # /approvals/pending 읽기 전용
+        cm = PostgresSaver.from_conn_string(dsn)
+        cp = cm.__enter__()
+        cp.setup()                                   # 체크포인터 테이블 최초 1회
+        producer = None
+        try:                                         # A1: 실 Kafka 발행 (실패 시 로그 stub 폴백)
+            producer = build_producer(os.getenv("KAFKA_BOOTSTRAP", "localhost:9092"))
+            emit = make_kafka_emit(producer)
+        except Exception as ke:                      # noqa: BLE001
+            log.warning(f"Kafka producer 미배선 → 이벤트 로그 stub: {ke}")
+            emit = emit_event
+        _gate.update(app=build_graph(ApprovalStore(pool=pool), cp, emit=emit),
+                     conn=conn, pool=pool, cm=cm, producer=producer)
+        log.info("✅ 승인 게이트 배선 완료 (PostgresSaver)")
+    except Exception as e:                           # noqa: BLE001 — /health는 살려둠
+        log.warning(f"승인 게이트 미배선 → /approvals 503 (DATABASE_URL/langgraph 필요): {e}")
+
+
+@app.on_event("shutdown")
+def _teardown_approval_gate() -> None:
+    """종료 정리 — Kafka flush(이벤트 유실 방지) + 체크포인터/풀/커넥션 닫기."""
+    p = _gate.get("producer")
+    if p is not None:
+        try:
+            p.flush(5)                               # 미전송 이벤트 전달 (최대 5s)
+        except Exception:
+            pass
+    cm = _gate.get("cm")
+    if cm is not None:
+        try:
+            cm.__exit__(None, None, None)            # PostgresSaver 컨텍스트 종료
+        except Exception:
+            pass
+    pool = _gate.get("pool")
+    if pool is not None:
+        try:
+            pool.closeall()
+        except Exception:
+            pass
+    conn = _gate.get("conn")
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+@app.get("/approvals/pending")
+def approvals_pending() -> dict:
+    """승인 대기 목록 (S3 큐) — approval_records PENDING."""
+    if _gate["conn"] is None:
+        raise HTTPException(status_code=503, detail="approval gate not wired (DATABASE_URL/langgraph 필요)")
+    from gateway.approvals import fetch_pending
+    return {"pending": fetch_pending(_gate["conn"])}
+
+
+@app.post("/approvals/{incident_id}")
+def approvals_decide(incident_id: str, body: dict = Body(...)) -> dict:
+    """엔지니어 결정(approve/modify/reject/escalate) → 그래프 resume (헌법 1-1 HITL)."""
+    if _gate["app"] is None:
+        raise HTTPException(status_code=503, detail="approval gate not wired")
+    from gateway.approvals import resume_decision, validate_decision
+    try:
+        payload = validate_decision(body)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    resume_decision(_gate["app"], incident_id, payload)
+    return {"incident_id": incident_id, "action": payload["action"], "status": "resumed"}

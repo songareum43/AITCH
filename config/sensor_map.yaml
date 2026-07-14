@@ -1,0 +1,58 @@
+# =============================================================================
+# config/sensor_map.yaml — 센서 C코드 → 표시용 영문 이름 (표시 계층 정본)
+#
+# 헌법 §6-4: 코드·DB·Kafka는 C코드(C11 등) 사용. 발표용 이름은 표시 계층
+#   (대시보드·리포트·프롬프트·mock_alert_publisher)에서만 변환 — **이 파일이 단일 소스.**
+#   생성 근거: docs/데이터_사전_v1.md + docs/API_Contract_명세서.md §0("발표용 이름" 컬럼 우선).
+#   관리: PM/PO 정본 (공유 자산 — 각자 만들면 매핑 분기). 값 변경 = 데이터_사전/§0 갱신과 동기 PR.
+#
+# 이름 원칙 (2026-07-13, PM):
+#   · 계약 §0 발표명이 정본 — 예: C32=RF_Reflect, C62=RF_Vpp (발표 슬라이드용 별칭 아님, 코드/프롬프트 공유값).
+#   · C54/C56 = RF Match 축 위치. Load/Tune 구분 근거 없음(데이터_사전 명시) → Match_Axis1/2 (허위 물리명 회피).
+#   · NULL 컬럼(C2·C13·C26·C37·C43·C47·C53·C55)·물리명 미상 상수(C3·C19·C28·C29·C44·C45)·중복(C35·C36·C38·C40)은
+#     표시 계층에 안 뜨므로 제외.
+#   · 신뢰도: ✅ 물리 확정 / 🔷 구조 확정·물리명 후보. mock_alert_publisher는 sensor_map.get(sensor)로 자동 정합.
+# =============================================================================
+
+# ── 실측 센서 (SPC / fdc.alert 대상) ──
+C11: DC_Bias            # ✅ DC Self-Bias 전압(Vdc) — 핵심 감시
+C12: DC_Bias_Ref        # 🔷 Step 갱신 Vdc 기준값 (구조 확정·물리명 미상)
+C31: RF_Forward         # 🔷 RF 출력 실측 (Vdc와 -0.978 동행, 단위 미상)
+C32: RF_Reflect         # ✅ RF Reflected Power (디지털)
+C61: RF_Vneg            # 🔷 RF 음(-)측 피크 전압
+C62: RF_Vpp             # ✅ RF 전극 전압 (Vpp 계열)
+C18: Match_Transient    # ✅ RF 매칭 과도 편차 (과도 Window)
+C27: Match_Residual     # 🔷 매칭 잔류 편차 (과도 Window)
+C54: Match_Axis1        # 🔷 RF Match 축 위치 (Load/Tune 구분 근거 없음) — 과도 Window(7/12 재정정)
+C56: Match_Axis2        # 🔷 RF Match 축 위치 — 과도 Window(7/12 재정정)
+C15: Gas_A              # 🔷 Gas Flow A 실측
+C16: Gas_B_Actual       # 🔷 Main Gas Flow 변동신호(실측)
+C17: Chamber_Temp       # 🔷 히터/척 온도(°C)
+C9:  Temp_Aux           # ✅ 온도 계열 (C17 동일 열거동)
+C52: Temp_Aux2          # 🔷 보조 온도 (독립 열원/주변부)
+C57: He_Valve           # 🔷 He Backside 제어축
+C58: He_Pressure        # 🔷 He Backside 압력 후보
+C59: DualCh_Value_A     # 🔷 2채널 교대판독 A (물리량 미상 — 재구성 후 사용)
+C60: DualCh_Value_B     # 🔷 2채널 교대판독 B
+C25: Baseline_Drift     # 🔷 베이스라인 드리프트 (노후도 보조·참고용)
+C63: Aux_63             # 🔷 미상 (step 운전점 계단 + 상승 드리프트)
+C49: State_Offset_49    # 🔷 이산 4단계 음수 상태값
+C50: EndEvent           # 🔷 Step4 종료 이벤트 카운트 (Endpoint 후보)
+
+# ── 설정값 (setpoint — SPC는 참고용) ──
+C1:  RF_Power_Set       # ✅ RF Power 설정값(W)
+C4:  Gas_Set_A          # ✅ 가스 유량 Setpoint A
+C5:  Gas_Set_B          # ✅ 가스 유량 Setpoint B
+C48: Gas_B_Set          # ✅ Main Gas Flow 설정값
+
+# ── 기준키 · 공정 · 시간 (센서 아님 — 대시보드 표시용) ──
+C64: Wafer_ID           # ✅ 기준키
+C20: Lot_ID             # ✅ 기준키
+C65: Target_Defect      # ✅ Target(Y) — fdc.raw 스트림 미포함(누수 금지, 헌법 1-3)
+C6:  Recipe_ID          # ✅ Recipe (2종)
+C7:  Step               # ✅ Step 번호
+C33: RF_Time            # ✅ RF 누적시간 (리셋 = PM Cycle 식별)
+C42: Settle_Flag        # ✅ Step4 안정화 (1=과도 / 0=정착 — Window 축)
+C10: Timestamp          # ✅ 취득 시각
+C24: Chamber            # ✅ Chamber (train 단일)
+C14: Equipment_ID       # ✅ 장비 ID

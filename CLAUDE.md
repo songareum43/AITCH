@@ -76,11 +76,12 @@
 | `src/agent_a_mlops/` | 팀원 A | A 리뷰 필수 |
 | `src/agent_b_spc/` | 팀원 B | B 리뷰 필수 |
 | `src/agent_service/` | 팀원 C (신은비) | C 리뷰 필수 — *구 `agent_c_r2r`+`agent_d_manual` 통합 (2026-07-03, PM 승인). 통합 Agent Service: Recipe·실력치·정비 Agent(tool 3종 병렬 — v4.5) + Supervisor 판단 로직* |
+| `src/orchestrator/` | PM/PO | PM 승인 필수 — *신규 (2026-07-13, P4-3): Incident 그루퍼 + LangGraph 승인 게이트(P4-1). 계약 §4 "[PM 백엔드]"* |
 | `db/init.sql` | PM/PO | PM 승인 필수 |
 | `docs/` | PM/PO | PM 승인 필수 |
 
 ### 3-2. DB 테이블 규칙
-- `db/init.sql`에 정의된 **전체 테이블**(v4.6 기준 16개 — 개수는 init.sql이 단일 소스)의 **컬럼명 및 타입 변경은 PM 승인 필수**이다. *(2026-07-07 정정: "6개"는 v4.2 잔재 / 2026-07-10: +control_limits)*
+- `db/init.sql`에 정의된 **전체 테이블**(v4.6 기준 17개 — 개수는 init.sql이 단일 소스)의 **컬럼명 및 타입 변경은 PM 승인 필수**이다. *(2026-07-07 정정: "6개"는 v4.2 잔재 / 2026-07-10: +control_limits / 2026-07-13: +incident_alerts — P4-3)*
 - 새 테이블 추가는 가능하되, PR에 사유를 명시한다.
 - 컬럼 추가(ALTER)는 가능하되, 기존 컬럼 삭제/이름 변경은 금지한다.
 
