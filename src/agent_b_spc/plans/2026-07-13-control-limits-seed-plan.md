@@ -119,13 +119,13 @@ DB 없이 (limits_df, whitelist_df, offsets) → 270 row dict 리스트를 만�
   > 삭제가 그룹키가 아니라 `trigger_type+version` 기준이라, 재생성으로 **사라진 그룹**(C54/C56 settled→transient)의 옛 행도 통째로 제거·재구성됨 — UPSERT가 못 하던 stale 잔류가 없다(③ delete-then-insert의 실익, Task 4에서 검증).
 - `main()` — argparse `--dry-run`(build만·DB 미접속·**요약은 `logging`**)·`--csv-dir`·`--offsets`·`--database-url`. (헌법 6-1 print 금지)
 
-- [ ] **Step 1: 구현 — `make_engine`·`assert_no_conflicting_active`·`seed`·`main`**
+- [x] **Step 1: 구현 — `make_engine`·`assert_no_conflicting_active`·`seed`·`main`**
 
 `assert_no_conflicting_active`: `SELECT 1 FROM control_limits WHERE is_active AND NOT (trigger_type=:t AND limit_version=:v) LIMIT 1`(:t=`TRIGGER_INITIAL`·:v=`LIMIT_VERSION`) 존재 시 `RuntimeError` — **DELETE가 안 지우는 active 행이 감시 그룹키와 겹칠 위험 차단**(단순 `version!=v1`이 아니라 강한 술어 — 설계 §5, 헌법 4-1 이력 보호). INSERT는 SQLAlchemy Core `text()` executemany 또는 table insert, 컬럼 = `DDL_COLUMNS`.
 
-- [ ] **Step 2: dry-run 스모크** — `python -m src.agent_b_spc.seed_control_limits --dry-run`: 270행·챔버6·method 분포(sigma 39×6/quantile 6×6) 출력, DB 접속 없음, exit 0.
+- [x] **Step 2: dry-run 스모크** — `python -m src.agent_b_spc.seed_control_limits --dry-run`: 270행·챔버6·method 분포(sigma 39×6/quantile 6×6) 출력, DB 접속 없음, exit 0.
 
-- [ ] **Step 3: 멱등 확인은 Task 4 통합테스트로** (seed 2회 → 270행 유지).
+- [x] **Step 3: 멱등 확인은 Task 4 통합테스트로** (seed 2회 → 270행 유지).
 
 ---
 
@@ -180,7 +180,7 @@ Postgres에 실제 적재·조회·엔진 판정까지 관통. `@pytest.mark.ski
 # 완료 판정 (DoD)
 
 - [x] transform 단위테스트 그린 (DB 불필요) — shift·**k_sigma/q carry**·**DDL 컬럼만 방출**·**빈 qa_flags→None**·**상태값 상수(v1/initial)**·가드 3종
-- [ ] **시드 적재 전 `--dry-run` 무오류 통과**(오프셋 커버리지 게이트 — 가드 ⓐ 미발동) + `45×len(offsets)`(=270)·6챔버·method 분포(sigma 39×6/quantile 6×6)
+- [x] **시드 적재 전 `--dry-run` 무오류 통과**(오프셋 커버리지 게이트 — 가드 ⓐ 미발동) + `45×len(offsets)`(=270)·6챔버·method 분포(sigma 39×6/quantile 6×6)
 - [ ] `seed` 멱등(2회 동일 행수)·**stale 그룹 제거**·active v2 가드 동작 (통합)
 - [ ] 로더 왕복: seed→load→엔진 feed에서 **챔버별 shift·quantile 판정** 검증
 - [ ] 기존 nelson 테스트 회귀 무영향 · seed는 **DML만**(스키마 무변경 — 헌법 3-1/3-2)
