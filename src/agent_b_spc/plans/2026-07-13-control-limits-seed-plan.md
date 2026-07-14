@@ -76,7 +76,7 @@ DB 없이 (limits_df, whitelist_df, offsets) → 270 row dict 리스트를 만�
 > ⚠️ **방출 = control_limits DDL 컬럼만** — CSV의 `cv·sample_min·sample_max·n_distinct·false_alarm_pct`는 DROP(DDL에 없어 INSERT 깨짐). row dict 키를 `DDL_COLUMNS` 화이트리스트로 고정.
 > ⚠️ **NULL·타입**: 빈 `qa_flags`(NaN)→None, numpy 타입→파이썬 네이티브(SMALLINT/FLOAT/BOOLEAN 정합).
 
-- [ ] **Step 1: 실패 테스트 작성 — transform**
+- [x] **Step 1: 실패 테스트 작성 — transform**
 
 `test_seed_control_limits.py` 생성. 소형 합성 `limits_df`(KEEP 1행 + KEEP\* 1행)·`whitelist_df`(method 포함)·`offsets`(2챔버) 픽스처로:
   - `len(rows) == 감시그룹수 × 챔버수` (여기선 2×2=4)
@@ -91,11 +91,11 @@ DB 없이 (limits_df, whitelist_df, offsets) → 270 row dict 리스트를 만�
   - 가드 ⓐ: offsets에 없는 감시 센서 → `pytest.raises`
   - 가드 ⓑ: 조인 후 행수 ≠ 원본(양쪽 77·조인 77) → `pytest.raises`
 
-- [ ] **Step 2: 구현 — `load_offsets` + `build_seed_rows`**
+- [x] **Step 2: 구현 — `load_offsets` + `build_seed_rows`**
 
 조인(inner, GROUP_KEYS) → 정합 가드 → 감시 필터 → 챔버×그룹 이중 루프 → 위 매핑. 순수(부작용·DB·파일 IO 없음, 입력은 이미 로드된 df·dict).
 
-- [ ] **Step 3: 검증** — `pytest test_seed_control_limits.py -v` 그린. 실데이터 스모크(선택): 실제 CSV·offsets로 `build_seed_rows` → `len==270`·챔버 6·quantile 6그룹×6 확인(`--dry-run`이 이걸 출력).
+- [x] **Step 3: 검증** — `pytest test_seed_control_limits.py -v` 그린. 실데이터 스모크(선택): 실제 CSV·offsets로 `build_seed_rows` → `len==270`·챔버 6·quantile 6그룹×6 확인(`--dry-run`이 이걸 출력).
 
 ---
 
@@ -179,7 +179,7 @@ Postgres에 실제 적재·조회·엔진 판정까지 관통. `@pytest.mark.ski
 
 # 완료 판정 (DoD)
 
-- [ ] transform 단위테스트 그린 (DB 불필요) — shift·**k_sigma/q carry**·**DDL 컬럼만 방출**·**빈 qa_flags→None**·**상태값 상수(v1/initial)**·가드 3종
+- [x] transform 단위테스트 그린 (DB 불필요) — shift·**k_sigma/q carry**·**DDL 컬럼만 방출**·**빈 qa_flags→None**·**상태값 상수(v1/initial)**·가드 3종
 - [ ] **시드 적재 전 `--dry-run` 무오류 통과**(오프셋 커버리지 게이트 — 가드 ⓐ 미발동) + `45×len(offsets)`(=270)·6챔버·method 분포(sigma 39×6/quantile 6×6)
 - [ ] `seed` 멱등(2회 동일 행수)·**stale 그룹 제거**·active v2 가드 동작 (통합)
 - [ ] 로더 왕복: seed→load→엔진 feed에서 **챔버별 shift·quantile 판정** 검증

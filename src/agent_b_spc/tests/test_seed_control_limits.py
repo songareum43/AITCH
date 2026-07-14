@@ -11,8 +11,6 @@ import pytest
 
 from src.agent_b_spc import seed_control_limits as sc
 
-GROUP_KEYS = sc.GROUP_KEYS
-
 # fixture 값은 일부러 통상 디폴트(k_sigma=3.0, q_low=0.00135/q_high=0.99865)와 다르게 잡아
 # "CSV carry, 하드코딩 아님"을 증명한다.
 K_SIGMA_FIXTURE = 2.7
@@ -153,7 +151,7 @@ def test_guard_a_missing_offset_raises(limits_df, whitelist_df):
         "SIM_CH_1": {"C11": 5.0, "C61": -2.0, "C63": 1.0},
         "SIM_CH_2": {"C11": -3.0, "C63": -1.0},  # C61 누락 — C61은 감시 대상(KEEP*)
     }
-    with pytest.raises(Exception):
+    with pytest.raises(ValueError):
         sc.build_seed_rows(limits_df, whitelist_df, offsets_missing)
 
 
@@ -161,7 +159,7 @@ def test_guard_b_join_mismatch_raises(limits_df, whitelist_df, offsets):
     mismatched_wl = pd.concat(
         [whitelist_df, pd.DataFrame([_wl_row("C99", "KEEP", "sigma")])], ignore_index=True
     )  # limits_df에 없는 그룹 추가 → 조인 후 행수(3) != whitelist 원본(4)
-    with pytest.raises(Exception):
+    with pytest.raises(ValueError):
         sc.build_seed_rows(limits_df, mismatched_wl, offsets)
 
 
