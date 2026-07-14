@@ -86,7 +86,7 @@ def run(args) -> None:
         "compression.type": "lz4",
     })
     actual_pub = ActualPublisher(producer, label_delay_wafers=label_delay,
-                                 enabled=False)  # 계약 확정(A 리뷰) 후 활성화
+                                 enabled=True)  # 계약 v4.6 확정·컨펌 완료 → 활성화 (P4-6, 2026-07-13)
     qual_pub = QualPublisher(replicator, injector, params,
                              enabled=not args.no_qual)  # P5-3 선행 (7/10)
 
