@@ -16,7 +16,7 @@
 
 ## 1. 목적 & 범위
 
-B2-1이 산출한 **정적 초기 실력치 v1**(단일 챔버 77그룹)을 시뮬레이터의 **6가상 챔버(SIM_CH_1~6)로 복제·오프셋 shift**하여 `control_limits` 테이블에 `trigger_type='initial'`·`limit_version='v1'`·`is_active=true`로 적재하고, 엔진(B3-1)이 읽을 **DB→limits 로더**를 제공한다.
+B2-1이 산출한 **정적 초기 실력치 v1**(단일 챔버 69그룹)을 시뮬레이터의 **6가상 챔버(SIM_CH_1~6)로 복제·오프셋 shift**하여 `control_limits` 테이블에 `trigger_type='initial'`·`limit_version='v1'`·`is_active=true`로 적재하고, 엔진(B3-1)이 읽을 **DB→limits 로더**를 제공한다.
 
 ### 범위 경계 (In / Out)
 
