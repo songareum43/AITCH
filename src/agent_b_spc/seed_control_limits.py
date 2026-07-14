@@ -24,7 +24,7 @@ from pathlib import Path
 import pandas as pd
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 
 from src.agent_b_spc import initial_limits
 
@@ -159,7 +159,7 @@ def make_engine(database_url: str | None = None) -> Engine:
     return create_engine(database_url, future=True)
 
 
-def assert_no_conflicting_active(conn) -> None:
+def assert_no_conflicting_active(conn: Connection) -> None:
     """가드 ⓒ: 이번 시딩(trigger_type+limit_version)이 지우지 못할 다른 active 행이 있으면 즉시 실패한다.
 
     delete-then-insert는 `trigger_type=TRIGGER_INITIAL AND limit_version=LIMIT_VERSION`

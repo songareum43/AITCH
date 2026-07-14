@@ -32,6 +32,20 @@ from src.agent_b_spc.seed_control_limits import (
 _PROBE_TIMEOUT_SEC = 2  # 헌법 6-1: 매직넘버 금지 — DB 미기동 시 오래 매달리지 않게 짧게 바운드
 
 
+def _count_initial_rows(conn, chamber_id: str | None = None) -> int:
+    """control_limits의 이번 시딩(trigger_type=initial·limit_version=v1) 행 수.
+
+    `chamber_id` 지정 시 해당 챔버만 센다(값은 :c로 바인딩 — 정적 절만 상수 결합, 주입 없음).
+    적재수·멱등·stale 제거 테스트의 동일 조회를 한 곳으로 모은다.
+    """
+    sql = "SELECT count(*) FROM control_limits WHERE trigger_type = :t AND limit_version = :v"
+    params = {"t": TRIGGER_INITIAL, "v": LIMIT_VERSION}
+    if chamber_id is not None:
+        sql += " AND chamber_id = :c"
+        params["c"] = chamber_id
+    return conn.execute(text(sql), params).scalar_one()
+
+
 def _db_available() -> bool:
     """`DATABASE_URL`로 짧은 타임아웃 접속을 시도해 통합테스트용 DB 가용 여부를 판정한다.
 
@@ -96,13 +110,7 @@ def seeded_engine(engine, rows):
 def test_seed_inserts_row_count_matches_monitored_times_chambers(seeded_engine, rows):
     # 적재 행수: 45(감시 그룹) x len(offsets)(챔버 수) = len(rows)
     with seeded_engine.connect() as conn:
-        count = conn.execute(
-            text(
-                "SELECT count(*) FROM control_limits "
-                "WHERE trigger_type = :t AND limit_version = :v"
-            ),
-            {"t": TRIGGER_INITIAL, "v": LIMIT_VERSION},
-        ).scalar_one()
+        count = _count_initial_rows(conn)
     assert count == len(rows)
 
 
@@ -215,13 +223,7 @@ def test_seed_is_idempotent_no_duplicate_rows(seeded_engine, rows):
     # 멱등: seed() 재실행해도 delete-then-insert라 중복 없이 동일 행수를 유지한다.
     seed(seeded_engine, rows)
     with seeded_engine.connect() as conn:
-        count = conn.execute(
-            text(
-                "SELECT count(*) FROM control_limits "
-                "WHERE trigger_type = :t AND limit_version = :v"
-            ),
-            {"t": TRIGGER_INITIAL, "v": LIMIT_VERSION},
-        ).scalar_one()
+        count = _count_initial_rows(conn)
     assert count == len(rows)
 
 
@@ -232,11 +234,5 @@ def test_seed_removes_stale_chamber_rows_on_resubmit(seeded_engine, rows):
     rows_subset = [r for r in rows if r["chamber_id"] != dropped_chamber]
     seed(seeded_engine, rows_subset)
     with seeded_engine.connect() as conn:
-        count = conn.execute(
-            text(
-                "SELECT count(*) FROM control_limits "
-                "WHERE trigger_type = :t AND limit_version = :v AND chamber_id = :c"
-            ),
-            {"t": TRIGGER_INITIAL, "v": LIMIT_VERSION, "c": dropped_chamber},
-        ).scalar_one()
+        count = _count_initial_rows(conn, dropped_chamber)
     assert count == 0
