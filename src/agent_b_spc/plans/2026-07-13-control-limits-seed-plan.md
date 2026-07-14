@@ -164,7 +164,7 @@ Postgres에 실제 적재·조회·엔진 판정까지 관통. `@pytest.mark.ski
 - `_db_available() -> bool` — `DATABASE_URL` 접속 시도(`connect_timeout` 짧게). 실패 시 skip.
 - 픽스처: `seed()`가 `engine.begin()`으로 **커밋**하므로, 테스트 종료 시 `trigger_type='initial'` 정리(또는 savepoint 롤백)를 **반드시** 넣어 공유 dev DB 오염 방지.
 
-- [ ] **Step 1: 통합테스트 작성·구현**
+- [x] **Step 1: 통합테스트 작성·구현**
   1. `seed(engine, build_seed_rows(...))` → `control_limits` `45×len(offsets)`(현 270)행 적재
   2. `limits, whitelist = load(engine)` → 동수 그룹
   3. `NelsonEngine(limits, whitelist, time_gap_hours=72)` 주입 → feed 검증:
@@ -173,7 +173,7 @@ Postgres에 실제 적재·조회·엔진 판정까지 관통. `@pytest.mark.ski
   4. **멱등**: `seed` 2회 → `SELECT count(*)` 동일(중복 0)
   5. **stale 그룹 제거**: seed(A: 그룹 X 포함) → seed(B: X 제외) → `SELECT ... X` **0건** (delete-then-insert의 "사라진 그룹" 처리 검증 — Task 2 주장)
 
-- [ ] **Step 2: 검증** — DB 있는 환경서 `pytest test_control_limits_loader.py -v` 그린; DB 없으면 skip(수) 확인.
+- [x] **Step 2: 검증** — DB 있는 환경서 `pytest test_control_limits_loader.py -v` 그린; DB 없으면 skip(수) 확인. *(현 환경 DB 미접속 → 6 skipped·exit 0 확인. 라이브 DB 실행 대기.)*
 
 ---
 
@@ -181,9 +181,9 @@ Postgres에 실제 적재·조회·엔진 판정까지 관통. `@pytest.mark.ski
 
 - [x] transform 단위테스트 그린 (DB 불필요) — shift·**k_sigma/q carry**·**DDL 컬럼만 방출**·**빈 qa_flags→None**·**상태값 상수(v1/initial)**·가드 3종
 - [x] **시드 적재 전 `--dry-run` 무오류 통과**(오프셋 커버리지 게이트 — 가드 ⓐ 미발동) + `45×len(offsets)`(=270)·6챔버·method 분포(sigma 39×6/quantile 6×6)
-- [ ] `seed` 멱등(2회 동일 행수)·**stale 그룹 제거**·active v2 가드 동작 (통합)
-- [ ] 로더 왕복: seed→load→엔진 feed에서 **챔버별 shift·quantile 판정** 검증
-- [ ] 기존 nelson 테스트 회귀 무영향 · seed는 **DML만**(스키마 무변경 — 헌법 3-1/3-2)
+- [~] `seed` 멱등(2회 동일 행수)·**stale 그룹 제거**·active v2 가드 동작 (통합) *(테스트 구현·리뷰 완료 — 라이브 DB 실행 대기, 현 환경 skip)*
+- [~] 로더 왕복: seed→load→엔진 feed에서 **챔버별 shift·quantile 판정** 검증 *(테스트 구현·리뷰 완료 — Test4는 sigma 대조군으로 판별력 강화. 라이브 DB 실행 대기, 현 환경 skip)*
+- [x] 기존 nelson 테스트 회귀 무영향 · seed는 **DML만**(스키마 무변경 — 헌법 3-1/3-2) *(전체 스위트 84 passed·스키마 무변경 확인)*
 - [ ] README 4단계 "DB 시딩" 체크 갱신 (헌법 4-3)
 
 # 후속 (이 플랜 밖)
