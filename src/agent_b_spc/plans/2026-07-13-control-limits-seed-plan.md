@@ -148,8 +148,8 @@ DB 없이 (limits_df, whitelist_df, offsets) → 270 row dict 리스트를 만�
 - 엔진 주입: **프로덕션은 `NelsonEngine(limits, whitelist)`**(time_gap_hours 미지정 → 엔진이 config 로드), 테스트는 값 주입(hermetic). 로더는 time_gap 미관여.
 - **⚠️ group_key 타입 계약 (설계 §4)**: gk = `(chamber_id:str, recipe_id:str, step:int, sensor_window:str, sensor_id:str)`. `step`은 DB `SMALLINT`→**int**. **런타임 `Point.group_key`(B4-1)가 동일 타입·포맷이어야 엔진 매칭** — 불일치(예: step str `'4'`)면 조용히 매칭 0건. 로더가 이 gk 형태의 단일 소스.
 
-- [ ] **Step 1: 구현 — `load`** (①로 is_active=감시집합이라 whitelist를 CSV 아닌 DB에서 도출).
-- [ ] **Step 2: 검증은 Task 4 왕복테스트**(로더 단독은 DB 필요 → 통합에서 함께).
+- [x] **Step 1: 구현 — `load`** (①로 is_active=감시집합이라 whitelist를 CSV 아닌 DB에서 도출).
+- [x] **Step 2: 검증은 Task 4 왕복테스트**(로더 단독은 DB 필요 → 통합에서 함께).
 
 ---
 
