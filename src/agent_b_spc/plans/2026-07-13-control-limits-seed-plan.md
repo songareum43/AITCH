@@ -181,8 +181,8 @@ Postgres에 실제 적재·조회·엔진 판정까지 관통. `@pytest.mark.ski
 
 - [x] transform 단위테스트 그린 (DB 불필요) — shift·**k_sigma/q carry**·**DDL 컬럼만 방출**·**빈 qa_flags→None**·**상태값 상수(v1/initial)**·가드 3종
 - [x] **시드 적재 전 `--dry-run` 무오류 통과**(오프셋 커버리지 게이트 — 가드 ⓐ 미발동) + `45×len(offsets)`(=270)·6챔버·method 분포(sigma 39×6/quantile 6×6)
-- [~] `seed` 멱등(2회 동일 행수)·**stale 그룹 제거**·active v2 가드 동작 (통합) *(테스트 구현·리뷰 완료 — 라이브 DB 실행 대기, 현 환경 skip)*
-- [~] 로더 왕복: seed→load→엔진 feed에서 **챔버별 shift·quantile 판정** 검증 *(테스트 구현·리뷰 완료 — Test4는 sigma 대조군으로 판별력 강화. 라이브 DB 실행 대기, 현 환경 skip)*
+- [x] `seed` 멱등(2회 동일 행수)·**stale 그룹 제거**·active v2 가드 동작 (통합) — **라이브 Postgres 6/6 PASS(2026-07-14)**
+- [x] 로더 왕복: seed→load→엔진 feed에서 **챔버별 shift·quantile 판정** 검증 — **라이브 6/6 PASS**(Test4 sigma 대조군 강화). 실적재 270행 후 `load()`→270그룹, C11 챔버별 ucl 상이 확인.
 - [x] 기존 nelson 테스트 회귀 무영향 · seed는 **DML만**(스키마 무변경 — 헌법 3-1/3-2) *(전체 스위트 84 passed·스키마 무변경 확인)*
 - [x] README 4단계 "DB 시딩" 체크 갱신 (헌법 4-3) — 3단계(챔버별 복제 확정)·4단계(시딩/로더 도구 구현·리뷰 완료, 라이브 적재 대기) 반영
 
