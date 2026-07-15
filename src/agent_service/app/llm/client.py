@@ -26,7 +26,9 @@ M = TypeVar("M", bound=BaseModel)
 class LlmBackend(Protocol):
     """LLM 백엔드 계약 — messages 를 받아 문자열 응답 1건을 비동기 반환.
 
-    guided_json: vLLM guided decoding 에 넘길 JSON 스키마(dict). None 이면 강제 없음.
+    생성 파라미터(§0 호출 규약)는 호출 단위 kwargs 로 전달한다. None 이면 백엔드 기본값:
+      guided_json: vLLM guided decoding 스키마(dict) · timeout: 호출 타임아웃(초)
+      temperature(D10 0.15) · seed(D12 42) · max_output_tokens(D11 2000)
     구현체는 C5-1 의 VllmBackend / 벤치용 OllamaBackend / 테스트용 MockBackend.
     """
 
@@ -36,6 +38,9 @@ class LlmBackend(Protocol):
         *,
         guided_json: Optional[dict[str, Any]] = None,
         timeout: Optional[float] = None,
+        temperature: Optional[float] = None,
+        seed: Optional[int] = None,
+        max_output_tokens: Optional[int] = None,
     ) -> str: ...
 
 
@@ -50,6 +55,7 @@ class MockBackend:
         self._responses = list(responses)
         self.calls: list[list[dict[str, str]]] = []  # 호출별 messages 기록(검증용)
         self.guided: list[Optional[dict[str, Any]]] = []  # 호출별 guided_json 기록
+        self.gen_params: list[dict[str, Any]] = []  # 호출별 생성 파라미터 기록
 
     async def complete(
         self,
@@ -57,9 +63,15 @@ class MockBackend:
         *,
         guided_json: Optional[dict[str, Any]] = None,
         timeout: Optional[float] = None,
+        temperature: Optional[float] = None,
+        seed: Optional[int] = None,
+        max_output_tokens: Optional[int] = None,
     ) -> str:
         self.calls.append(messages)
         self.guided.append(guided_json)
+        self.gen_params.append(
+            {"temperature": temperature, "seed": seed, "max_output_tokens": max_output_tokens}
+        )
         if not self._responses:
             raise RuntimeError("MockBackend 대본 소진 — 예상보다 많이 호출됨")
         item = self._responses.pop(0)
@@ -97,6 +109,9 @@ async def generate_structured(
     parse_retries: int = 2,
     call_retries: int = 1,
     timeout: Optional[float] = None,
+    temperature: Optional[float] = None,
+    seed: Optional[int] = None,
+    max_output_tokens: Optional[int] = None,
 ) -> M:
     """LLM 을 호출해 model_cls 인스턴스를 반환. 실패 시 재시도, 소진 시 fallback.
 
@@ -116,6 +131,8 @@ async def generate_structured(
         parse_retries: 파싱/검증 실패 재시도 횟수 (params.yaml agent.json_parse_retry, 기본 2).
         call_retries: 호출 실패 재시도 횟수 (params.yaml llm.call_retry, 기본 1).
         timeout: 백엔드 호출 타임아웃(초). None 이면 백엔드 기본.
+        temperature/seed/max_output_tokens: 생성 파라미터 (§0 호출 규약 — D10/D12/D11).
+            None 이면 백엔드 기본. C5-1 에서 tool 이 settings 값을 읽어 전달한다.
     """
     guided = model_cls.model_json_schema()
     call_fails = 0
@@ -128,7 +145,14 @@ async def generate_structured(
             system_prompt, user_payload, schema_example=schema_example, retry=(parse_fails > 0)
         )
         try:
-            raw = await backend.complete(messages, guided_json=guided, timeout=timeout)
+            raw = await backend.complete(
+                messages,
+                guided_json=guided,
+                timeout=timeout,
+                temperature=temperature,
+                seed=seed,
+                max_output_tokens=max_output_tokens,
+            )
         except Exception as exc:  # 호출 자체 실패(타임아웃·연결 등) — call 예산
             last_error = exc
             call_fails += 1

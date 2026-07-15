@@ -89,6 +89,16 @@ def test_guided_json_is_model_schema() -> None:
     assert backend.guided[0] == LimitOption.model_json_schema()
 
 
+def test_generation_params_forwarded() -> None:
+    """temperature·seed·max_output_tokens 가 백엔드 호출까지 전달돼야 한다 (§0 호출 규약)."""
+    backend = MockBackend([_valid_limit_json()])
+    asyncio.run(generate_structured(
+        backend, "role", "p", LimitOption, fallback=_fallback,
+        temperature=0.15, seed=42, max_output_tokens=2000,
+    ))
+    assert backend.gen_params[0] == {"temperature": 0.15, "seed": 42, "max_output_tokens": 2000}
+
+
 def test_retry_then_success() -> None:
     """1회 깨진 JSON → 2회차 정상. 2번째 호출엔 재시도 지시가 붙는다."""
     backend = MockBackend(["not json{", _valid_limit_json()])
