@@ -94,55 +94,66 @@ async def generate_structured(
     *,
     fallback: Callable[[], M],
     schema_example: str = "",
-    retries: int = 2,
+    parse_retries: int = 2,
+    call_retries: int = 1,
     timeout: Optional[float] = None,
 ) -> M:
     """LLM 을 호출해 model_cls 인스턴스를 반환. 실패 시 재시도, 소진 시 fallback.
 
-    흐름 (헌법 6-3): 최초 1회 + retries 회 = 최대 (retries+1)회 시도.
-      각 시도: build_messages → backend.complete(guided_json=스키마) → JSON 파싱 → 모델 검증.
-      호출 실패/파싱 실패/검증 실패는 모두 재시도 사유. 재시도는 RETRY_SUFFIX 를 덧붙인다.
-      전부 실패하면 fallback() 리포트를 반환한다 — 파이프라인은 죽지 않는다.
+    재시도 예산은 둘로 분리한다 (params.yaml — call_retry 는 D3 파싱 재시도와 '별개'):
+      · 호출 실패(타임아웃·연결) → call_retries 회 재시도 (llm.call_retry, 기본 1)
+      · 파싱/검증 실패(깨진 JSON·스키마 위반) → parse_retries 회 재시도 (agent.json_parse_retry, 기본 2)
+    두 예산 중 하나라도 소진되면 fallback() 리포트를 반환한다 — 파이프라인은 죽지 않는다(헌법 6-3).
+    파싱 재시도에만 RETRY_SUFFIX("직전 응답 파싱 실패")를 붙인다 — 호출 실패는 직전 응답이 없으므로.
 
     Args:
         backend: LlmBackend 구현.
         system_prompt: 툴별 역할 프롬프트 (§0 공통블록은 build_messages 가 앞에 붙임).
         user_payload: 입력 직렬화 문자열.
         model_cls: 응답을 검증할 Pydantic 리포트 클래스. guided_json 스키마도 여기서 생성.
-        fallback: 2회 실패 시 반환할 리포트를 만드는 무인자 콜러블 (§6 — report.make_fallback_report).
+        fallback: 예산 소진 시 반환할 리포트를 만드는 무인자 콜러블 (§6 — report.make_fallback_report).
         schema_example: 프롬프트에 중복 탑재할 JSON 예시(이중 방어).
-        retries: 파싱 재시도 횟수 (params.yaml agent.json_parse_retry, 기본 2).
+        parse_retries: 파싱/검증 실패 재시도 횟수 (params.yaml agent.json_parse_retry, 기본 2).
+        call_retries: 호출 실패 재시도 횟수 (params.yaml llm.call_retry, 기본 1).
         timeout: 백엔드 호출 타임아웃(초). None 이면 백엔드 기본.
     """
     guided = model_cls.model_json_schema()
-    attempts = retries + 1
+    call_fails = 0
+    parse_fails = 0
     last_error: Optional[Exception] = None
 
-    for i in range(attempts):
+    while True:
+        # 직전 '응답'이 있었을 때(=파싱 실패)만 재시도 지시를 붙인다. 호출 실패엔 붙이지 않는다.
         messages = build_messages(
-            system_prompt, user_payload, schema_example=schema_example, retry=(i > 0)
+            system_prompt, user_payload, schema_example=schema_example, retry=(parse_fails > 0)
         )
         try:
             raw = await backend.complete(messages, guided_json=guided, timeout=timeout)
-        except Exception as exc:  # 호출 자체 실패(타임아웃·연결 등) — 재시도 대상
+        except Exception as exc:  # 호출 자체 실패(타임아웃·연결 등) — call 예산
             last_error = exc
+            call_fails += 1
             logger.warning(
-                "LLM 호출 실패 (%d/%d, %s): %s", i + 1, attempts, model_cls.__name__, exc
+                "LLM 호출 실패 (call %d/%d, %s): %s",
+                call_fails, call_retries, model_cls.__name__, exc,
             )
+            if call_fails > call_retries:
+                break
             continue
         try:
-            data = _extract_json(raw)
-            return model_cls.model_validate(data)
-        except (json.JSONDecodeError, ValidationError) as exc:
+            return model_cls.model_validate(_extract_json(raw))
+        except (json.JSONDecodeError, ValidationError) as exc:  # 파싱/검증 실패 — parse 예산
             last_error = exc
+            parse_fails += 1
             logger.warning(
-                "JSON 파싱/검증 실패 (%d/%d, %s): %s",
-                i + 1, attempts, model_cls.__name__, exc,
+                "JSON 파싱/검증 실패 (parse %d/%d, %s): %s",
+                parse_fails, parse_retries, model_cls.__name__, exc,
             )
+            if parse_fails > parse_retries:
+                break
             continue
 
     logger.error(
-        "LLM 구조화 응답 %d회 모두 실패 → fallback (%s). last_error=%s",
-        attempts, model_cls.__name__, last_error,
+        "LLM 구조화 응답 실패 → fallback (%s). call_fails=%d parse_fails=%d last_error=%s",
+        model_cls.__name__, call_fails, parse_fails, last_error,
     )
     return fallback()

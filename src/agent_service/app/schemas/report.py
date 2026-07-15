@@ -12,7 +12,7 @@ C4-1 Day2 단계 정책 (스텁):
   (수신 계약 AlertModel 이 extra="ignore" 인 것과 방향이 반대 — inbound 관용 / outbound 엄격.)
 
 report_id PREFIX (프롬프트 라이브러리·아키텍처 다이어그램 정본): RCP / LIM / MNT.
-  ※ 헌법 6-4 PREFIX 고정목록엔 RCP 미등재(MAN·MNT만) — 리포트 정본과 불일치. 팀 확인 대기(미결).
+  ※ RCP 는 헌법 6-4 PREFIX 고정목록·API_Contract §5 모두 등재 완료(2026-07-11) — 정합.
 """
 
 from __future__ import annotations

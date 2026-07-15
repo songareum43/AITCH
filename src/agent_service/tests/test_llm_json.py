@@ -112,11 +112,11 @@ def test_validation_error_triggers_retry() -> None:
     assert len(backend.calls) == 2
 
 
-def test_three_failures_return_fallback() -> None:
-    """최초 1 + 재시도 2 = 3회 모두 실패 → fallback 리포트(§6)."""
+def test_parse_failures_return_fallback() -> None:
+    """파싱 최초 1 + 재시도 2 = 3회 모두 실패 → fallback 리포트(§6)."""
     backend = MockBackend(["bad", "still bad", "nope"])
     rep = asyncio.run(generate_structured(
-        backend, "role", "payload", LimitOption, fallback=_fallback, retries=2
+        backend, "role", "payload", LimitOption, fallback=_fallback, parse_retries=2
     ))
     assert isinstance(rep, LimitOption)
     assert rep.confidence == 0.0
@@ -125,12 +125,28 @@ def test_three_failures_return_fallback() -> None:
 
 
 def test_backend_exception_is_retried() -> None:
-    """호출 자체 예외(타임아웃 등)도 재시도 대상."""
+    """호출 자체 예외(타임아웃 등)도 재시도 대상 (call_retries 기본 1 → 1회 재호출)."""
     backend = MockBackend([TimeoutError("call timeout"), _valid_limit_json()])
     rep = asyncio.run(generate_structured(
         backend, "role", "p", LimitOption, fallback=_fallback
     ))
     assert isinstance(rep, LimitOption) and rep.confidence == 0.88
+    assert len(backend.calls) == 2
+
+
+def test_call_retries_are_separate_from_parse() -> None:
+    """호출 예산(call_retries=1)은 파싱 예산과 별개 — 타임아웃 2연발이면 fallback.
+
+    params.yaml: llm.call_retry=1 (D3 파싱 재시도와 별개). 타임아웃이 파싱 예산을 까먹지 않고,
+    call_retries=1 이므로 최초+재시도 1 = 2회 호출 후 fallback.
+    """
+    backend = MockBackend([
+        TimeoutError("t1"), TimeoutError("t2"), _valid_limit_json(),
+    ])
+    rep = asyncio.run(generate_structured(
+        backend, "role", "p", LimitOption, fallback=_fallback, call_retries=1
+    ))
+    assert rep.confidence == 0.0  # fallback (세 번째 정상 응답까지 못 감)
     assert len(backend.calls) == 2
 
 
