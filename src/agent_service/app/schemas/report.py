@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .alert import AlertModel, Window
 
@@ -46,6 +46,51 @@ def make_report_id(prefix: str, alert: AlertModel) -> str:
     return f"{prefix}-{date}-{chamber_token(alert.chamber_id)}-{seq}"
 
 
+# --- Evidence Card (라이브러리 §5 · C4-2) ------------------------------------
+# 옵션별 근거 카드. claim 1개 + evidence 2~4개(출처 2종↑) + counter_evidence 필수.
+# source_type = §0 수치 출처 태그([SPC]/[MODEL]/[KB]/[CASE])와 정합.
+EvidenceSourceType = Literal["spc", "model", "kb", "case"]
+
+
+class EvidenceItem(BaseModel):
+    """근거 카드 안의 개별 근거 한 줄 — 출처+참조+스니펫 (§0 수치 출처 표기 원칙)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_type: EvidenceSourceType = Field(..., description="[SPC]/[MODEL]/[KB]/[CASE] (§0)")
+    ref: str = Field(..., description="실존 ID만 — ALERT-…/CASE-…/doc_id 등 (창작 금지 §0)")
+    snippet: str = Field(..., description="근거 한 줄 인용 (수치는 입력값만)")
+
+
+class EvidenceCard(BaseModel):
+    """옵션별 근거 카드 (§5). evidence 2~4개·서로 다른 출처 2종↑·counter_evidence 필수."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    card_id: str = Field(..., description="EC-<report_id>-<n>")
+    claim: str = Field(..., description="이 카드가 뒷받침하는 한 문장 주장")
+    evidence: list[EvidenceItem] = Field(
+        ..., min_length=2, max_length=4, description="2~4개 (§5)"
+    )
+    counter_evidence: str = Field(
+        ..., description="필수 — 반증 없으면 '반증 탐색 실패 — 확신 주의' (§5)"
+    )
+    uncertainty: str = Field(..., description="이 근거의 불확실성/추정 표지 (§0)")
+    display_note: Optional[str] = Field(
+        default=None, description="분위수 관리선 센서 등 표시 계층 주석 (§5, 6-4)"
+    )
+
+    @field_validator("evidence")
+    @classmethod
+    def _at_least_two_source_types(cls, v: list[EvidenceItem]) -> list[EvidenceItem]:
+        """서로 다른 source_type 최소 2종 — 한 계열만으로 결론짓지 않도록 (§5)."""
+        if len({item.source_type for item in v}) < 2:
+            raise ValueError(
+                "evidence는 서로 다른 source_type 2종 이상이어야 한다 (§5 — 한 계열 결론 금지)"
+            )
+        return v
+
+
 # --- 공통 베이스 --------------------------------------------------------------
 class OptionReportBase(BaseModel):
     """리포트 3종 공통 신원·확신 필드 (모든 option 이 반드시 채우는 것)."""
@@ -56,8 +101,8 @@ class OptionReportBase(BaseModel):
     confidence: float = Field(..., ge=0.0, le=1.0, description="0~1. 낮으면 낮게 정직히 (라이브러리 §0)")
     rationale: str = Field(..., description="근거 서술 — 수치는 입력만 인용, 창작 금지 (§0)")
     uncertainty: str = Field(..., description="불확실성/추정 표지 (§0 불확실성 원칙)")
-    # C4-2 에서 §5 Evidence Card 스키마로 채운다. Day2 스텁은 빈 리스트.
-    evidence_cards: list[Any] = Field(default_factory=list)
+    # §5 Evidence Card (C4-2). 스텁/에스컬 단계는 빈 리스트, LLM 연결(C5-1) 시 채워짐.
+    evidence_cards: list[EvidenceCard] = Field(default_factory=list)
     # 상한 초과·레짐 신호·가한계 등으로 옵션을 못 낼 때의 사유 (§6). 정상 리포트는 None.
     escalate_reason: Optional[str] = None
 
@@ -127,3 +172,30 @@ class ManualOption(OptionReportBase):
 
 # 3조수 리포트의 유니온 — Supervisor 입력·팬아웃 결과 타입.
 OptionReport = RecipeOption | LimitOption | ManualOption
+
+
+# --- §6 fallback 리포트 -------------------------------------------------------
+# 리포트 클래스 → report_id PREFIX 매핑 (make_fallback_report 에서 사용).
+_PREFIX_BY_CLASS: dict[type, str] = {
+    RecipeOption: RCP_PREFIX,
+    LimitOption: LIM_PREFIX,
+    ManualOption: MNT_PREFIX,
+}
+
+_FALLBACK_MSG = "LLM 분석 실패 — 원문 alert 첨부, 수동 검토 요청"
+
+
+def make_fallback_report(model_cls: type[OptionReport], alert: AlertModel) -> OptionReport:
+    """LLM 응답 2회 파싱 실패 시 반환하는 고정 fallback 리포트 (라이브러리 §6·헌법 6-3).
+
+    action 등 분석 필드는 전부 None(창작 금지), confidence=0.0, escalate_reason 에 사유.
+    파이프라인 무중단을 위해 어떤 상황에서도 유효한 리포트를 낸다.
+    """
+    prefix = _PREFIX_BY_CLASS[model_cls]
+    return model_cls(
+        report_id=make_report_id(prefix, alert),
+        confidence=0.0,
+        rationale=f"{_FALLBACK_MSG} (§6 fallback).",
+        uncertainty="LLM 응답 2회 파싱 실패로 fallback 리포트 반환 (헌법 6-3 무중단).",
+        escalate_reason=_FALLBACK_MSG,
+    )

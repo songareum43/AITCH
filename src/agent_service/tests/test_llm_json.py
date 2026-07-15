@@ -1,0 +1,152 @@
+"""LLM JSON 강제 + 재시도 2회 + fallback 골격 테스트 (C4-2 · 헌법 6-3).
+
+LLM 미연결 단계이므로 MockBackend(대본 주입)로 경로만 잠근다:
+  · build_messages — §0 공통블록·툴 프롬프트·JSON 예시·재시도 지시 조립
+  · guided_json = 리포트 모델의 json_schema 가 백엔드로 전달
+  · 성공(1회) / 재시도 후 성공(2회) / 3회 실패 → fallback(§6)
+  · 백엔드 호출 예외(타임아웃 등)도 재시도 대상
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO_ROOT / "src"))
+
+from agent_service.app.llm import (  # noqa: E402
+    MockBackend,
+    build_messages,
+    generate_structured,
+)
+from agent_service.app.llm.client import _extract_json  # noqa: E402
+from agent_service.app.schemas.alert import AlertModel  # noqa: E402
+from agent_service.app.schemas.report import (  # noqa: E402
+    LimitOption,
+    make_fallback_report,
+)
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "alerts"
+
+
+def _alert() -> AlertModel:
+    data = json.loads((FIXTURES / "01_baseline_aging_below_gate.json").read_text("utf-8"))
+    return AlertModel.model_validate(data)
+
+
+def _valid_limit_json() -> str:
+    return json.dumps({
+        "report_id": "LIM-20260713-SIMCH3-0412",
+        "option_type": "limit_option",
+        "confidence": 0.88,
+        "rationale": "추세 룰 위주, 급변 없음 [SPC]",
+        "uncertainty": "재산정 창 치우침",
+    })
+
+
+def _fallback():
+    return make_fallback_report(LimitOption, _alert())
+
+
+# --- build_messages -----------------------------------------------------------
+def test_build_messages_includes_system_block_and_example() -> None:
+    msgs = build_messages("[역할] 실력치 재설정", "alert payload", schema_example='{"a":1}')
+    assert msgs[0]["role"] == "system" and msgs[1]["role"] == "user"
+    sys_text = msgs[0]["content"]
+    assert "FDC 분석 엔지니어 보조 AI" in sys_text  # §0 공통블록
+    assert "[역할] 실력치 재설정" in sys_text       # 툴 프롬프트
+    assert '{"a":1}' in sys_text                     # JSON 예시(이중 방어)
+    assert msgs[1]["content"] == "alert payload"
+
+
+def test_build_messages_retry_adds_suffix() -> None:
+    base = build_messages("role", "p")[0]["content"]
+    retry = build_messages("role", "p", retry=True)[0]["content"]
+    assert "직전 응답은 JSON 파싱에 실패" in retry
+    assert "직전 응답은 JSON 파싱에 실패" not in base
+
+
+# --- generate_structured ------------------------------------------------------
+def test_success_first_try() -> None:
+    backend = MockBackend([_valid_limit_json()])
+    rep = asyncio.run(generate_structured(
+        backend, "role", "payload", LimitOption, fallback=_fallback
+    ))
+    assert isinstance(rep, LimitOption)
+    assert rep.confidence == 0.88
+    assert len(backend.calls) == 1  # 재시도 없음
+
+
+def test_guided_json_is_model_schema() -> None:
+    """guided_json 으로 리포트 모델의 json_schema 가 백엔드에 전달돼야 한다."""
+    backend = MockBackend([_valid_limit_json()])
+    asyncio.run(generate_structured(backend, "role", "p", LimitOption, fallback=_fallback))
+    assert backend.guided[0] == LimitOption.model_json_schema()
+
+
+def test_retry_then_success() -> None:
+    """1회 깨진 JSON → 2회차 정상. 2번째 호출엔 재시도 지시가 붙는다."""
+    backend = MockBackend(["not json{", _valid_limit_json()])
+    rep = asyncio.run(generate_structured(
+        backend, "role", "payload", LimitOption, fallback=_fallback
+    ))
+    assert isinstance(rep, LimitOption)
+    assert len(backend.calls) == 2
+    assert "직전 응답은 JSON 파싱에 실패" in backend.calls[1][0]["content"]
+
+
+def test_validation_error_triggers_retry() -> None:
+    """JSON 은 되지만 스키마 위반(confidence>1)이면 재시도 사유."""
+    bad = json.dumps({"report_id": "LIM-x", "confidence": 5.0,
+                      "rationale": "r", "uncertainty": "u"})
+    backend = MockBackend([bad, _valid_limit_json()])
+    rep = asyncio.run(generate_structured(
+        backend, "role", "p", LimitOption, fallback=_fallback
+    ))
+    assert isinstance(rep, LimitOption) and rep.confidence == 0.88
+    assert len(backend.calls) == 2
+
+
+def test_three_failures_return_fallback() -> None:
+    """최초 1 + 재시도 2 = 3회 모두 실패 → fallback 리포트(§6)."""
+    backend = MockBackend(["bad", "still bad", "nope"])
+    rep = asyncio.run(generate_structured(
+        backend, "role", "payload", LimitOption, fallback=_fallback, retries=2
+    ))
+    assert isinstance(rep, LimitOption)
+    assert rep.confidence == 0.0
+    assert rep.escalate_reason is not None and "LLM 분석 실패" in rep.escalate_reason
+    assert len(backend.calls) == 3  # 무한 재시도 아님
+
+
+def test_backend_exception_is_retried() -> None:
+    """호출 자체 예외(타임아웃 등)도 재시도 대상."""
+    backend = MockBackend([TimeoutError("call timeout"), _valid_limit_json()])
+    rep = asyncio.run(generate_structured(
+        backend, "role", "p", LimitOption, fallback=_fallback
+    ))
+    assert isinstance(rep, LimitOption) and rep.confidence == 0.88
+    assert len(backend.calls) == 2
+
+
+def test_fallback_report_shape() -> None:
+    """§6 fallback: action 계열 None·confidence 0·escalate_reason 존재."""
+    rep = make_fallback_report(LimitOption, _alert())
+    assert rep.confidence == 0.0
+    assert rep.escalate_reason is not None
+    assert rep.evidence_cards == []
+
+
+# --- _extract_json 방어 -------------------------------------------------------
+def test_extract_json_strips_markdown_fence() -> None:
+    fenced = '```json\n{"a": 1}\n```'
+    assert _extract_json(fenced) == {"a": 1}
+
+
+def test_extract_json_plain() -> None:
+    assert _extract_json('{"a": 1}') == {"a": 1}
