@@ -7,6 +7,7 @@
 - **개정 v2 (2026-07-14)**: §3-5/§4-2 정밀화 — control_limits(현행값) vs limit_corrections(이력) 역할, reference는 `trigger_type` 기준(is_active 비의존), qual_snapshots 상태.
 - **개정 v3 (2026-07-14, 1차 리뷰)**: σ_ref=0 가드(score)·역방향 min-active floor·reference_suspect 디바운스 요건·loader 조용한 오참조.
 - **개정 v4 (2026-07-14, 독립 크로스체크 반영)**: 🔴 **#1 suspect 래칭 해소**(add-only→set/discard, §3-3·§5) · 🔴 **#2 σ_ref=0 가드 역방향까지 확장**(§3-3·§8 — v3는 score만 커버해 여전히 크래시) · **#5 Point 6필드 정정 + GroupState `last_pm_count`**(§4-1·§5 — PM flush 구현 가능화) · **#6 gap_pct 부호**(음수센서 대응 `/|fleet_median|`, §3-2) · **#3 억제=플래그만·core는 전센서 max**(§3-3) · **#4 §5 의사코드 런타임 가드**(setdefault·roster·존재검사) · **#7 reference_id=DB 전용**(§4-3, alert 실으면 2-2) · **#8 분위수 σ_ref 비대칭 주의**(§3-4) · **#9 flush 후 reference stale**(§3-C·§9) · **#10 spike→지속드리프트 테스트**(§7) · 6-1 ε/분해능 상수화·config 권한 정정(§6).
+- **개정 v5 (2026-07-14, 독립 플랜 리뷰 11건)**: 🔴 **#1 `reference_suspect`=fleet_key 튜플 비교**(§3-3·자료구조 — 문자열 비교라 항상 False였음) · 🔴 **#2 flush `None`-가드**(§5 — 첫 wafer 크래시) · 🔴 **#3 생성자 `k_sigma`**(§2) · **#4 rollup 가드**(자료구조) · **#5 `last_dt`/과거드롭/ts파싱**(§5) · **#10 fleet<MIN `discard`**(§5).
 
 - **스코프 원칙**: **코어만**. 가한계 유예·median 제외(B6-3), alert 발행·Context Score 소비(B4-1), tttm_comparisons DB writer(③ 별건), Qual 스냅샷 절대비교(B2 보조축)는 훅/의미만 두고 이월.
 - **결정 이력 (2026-07-14 브레인스토밍)**:
@@ -53,7 +54,7 @@ src/agent_b_spc/
 
 | 모듈 | 역할 | 의존 |
 |---|---|---|
-| `tttm_engine.TTTMEngine` | `(limits, whitelist, window, min_fill, thresholds, excluded=∅)` 주입 → `feed(point)`로 상태 갱신·fleet median·판정 | control_limits_loader 산출물 |
+| `tttm_engine.TTTMEngine` | `(limits, whitelist, *, window, min_fill, thresholds, k_sigma, excluded=∅)` — 값 None이면 config 로드(**#3 `k_sigma` 필수: 분위수 σ_ref 주입점**, Nelson `time_gap_hours` 패턴) → `feed(point)`로 판정 | control_limits_loader 산출물 |
 | `feed(point: Point)` | 챔버 window 갱신 → warm이면 fleet median 재계산 → score·역방향 판정 반환 | Nelson `Point` 재사용 |
 | `chamber_rollup(chamber_id)` | 챔버 sensor-group별 `gap_σ`(fleet_median 캐시에서 **재계산**) → **최악 센서** 1건 롤업 | fleet_median 캐시 |
 
@@ -105,7 +106,7 @@ def reverse_rule(fk, members):        # members = warm·비제외·σ_ref>EPS �
 - **이탈 임계 = warning(B1) 재사용**(2-C). ※ score는 fleet median 대비, 역방향은 baseline 대비 — 같은 2.0이어도 **재는 대상이 다름**(의도).
 - **분모 = active(비제외·σ_ref>EPS) 챔버**(2-B). 코어는 전원 6 → ≥4/6. B6-3가 provisional 제외로 active를 줄이면 "4 고정 vs active 과반" + **min-active floor**(예: active<3이면 역방향 skip — 소수 챔버 '과반' 헛발동 방지; 리뷰 ①)를 **함께** 확정. **코어는 threshold=4 고정이라 무해**(active 2~3에선 이미 4 미달로 자연 미발동).
 - **🔴 #1 래칭 금지**: `suspect_sensors`는 fk별 **현재 상태**(매 wafer set/discard). add-only면 드리프트 해소 후에도 영구 suspect로 남아 B4-1이 영구 에스컬 → 2-D 디바운스·"on/off" 전제가 무의미해짐. 반드시 조건 거짓 시 `discard`.
-- **#3 억제는 플래그만(코어)**: 코어의 `score`/`top_gap_sensor`는 **전(全) 센서 max로 그대로 산출**(suspect 센서 포함 — 안 그러면 suspect 센서가 top이 될 수 없어 `reference_suspect`가 영영 false, 도달 불가). "오염 센서를 6챔버 전부 억제"는 **B4-1의 라우팅 행위**(§9 ③)지 코어의 score 변형이 아님. 챔버 레벨 `reference_suspect`=true = `top_gap_sensor ∈ suspect_sensors`. (구조상 드리프트 4챔버는 오염 median과 gap≈0이라 그 센서가 top이 아니고, **끌려간 무고한 2챔버**에서 top=그 센서 → suspect=true로 뜸 — 의도된 동작, 시나리오 target_chambers가 아니라 나머지 2챔버가 플래그됨.)
+- **#3 억제는 플래그만(코어)**: 코어의 `score`/`top_gap_sensor`는 **전(全) 센서 max로 그대로 산출**(suspect 센서 포함 — 안 그러면 suspect 센서가 top이 될 수 없어 `reference_suspect`가 영영 false, 도달 불가). "오염 센서를 6챔버 전부 억제"는 **B4-1의 라우팅 행위**(§9 ③)지 코어의 score 변형이 아님. 챔버 레벨 `reference_suspect`=true = **`worst_gk[1:](=fleet_key) ∈ suspect_sensors`**(🔴 #1 — **튜플 비교**. `top_gap_sensor`는 센서ID 문자열이라 `"C17" ∈ {(...,"C17")}`은 **항상 False**; rollup이 든 worst_gk의 `gk[1:]`로 판정, `top_gap_sensor=worst_gk[-1]`은 표시용). (구조상 드리프트 4챔버는 오염 median과 gap≈0이라 그 센서가 top이 아니고, **끌려간 무고한 2챔버**에서 top=그 센서 → suspect=true로 뜸 — 의도된 동작, 시나리오 target_chambers가 아니라 **나머지 2챔버가 플래그됨**.)
 - **플래핑(2-D)**: 경계 진동 시 set/discard 반복 → 코어는 순간 판정, 잦은 전이 억제는 B4-1 디바운스(§9 ⑦). W7 Scorecard 떨림 관측 시 K-wafer 지속 조건 추가.
 
 ### 3-4. 분위수 그룹 σ_ref (pin ②)
@@ -118,7 +119,7 @@ def reverse_rule(fk, members):        # members = warm·비제외·σ_ref>EPS �
 
 - ±3σ 등가 분위수 밴드에서 robust σ 역산 — B4-4 ⓐ 트릭과 동일. loader의 `ucl/lcl`만으로 산출.
 - ⚠️ **#8 비대칭 주의**: KEEP\*는 애초에 **치우친(비정규)** 분포라 분위수 관리선을 쓰는 것. 밴드를 단일 대칭 σ_ref=span/6으로 접으면 skew 방향 감도가 뒤틀림(긴 꼬리 쪽 과소·반대쪽 과대 flag). **코어는 대칭 근사 채택(명시적 한계)** — 데모 스코프. 필요 시 방향별 `σ_up=(ucl−center)/k` / `σ_down=(center−lcl)/k`로 확장은 후속. (C17이 KEEP\*면 DoD 감도에 영향 — W7 관측.)
-- ⚠️ **#12 k↔q 결합**: (ucl−lcl)/(2k)는 밴드가 ±k·σ일 때만 σ 복원. `control_limit_k_sigma`(3.0)와 `q_low/q_high`(0.00135/0.99865)는 별개 config라, 누가 분위수만 ±2.5σ로 바꾸면 σ_ref가 **조용히 틀림**. → 구현 시 `Φ⁻¹(q_high) ≈ control_limit_k_sigma` **assert**(로더는 q_low/q_high 미노출이라 config에서 직접 검증).
+- ⚠️ **#12 k↔q 결합**: (ucl−lcl)/(2k)는 밴드가 ±k·σ일 때만 σ 복원. `control_limit_k_sigma`(3.0)와 `q_low/q_high`(0.00135/0.99865)는 별개 config라, 누가 분위수만 ±2.5σ로 바꾸면 σ_ref가 **조용히 틀림**. → 구현 시 `abs(statistics.NormalDist().inv_cdf(q_high) − control_limit_k_sigma) < tol` **assert**(**stdlib** `statistics.NormalDist` — scipy 미도입·median으로 이미 임포트, 근사식 불요). 로더는 q_low/q_high 미노출이라 config에서 직접 검증.
 
 ### 3-5. reference 소스·갱신 규칙 (pin ① — 결정 1 배선)
 
@@ -193,10 +194,14 @@ feed(point):
   σref = sigma_ref(gk)                                      # §3-4
   if σref <= EPS:          log; return []                   # #2 degenerate skip
 
+  try: dt = datetime.fromisoformat(point.timestamp)
+  except ValueError: log; return []                        # #5 파싱 실패 skip
   st = state.setdefault(gk, GroupState())                  # #4 KeyError 방지
-  if point.pm_count > st.last_pm_count  or  point.limit_version != st.last_limit_version:
-        st.window.clear()                                  # 3-C flush (#5: pm_count 비교로 감지)
-  st.last_pm_count = point.pm_count ; st.last_limit_version = point.limit_version
+  if st.last_dt is not None and dt < st.last_dt: log; return []          # #5 엄격 과거 드롭
+  if st.last_pm_count is not None and (point.pm_count > st.last_pm_count  # 🔴 #2 None-가드(첫 wafer 크래시 방지)
+                                       or point.limit_version != st.last_limit_version):
+        st.window.clear()                                  # 3-C flush
+  st.last_pm_count = point.pm_count ; st.last_limit_version = point.limit_version ; st.last_dt = dt
   st.window.append(value)   # deque(maxlen = tttm_window_wafers)
 
   if len(st.window) < min_fill:  return []                 # 3-B warmup (warm ≡ len≥min_fill)
@@ -206,7 +211,7 @@ feed(point):
   members = { g[0]: state[g].center_live
               for g in state
               if g[1:]==fk and warm(state[g]) and g[0] not in excluded and sigma_ref(g) > EPS }
-  if len(members) < MIN_FLEET_CHAMBERS:  return []         # <2 표본이면 판정 보류 (§8)
+  if len(members) < MIN_FLEET_CHAMBERS:  suspect_sensors.discard(fk); return []   # #10 fleet<MIN→discard(래칭 방지) + §8 보류
   fleet_median[fk] = median(members.values())
 
   suspect = reverse_rule(fk, members)                       # §3-3 (set/discard)
@@ -215,7 +220,7 @@ feed(point):
   return [{gk, gap_σ, gap_pct, suspect}]                    # 롤업은 chamber_rollup가 max
 ```
 
-**자료구조**: `state: dict[gk → GroupState{window: deque(maxlen=W), center_live, last_pm_count, last_limit_version}]` (Nelson `_GroupState` 패턴 + `last_pm_count`). `fleet_median`·`suspect_sensors`는 fleet_key 인덱스 캐시(매 wafer 해당 fk만 갱신). `chamber_rollup`은 이 캐시 + 각 gk의 `center_live`로 `gap_σ` **재계산**해 max(저장 안 함, #15).
+**자료구조**: `state: dict[gk → GroupState{window: deque(maxlen=W), center_live, last_pm_count, last_limit_version, last_dt}]` (Nelson `_GroupState` + `last_pm_count`·`last_dt` #5). `fleet_median`·`suspect_sensors`는 fleet_key 캐시(매 wafer 해당 fk만 갱신). **`chamber_rollup`(#4 가드)**: 그 챔버 gk 중 `warm ∧ σ_ref>EPS ∧ fk∈fleet_median`만 골라 `gap_σ` **재계산**(없으면 `None`) → `worst_gk`=argmax|gap_σ| → `score`=|gap_σ|·`top_gap_sensor=worst_gk[-1]`·**`reference_suspect = worst_gk[1:] ∈ suspect_sensors`(#1 fleet_key)**. 저장 안 함(#15).
 
 > **#9 flush 후 reference stale**: `limits`는 생성 시 1회 주입(정적). 코어가 limit_version 변경에 **window flush로 반응**하지만 center_ref/σ_ref는 v1 고정 → 라이브 배선(B4-3) 전엔 flush가 **v1 코어에선 사실상 no-op**(reference 리로드 부재). 재요란 후 새 운전점을 옛 reference로 재는 stale은 provisional 제외(B6-3)가 마스킹 — 둘 다 이월. plan에 "reference 리로드=B4-3" TODO.
 
