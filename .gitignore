@@ -93,3 +93,9 @@ frontend/.vite/
 /PS *.txt
 /EDA_v2/
 /kb_5collections_overview_v1.xlsx
+
+frontend/src.bak-*/
+frontend/tsconfig.tsbuildinfo
+frontend/trav-dashboard/
+zz_ox_test/
+≈È≥ª∫Ò_≈¨∑–.html
