@@ -49,6 +49,8 @@ Thumbs.db
 
 # Logs
 *.log
+# 실행 로그 파생(.log.err 등) — `*.log` 가 못 잡던 것 (2026-07-16)
+*.log.*
 catboost_info/
 
 # Heavy temporary binaries
@@ -57,6 +59,8 @@ pandoc_bin/
 
 # 로컬 전용 보관 (저장소 제외 — 2026-07-03)
 _archive_local/
+# 정리 전 백업(*.pre_cleanup 등) — 26MB. `_archive_local/` 이 못 잡던 것 (2026-07-16)
+_archive/
 images/
 experiments/
 references/
@@ -99,6 +103,10 @@ src/agent_service/script/vision_pipeline/vision_out_test/
 # RAG 소스 크롤러 산출물/내려받은 원본 (재생성 가능)
 src/agent_service/script/rag_sources/error_manual_db/
 src/agent_service/script/rag_sources/process_knowledge_db/
+# MinerU 파싱 산출물 (PDF→md/json, 파이프라인으로 재생성 가능 — vision_out_test 선례) 2026-07-16
+src/agent_service/script/mineru_pipeline/kb_parse/
+src/agent_service/script/mineru_pipeline/mineru_out/
+src/agent_service/script/mineru_pipeline/experiment/exp_out/
 
 frontend/.vite/
 # 대용량 합성 시딩 산출물 — 생성기(scripts/generate_synthetic_cases.py)로 재생성. C 전달은 파일 직접
@@ -109,4 +117,5 @@ frontend/.vite/
 /generate_synthetic_cases.py
 /PS *.txt
 /EDA_v2/
-/kb_5collections_overview_v1.xlsx
+# _v1 없는 파일명도 잡도록 (2026-07-16 — 인라인 주석은 gitignore 에서 패턴 일부로 먹히니 금지)
+/kb_5collections_overview*.xlsx
