@@ -16,6 +16,18 @@
 | `limits/monitoring_whitelist_v1.md` | 판정 카테고리별 요약 | ✅ |
 | `limits/control_limits_ddl_proposal.sql` | `control_limits` 테이블 DDL 제안 — **PM 승인·반영 완료** (`db/init.sql` v4.6, `method`/`q_low`/`q_high` 포함, 2026-07-13 확인) | ✅ |
 
+## SPC 판정 엔진 (B3-1 Nelson / B4-2 TTTM)
+
+| 파일 | 내용 | 상태 |
+|---|---|---|
+| `nelson_engine.py` | **B3-1**: Nelson N1~N8 + 조합②(KEEP\* 분위수 2-track) 판정 엔진 | ✅ |
+| `tttm_engine.py` | **B4-2 코어**: fleet median 대비 개별 outlier(`score`) + baseline 대비 집단 이동(`reference_suspect`) 판정. 입력 `fdc.raw`만(D0 독립). 발행·DB·가한계 제외는 이월(설계 §9) | ✅ 단위 34 |
+| `control_limits_loader.py` | **B3-2**: `control_limits`(is_active) → `(limits, whitelist)` 로더 (Nelson·TTTM 공용 reference 소스) | ✅ |
+| `tttm_writer.py` | **③ writer**: 엔진 `chamber_rollup` dict → `tttm_comparisons` **append-only** INSERT(`rollups_to_rows`·`write_comparisons`). **commit은 호출자 소유**(테스트=rollback / 라이브=commit), 스키마 변경 0(DML only). | ✅ 단위 9 + 왕복 1 |
+
+> 설계·계획: `specs/2026-07-14-tttm-engine-design.md` · `plans/2026-07-14-tttm-engine-plan.md` · ③ writer `specs/2026-07-15-tttm-writer.md`.
+> config 2키(`tttm_window_wafers`/`tttm_window_min_fill`) = `spc:`절 B 권한, **합의안 공식 등재는 PM sync 대기**.
+
 ## 초기 실력치 산출 방법 (B2-1)
 
 ```
