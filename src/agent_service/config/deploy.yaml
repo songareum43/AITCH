@@ -41,3 +41,13 @@ quantization:
 serving:
   engine: vllm                           # D13 vLLM + guided decoding (스키마 토큰 레벨 강제)
   # Ollama는 실험/폴백 경로 (infra/llm-ec2-experiment/) — 프로덕션 서빙은 vLLM
+  #
+  # D21 검증 (2026-07-16 착수 — C4-3 잔여):
+  #   배경: D13(vLLM)은 모델 확정 전(7/06) 원칙으로 결정 / 실제 벤치(D9)는 전부 Ollama →
+  #         "qwen3.6에서 vLLM+guided_json 이 실제 도나"와 "우리 부하가 vLLM 을 정당화하나"가 미검증.
+  #   인프라: infra/llm-ec2-experiment 가 serving_engine = ollama | vllm | both 지원.
+  #           both = 같은 박스에서 순차 비교(48GB VRAM 에 FP8 35B + Ollama Q4 동시 적재 불가).
+  #   모델:   vLLM = Qwen/Qwen3.6-35B-A3B-FP8 (공식 FP8 — L40S/g6e 는 Ada FP8 HW지원)
+  #           g5(A10G)는 FP8 불가 → QuantTrio/Qwen3.6-35B-A3B-AWQ 등 AWQ 대안
+  #   측정:   src/agent_service/compare_serving_engines.py (storm 부하 → p50/p95·처리량·JSON유효율)
+  #   결정:   측정 결과는 "D13 유지 vs Ollama 폴백"의 근거 자료 — 최종 확정은 PM 과 함께.

@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 # LLM lab 부팅 스크립트 — stateless.
-# 1) S3에서 모델을 로컬로 sync  2) Ollama 설치·기동  3) 모델 등록
+# 1) S3 모델 sync  2~3) Ollama 설치·기동·모델 등록  4) vLLM 준비  5) 임베딩(옵션)
+#
+# serving_engine (C4-3 / D21 검증):
+#   ollama — 기존 경로(기본·하위호환)
+#   vllm   — vLLM 단독 기동
+#   both   — 둘 다 설치. 48GB VRAM에 FP8 35B + Ollama Q4 동시 적재 불가 → 부팅은 Ollama,
+#            `sudo use_vllm.sh` / `sudo use_ollama.sh` 로 전환하며 순차 비교.
 set -euxo pipefail
 
 LOG=/var/log/llm-bootstrap.log
@@ -11,13 +17,17 @@ REGION="${region}"
 MODEL_S3_URI="${model_s3_uri}"
 OLLAMA_MODEL="${ollama_model}"
 QUANTIZATION="${quantization}"   # deploy.yaml D22 (Ollama 경로 = GGUF Q4_K_M)
+SERVING_ENGINE="${serving_engine}"
 MODEL_DIR=/opt/models
-echo "[bootstrap] expected quantization (deploy.yaml D22): $QUANTIZATION"
+echo "[bootstrap] serving_engine=$SERVING_ENGINE / expected quantization (deploy.yaml D22): $QUANTIZATION"
 
 export DEBIAN_FRONTEND=noninteractive
 export AWS_DEFAULT_REGION="$REGION"
 # Ollama가 외부(11434)에서 접근 가능하도록
 export OLLAMA_HOST=0.0.0.0:11434
+# cloud-init 환경엔 HOME 이 없다 → ollama CLI 가 기동 시 홈 조회하며 panic("$HOME is not defined").
+# 부팅 시 자동 pull 경로가 조용히 실패(|| WARN)하던 원인. 2026-07-16 실측 후 수정.
+export HOME=/root
 
 # ---- 1) S3 -> 로컬 모델 sync ------------------------------------------------
 mkdir -p "$MODEL_DIR"
@@ -25,6 +35,11 @@ mkdir -p "$MODEL_DIR"
 command -v aws >/dev/null 2>&1 || (apt-get update -y && apt-get install -y awscli)
 echo "[bootstrap] syncing $MODEL_S3_URI -> $MODEL_DIR"
 aws s3 sync "$MODEL_S3_URI" "$MODEL_DIR" --only-show-errors
+
+# ---- 2~3) Ollama 경로 (serving_engine = ollama | both) ---------------------
+if [ "$SERVING_ENGINE" = "vllm" ]; then
+echo "[bootstrap] serving_engine=vllm — Ollama 설치/등록 건너뜀"
+else
 
 # ---- 2) Ollama 설치 (systemd 서비스 등록) ----------------------------------
 if ! command -v ollama >/dev/null 2>&1; then
@@ -73,7 +88,58 @@ else
   fi
 fi
 
-# ---- 4) (옵션) 임베딩 비교 실험 환경 ---------------------------------------
+fi   # end: serving_engine != vllm (Ollama 경로)
+
+# ---- 4) vLLM 경로 (serving_engine = vllm | both) ----------------------------
+# 공식 vLLM Docker 이미지 사용 — AMI(DL Base)에 Docker + NVIDIA container toolkit 프리로드.
+# 모델 가중치는 컨테이너가 HF에서 직접 받는다(공식 FP8 — D9 qwen3.6 / deploy.yaml fp8).
+# guided_json(D13)은 "요청 단위" 파라미터라 서버는 기본 기동으로 충분하다.
+if [ "$SERVING_ENGINE" != "ollama" ]; then
+  echo "[bootstrap] vLLM 준비: model=${vllm_model} port=${vllm_port} max_len=${vllm_max_model_len}"
+  mkdir -p /opt/hf-cache
+  HF_ENV=""
+  if [ -n "${hf_token}" ]; then HF_ENV="-e HF_TOKEN=${hf_token}"; fi
+  docker pull vllm/vllm-openai:latest
+
+  # --- 엔진 전환 스크립트 (VRAM 공유 → 동시 기동 불가, 순차 비교용) ---
+  cat >/usr/local/bin/use_vllm.sh <<VSW
+#!/usr/bin/env bash
+set -euo pipefail
+systemctl stop ollama 2>/dev/null || true
+docker rm -f vllm 2>/dev/null || true
+docker run -d --name vllm --gpus all --ipc=host \
+  -p ${vllm_port}:8000 -v /opt/hf-cache:/root/.cache/huggingface $HF_ENV \
+  vllm/vllm-openai:latest \
+  --model ${vllm_model} --max-model-len ${vllm_max_model_len}
+echo "vLLM 기동 — 가중치 다운로드/로딩에 수 분. 로그: docker logs -f vllm"
+echo "준비 확인: curl -sf http://127.0.0.1:${vllm_port}/v1/models"
+VSW
+  chmod +x /usr/local/bin/use_vllm.sh
+
+  cat >/usr/local/bin/use_ollama.sh <<'OSW'
+#!/usr/bin/env bash
+set -euo pipefail
+docker rm -f vllm 2>/dev/null || true
+systemctl start ollama
+echo "Ollama 기동 (vLLM 중지됨)."
+OSW
+  chmod +x /usr/local/bin/use_ollama.sh
+
+  if [ "$SERVING_ENGINE" = "vllm" ]; then
+    /usr/local/bin/use_vllm.sh
+  else
+    # both: 지금 기동하면 Ollama와 VRAM 충돌 → 서버는 안 띄우고 "가중치만" 미리 받아둔다.
+    # 어차피 Ollama pull 로 기다리는 부팅 창을 활용 → use_vllm.sh 전환이 즉시(실험 시간·비용 절약).
+    echo "[bootstrap] both 모드 — vLLM 가중치 사전 다운로드 (${vllm_model})"
+    docker run --rm -v /opt/hf-cache:/root/.cache/huggingface $HF_ENV \
+      --entrypoint python3 vllm/vllm-openai:latest \
+      -c "from huggingface_hub import snapshot_download; snapshot_download('${vllm_model}')" \
+      || echo "[bootstrap] WARN: vLLM 가중치 사전 다운로드 실패 — use_vllm.sh 시 재시도됨"
+    echo "[bootstrap] serving_engine=both — 부팅은 Ollama. vLLM 전환: sudo use_vllm.sh (가중치 캐시됨)"
+  fi
+fi
+
+# ---- 5) (옵션) 임베딩 비교 실험 환경 ---------------------------------------
 # LLM(Ollama)과 별개 워크로드. Python venv + FlagEmbedding/ST + 코드/KB 번들(S3).
 # 실행은 온디맨드: SSM 접속 후 `run_embedding.sh`.
 if [ "${enable_embedding}" = "true" ]; then

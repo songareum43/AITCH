@@ -125,7 +125,7 @@ resource "aws_iam_instance_profile" "instance" {
 # ---- 보안 그룹 -------------------------------------------------------------
 resource "aws_security_group" "instance" {
   name        = "${var.name}-sg"
-  description = "LLM lab: SSH + Ollama, restricted to allowed_cidr"
+  description = "LLM lab: SSH + Ollama/vLLM, restricted to allowed_cidr"
   vpc_id      = data.aws_vpc.default.id
 
   dynamic "ingress" {
@@ -150,6 +150,19 @@ resource "aws_security_group" "instance" {
     }
   }
 
+  # vLLM OpenAI 호환 API (serving_engine = vllm | both). Ollama와 동일하게 인증이 없으므로
+  # allowed_cidr(본인 IP/32) 밖으로 열지 말 것.
+  dynamic "ingress" {
+    for_each = (var.expose_vllm_port && var.serving_engine != "ollama") ? [1] : []
+    content {
+      description = "vLLM OpenAI API"
+      from_port   = var.vllm_port
+      to_port     = var.vllm_port
+      protocol    = "tcp"
+      cidr_blocks = [var.allowed_cidr]
+    }
+  }
+
   egress {
     description = "all outbound"
     from_port   = 0
@@ -166,6 +179,12 @@ locals {
     model_s3_uri = local.model_s3_uri
     ollama_model = var.ollama_model_name
     quantization = var.model_quantization
+    # vLLM 경로 (serving_engine = vllm | both) — C4-3 / D21 검증
+    serving_engine     = var.serving_engine
+    vllm_model         = var.vllm_model
+    vllm_port          = var.vllm_port
+    vllm_max_model_len = var.vllm_max_model_len
+    hf_token           = var.hf_token == null ? "" : var.hf_token
     # 임베딩 실험 (enable_embedding=false면 부팅 스크립트에서 스킵)
     enable_embedding = var.enable_embedding
     bundle_s3_uri    = "s3://${var.model_s3_bucket}/${var.embedding_bundle_s3_key}"

@@ -1,7 +1,7 @@
 # LLM 실험용 GPU EC2 (Terraform)
 
 로컬 LLM을 올려 실험하기 위한 **일회성/stateless** GPU 스팟 인스턴스.
-모델은 S3에 두고 부팅 시 받아오며, Ollama로 서빙한다. `terraform destroy` 한 번으로 전부 정리된다.
+모델은 S3에 두고 부팅 시 받아오며, **Ollama / vLLM** 으로 서빙한다. `terraform destroy` 한 번으로 전부 정리된다.
 
 ## 구성
 
@@ -11,9 +11,33 @@
 | 인스턴스 | GPU **스팟** (기본 `g5.xlarge` A10G 24GB / 권장 `g6e.xlarge` L40S 48GB) — `deploy.yaml` D20, `one-time` 요청 |
 | AMI | Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 22.04) — 드라이버·CUDA·Docker·awscli 프리로드 |
 | 스토리지 | 루트 gp3만, `delete_on_termination=true` (stateless) |
-| 모델 | S3 → 부팅 시 `/opt/models`로 `aws s3 sync` |
-| 서빙 | Ollama, `0.0.0.0:11434` |
+| 모델 | Ollama: S3 `/opt/models` sync 또는 레지스트리 pull · vLLM: HF 다운로드(`/opt/hf-cache`) |
+| 서빙 | `serving_engine` = **ollama**(`:11434`) / **vllm**(`:8000`) / **both** |
 | 접속 | SSM Session Manager(키페어 불필요) + 선택적 SSH |
+
+## 서빙 엔진 선택 (`serving_engine`) — C4-3 / D21 검증
+
+| 값 | 동작 |
+|---|---|
+| `ollama` (기본) | 기존 경로. Ollama만 설치·기동 |
+| `vllm` | vLLM(공식 Docker)만 기동. `vllm_model` 기본 = `Qwen/Qwen3.6-35B-A3B-FP8` |
+| `both` | 둘 다 설치 + **가중치 사전 다운로드**. 부팅은 Ollama, `sudo use_vllm.sh` 로 전환 |
+
+> **`both` 가 순차 전환인 이유**: L40S 48GB 에 FP8 35B(~35GB) + Ollama Q4(~20GB) **동시 적재 불가**.
+> 같은 박스·같은 GPU 에서 **순차 측정**해야 공정한 비교가 된다.
+
+```bash
+# 엔진 전환 (SSM 접속 후)
+sudo use_vllm.sh     # Ollama 중지 → vLLM 기동 (가중치는 부팅 때 캐시됨 → 즉시)
+sudo use_ollama.sh   # vLLM 중지 → Ollama 기동
+
+# 비교 측정 (노트북에서 두 엔드포인트로)
+python src/agent_service/compare_serving_engines.py \
+  --vllm-url http://<ip>:8000 --storm-size 8 --report bench.md
+```
+
+- **FP8/AWQ**: `g6e`(L40S, Ada)는 FP8 HW 지원 → 공식 FP8 권장. `g5`(A10G)는 FP8 불가 → AWQ 대안으로 `vllm_model` 교체.
+- **guided_json**(D13)은 요청 단위 파라미터라 서버는 기본 기동으로 충분하다.
 
 인스턴스에는 상태를 남기지 않는다. 모델·설정은 전부 S3(모델)와 TF(인프라)가 소스.
 

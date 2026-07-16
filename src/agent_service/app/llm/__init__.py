@@ -6,6 +6,7 @@
 
   · prompts.py — §0 공통 시스템블록 + JSON 지시/예시 + 재시도 지시 조립
   · client.py  — LlmBackend Protocol · MockBackend(골격/테스트) · generate_structured(재시도+fallback)
+  · vllm.py    — VllmBackend: LlmBackend 의 실제 구현 (vLLM/Ollama 등 OpenAI 호환 엔드포인트 호출)
 """
 
 from __future__ import annotations
@@ -19,10 +20,12 @@ from .prompts import (
     SYSTEM_BLOCK_V1,
     build_messages,
 )
+from .vllm import VllmBackend
 
 __all__ = [
     "LlmBackend",
     "MockBackend",
+    "VllmBackend",
     "generate_structured",
     "SYSTEM_BLOCK_V1",
     "build_messages",

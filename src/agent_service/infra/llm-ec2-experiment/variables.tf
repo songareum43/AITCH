@@ -26,10 +26,58 @@ variable "instance_type" {
 }
 
 variable "model_quantization" {
-  # deploy.yaml D22: Ollama 경로는 GGUF Q4_K_M. (vLLM 경로 AWQ/FP8는 이 실험 밖 — 프로덕션 서빙)
+  # deploy.yaml D22: Ollama 경로는 GGUF Q4_K_M. vLLM 경로(FP8/AWQ)는 아래 serving_engine 참조.
   description = "S3에 올릴 GGUF 양자화 (deploy.yaml D22, Ollama 경로). 문서·검증용."
   type        = string
   default     = "q4_k_m"
+}
+
+# ---- 서빙 엔진 선택 (C4-3 / D21 검증: Ollama vs vLLM 비교) --------------------
+# both = 둘 다 설치하되 스위치 스크립트로 하나씩 기동. 48GB VRAM에 FP8 35B + Ollama Q4 20B
+# 동시 적재 불가(합 55GB) → 순차 비교. 같은 박스/GPU라 공정 비교.
+variable "serving_engine" {
+  description = "서빙 엔진: ollama(기본·하위호환) | vllm | both(비교 실험)."
+  type        = string
+  default     = "ollama"
+
+  validation {
+    condition     = contains(["ollama", "vllm", "both"], var.serving_engine)
+    error_message = "serving_engine 은 ollama | vllm | both 중 하나."
+  }
+}
+
+variable "vllm_model" {
+  # D9=qwen3.6(2026-07-14 3파전 확정). L40S(g6e)는 Ada FP8 HW지원 → 공식 FP8 권장.
+  # g5(A10G)면 FP8 불가 → AWQ 대안: "QuantTrio/Qwen3.6-35B-A3B-AWQ".
+  description = "vLLM 서빙 모델 (HF repo). 기본 = 공식 FP8 (deploy.yaml quantization.vllm_l40s_alt=fp8)."
+  type        = string
+  default     = "Qwen/Qwen3.6-35B-A3B-FP8"
+}
+
+variable "vllm_port" {
+  description = "vLLM OpenAI 호환 포트 (/v1/chat/completions)."
+  type        = number
+  default     = 8000
+}
+
+variable "expose_vllm_port" {
+  description = "true면 vllm_port 를 allowed_cidr 에 개방(하네스가 노트북에서 접근). false면 SSM/SSH만."
+  type        = bool
+  default     = true
+}
+
+variable "vllm_max_model_len" {
+  # 모델 기본 컨텍스트가 262k라 KV 캐시가 VRAM을 잠식 → 실험은 짧게 제한(리포트 입출력엔 충분).
+  description = "vLLM --max-model-len. 실험용 제한값 (VRAM 여유 확보)."
+  type        = number
+  default     = 8192
+}
+
+variable "hf_token" {
+  description = "HuggingFace 토큰(선택). 다운로드 레이트리밋/게이트 회피용. null이면 미설정."
+  type        = string
+  default     = null
+  sensitive   = true
 }
 
 variable "spot_max_price" {

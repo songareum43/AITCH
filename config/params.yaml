@@ -91,8 +91,8 @@ llm:                                    # 운용 방침: 로컬 LLM + AWS GPU �
   embedding_model: bge-m3               # D7 ✅확정 (C 벤치 2026-07-09, g6e — 골든셋 47문항 MRR 0.901 1위, hybrid dense+sparse)
   embedding_mode: hybrid                # D7 dense+sparse (dense 단독 0.890 대비 우위)
   kb_seed_target_chunks: 10000          # D8 KB 5타입 합산 목표 — ✅달성 (7/11 실측 13,481청크, W6 목표 3주 선행)
-  gen_model: qwen3:30b-a3b              # D9 ✅확정 (C 재대결 2026-07-10 — 판정 11/12·action 12/12·순수지연 1.8s, exaone 9/12 대비). exaone3.5:32b = 리포트 폴백 보류
-                                        #   ※ 리포트 영어 사고과정 누출은 /no_think + num_predict 상향으로 해결 (JSON 출력엔 무영향). ⚠ 최종 LLM 재확인 중(사용자)
+  gen_model: qwen3.6:35b-a3b            # D9 ✅확정 (C 3파전 재대결 2026-07-14 — 3.6 판정 11/12 최상, 3.0·3.5 각 9/12. 리포트·RAG도 3.6 견고). exaone3.5:32b = 리포트 폴백 보류
+                                        #   ※ 3.0의 리포트 영어 CoT 누출은 3.5부터 해소(3.6 정상). 근거: notes/벤치마크_리포트/llm/llm_qwen_3way_요약.md
   temperature: 0.15                     # D10 (0.1~0.2 — 벤치로 최종화)
   max_output_tokens: 2000               # D11 (리포트 템플릿 확정 후 재조정)
   seed: 42                              # D12 시연 재현성
