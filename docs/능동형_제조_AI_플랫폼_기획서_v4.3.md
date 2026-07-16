@@ -421,7 +421,7 @@ UCL/LCL_new      = Limit_center_new ± k·σ_recent
 
 발동 조건 = f( drift_score, pm_flag(C33), tttm_score, nelson_rule_pattern )
 안전 장치:
-- 1회 재설정 폭 상한 (예: ±5%) — 진짜 열화를 기준선 이동으로 가리는 것 방지
+- 1회 재설정 폭 상한 (예: 0.5σ) — 진짜 열화를 기준선 이동으로 가리는 것 방지
 - Seasoning 기간(PM 직후 24~48h) 데이터는 재산정 표본에서 제외
 - 재설정 후 섀도 평가 (신규 한계 병행 적용 N wafer) 통과 시 정식 반영
 ```

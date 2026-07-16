@@ -203,53 +203,15 @@ PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드
 
 > **멤버십 저장 (P4-3, 2026-07-13)**: 알람↔Incident 편입은 `incident_alerts`(신규 테이블 — **정본**)에 기록. `spc_violations.incident_id`는 B 엔진 가동 후 옵션 스탬프(정본 아님). 병합축은 dev에서 **시간**(params `incident.merge_gap_sec`) — mock `timestamp`=wall-clock이라 wafer-gap(B5) literal 불가, 실물 정합은 params 주석. 채번 `INC-<YYYYMMDD>-<CHAMBER>-<SEQ>`, 구현 `src/orchestrator/incident_grouper.py`(PM 소유). 오프셋 at-least-once(수동 커밋) + `alert_id` UNIQUE로 idempotent.
 
-## 5. 🔧 [C 통합 Agent → Supervisor 노드] 병렬 리포트 3종 *(v4.5)*
+## 5. 🔧 [C 통합 Agent → Supervisor 노드] 병렬 리포트 3종 *(v4.5 / 2026-07-16 슬림화 — 스키마 정본 일원화, C 요청)*
 
 - 전달: DB `recipe_corrections`(옵션①), `limit_corrections`(옵션②), `agent_reports`(옵션③ 및 통합) 적재 → 그래프 내 수합 / `fdc.correction`에 권고 로깅
-
-**옵션① Recipe Tuning 리포트** *(v4.5 신설 — SHAP + Process KB 기반)*
-
-```json
-{
-  "report_id": "RCP-20260713-001",
-  "incident_id": "INC-20260713-SIMCH3-001",
-  "recipe_tuning": {
-    "recipe_id": "C6_0", "step": 4,
-    "parameter_id": "C1", "parameter_name": "RF_Power_Set",
-    "value_current": 118.0, "value_proposed": 116.5, "delta_pct": -1.3,
-    "shap_basis": [ {"sensor": "C11", "contribution": 0.58, "direction": "high"} ],
-    "expected_effect": "predicted_c65 -12% (Limit Simulation)"
-  },
-  "rag_evidence": [ { "case_id": "CASE-...", "similarity": 0.88, "source": "Process Knowledge DB" } ],
-  "hypothesis": "process_condition_shift",
-  "confidence": 0.82
-}
-```
-
-**옵션② 실력치 재설정 리포트** *(구 v4.4 "옵션①"에서 번호 이동 — Recipe R2R가 옵션① 신설되며 밀림. limit_option)*
-
-```json
-{
-  "report_id": "LIM-20260713-001",
-  "incident_id": "INC-20260713-SIMCH3-001",
-  "limit_analysis": {
-    "sensor": "C11",
-    "window": "settled",
-    "limit_version_current": "v1",
-    "center_current": -310.0,
-    "center_proposed": -297.3,
-    "delta_pct": 4.1,
-    "engine_source": "B 실력치 엔진 API",
-    "predicted_false_alarm_reduction_pct": 62.0,
-    "shadow_eval_wafers": 30
-  },
-  "rag_evidence": [ { "case_id": "CASE-...", "similarity": 0.91, "action": "실력치 +4.0% 재설정", "result": "가성알람 62% 감소, 미탐 0건", "source": "Limit Change Log DB" } ],
-  "hypothesis": "benign_shift",
-  "confidence": 0.88
-}
-```
-
-**옵션③ 정비 리포트** *(구 v4.4 "옵션②"에서 번호 이동. manual_option)* — v4.2의 5절 포맷 유지하되 `alert_id` → `incident_id`, `hypothesis: "true_fault"` 필드 추가.
+- **스키마 정본 = `docs/Agent_프롬프트_라이브러리_v1.md`** — 옵션① Recipe Tuning은 라이브러리 §1, 옵션② 실력치 재설정은 §2, 옵션③ 정비는 §3의 "출력 스키마(guided_json)"가 유일한 필드 정의다 (소유 C). 본 절에 있던 구 JSON 예시 2건은 정본과 불일치(중첩 `recipe_tuning` 구조 · `report_id`에 CHAMBER 누락 · `hypothesis` enum 축소 등)로 **삭제** (2026-07-16, C 요청 — 이중 유지보수 방지). 이후 리포트 필드 변경은 라이브러리 PR로만 하며, §2-2 스키마 변경 규칙(소비자 리뷰 승인)을 동일 적용한다.
+- 계약이 강제하는 **불변 요건** (라이브러리가 바뀌어도 유지):
+  - 공통 필수 키: `report_id` · `incident_id` · `hypothesis` · `confidence` · `rag_evidence[]`
+  - `report_id` = 6-4 업무 ID 포맷 **`<PREFIX>-<YYYYMMDD>-<CHAMBER>-<SEQ>`** (옵션① `RCP` / ② `LIM` / ③ `MNT`)
+  - 수치의 출처: 옵션①은 **B5-4 Recipe 정량 API**, 옵션②는 **B 실력치 재산정 API** 산출값을 그대로 사용 — C가 수치를 재계산·수정하는 것 금지 ('정량은 B, 근거는 C' RnR 경계)
+  - 옵션③ 계보: 구 v4.4 "옵션②"에서 번호 이동, v4.2의 5절 포맷 계승 (`alert_id` → `incident_id` 치환, `hypothesis: "true_fault"`)
 
 ## 6. 📑 [Supervisor(C 로직) → 승인 게이트 → Dashboard] 통합 Brief — `fdc.agent`
 
