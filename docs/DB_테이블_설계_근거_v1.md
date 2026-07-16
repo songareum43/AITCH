@@ -43,7 +43,7 @@
 
 | 테이블 | Writer → Reader | 왜 못 합치나 |
 |---|---|---|
-| `limit_corrections` | B 엔진 산출 → 승인 → **B가 SPC 한계 갱신** | `fdc.correction` 토픽은 correction_type으로 통합돼 있지만, 테이블은 컬럼 구조가 완전히 다름 (limit: center/ucl/lcl/섀도 평가 vs recipe: parameter/delta/SHAP/적용 후 검증). 통합 시 행마다 절반이 NULL + 소비자(B vs 시뮬레이터)가 매번 type 필터. **"토픽은 라우팅이라 통합이 이득, 테이블은 스키마라 분리가 이득"** — 같은 데이터라도 계층마다 최적이 다름 |
+| `limit_corrections` | B 엔진 산출 → 승인 → **B가 SPC 한계 갱신** | `fdc.correction` 토픽은 correction_type으로 통합돼 있지만, 테이블은 컬럼 구조가 완전히 다름 (limit: center/ucl/lcl/섀도 평가 vs recipe: parameter/delta/SHAP/적용 후 검증). 통합 시 행마다 절반이 NULL + 소비자(B vs 시뮬레이터)가 매번 type 필터. **"토픽은 라우팅이라 통합이 이득, 테이블은 스키마라 분리가 이득"** — 같은 데이터라도 계층마다 최적이 다름. *(2026-07-16 `delta_sigma` FLOAT 추가 — B4-3 요청·PM 승인: A2 0.5σ/A3 1.0σ 상한의 사이클 누적을 σ로 합산하기 위해 이동량을 σ 단위로 병행 저장. delta_pct는 그룹별 σ 환산율이 달라 역산 부정확. 헌법 3-2 추가만)* |
 | `recipe_corrections` | C 권고 → 승인 → **시뮬레이터가 setpoint 반영** | 〃 |
 | `control_limits` *(v4.6 신규 — B 제안·PM 승인 2026-07-10)* | B 산출·시딩 → **Nelson 엔진이 현행 선(is_active) 조회** | limit_corrections는 "변경 이력"(무슨 일이 있었나), 이 테이블은 "현행 상태"(지금 선이 뭔가) — grain·용도·조회 패턴이 다름. 이력에서 현행을 매번 재구성하면 판정 핫패스에 최신 버전 집계 쿼리가 낌. method(sigma/quantile — 헌법 1-1 예외 2)·q_low/q_high 포함, is_active 부분 유니크로 그룹당 현행 1행 보장 |
 | `agent_reports` | C (Supervisor 통합 결과) | Brief 렌더링용 스냅샷. 옵션 JSONB가 corrections와 일부 중복인 건 사실이나, 이건 "승인 화면에 보여준 그대로"를 동결하는 감사 목적의 의도적 중복 (corrections 행은 이후 상태가 변함) |

@@ -1,90 +1,48 @@
-// S0 상단 관제 스트립 — fleet 세그먼트 + heartbeat + 시계 + Pending + 테마 토글
-import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
-import { Bell, Moon, Sun } from "lucide-react";
+// AURA 톱바 클론 — 검색 필드 + 상태 칩 + 테마 토글 + 아바타
+import { Search, Sun, Moon } from "lucide-react";
+import { Link } from "react-router-dom";
 import { useGlobal } from "../state/GlobalContext";
-import { CHAMBER_SUMMARIES } from "../mock/monitoring";
-
-const SEG_FG: Record<string, string> = {
-  NORMAL: "var(--status-normal-bg)",
-  WARNING: "var(--status-warning-fg)",
-  CRITICAL: "var(--status-critical-fg)",
-  INHIBIT: "var(--status-inhibit-fg)",
-  PM_QUAL: "var(--status-pm-fg)",
-};
 
 export default function TopBar() {
-  const { pendingCount, heartbeatOk, lastDataAt, theme, toggleTheme, setChamber } = useGlobal();
-  const nav = useNavigate();
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const t = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(t);
-  }, []);
+  const { pendingCount, mockMode, heartbeatOk, theme, toggleTheme } = useGlobal();
 
   return (
-    <header
-      className="flex h-12 items-center gap-5 border-b px-4"
-      style={{ background: "var(--surface)", borderColor: "var(--border)" }}
-    >
-      {/* Fleet 세그먼트 (관제벽) — 이상 챔버만 유채색 */}
-      <div className="flex items-center gap-1" title="Fleet 상태 — 클릭 시 해당 챔버 필터">
-        {CHAMBER_SUMMARIES.map((c) => {
-          const abnormal = c.status !== "NORMAL";
-          return (
-            <button
-              key={c.chamberId}
-              onClick={() => { setChamber(c.chamberId); nav("/"); }}
-              className="mono flex h-6 w-9 items-center justify-center text-[9px] font-bold transition-opacity hover:opacity-75"
-              style={{
-                background: abnormal ? SEG_FG[c.status] : "var(--surface-2)",
-                color: abnormal ? "var(--surface)" : "var(--text-muted)",
-                border: "1px solid var(--border)",
-              }}
-            >
-              {c.chamberId.replace("SIM_CH_", "CH")}
-            </button>
-          );
-        })}
+    <header className="flex items-center gap-4 px-6 pb-2 pt-5">
+      {/* 검색 (AURA: Search nodes, tasks or regions...) */}
+      <div className="search-field w-[340px] max-w-full">
+        <Search size={14} color="var(--text-faint)" />
+        <input
+          placeholder="챔버, 인시던트, wafer 검색…"
+          className="w-full bg-transparent text-[12.5px] outline-none"
+          style={{ color: "var(--text)" }}
+        />
       </div>
 
-      <div className="mono text-[10.5px] uppercase tracking-[0.1em]"
-        style={{ color: heartbeatOk ? "var(--status-pm-fg)" : "var(--status-critical-fg)" }}>
-        <span className="live-dot mr-1.5" style={{ background: "currentcolor" }} />
-        {heartbeatOk ? "PIPELINE LIVE" : "LINK LOST"}
+      <div className="ml-auto flex items-center gap-3">
+        {/* 파이프라인 상태 (AURA: Epoch 424: Synced 100%) */}
+        <span className={`chip ${mockMode ? "chip-neutral" : heartbeatOk ? "chip-good" : "chip-crit"}`}>
+          <span className="dot" style={{ background: mockMode ? "var(--text-faint)" : heartbeatOk ? "var(--good)" : "var(--crit)" }} />
+          {mockMode ? "Mock data" : heartbeatOk ? "Kafka: Synced" : "단절"}
+        </span>
+
+        {/* 결정 대기 */}
+        <Link to="/incidents" className={`chip ${pendingCount ? "chip-warn" : "chip-neutral"}`}>
+          결정 대기 {pendingCount}
+        </Link>
+
+        {/* 테마 */}
+        <button type="button" onClick={toggleTheme} aria-label="테마 전환"
+          className="flex h-9 w-9 items-center justify-center rounded-full"
+          style={{ background: "var(--widget)", border: "1px solid var(--border)", color: "var(--text-muted)", boxShadow: "var(--shadow-widget)" }}>
+          {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
+        </button>
+
+        {/* 아바타 */}
+        <span className="flex h-9 w-9 items-center justify-center rounded-full text-[12px] font-bold"
+          style={{ background: "var(--accent-soft)", color: "var(--accent)" }}>
+          윤
+        </span>
       </div>
-
-      <div className="flex-1" />
-
-      <span className="mono text-[11px] tabular-nums" style={{ color: "var(--text-muted)" }}>
-        RX {lastDataAt ? new Date(lastDataAt).toLocaleTimeString("ko-KR", { hour12: false }) : "--:--:--"}
-      </span>
-      <span className="mono text-[13px] font-bold tabular-nums" style={{ color: "var(--text)" }}>
-        {now.toLocaleTimeString("ko-KR", { hour12: false })}
-      </span>
-
-      <Link
-        to="/incidents"
-        title="승인 큐 (S3)"
-        className="mono flex items-center gap-1.5 border px-2.5 py-1 text-[11px] font-bold transition-colors hover:bg-[var(--surface-2)]"
-        style={{
-          borderColor: pendingCount > 0 ? "var(--status-warning-fg)" : "var(--border)",
-          color: pendingCount > 0 ? "var(--status-warning-fg)" : "var(--text-muted)",
-          borderRadius: 2,
-        }}
-      >
-        <Bell size={12} strokeWidth={2.4} />
-        PENDING {pendingCount}
-      </Link>
-
-      <button
-        onClick={toggleTheme}
-        title={theme === "dark" ? "라이트 모드" : "다크 모드"}
-        className="flex h-7 w-7 items-center justify-center border transition-colors hover:bg-[var(--surface-2)]"
-        style={{ borderColor: "var(--border)", color: "var(--text-muted)", borderRadius: 2 }}
-      >
-        {theme === "dark" ? <Sun size={13} /> : <Moon size={13} />}
-      </button>
     </header>
   );
 }
