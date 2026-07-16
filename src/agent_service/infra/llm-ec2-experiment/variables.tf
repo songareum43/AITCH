@@ -47,11 +47,16 @@ variable "serving_engine" {
 }
 
 variable "vllm_model" {
-  # D9=qwen3.6(2026-07-14 3파전 확정). L40S(g6e)는 Ada FP8 HW지원 → 공식 FP8 권장.
-  # g5(A10G)면 FP8 불가 → AWQ 대안: "QuantTrio/Qwen3.6-35B-A3B-AWQ".
-  description = "vLLM 서빙 모델 (HF repo). 기본 = 공식 FP8 (deploy.yaml quantization.vllm_l40s_alt=fp8)."
+  # D9=qwen3.6(2026-07-14 3파전 확정). 기본 = AWQ 4bit (deploy.yaml quantization.vllm=awq_4bit).
+  #
+  # ⚠️ 2026-07-16 실측: 공식 FP8("Qwen/Qwen3.6-35B-A3B-FP8")은 **단일 L40S(48GB)에서 OOM**.
+  #    가중치 35GB 적재 후 KV 캐시(initialize_kv_cache_tensors)에서 1GB 못 잡고 죽는다
+  #    (torch.OutOfMemoryError — 가용 44.39GiB 중 여유 1GB). "Ada는 FP8 HW지원"만 보고 고르면 실패.
+  #    → AWQ 4bit(~20GB)면 KV 캐시로 ~24GB가 남아 여유. deploy.yaml 원래 기본값이 옳았다.
+  #    FP8 을 쓰려면 더 큰 GPU 또는 멀티 GPU(tensor-parallel)가 필요.
+  description = "vLLM 서빙 모델 (HF repo). 기본 = AWQ 4bit — L40S 단일 GPU 에서 FP8 은 KV 캐시 OOM."
   type        = string
-  default     = "Qwen/Qwen3.6-35B-A3B-FP8"
+  default     = "QuantTrio/Qwen3.6-35B-A3B-AWQ"
 }
 
 variable "vllm_port" {

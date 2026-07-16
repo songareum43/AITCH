@@ -16,6 +16,8 @@ import asyncio
 import logging
 
 from .config import Settings
+from .llm.client import LlmBackend
+from .llm.factory import make_backend
 from .schemas.alert import AlertModel
 from .schemas.report import OptionReport
 from .tools import TOOLS, AgentTool
@@ -30,17 +32,30 @@ def gate_open(alert: AlertModel, settings: Settings) -> bool:
 
 
 async def fan_out(
-    alert: AlertModel, tools: tuple[AgentTool, ...] = TOOLS
+    alert: AlertModel,
+    backend: LlmBackend,
+    settings: Settings,
+    tools: tuple[AgentTool, ...] = TOOLS,
 ) -> list[OptionReport]:
-    """3조수를 asyncio 로 병렬 실행해 리포트 리스트를 모은다 (헌법 1-2 병렬)."""
-    reports = await asyncio.gather(*(tool.run(alert) for tool in tools))
+    """3조수를 asyncio 로 병렬 실행해 리포트 리스트를 모은다 (헌법 1-2 병렬).
+
+    backend·settings 를 각 tool 에 주입한다(의존성 주입) — tool 은 어느 엔진인지 모른다.
+    """
+    reports = await asyncio.gather(*(tool.run(alert, backend, settings) for tool in tools))
     return list(reports)
 
 
 async def handle_alert(
-    alert: AlertModel, settings: Settings, tools: tuple[AgentTool, ...] = TOOLS
+    alert: AlertModel,
+    settings: Settings,
+    tools: tuple[AgentTool, ...] = TOOLS,
+    backend: LlmBackend | None = None,
 ) -> list[OptionReport]:
     """알람 1건 처리 — 게이트 통과 시에만 팬아웃. 미통과면 빈 리스트(기록만).
+
+    Args:
+        backend: 주입할 LLM 백엔드. None 이면 게이트 통과 후 settings 로 생성한다
+            (게이트 미통과 시엔 만들지 않는다 — 미가동인데 엔드포인트를 요구하면 안 되므로).
 
     Returns: 리포트 리스트. 게이트 미통과 → [] (LLM 미가동, B7).
     """
@@ -52,7 +67,9 @@ async def handle_alert(
         )
         return []
 
-    reports = await fan_out(alert, tools)
+    if backend is None:
+        backend = make_backend(settings)
+    reports = await fan_out(alert, backend, settings, tools)
     logger.info(
         "fan-out done: alert=%s score=%d → %d reports (%s)",
         alert.alert_id,

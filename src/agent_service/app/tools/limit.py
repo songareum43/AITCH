@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from ..config import Settings
+from ..llm.client import LlmBackend
 from ..schemas.alert import AlertModel
 from ..schemas.report import LIM_PREFIX, LimitOption, make_report_id
 from .base import STUB_RATIONALE, STUB_UNCERTAINTY
@@ -21,9 +23,13 @@ logger = logging.getLogger(__name__)
 name = "limit"
 
 
-async def run(alert: AlertModel) -> LimitOption:
-    """실력치 재설정안 리포트 1건 생성 (Day2 스텁)."""
-    await asyncio.sleep(0)  # C5-1: B 재산정 API + LLM 서술 자리
+async def run(alert: AlertModel, backend: LlmBackend, settings: Settings) -> LimitOption:
+    """실력치 재설정안 리포트 1건 생성 (아직 스텁).
+
+    C5-1 은 레시피(§1)가 범위 — 이 tool 의 실연결(B4-3 재산정 API + LLM 서술)은 recipe.py 가
+    확립한 패턴을 복제해 후속 진행한다. 지금은 계약(backend·settings 주입)만 맞춘다.
+    """
+    await asyncio.sleep(0)  # 후속: B4-3 재산정 API + generate_structured 자리
     report = LimitOption(
         report_id=make_report_id(LIM_PREFIX, alert),
         confidence=0.0,

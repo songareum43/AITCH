@@ -1,10 +1,13 @@
-"""C4-1 Day2 관통 테스트 — alert 1건 → 3조수 병렬 팬아웃 → 리포트 3건.
+"""관통 테스트 — alert 1건 → 3조수 병렬 팬아웃 → 리포트 3건.
 
 완료선(DoD)을 잠그는 회귀 테스트:
   · 게이트 통과(score≥31) alert → 리포트 정확히 3건 (recipe/limit/manual)
-  · 게이트 미통과(score<31) alert → 리포트 0건 (기록만, B7)
-  · report_id 포맷 = <PREFIX>-<YYYYMMDD>-<CHAMBER>-<SEQ>
+  · 게이트 미통과(score<31) alert → 리포트 0건 (기록만, B7) — LLM 미가동
+  · report_id 포맷 = <PREFIX>-<YYYYMMDD>-<CHAMBER>-<SEQ> (LLM 응답값이 아니라 우리가 스탬프)
   · replay 소스: 30건 중 파손 1건 스킵 → 29건 파싱 (헌법 6-2 무중단)
+
+C5-1: recipe 는 LLM 실호출 경로 — 테스트는 **MockBackend 를 주입**해 엔진 없이 검증한다
+(의존성 주입의 요점). limit/maintenance 는 아직 스텁이라 LLM 을 부르지 않는다.
 
 pytest-asyncio 미의존 — asyncio.run 으로 코루틴을 직접 구동한다.
 """
@@ -20,6 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from agent_service.app.config import load_settings  # noqa: E402
+from agent_service.app.llm.client import MockBackend  # noqa: E402
 from agent_service.app.pipeline import handle_alert  # noqa: E402
 from agent_service.app.schemas.alert import AlertModel  # noqa: E402
 from agent_service.app.source import iter_replay_alerts  # noqa: E402
@@ -29,13 +33,36 @@ SETTINGS = load_settings()
 
 EXPECTED_OPTION_TYPES = {"recipe_option", "limit_option", "manual_option"}
 
+# LLM 이 낼 법한 정상 응답 1건 (B5-4 미연결 → 규칙 6대로 수치 창작 없이 insufficient_evidence).
+# report_id 는 일부러 틀린 값 — tool 이 덮어쓰는지 검증하기 위함.
+MOCK_RECIPE_JSON = json.dumps(
+    {
+        "report_id": "RCP-LLM이-지어낸-값",
+        "option_type": "recipe_option",
+        "parameter_id": None,
+        "value_proposed": None,
+        "delta_pct": None,
+        "shap_basis": [],
+        "expected_effect": None,
+        "rationale": "① N3 추세 위반 [SPC] ② 손잡이 매핑 미연결 ③ 유사 사례 없음 [CASE]",
+        "hypothesis": "insufficient_evidence",
+        "escalate_reason": "tuning 미연결 — 수치 창작 금지(§1 규칙 6)",
+        "evidence_cards": [],
+        "confidence": 0.4,
+        "uncertainty": "B5-4 튜닝 API 미연결 — 정량 근거 없음",
+    },
+    ensure_ascii=False,
+)
+
 
 def _alert(name: str) -> AlertModel:
     return AlertModel.model_validate(json.loads((FIXTURES / name).read_text(encoding="utf-8")))
 
 
-def _run(alert: AlertModel):
-    return asyncio.run(handle_alert(alert, SETTINGS))
+def _run(alert: AlertModel, responses: list[str | Exception] | None = None):
+    """MockBackend 를 주입해 handle_alert 구동. 기본 대본 = 정상 응답 1건(recipe 만 LLM 호출)."""
+    backend = MockBackend(responses if responses is not None else [MOCK_RECIPE_JSON])
+    return asyncio.run(handle_alert(alert, SETTINGS, backend=backend))
 
 
 # --- 완료선: 1 alert → 3 리포트 -----------------------------------------------
@@ -58,6 +85,14 @@ def test_gate_closed_yields_zero_reports() -> None:
     assert reports == []
 
 
+def test_gate_closed_does_not_call_llm() -> None:
+    """B7 미통과면 LLM 을 아예 부르지 않는다 — 게이트의 존재 이유(비용·부하)."""
+    backend = MockBackend([])  # 대본 0건: 호출되면 RuntimeError
+    reports = asyncio.run(handle_alert(_alert("01_baseline_aging_below_gate.json"), SETTINGS, backend=backend))
+    assert reports == []
+    assert backend.calls == []
+
+
 # --- report_id 포맷 -----------------------------------------------------------
 def test_report_id_format_and_prefixes() -> None:
     """report_id = <PREFIX>-<YYYYMMDD>-<CHAMBER>-<SEQ>. alert 의 날짜·챔버·SEQ 재사용."""
@@ -68,14 +103,56 @@ def test_report_id_format_and_prefixes() -> None:
     assert by_type["manual_option"] == "MNT-20260713-SIMCH5-0017"
 
 
-# --- 스텁 리포트 계약 ---------------------------------------------------------
-def test_stub_reports_are_valid_low_confidence() -> None:
-    """Day2 스텁: 리포트는 유효하게 검증되고 confidence 는 0.0 (미연결 정직 표지)."""
+def test_llm_report_id_is_overridden() -> None:
+    """LLM 이 지어낸 report_id 는 버리고 우리가 스탬프한다 (네이밍 6-4·결정성은 우리 소관)."""
+    reports = _run(_alert("17_equipment_fault_high.json"))
+    recipe = next(r for r in reports if r.option_type == "recipe_option")
+    assert "지어낸" not in recipe.report_id
+    assert recipe.report_id == "RCP-20260713-SIMCH5-0017"
+
+
+# --- C5-1: recipe = LLM 경로 / limit·maintenance = 아직 스텁 --------------------
+def test_recipe_uses_llm_response() -> None:
+    """recipe 는 LLM 응답을 반영한다 — 대본의 confidence·hypothesis 가 리포트에 실린다."""
+    reports = _run(_alert("17_equipment_fault_high.json"))
+    recipe = next(r for r in reports if r.option_type == "recipe_option")
+    assert recipe.confidence == 0.4
+    assert recipe.hypothesis == "insufficient_evidence"
+    assert "스텁" not in recipe.rationale
+
+
+def test_recipe_prompt_carries_alert_and_empty_evidence() -> None:
+    """LLM 입력에 alert 원문이 실리고, 미연결 재료는 '없음'으로 정직히 전달된다(§0)."""
+    backend = MockBackend([MOCK_RECIPE_JSON])
+    asyncio.run(handle_alert(_alert("17_equipment_fault_high.json"), SETTINGS, backend=backend))
+    assert len(backend.calls) == 1  # recipe 만 LLM 호출 (limit/maintenance 는 스텁)
+    user_msg = backend.calls[0][-1]["content"]
+    assert "ALERT-20260713-SIMCH5-0017" in user_msg
+    assert '"tuning": null' in user_msg  # B5-4 미연결을 숨기지 않는다
+    assert '"cases": []' in user_msg
+
+
+def test_stub_tools_remain_low_confidence() -> None:
+    """아직 스텁인 limit/maintenance 는 confidence 0.0 + 스텁 표지 (미연결 정직 표지)."""
     reports = _run(_alert("17_equipment_fault_high.json"))
     for r in reports:
-        assert 0.0 <= r.confidence <= 1.0
+        if r.option_type == "recipe_option":
+            continue
         assert r.confidence == 0.0
         assert "스텁" in r.rationale
+
+
+def test_recipe_falls_back_when_llm_unparseable() -> None:
+    """LLM 이 계속 깨진 JSON 을 뱉어도 파이프라인은 죽지 않는다 (§6 fallback·헌법 6-3).
+
+    파싱 재시도(D3=2) 소진 → fallback 리포트. 그래도 리포트 3건은 유지되고 report_id 는 정상.
+    """
+    reports = _run(_alert("17_equipment_fault_high.json"), responses=["깨진 JSON"] * 3)
+    assert len(reports) == 3
+    recipe = next(r for r in reports if r.option_type == "recipe_option")
+    assert recipe.confidence == 0.0
+    assert recipe.report_id == "RCP-20260713-SIMCH5-0017"
+    assert recipe.escalate_reason is not None
 
 
 # --- replay 소스 무중단 (헌법 6-2) --------------------------------------------

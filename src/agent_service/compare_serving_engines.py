@@ -32,14 +32,28 @@ from typing import Any, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # src/ 를 경로에 추가
 
+from agent_service.app.config import load_settings  # noqa: E402
 from agent_service.app.llm.prompts import build_messages  # noqa: E402
 from agent_service.app.llm.vllm import VllmBackend  # noqa: E402
 
-# 생성 파라미터 — params.yaml D10/D11/D12 정합 (두 엔진에 동일 적용 = 공정 비교)
-TEMPERATURE = 0.15
-SEED = 42
-MAX_OUTPUT_TOKENS = 900
-CALL_TIMEOUT_SEC = 180.0  # 부하 시 큐잉 대비 (측정이 목적이라 예산보다 길게)
+# 생성 파라미터는 **params.yaml 이 단일 소스**다 (헌법 6-1 — 하드코딩 금지).
+# 두 엔진에 동일 적용되므로 공정 비교가 성립한다.
+_SETTINGS = load_settings()
+TEMPERATURE = float(_SETTINGS.require("llm.temperature"))            # D10
+SEED = int(_SETTINGS.require("llm.seed"))                            # D12
+MAX_OUTPUT_TOKENS = int(_SETTINGS.require("llm.max_output_tokens"))  # D11
+SLOW_PATH_BUDGET_SEC = float(_SETTINGS.require("agent.slow_path_max_sec"))  # D4 — 합격선
+
+# 측정용 타임아웃은 **운영 예산(D14 call_timeout_sec)과 다른 목적**이다.
+# 운영은 "예산 넘으면 끊는다"이고, 여기는 "부하 시 얼마나 밀리는지 재는" 게 목적이라 길게 잡는다.
+# (예산으로 끊어버리면 지연 분포를 못 재고 전부 타임아웃으로만 보인다.) --call-timeout 으로 조정.
+DEFAULT_BENCH_TIMEOUT_SEC = 240.0
+
+# thinking 억제 — 엔진마다 방법이 다르다(실측).
+#   vLLM  : chat_template_kwargs 로 템플릿 레벨 억제 가능
+#   Ollama: /v1 경로에선 think/no_think/chat_template_kwargs 모두 무시됨 → 억제 불가, 토큰으로 커버
+VLLM_EXTRA = {"chat_template_kwargs": {"enable_thinking": False}}
+OLLAMA_EXTRA: dict[str, Any] = {}
 
 # 팬아웃 배수 — alert 1건당 동시 LLM 호출 수 (조수 3종, 헌법 1-2)
 FANOUT = 3
@@ -107,6 +121,7 @@ class EngineResult:
     engine: str
     model: str
     guided_json: bool
+    max_tokens: int
     storm_size: int
     concurrent_calls: int
     wall_clock_sec: float = 0.0
@@ -131,6 +146,7 @@ class EngineResult:
             "engine": self.engine,
             "model": self.model,
             "guided_json": self.guided_json,
+            "max_tokens": self.max_tokens,
             "storm_size": self.storm_size,
             "concurrent_calls": self.concurrent_calls,
             "wall_clock_sec": round(self.wall_clock_sec, 2),
@@ -177,7 +193,13 @@ def build_payload(alert: dict[str, Any]) -> str:
     )
 
 
-async def one_call(backend: VllmBackend, alert: dict[str, Any], guided: bool) -> CallResult:
+async def one_call(
+    backend: VllmBackend,
+    alert: dict[str, Any],
+    guided: bool,
+    max_tokens: int,
+    timeout: float,
+) -> CallResult:
     """LLM 호출 1건 — 지연·성공·JSON 유효성 측정."""
     messages = build_messages(ROLE_PROMPT, build_payload(alert), schema_example=SCHEMA_EXAMPLE)
     started = time.perf_counter()
@@ -185,10 +207,10 @@ async def one_call(backend: VllmBackend, alert: dict[str, Any], guided: bool) ->
         raw = await backend.complete(
             messages,
             guided_json=GUIDED_SCHEMA if guided else None,
-            timeout=CALL_TIMEOUT_SEC,
+            timeout=timeout,
             temperature=TEMPERATURE,
             seed=SEED,
-            max_output_tokens=MAX_OUTPUT_TOKENS,
+            max_output_tokens=max_tokens,
         )
     except Exception as exc:  # 타임아웃·연결·서버오류 — 부하 하에서의 실패도 측정 대상
         return CallResult(time.perf_counter() - started, False, False, f"{type(exc).__name__}: {exc}"[:200])
@@ -206,25 +228,33 @@ async def one_call(backend: VllmBackend, alert: dict[str, Any], guided: bool) ->
 
 
 async def run_engine(
-    engine: str, base_url: str, model: str, alerts: list[dict[str, Any]], guided: bool
+    engine: str,
+    base_url: str,
+    model: str,
+    alerts: list[dict[str, Any]],
+    guided: bool,
+    max_tokens: int,
+    timeout: float,
+    extra: dict[str, Any] | None = None,
 ) -> EngineResult:
     """엔진 1종에 storm 부하를 던지고 측정. alert 1건당 FANOUT 개 동시 호출."""
-    backend = VllmBackend(base_url=base_url, model=model, timeout=CALL_TIMEOUT_SEC)
+    backend = VllmBackend(base_url=base_url, model=model, timeout=timeout, extra_payload=extra)
     result = EngineResult(
         engine=engine,
         model=model,
         guided_json=guided,
+        max_tokens=max_tokens,
         storm_size=len(alerts),
         concurrent_calls=len(alerts) * FANOUT,
     )
 
     # 워밍업 1건 — 첫 호출의 모델 로딩/컴파일 비용을 측정에서 제외.
     print(f"[{engine}] 워밍업...", flush=True)
-    warm = await one_call(backend, alerts[0], guided)
+    warm = await one_call(backend, alerts[0], guided, max_tokens, timeout)
     print(f"[{engine}] 워밍업 {'OK' if warm.ok else 'FAIL: ' + str(warm.error)} ({warm.latency_sec:.1f}s)", flush=True)
 
     print(f"[{engine}] storm: alert {len(alerts)}건 × 팬아웃 {FANOUT} = 동시 {result.concurrent_calls}개 호출", flush=True)
-    tasks = [one_call(backend, a, guided) for a in alerts for _ in range(FANOUT)]
+    tasks = [one_call(backend, a, guided, max_tokens, timeout) for a in alerts for _ in range(FANOUT)]
     started = time.perf_counter()
     result.calls = await asyncio.gather(*tasks)
     result.wall_clock_sec = time.perf_counter() - started
@@ -241,24 +271,33 @@ async def run_engine(
 
 def render_report(results: list[EngineResult], storm_size: int) -> str:
     """비교 리포트(markdown) 생성 — 엔진 결정 근거로 쓸 수 있게."""
+    used_tokens = results[0].max_tokens if results else MAX_OUTPUT_TOKENS
+    token_note = (
+        f"{used_tokens}"
+        if used_tokens == MAX_OUTPUT_TOKENS
+        else f"{used_tokens} ⚠️ (params.yaml D11={MAX_OUTPUT_TOKENS} 오버라이드 — 사유를 아래 한계에 기록)"
+    )
     lines = [
         "# Ollama vs vLLM 서빙 비교 (C4-3 잔여 / D21 검증)",
         "",
         f"> storm_size={storm_size} · 팬아웃 {FANOUT} (alert 1건 → 조수 3종 병렬, 헌법 1-2)",
-        f"> 동시 호출 = {storm_size * FANOUT}개 · temp={TEMPERATURE} seed={SEED} max_tokens={MAX_OUTPUT_TOKENS}",
+        f"> 동시 호출 = {storm_size * FANOUT}개",
+        f"> 생성 파라미터는 **params.yaml 단일 소스**(헌법 6-1): temp={TEMPERATURE}(D10) · seed={SEED}(D12) · max_tokens={token_note}(D11)",
+        f"> 합격선: p95 < slow-path 예산 **{SLOW_PATH_BUDGET_SEC}s**(D4 `agent.slow_path_max_sec`)",
         "> 같은 박스·같은 GPU 에서 순차 측정 (48GB VRAM 에 두 엔진 동시 적재 불가).",
         "",
         "## 결과",
         "",
-        "| 엔진 | 모델 | guided_json | wall clock | p50 | p95 | max | 처리량(req/s) | 성공률 | JSON유효율 |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| 엔진 | 모델 | guided_json | wall clock | p50 | p95 | max | 처리량(req/s) | 성공률 | JSON유효율 | D4 합격 |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in results:
         s = r.summary()
+        passed = "✅" if (s["latency_p95"] and s["latency_p95"] < SLOW_PATH_BUDGET_SEC) else "❌"
         lines.append(
             f"| **{s['engine']}** | `{s['model']}` | {'✅' if s['guided_json'] else '—'} | "
             f"{s['wall_clock_sec']}s | {s['latency_p50']}s | {s['latency_p95']}s | {s['latency_max']}s | "
-            f"{s['throughput_req_per_sec']} | {s['success_rate']} | {s['json_valid_rate']} |"
+            f"{s['throughput_req_per_sec']} | {s['success_rate']} | {s['json_valid_rate']} | {passed} |"
         )
     lines += ["", "## 판단 재료", ""]
     for r in results:
@@ -270,6 +309,15 @@ def render_report(results: list[EngineResult], storm_size: int) -> str:
         "- **guided_json**: vLLM 만 토큰 레벨 강제(D13). Ollama 는 프롬프트 강제 + `_extract_json` 방어에 의존.",
         "- **부하 판단**: 동시 호출 시 p95 가 slow-path 예산(params.yaml `agent.slow_path_sec`)을 넘는지가 핵심.",
         "- 이 수치는 **엔진 확정(D13 유지 vs Ollama 폴백)의 근거 자료** — 최종 결정은 PM 과 함께.",
+        "",
+        "## 한계 (정직하게)",
+        "",
+        "- **정밀도가 다르다 — 순수 엔진 비교가 아님**: vLLM=FP8(~35GB) / Ollama=GGUF Q4_K_M(~23GB).",
+        "  Q4 는 가중치가 작아 메모리 트래픽이 적으므로 **지연 우위의 일부는 엔진이 아니라 양자화 덕**일 수 있다.",
+        "  다만 이 조합은 **각 엔진의 현실적 배포 구성**(vLLM→L40S FP8 / Ollama→GGUF Q4)이므로,",
+        "  '엔진 자체'가 아니라 **'실제 배포 구성끼리'의 비교**로 읽어야 한다. 엔진 결정에는 후자가 맞는 질문.",
+        "- **품질(판정 정확도)은 여기서 안 잰다** — 이 하네스는 서빙(지연·처리량·JSON)만. 모델 품질은 D9 벤치 소관.",
+        "- 단일 런 · 스팟 인스턴스 · 네트워크 RTT 포함(노트북→서울 리전). 두 엔진에 동일 조건이라 상대 비교는 유효.",
     ]
     return "\n".join(lines) + "\n"
 
@@ -281,6 +329,20 @@ async def main() -> None:
     ap.add_argument("--ollama-model", default="qwen3.6:35b-a3b")
     ap.add_argument("--vllm-model", default="Qwen/Qwen3.6-35B-A3B-FP8")
     ap.add_argument("--storm-size", type=int, default=8, help="동시 alert 수 (동시 호출 = ×3)")
+    ap.add_argument(
+        "--max-tokens",
+        type=int,
+        default=MAX_OUTPUT_TOKENS,
+        help=f"생성 토큰 상한. 기본 = params.yaml D11 ({MAX_OUTPUT_TOKENS}). "
+        "thinking 모델 특성 조사 등 예외 시에만 오버라이드하고 리포트에 사유를 남길 것.",
+    )
+    ap.add_argument(
+        "--call-timeout",
+        type=float,
+        default=DEFAULT_BENCH_TIMEOUT_SEC,
+        help=f"측정용 호출 타임아웃(초). 기본 {DEFAULT_BENCH_TIMEOUT_SEC} — 운영 예산(D14)이 아니라 "
+        "부하 지연 분포를 재기 위한 값.",
+    )
     ap.add_argument("--fixtures", default="", help="alert 픽스처 디렉토리 (기본: fixtures/alerts)")
     ap.add_argument("--report", default="", help="markdown 리포트 출력 경로")
     ap.add_argument("--dump", default="", help="raw json 결과 경로")
@@ -295,9 +357,31 @@ async def main() -> None:
     results: list[EngineResult] = []
     # 순차 실행 — 같은 GPU 를 나눠 쓰므로 동시에 재면 서로 간섭한다.
     if args.vllm_url and not args.skip_vllm:
-        results.append(await run_engine("vLLM", args.vllm_url, args.vllm_model, alerts, guided=True))
+        results.append(
+            await run_engine(
+                "vLLM",
+                args.vllm_url,
+                args.vllm_model,
+                alerts,
+                guided=True,
+                max_tokens=args.max_tokens,
+                timeout=args.call_timeout,
+                extra=VLLM_EXTRA,
+            )
+        )
     if args.ollama_url and not args.skip_ollama:
-        results.append(await run_engine("Ollama", args.ollama_url, args.ollama_model, alerts, guided=False))
+        results.append(
+            await run_engine(
+                "Ollama",
+                args.ollama_url,
+                args.ollama_model,
+                alerts,
+                guided=False,
+                max_tokens=args.max_tokens,
+                timeout=args.call_timeout,
+                extra=OLLAMA_EXTRA,
+            )
+        )
 
     if not results:
         raise SystemExit("측정 대상 없음 — --ollama-url / --vllm-url 중 하나는 필요")

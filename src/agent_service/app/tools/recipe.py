@@ -1,33 +1,128 @@
-"""🎛️ 레시피 조수 (tool ①) — 공정 조건 이탈 → 레시피 튜닝안 리포트.
+"""🎛️ 레시피 조수 (tool ①) — 공정 조건 이탈 → 원인 후보 + 레시피 튜닝안 리포트.
 
-정본: docs/Agent_프롬프트_라이브러리_v1.md §1.
-입력 재료(C5-1 연결 예정): B 튜닝 API · knob_map · Process Knowledge RAG · Historical Case.
+정본: docs/Agent_프롬프트_라이브러리_v1.md §1 (역할 프롬프트·출력 스키마).
+C5-1 = "Root Cause Analysis + Recipe Tuning 리포트 조립" (일정표) — 완료 조건: 원인 후보+튜닝안+근거.
 
-C4-1 Day2: mock 리포트만 반환 (LLM/RAG 미연결).
+경계 (헌법 1-1 / 라이브러리 §1):
+- **수치는 B5-4 튜닝 API 가 유일한 소스**다. LLM 은 인용만 하고 delta 를 재계산하지 않는다.
+  B5-4(7/31) 전까지는 인터페이스 스텁으로 선행한다 — 일정표 C5-1 명시.
+- 이 tool 은 튜닝'안'(리포트)만 만든다. 적용(fdc.correction 발행)은 승인 게이트 통과 후에만.
 """
 
 from __future__ import annotations
 
-import asyncio
+import json
 import logging
+from typing import Any
 
+from ..config import Settings
+from ..llm.client import LlmBackend, generate_structured
 from ..schemas.alert import AlertModel
-from ..schemas.report import RCP_PREFIX, RecipeOption, make_report_id
-from .base import STUB_RATIONALE, STUB_UNCERTAINTY
+from ..schemas.report import RCP_PREFIX, RecipeOption, make_fallback_report, make_report_id
 
 logger = logging.getLogger(__name__)
 
 name = "recipe"
 
+# --- 역할 프롬프트 (라이브러리 §1 — 문서가 단일 소스, 개정 시 문서 먼저) ------------
+SYSTEM_PROMPT = """[역할] 공정 조건 이탈에 대한 레시피 튜닝안 리포트를 작성한다.
 
-async def run(alert: AlertModel) -> RecipeOption:
-    """레시피 튜닝안 리포트 1건 생성 (Day2 스텁)."""
-    await asyncio.sleep(0)  # C5-1: 실제 LLM 호출 자리 (자리표시 — 병렬 팬아웃 계약 확정용)
-    report = RecipeOption(
-        report_id=make_report_id(RCP_PREFIX, alert),
-        confidence=0.0,
-        rationale=STUB_RATIONALE,
-        uncertainty=STUB_UNCERTAINTY,
+[입력]
+- alert: fdc.alert 원문 (violations, tttm, context_score, prediction_context)
+- tuning: B 정량 엔진 산출 (parameter_id, value_current, value_proposed, delta_pct, 감도 통계) ← 수치의 유일한 소스
+- knob_map: 손잡이 매핑 테이블 (SHAP 축 → 조정 가능 파라미터, 근거 문헌 포함)
+- kb_hits: Process Knowledge 검색 결과 (문서 스니펫 + doc_id)
+- cases: 유사 사례 검색 결과 (case_id, similarity, 조치, is_success)
+
+[작성 규칙]
+1. 튜닝 수치는 tuning 입력을 그대로 인용한다. delta를 재계산하거나 "조금 더" 같은 조정을 하지 않는다.
+2. |delta_pct| > 3.0(D6)이면 튜닝안을 내지 말고 escalate_reason에 사유를 쓴다 — 상한 초과 제안은 금지.
+3. 근거(rationale)는 3층으로 쓴다: ① 어떤 위반 패턴이(SPC) ② 어떤 물리 축을 가리키고(SHAP+KB) ③ 과거에 무엇이 통했나(CASE).
+4. SHAP 상위 센서가 knob_map에 없으면(예: C12·C17) 그 센서로는 튜닝안을 만들지 않는다 — 레짐 신호로 명시하고 hypothesis를 regime_signal로 준다.
+5. 이 레시피 튜닝은 "크기를 한 번에 맞추는 시스템"이 아니라 보수 스텝→검증→재조정 루프다(F16). expected_effect에 "1스텝 기대 효과"로 서술하고 단정하지 않는다.
+6. tuning 이 null 이면 튜닝 수치를 창작하지 말고 hypothesis=insufficient_evidence + escalate_reason 에 사유를 쓴다.
+
+[JSON 스키마로만 응답]"""
+
+# 프롬프트에 중복 탑재할 JSON 예시 (헌법 6-3 이중 방어 — guided_json 과 별개).
+SCHEMA_EXAMPLE = """{
+  "report_id": "RCP-20260713-SIMCH3-001",
+  "option_type": "recipe_option",
+  "recipe_id": "C6_0",
+  "step": 4,
+  "parameter_id": "C4",
+  "parameter_name": "Gas_Set_A",
+  "value_current": 40.0,
+  "value_proposed": 39.2,
+  "delta_pct": -2.0,
+  "shap_basis": [{"sensor": "C15", "contribution": 0.44, "direction": "high"}],
+  "expected_effect": "1스텝 기대: predicted_c65 하향 (감도 통계 기준, 검증 루프 전제) [MODEL]",
+  "rationale": "① N3 추세 위반이 가스 계열에서 시작 [SPC] ② SHAP 상위 축이 가스 유량 — knob_map상 손잡이는 C4 [KB:PK-013] ③ 유사 사례 2건에서 동일 방향 소폭 튜닝으로 개선 [CASE-0182]",
+  "hypothesis": "process_condition_shift",
+  "escalate_reason": null,
+  "evidence_cards": [],
+  "confidence": 0.78,
+  "uncertainty": "감도 통계의 표본이 정착 구간 한정 — 과도 구간 거동은 미보증"
+}"""
+
+
+def build_payload(
+    alert: AlertModel,
+    *,
+    tuning: dict[str, Any] | None = None,
+    knob_map: dict[str, Any] | None = None,
+    kb_hits: list[dict[str, Any]] | None = None,
+    cases: list[dict[str, Any]] | None = None,
+) -> str:
+    """LLM 입력(user 메시지) 직렬화 — 라이브러리 §1 [입력] 항목 순서 그대로.
+
+    재료가 없으면 None/[] 로 명시한다. "없음"을 숨기지 않아야 §0 불확실성 원칙대로
+    모델이 "유사 사례 없음"·insufficient_evidence 로 정직하게 반응한다.
+    """
+    return json.dumps(
+        {
+            "alert": alert.model_dump(mode="json"),
+            "tuning": tuning,
+            "knob_map": knob_map,
+            "kb_hits": kb_hits or [],
+            "cases": cases or [],
+        },
+        ensure_ascii=False,
     )
-    logger.debug("recipe stub report: %s (alert %s)", report.report_id, alert.alert_id)
+
+
+async def run(alert: AlertModel, backend: LlmBackend, settings: Settings) -> RecipeOption:
+    """레시피 튜닝안 리포트 1건 생성 — LLM 실호출 (재시도·fallback 은 generate_structured 소관).
+
+    Args:
+        alert: 게이트를 통과한 fdc.alert.
+        backend: 주입된 LLM 백엔드 (테스트=MockBackend / 운영=VllmBackend).
+        settings: 재시도 예산·생성 파라미터의 config 정본.
+    """
+    # C5-1 진행 중: B5-4 튜닝 API·knob_map·RAG 미연결 → None/[] 로 넘긴다.
+    # 규칙 6에 따라 모델은 수치를 창작하지 않고 insufficient_evidence 로 응답해야 한다.
+    payload = build_payload(alert)
+
+    report = await generate_structured(
+        backend,
+        SYSTEM_PROMPT,
+        payload,
+        RecipeOption,
+        fallback=lambda: make_fallback_report(RecipeOption, alert),
+        schema_example=SCHEMA_EXAMPLE,
+        parse_retries=int(settings.require("agent.json_parse_retry")),
+        call_retries=int(settings.require("llm.call_retry")),
+    )
+
+    # report_id 는 LLM 이 정할 값이 아니다 — 예시를 그대로 베끼는 것이 실측됨(2026-07-16 스모크).
+    # 네이밍 규칙(6-4)·결정성은 우리 소관이므로 무조건 덮어쓴다.
+    report = report.model_copy(update={"report_id": make_report_id(RCP_PREFIX, alert)})
+
+    logger.debug(
+        "recipe report: %s (alert %s, hypothesis=%s, conf=%.2f)",
+        report.report_id,
+        alert.alert_id,
+        report.hypothesis,
+        report.confidence,
+    )
     return report

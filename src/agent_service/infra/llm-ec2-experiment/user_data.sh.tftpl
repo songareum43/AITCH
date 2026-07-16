@@ -102,16 +102,20 @@ if [ "$SERVING_ENGINE" != "ollama" ]; then
   docker pull vllm/vllm-openai:latest
 
   # --- 엔진 전환 스크립트 (VRAM 공유 → 동시 기동 불가, 순차 비교용) ---
+  # HF_HUB_OFFLINE=1: 가중치는 아래에서 미리 받아두므로 기동 시 네트워크를 타지 않는다.
+  #   2026-07-16 실측 — HF 가 processor_config.json HEAD 에 504 를 뱉으면 API 서버가 재시도에 갇혀
+  #   엔진은 로딩됐는데 엔드포인트가 안 뜬다. 오프라인 모드로 그 경로를 아예 제거한다.
   cat >/usr/local/bin/use_vllm.sh <<VSW
 #!/usr/bin/env bash
 set -euo pipefail
 systemctl stop ollama 2>/dev/null || true
 docker rm -f vllm 2>/dev/null || true
 docker run -d --name vllm --gpus all --ipc=host \
-  -p ${vllm_port}:8000 -v /opt/hf-cache:/root/.cache/huggingface $HF_ENV \
+  -p ${vllm_port}:8000 -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 \
+  -v /opt/hf-cache:/root/.cache/huggingface $HF_ENV \
   vllm/vllm-openai:latest \
-  --model ${vllm_model} --max-model-len ${vllm_max_model_len}
-echo "vLLM 기동 — 가중치 다운로드/로딩에 수 분. 로그: docker logs -f vllm"
+  --model ${vllm_model} --max-model-len ${vllm_max_model_len} --gpu-memory-utilization 0.90
+echo "vLLM 기동 — 가중치 로딩·컴파일에 수 분. 로그: docker logs -f vllm"
 echo "준비 확인: curl -sf http://127.0.0.1:${vllm_port}/v1/models"
 VSW
   chmod +x /usr/local/bin/use_vllm.sh
@@ -125,16 +129,19 @@ echo "Ollama 기동 (vLLM 중지됨)."
 OSW
   chmod +x /usr/local/bin/use_ollama.sh
 
+  # 가중치 사전 다운로드 — vllm/both 공통.
+  #   · both : Ollama pull 로 기다리는 부팅 창을 활용 → 전환이 즉시
+  #   · vllm : use_vllm.sh 가 HF_HUB_OFFLINE 으로 뜨므로 **사전 다운로드가 필수**
+  echo "[bootstrap] vLLM 가중치 사전 다운로드 (${vllm_model})"
+  docker run --rm -v /opt/hf-cache:/root/.cache/huggingface $HF_ENV \
+    --entrypoint python3 vllm/vllm-openai:latest \
+    -c "from huggingface_hub import snapshot_download; snapshot_download('${vllm_model}')" \
+    || echo "[bootstrap] WARN: vLLM 가중치 사전 다운로드 실패 — 오프라인 기동이 실패할 수 있음"
+
   if [ "$SERVING_ENGINE" = "vllm" ]; then
     /usr/local/bin/use_vllm.sh
+    echo "[bootstrap] serving_engine=vllm — 엔드포인트: http://<ip>:${vllm_port}/v1 (로딩 수 분)"
   else
-    # both: 지금 기동하면 Ollama와 VRAM 충돌 → 서버는 안 띄우고 "가중치만" 미리 받아둔다.
-    # 어차피 Ollama pull 로 기다리는 부팅 창을 활용 → use_vllm.sh 전환이 즉시(실험 시간·비용 절약).
-    echo "[bootstrap] both 모드 — vLLM 가중치 사전 다운로드 (${vllm_model})"
-    docker run --rm -v /opt/hf-cache:/root/.cache/huggingface $HF_ENV \
-      --entrypoint python3 vllm/vllm-openai:latest \
-      -c "from huggingface_hub import snapshot_download; snapshot_download('${vllm_model}')" \
-      || echo "[bootstrap] WARN: vLLM 가중치 사전 다운로드 실패 — use_vllm.sh 시 재시도됨"
     echo "[bootstrap] serving_engine=both — 부팅은 Ollama. vLLM 전환: sudo use_vllm.sh (가중치 캐시됨)"
   fi
 fi

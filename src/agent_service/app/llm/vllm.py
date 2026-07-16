@@ -36,6 +36,14 @@ class VllmBackend:
         timeout: 호출 타임아웃(초). 호출별 override 가 없을 때의 기본.
         temperature/seed/max_output_tokens: 생성 파라미터 기본값(§0 D10/D12/D11).
             호출별 인자가 None 이면 이 기본을 쓰고, 그것도 None 이면 요청에서 생략(서버 기본).
+        guided_json_supported: False 면 guided_json 을 요청에서 **제외**한다.
+            Ollama 의 OpenAI 호환 경로는 vLLM 확장 필드를 모르므로 그대로 실으면 거부될 수 있다.
+            이때 JSON 강제는 프롬프트 지시 + `client._extract_json` + 재시도가 담당한다(헌법 6-3 이중 방어).
+        extra_payload: 요청 본문에 그대로 병합할 엔진별 추가 필드.
+            **thinking 억제용** — qwen3.6 은 thinking 모델이라 기본값이면 사고과정에 1000~1500 토큰을
+            쓰고 content 를 비운 채 토큰이 소진된다(2026-07-16 실측: max_tokens=900 → content='').
+            vLLM: {"chat_template_kwargs": {"enable_thinking": false}}
+            Ollama(/v1): 억제 수단이 먹지 않아 max_tokens 를 넉넉히 주는 것 외엔 방법이 없다(실측).
         client: 주입용 httpx.AsyncClient (테스트: MockTransport). None 이면 첫 호출 시 생성.
     """
 
@@ -48,6 +56,8 @@ class VllmBackend:
         temperature: Optional[float] = None,
         seed: Optional[int] = None,
         max_output_tokens: Optional[int] = None,
+        guided_json_supported: bool = True,
+        extra_payload: Optional[dict[str, Any]] = None,
         client: Optional[httpx.AsyncClient] = None,
     ) -> None:
         self._base_url = base_url.rstrip("/") if base_url else None
@@ -56,6 +66,8 @@ class VllmBackend:
         self._default_temperature = temperature
         self._default_seed = seed
         self._default_max_output_tokens = max_output_tokens
+        self._guided_json_supported = guided_json_supported
+        self._extra_payload = dict(extra_payload or {})
         self._client = client
 
     def _get_client(self) -> httpx.AsyncClient:
@@ -86,6 +98,7 @@ class VllmBackend:
         비 2xx 응답은 raise_for_status 로 예외 → generate_structured 가 호출 실패로 처리.
         """
         payload: dict[str, Any] = {"model": self._model, "messages": messages}
+        payload.update(self._extra_payload)  # 엔진별 추가 필드(예: thinking 억제)
 
         temp = temperature if temperature is not None else self._default_temperature
         if temp is not None:
@@ -96,8 +109,11 @@ class VllmBackend:
         mx = max_output_tokens if max_output_tokens is not None else self._default_max_output_tokens
         if mx is not None:
             payload["max_tokens"] = mx  # OpenAI 호환 필드명
-        if guided_json is not None:
+        if guided_json is not None and self._guided_json_supported:
             payload["guided_json"] = guided_json  # vLLM 확장 — 토큰 레벨 스키마 강제(D13)
+        elif guided_json is not None:
+            # Ollama 등 미지원 백엔드 — 조용히 빼되, 강제 수단이 프롬프트뿐임을 로그로 남긴다.
+            logger.debug("guided_json 미지원 백엔드 — 프롬프트 강제로 대체 (model=%s)", self._model)
 
         to = timeout if timeout is not None else self._default_timeout
         client = self._get_client()

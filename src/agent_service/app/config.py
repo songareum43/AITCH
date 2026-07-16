@@ -8,6 +8,9 @@
   2. API_MODE     : mock   | real    — B 실력치 엔진·A 예측 등 외부 API (스텁 / 실호출)
   3. LLM_MODE     : ollama | api     — 생성 LLM 백엔드 (D21: 벤치 Ollama / 운영 vLLM guided_json)
 
+엔드포인트(AGENT_LLM_BASE_URL)는 배포마다 바뀌는 인프라 값이라 params.yaml(알고리즘 값)이 아니라
+.env 로 둔다 — deploy.yaml/Terraform 이 실주소의 소스(infra/llm-ec2-experiment outputs).
+
 미확정(null) 값 정책(params.yaml 헤더): 코드는 null 을 만나면 조용한 기본값 대신 명시적 에러.
 → require_param() 헬퍼 제공.
 """
@@ -75,6 +78,7 @@ class Settings:
     source_mode: SourceMode
     api_mode: ApiMode
     llm_mode: LlmMode
+    llm_base_url: str | None = None  # AGENT_LLM_BASE_URL — 미설정이면 백엔드 생성 시 명시적 에러
     params: dict[str, Any] = field(default_factory=dict)
 
     # --- params.yaml 접근 헬퍼 ---
@@ -113,6 +117,7 @@ def load_settings() -> Settings:
         source_mode=_env_enum("AGENT_SOURCE_MODE", SourceMode, SourceMode.REPLAY),
         api_mode=_env_enum("AGENT_API_MODE", ApiMode, ApiMode.MOCK),
         llm_mode=_env_enum("AGENT_LLM_MODE", LlmMode, LlmMode.OLLAMA),
+        llm_base_url=os.environ.get("AGENT_LLM_BASE_URL") or None,
         params=load_params(),
     )
 
