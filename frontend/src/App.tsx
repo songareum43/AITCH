@@ -1,58 +1,67 @@
-// S0 공통 레이아웃 + 라우팅 (화면 정의서 v1.1) — 테마 토큰 기반 셸
-import { Routes, Route } from "react-router-dom";
-import { TriangleAlert } from "lucide-react";
-import { GlobalProvider, useGlobal } from "./state/GlobalContext";
-import Sidebar from "./layout/Sidebar";
-import TopBar from "./layout/TopBar";
-import Placeholder from "./pages/Placeholder";
-import MonitoringPage from "./pages/MonitoringPage";
-
-function HeartbeatBanner() {
-  // S0 엣지: heartbeat 끊김 시 전 화면 상단 경고 배너
-  const { heartbeatOk } = useGlobal();
-  if (heartbeatOk) return null;
-  return (
-    <div
-      className="flex items-center justify-center gap-2 py-2 text-[13px] font-semibold"
-      style={{ background: "var(--status-critical-fg)", color: "#fff" }}
-    >
-      <TriangleAlert size={15} />
-      감시 시스템 이상 — 데이터 신뢰 불가 (Gateway 연결 끊김)
-    </div>
-  );
-}
-
-function Shell() {
-  return (
-    <div className="flex min-h-screen" style={{ background: "var(--bg)" }}>
-      <Sidebar />
-      <div className="flex min-w-0 flex-1 flex-col">
-        <TopBar />
-        <HeartbeatBanner />
-        <main className="flex-1 p-6">
-          <Routes>
-            {/* 라우트 ← 화면 정의서 ID (헌법 6-4) */}
-            <Route path="/" element={<MonitoringPage />} />
-            <Route path="/spc" element={<Placeholder screenId="S2" title="SPC / TTTM 차트 뷰" plannedTask="P4-2" />} />
-            <Route path="/incidents" element={<Placeholder screenId="S3" title="승인 큐 (Pending Incidents)" plannedTask="P5-2" />} />
-            <Route path="/incidents/:id" element={<Placeholder screenId="S4" title="Incident 상세 — Approval Brief" plannedTask="P5-2" />} />
-            <Route path="/dispositions" element={<Placeholder screenId="S6" title="Wafer Disposition" plannedTask="P6-2" />} />
-            <Route path="/qual" element={<Placeholder screenId="S7" title="Qual 검증 (RECOVERY_VERIFY)" plannedTask="P6-2" />} />
-            <Route path="/approvals" element={<Placeholder screenId="S8" title="승인 이력 + Agent KPI" plannedTask="P7-2 (여유 시)" />} />
-            <Route path="/query" element={<Placeholder screenId="S9" title="자연어 질의" plannedTask="P7-2 (여유 시)" />} />
-            <Route path="/models" element={<Placeholder screenId="S10" title="모델 / CT 상태" plannedTask="Could" />} />
-            <Route path="/simulator" element={<Placeholder screenId="S11" title="시나리오 시뮬레이터 (가상 Fab 제어)" plannedTask="P6-3" />} />
-          </Routes>
-        </main>
-      </div>
-    </div>
-  );
-}
+// AITCH S1 — 블루프린트 라이트 (라이브 목업)
+// 데이터 흐름: mock/fdc(베이스) → live/useLiveFdc(스트림·지터) → UI
+import { useMemo, useState } from "react";
+import { useLiveFdc } from "./live/useLiveFdc";
+import Header from "./ui/Header";
+import SideNav from "./ui/SideNav";
+import ChamberSheet from "./ui/ChamberSheet";
+import SpcFlow from "./ui/SpcFlow";
+import VarBar from "./ui/VarBar";
+import ActionsCard from "./ui/ActionsCard";
+import DecisionQueue from "./ui/DecisionQueue";
+import LivePulse from "./ui/LivePulse";
+import { CopilotDock, CopilotFab } from "./ui/Copilot";
 
 export default function App() {
+  const [selectedId, setSelectedId] = useState("CH3");
+  const [dockOpen, setDockOpen] = useState(false);
+  const [dark, setDark] = useState(false); // 라이트 우선 (정의서 v1.5) — 다크 = 블루프린트 다크 변주
+  const live = useLiveFdc();
+
+  const view = useMemo(
+    () => live.views.find((v) => v.ch.id === selectedId) ?? live.views[0],
+    [live.views, selectedId],
+  );
+  const ctxIncident = useMemo(
+    () => live.incidents.find((i) => i.chamber === selectedId) ?? live.incidents[0],
+    [live.incidents, selectedId],
+  );
+
   return (
-    <GlobalProvider>
-      <Shell />
-    </GlobalProvider>
+    <div className={"app" + (dockOpen ? " open" : "") + (dark ? " dark" : "")}>
+      <Header
+        views={live.views}
+        selectedId={selectedId}
+        onSelect={setSelectedId}
+        dark={dark}
+        onToggleDark={() => setDark((v) => !v)}
+      />
+
+      <div className="body">
+        <SideNav lag={live.lag} />
+
+        <main className="content">
+          <div className="grid">
+            <div className="col">
+              <ChamberSheet v={view} />
+              <SpcFlow v={view} />
+            </div>
+            <div className="col">
+              <VarBar worst={live.worst} />
+              <DecisionQueue incidents={live.incidents} onSelect={setSelectedId} />
+              <ActionsCard />
+            </div>
+          </div>
+          <LivePulse items={live.pulse} />
+        </main>
+      </div>
+
+      <CopilotDock
+        chamber={view.ch.id}
+        incidentId={ctxIncident.id}
+        onClose={() => setDockOpen(false)}
+      />
+      <CopilotFab onToggle={() => setDockOpen((v) => !v)} />
+    </div>
   );
 }
