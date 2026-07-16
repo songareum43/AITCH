@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
 """
-cases_synthetic_v1.jsonl → historical_case KB(Qdrant) 변환기  (2026-07-10)
+cases_synthetic_v*.jsonl → historical_case KB(Qdrant) 변환기  (2026-07-10, v2 대응 07-13)
 ================================================================================
 목적 : 신규 합성 케이스(10,000건)를 kb_schema.yaml 의 historical_case 계약에 맞게
        "재구성"한다. 데이터 알맹이(narrative·pattern·cycle_phase·magnitude_sigma·
        sensor_id·nelson_rule·delta_pct·outcome·is_success)는 그대로 보존하고,
        형식만 씌운다. 새 내용 합성 없음.
-입력 : src/agent_service/cases_synthetic_v1.jsonl
-출력 : historical_cases_synthetic_v1.jsonl (+ sample + stats)
+입력 : src/agent_service/cases_synthetic_v1.jsonl  (--src 로 교체 — 현행 정본은 v2)
+출력 : historical_cases_synthetic_v1.jsonl (+ sample + stats)  (--out 로 교체)
+       ※ source 필드에는 --src 의 실제 파일명이 박힌다(감사 추적) — 기본값 문자열이 아님.
 
 변환 규칙(합의 2026-07-10):
   ① incident_id 발번 — 케이스 1건 = Incident 1건(1:1). 포맷 INC-<YYYYMMDD>-<CHAMBER>-<SEQ>
@@ -22,7 +23,8 @@ cases_synthetic_v1.jsonl → historical_case KB(Qdrant) 변환기  (2026-07-10)
   · 신규에 없는 필드(trigger_signal/root_cause/data_basis)는 스키마에서 제거됨 → 만들지 않음.
   · 챔버는 SIM_CH_1~6 그대로(현행 계약 일치 — chamber-count 결정).
   · pm_proximity 는 pattern=='post_pm_gap' 에서만 'post_pm' 로 유도(그 외 None) — 과다추론 회피.
-사용 : python convert_synthetic_to_kb.py
+사용 : python convert_synthetic_to_kb.py \
+         --src ../../cases_synthetic_v2.jsonl --out historical_cases_synthetic_v2.jsonl
 """
 import json
 from pathlib import Path
@@ -52,8 +54,12 @@ def build_text(rec: dict, action_norm: str, disp: str) -> str:
     return f"{rec['narrative']} {tail}"
 
 
-def to_record(rec: dict, incident_id: str) -> dict:
-    """신규 케이스 1건 → historical_case 평면 스키마(공통 14 + 전용). 값 보존, 형식만."""
+def to_record(rec: dict, incident_id: str, src_name: str) -> dict:
+    """신규 케이스 1건 → historical_case 평면 스키마(공통 14 + 전용). 값 보존, 형식만.
+
+    src_name: 실제 소스 파일명 — source 필드(감사 추적)에 그대로 박는다. 리터럴 금지
+              (v1 하드코딩 탓에 v2 변환분이 v1 출처로 기록된 사례 있음 — 2026-07-16 수정).
+    """
     action_norm, disp = ACTION_MAP[rec["action_type"]]
     case_id = rec["case_id"]
     d8 = rec["generated_at"][:10].replace("-", "")   # 생성일 YYYYMMDD
@@ -68,7 +74,7 @@ def to_record(rec: dict, incident_id: str) -> dict:
         "kb_type": KB_TYPE,
         "text": build_text(rec, action_norm, disp),
         "title": f"{rec['sensor_id']} {rec.get('pattern')} → {action_norm} 사례 ({rec['chamber_id']})",
-        "source": "cases_synthetic_v1.jsonl (변환 · convert_synthetic_to_kb.py)",
+        "source": f"{src_name} (변환 · convert_synthetic_to_kb.py)",
         "section_page": "-",
         "chamber_id": rec["chamber_id"],         # SIM_CH_1~6 (현행 계약)
         "pm_proximity": pm,
@@ -115,7 +121,7 @@ def build(src: Path) -> list:
             d8 = rec["generated_at"][:10].replace("-", "")
             seq[ch] += 1
             incident_id = f"INC-{d8}-{ch}-{seq[ch]:04d}"
-            out.append(to_record(rec, incident_id))
+            out.append(to_record(rec, incident_id, src.name))
     return out
 
 
