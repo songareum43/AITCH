@@ -32,7 +32,7 @@ spc:
   tttm_reference: fleet_median          # B2 [멘토확정] + 자기 Qual 스냅샷 절대 비교
   reverse_rule_min_chambers: 4          # B3 동시 이탈 ≥ 4/6 (오탐↑→5, 미탐↑→3 튜닝)
   tttm_window_wafers: 20                # B4-2 챔버별 rolling median window 길이 (Incident 병합창 20 정합)
-  tttm_window_min_fill: 10              # B4-2 fleet median·판정 warmup 최소 충전 (⌈W/2⌉ — 합의안 sync PM 대기)
+  tttm_window_min_fill: 10              # B4-2 fleet median·판정 warmup 최소 충전 (⌈W/2⌉). 미충전 챔버는 판정 유예
   drift_score_threshold: 0.7            # B4 초기값 — ROC 재산출 예정. (C6 AE와 별개 신호)
   context_score_agent_min: 31           # B7 미만은 기록만 (LLM 미가동)
   auto_inhibit_severity: critical       # B8 N1, TTTM > 3.0
