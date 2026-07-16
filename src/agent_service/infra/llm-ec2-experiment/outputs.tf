@@ -14,12 +14,20 @@ output "ollama_endpoint" {
 }
 
 output "vllm_endpoint" {
-  description = "vLLM OpenAI 호환 엔드포인트 (serving_engine = vllm | both)"
+  # ⚠️ /v1 을 붙이지 않는다 — 앱(app/llm/vllm.py)이 base_url 에 "/v1/chat/completions" 를 붙이므로
+  #    여기서 /v1 을 주면 http://ip:8000/v1/v1/chat/completions 가 되어 404. 이 값이 곧
+  #    AGENT_LLM_BASE_URL (.env) 이다. 사람이 curl 로 찔러볼 땐 아래 vllm_test_command 사용.
+  description = "vLLM 서버 주소 = AGENT_LLM_BASE_URL 에 그대로 넣는 값 (serving_engine = vllm | both)"
   value = var.serving_engine == "ollama" ? "(미사용) serving_engine=ollama" : (
     var.expose_vllm_port
-    ? "http://${aws_instance.llm.public_ip}:${var.vllm_port}/v1"
+    ? "http://${aws_instance.llm.public_ip}:${var.vllm_port}"
     : "(미개방) SSM/SSH 터널로 접근"
   )
+}
+
+output "vllm_test_command" {
+  description = "vLLM 준비 확인 curl (모델 로딩에 수 분 — 뜨면 모델 id 가 나온다)"
+  value       = "curl -s http://${aws_instance.llm.public_ip}:${var.vllm_port}/v1/models"
 }
 
 output "engine_switch_hint" {
