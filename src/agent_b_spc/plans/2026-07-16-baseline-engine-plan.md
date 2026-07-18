@@ -75,10 +75,10 @@
 - **resolution 산출(M-B)**: `uniq=np.unique(values); resolution = float(np.min(np.diff(uniq))) if len(uniq)>1 else 0.0`. `initial_limits_v1_meta.json`(또는 CSV)에 그룹별 저장. **DB 스키마 무변경**(결정 4-a).
 - **resolution 로드 헬퍼**: `load_resolutions(meta_path) -> {4-tuple: resolution}` (신규). 🔴 **키 = chamber 제외 `(recipe_id, step, sensor_window, sensor_id)`**(리뷰 H1) — CSV는 `C24_0` 하나, 라이브는 `SIM_CH_*`라 chamber 포함 키면 **전 그룹 miss(res_σ=0 무음 고장)**. 오프셋은 평행이동이라 간격 불변 = 챔버 무관이 근거. 조회는 `group_key[1:]`, JSON 키는 `"C6_0|4|settled|C11"` 조인.
 
-- [ ] **Step 1 실패테스트**: `compute_group_limits(values)` == 기존 compute_limits 그룹 결과(**회귀 0**) / resolution 계산(양자화 표본 → 스텝, 연속 → ~0, **상수 표본 uniq≤1 → 0.0 무예외**)
-- [ ] **Step 2 구현**: 추출 리팩터 + resolution + meta 저장
-- [ ] **Step 3 검증**: 기존 initial 테스트 전부 그린(관리선 값 불변, **CSV 값 컬럼 diff 0** — created_at 제외) + 재생성 산출물에 resolution 존재.
-- [ ] **Step 4 실측 리포트(H5)**: 감시 45그룹의 **res_σ 분포 산출 + `res_σ ≥ 0.5σ` 그룹 목록**(현재 실측 15그룹 — C32 step5≈3.18, C63 step6/7 n_distinct=2 등). 이 목록이 Task 2의 `resolution_bound` 자동 제외 대상. 결정 4-a "정직한 한계" 문단 갱신(4-3).
+- [x] **Step 1 실패테스트**: `compute_group_limits(values)` == 기존 compute_limits 그룹 결과(**회귀 0**) / resolution 계산(양자화 표본 → 스텝, 연속 → ~0, **상수 표본 uniq≤1 → 0.0 무예외**)
+- [x] **Step 2 구현**: 추출 리팩터 + resolution + meta 저장 (compute_limits는 resolution 컬럼 포함 df 반환, main이 meta로 분리·CSV서 드롭)
+- [x] **Step 3 검증**: 기존 initial 테스트 전부 그린(관리선 값 불변, **CSV 값 컬럼 diff 0** — created_at 제외, DataFrame.equals True 실측) + 재생성 산출물 meta에 resolution 69그룹 존재. 회귀 141 passed.
+- [x] **Step 4 실측 리포트(H5)**: 감시 45그룹 res_σ 산출. ⚠️ **실측 = 9그룹**(spec 추정 15 → 정정): C63 s6(2.15)·C32 s5(2.12)·C63 s7(2.01)·C16 s5(1.75)·C32 s4(1.12)·C58 s7(0.97)·C58 s6(0.79)·C57 s4(0.73,q)·C31 s5(0.61,q). n_distinct=2 이산센서가 주. **spec C32 s5≈3.18은 추정 오차(실측 2.12)**. 이 9그룹이 Task 2 `resolution_bound` 자동제외 대상. 결정 4-a 갱신 → **Task 5 문서 동기화 배치**(L3). 리포트: scratchpad/res_sigma_report.txt.
 
 ---
 

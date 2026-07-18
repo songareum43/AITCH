@@ -208,16 +208,100 @@ def build_wafer_summaries(df: pd.DataFrame) -> pd.DataFrame:
     return long
 
 
+def compute_group_limits(values, cfg: LimitConfig) -> dict:
+    """단일 그룹 값 배열 → 관리선·QA·분해능 전 필드 (initial·recalc 공유 산식 — B4-3).
+
+    현 `compute_limits` 그룹 루프 내부 산식을 순수 함수로 추출한다. initial_limits는
+    groupby 루프에서 이를 호출하고, recalc_engine도 같은 함수를 호출해 **동일 산식**을
+    보장한다(회귀 0). 반환은 CSV 한 행의 계산 필드 + resolution(meta 저장용).
+
+    값 배열은 이미 (최근 N장 클립·NaN 필터가) 정리된 상태를 전제한다 — 클립·필터는 호출자
+    책임(initial=루프에서 rolling_n 클립 / recalc=주입·NaN 필터). 트림은 여기서 항상 적용.
+    """
+    values = np.asarray(values, dtype=float)
+    n_raw = len(values)
+    lo, hi = np.quantile(values, [cfg.trim_quantile, 1 - cfg.trim_quantile])
+    trimmed = values[(values >= lo) & (values <= hi)]      # 트림은 σ-track 전용
+    # 분위수 관리선 (조합②) — 반드시 트림 전 values에서 (트림된 표본이면 경계 붕괴)
+    q_lcl = float(np.quantile(values, cfg.q_low))
+    q_ucl = float(np.quantile(values, cfg.q_high))
+    mu = float(np.mean(trimmed))
+    sigma = float(np.std(trimmed, ddof=1)) if len(trimmed) > 1 else 0.0
+    ucl = mu + cfg.k_sigma * sigma
+    lcl = mu - cfg.k_sigma * sigma
+    false_alarm_pct = float(((values > ucl) | (values < lcl)).mean() * 100)
+
+    # 분포 형태 진단 — bimodal/비정규 센서는 ±3σ가 깨져 한계가 무의미하게 넓어진다.
+    # (예: 상호배타 다채널 재구성값 — false_alarm이 0이라 high_false_alarm으로는 안 잡힘)
+    s_min = float(np.min(trimmed))
+    s_max = float(np.max(trimmed))
+    crosses_zero = s_min < 0 < s_max
+    cv = abs(sigma / mu) if mu != 0 else float("inf")
+
+    # 분해능 (M-B) — 정렬 unique의 최소 인접 간격. uniq≤1(상수·극소표본)이면 0.0
+    #   (np.diff가 빈 배열 → np.min 예외로 파이프라인 정지하는 것 방지). σ 단위 자의 하한.
+    uniq = np.unique(values)
+    resolution = float(np.min(np.diff(uniq))) if len(uniq) > 1 else 0.0
+
+    flags = []
+    # low_n 제거 (MIN_GROUP_N 죽은 코드) — 소표본 가드는 B4-3
+    if sigma == 0.0 or not np.isfinite(sigma):
+        flags.append("zero_sigma")
+    if false_alarm_pct > cfg.false_alarm_warn_pct:
+        flags.append("high_false_alarm")
+    # 한쪽 부호 센서인데 ±3σ 밴드가 0(물리적 바닥/천장)을 넘어감 = 정규 가정 붕괴
+    if (s_min >= 0 and lcl < 0) or (s_max <= 0 and ucl > 0):
+        flags.append("wide_limits")
+    # 변동계수 과대 — 0을 걸치지 않는 센서에 한해 (잔차형 0중심 센서 오탐 방지)
+    if not crosses_zero and np.isfinite(cv) and cv > cfg.cv_warn:
+        flags.append("high_cv")
+
+    return {
+        "n_wafers": n_raw,
+        "n_used": len(trimmed),
+        "center": mu,
+        "sigma": sigma,
+        "ucl": ucl,
+        "lcl": lcl,
+        "cv": round(cv, 4) if np.isfinite(cv) else None,
+        "sample_min": s_min,
+        "sample_max": s_max,
+        "n_distinct": int(pd.Series(values).round(6).nunique()),
+        "false_alarm_pct": round(false_alarm_pct, 3),
+        "qa_flags": ";".join(flags),
+        "q_lcl": q_lcl,
+        "q_ucl": q_ucl,
+        "resolution": resolution,
+    }
+
+
+def load_resolutions(meta_path) -> dict[tuple, float]:
+    """meta.json의 resolutions를 `{(recipe, step, window, sensor): resolution}`로 로드.
+
+    🔴 키는 **chamber를 뺀 4-tuple** (리뷰 H1) — CSV 산출물의 chamber는 원 챔버 `C24_0`
+    하나뿐인데 라이브는 `SIM_CH_*`라, chamber 포함 키면 전 그룹 조회 miss → res_σ=0으로
+    기능이 조용히 죽는다. 챔버 오프셋은 밴드 평행이동이라 값 간격(분해능)은 챔버 무관.
+    재산정 호출자는 `group_key[1:]`(chamber 제외)로 조회한다. JSON 키 규약: "recipe|step|window|sensor".
+    """
+    with open(meta_path, encoding="utf-8") as f:
+        meta = json.load(f)
+    out: dict[tuple, float] = {}
+    for key, res in meta.get("resolutions", {}).items():
+        recipe, step, window, sensor = key.split("|")
+        out[(recipe, int(step), window, sensor)] = float(res)
+    return out
+
+
 def compute_limits(summaries: pd.DataFrame, cfg: LimitConfig) -> pd.DataFrame:
     """그룹(Chamber x Recipe x Step x Window x 센서)별 μ, σ, UCL/LCL을 계산한다.
 
     표본은 그룹별 시간순 최근 min(cfg.rolling_n, n)장 — 멘토 산식("최근 N 표본
-    rolling mean ± 3σ", A4)을 t=0에 적용한 결과가 초기값이 되도록 한다.
-    양쪽 cfg.trim_quantile씩 항상 트림 후 재계산해 극단치로 인한 σ 부풀림을
-    방지한다(선검증 게이트로 소표본은 사전 차단하므로 트림은 항상 적용).
-    가성알람율(트림 전 표본의 한계 이탈 비율)을 함께 산출해 QA에 사용한다.
+    rolling mean ± 3σ", A4)을 t=0에 적용한 결과가 초기값이 되도록 한다. 그룹별 산식은
+    `compute_group_limits`로 공유(recalc와 동일). 반환 DataFrame은 CSV 컬럼 + resolution
+    (main이 meta로 분리 저장하고 CSV에선 드롭 — DB 스키마 무변경, 결정 4-a).
     """
     group_cols = ["C24", "C6", "C7", "sensor_window", "sensor_id"]
+    key_names = ["chamber_id", "recipe_id", "step", "sensor_window", "sensor_id"]
 
     # 선검증 게이트 ① (설계 §5): 실제 트림 표본 n≥cfg.min_trim_n — 미달 시 하드 실패 중단.
     #   소표본을 조용히 트림해 왜곡하지 않는다. 현 데이터는 전 그룹 ≥500이라 무발동(미래 안전망).
@@ -232,62 +316,31 @@ def compute_limits(summaries: pd.DataFrame, cfg: LimitConfig) -> pd.DataFrame:
     rows = []
     for keys, g in summaries.groupby(group_cols):
         values = g.sort_values("t0")["value"].to_numpy()[-cfg.rolling_n:]
-        n_raw = len(values)
-        lo, hi = np.quantile(values, [cfg.trim_quantile, 1 - cfg.trim_quantile])
-        trimmed = values[(values >= lo) & (values <= hi)]      # 트림은 σ-track 전용
-        # 분위수 관리선 (조합②) — 반드시 트림 전 values에서 (트림된 표본이면 경계 붕괴)
-        q_lcl = float(np.quantile(values, cfg.q_low))
-        q_ucl = float(np.quantile(values, cfg.q_high))
-        mu = float(np.mean(trimmed))
-        sigma = float(np.std(trimmed, ddof=1)) if len(trimmed) > 1 else 0.0
-        ucl = mu + cfg.k_sigma * sigma
-        lcl = mu - cfg.k_sigma * sigma
-        false_alarm_pct = float(((values > ucl) | (values < lcl)).mean() * 100)
-
-        # 분포 형태 진단 — bimodal/비정규 센서는 ±3σ가 깨져 한계가 무의미하게 넓어진다.
-        # (예: 상호배타 다채널 재구성값 — false_alarm이 0이라 high_false_alarm으로는 안 잡힘)
-        s_min = float(np.min(trimmed))
-        s_max = float(np.max(trimmed))
-        crosses_zero = s_min < 0 < s_max
-        cv = abs(sigma / mu) if mu != 0 else float("inf")
-
-        flags = []
-        # low_n 제거 (MIN_GROUP_N 죽은 코드) — 소표본 가드는 B4-3
-        if sigma == 0.0 or not np.isfinite(sigma):
-            flags.append("zero_sigma")
-        if false_alarm_pct > cfg.false_alarm_warn_pct:
-            flags.append("high_false_alarm")
-        # 한쪽 부호 센서인데 ±3σ 밴드가 0(물리적 바닥/천장)을 넘어감 = 정규 가정 붕괴
-        if (s_min >= 0 and lcl < 0) or (s_max <= 0 and ucl > 0):
-            flags.append("wide_limits")
-        # 변동계수 과대 — 0을 걸치지 않는 센서에 한해 (잔차형 0중심 센서 오탐 방지)
-        if not crosses_zero and np.isfinite(cv) and cv > cfg.cv_warn:
-            flags.append("high_cv")
-
+        r = compute_group_limits(values, cfg)
         rows.append(
-            dict(
-                zip(["chamber_id", "recipe_id", "step", "sensor_window", "sensor_id"], keys))
+            dict(zip(key_names, keys))
             | {
-                "n_wafers": n_raw,
-                "n_used": len(trimmed),
-                "center": mu,
-                "sigma": sigma,
-                "ucl": ucl,
-                "lcl": lcl,
-                "cv": round(cv, 4) if np.isfinite(cv) else None,
-                "sample_min": s_min,
-                "sample_max": s_max,
-                "n_distinct": int(pd.Series(values).round(6).nunique()),
-                "false_alarm_pct": round(false_alarm_pct, 3),
-                "qa_flags": ";".join(flags),
+                "n_wafers": r["n_wafers"],
+                "n_used": r["n_used"],
+                "center": r["center"],
+                "sigma": r["sigma"],
+                "ucl": r["ucl"],
+                "lcl": r["lcl"],
+                "cv": r["cv"],
+                "sample_min": r["sample_min"],
+                "sample_max": r["sample_max"],
+                "n_distinct": r["n_distinct"],
+                "false_alarm_pct": r["false_alarm_pct"],
+                "qa_flags": r["qa_flags"],
                 "limit_version": INITIAL_LIMIT_VERSION,
                 "trigger_type": "initial",
-                "calc_window_n": len(trimmed),
+                "calc_window_n": r["n_used"],
                 "k_sigma": cfg.k_sigma,
                 "q_low": cfg.q_low,
                 "q_high": cfg.q_high,
-                "q_lcl": q_lcl,
-                "q_ucl": q_ucl,
+                "q_lcl": r["q_lcl"],
+                "q_ucl": r["q_ucl"],
+                "resolution": r["resolution"],
             }
         )
     limits = pd.DataFrame(rows)
@@ -349,10 +402,17 @@ def main() -> None:
     summaries = build_wafer_summaries(df)
     limits = compute_limits(summaries, cfg)
 
-    limits["created_at"] = datetime.now(timezone.utc).isoformat()
+    # 분해능은 meta로 분리 저장(재산정 σ 단위 자 하한 — B4-3), CSV·control_limits 스키마는 무변경(결정 4-a).
+    #   키 = chamber 제외 4-tuple(H1). CSV는 resolution 컬럼 드롭 후 저장(컬럼 diff 0).
+    resolutions = {
+        f"{t.recipe_id}|{t.step}|{t.sensor_window}|{t.sensor_id}": t.resolution
+        for t in limits.itertuples(index=False)
+    }
+    csv_df = limits.drop(columns=["resolution"])
+    csv_df["created_at"] = datetime.now(timezone.utc).isoformat()
     csv_path = out_dir / "initial_limits_v1.csv"
-    limits.to_csv(csv_path, index=False, encoding="utf-8")
-    logger.info("초기 실력치 저장: %s (%d행)", csv_path, len(limits))
+    csv_df.to_csv(csv_path, index=False, encoding="utf-8")
+    logger.info("초기 실력치 저장: %s (%d행)", csv_path, len(csv_df))
 
     meta_path = out_dir / "initial_limits_v1_meta.json"
     meta |= {
@@ -368,6 +428,8 @@ def main() -> None:
                   "관리선이 쓰는 wafer-mean 단위 std: 정착 480 vs 과도 148(3~4배) → 과도 ±3σ ~2배 예민, "
                   "오탐 둘 다 0%. 정착의 타 step(1·5·6·7)은 상수0(dead)이라 정착 감시는 step4 광폭만 남아 무력이었음. "
                   "※ C54/56은 C65 상관~0(움직임이 C62·C32 0.6~0.65에 반영) → 독립 감시 가치는 W7 Scorecard 관측 플래그."],
+        # 재산정(B4-3) σ 단위 자 하한 — 키 = "recipe|step|window|sensor"(chamber 제외 H1). load_resolutions로 로드.
+        "resolutions": resolutions,
     }
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
 
