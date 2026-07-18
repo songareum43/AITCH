@@ -151,9 +151,9 @@ record_proposed(conn, proposal) -> None   # ★별도 함수 (M6) — 승인대�
 # control_limits는 완전 불변 (관리선은 승인 후에야 바뀜). commit 안 함(호출자). 전이는 B5-1
 ```
 
-- [ ] **Step 1 실패테스트**: 적재(control_limits 신규 active+기존 false / limit_corrections AUTO_APPLIED·correction_id·delta_sigma) / **쓰기 순서 역전 시 idx 위반 재현** / active 유일 / 버전 그룹별 / commit 미수행(호출자 rollback 원복) / **당일 첫 채번(MAX=NULL) → SEQ=1 무예외** / **apply_auto 진입 가드: no_change·needs_approval 주입 → 쓰기 0건** / **`record_proposed`(M6): needs_approval → limit_corrections PROPOSED 1행 + control_limits 완전 불변** / **quantile 그룹 왕복 시 q_low/q_high 승계 보존**(①에서 읽은 값)
-- [ ] **Step 2 구현**: 채번·순서·매핑
-- [ ] **Step 3 검증**: `pytest -k "recalc_writer"` — 실 DB rollback. ⚠️ **컬럼 부재·무DB 시 skip 가드**(tttm `_db_available()` 패턴).
+- [x] **Step 1 실패테스트**: 진입가드 3(spy conn — apply_auto no_change·needs_approval 쓰기0, record_proposed auto 쓰기0) + 실 DB 7: 적재(v1 false·v2 active·AUTO_APPLIED·SEQ=1·delta_sigma·version_after) / 버전·SEQ 증가(v2v3·1,2) / active 유일 / commit 미수행 rollback 원복 / quantile q 승계 / record_proposed PROPOSED만·control_limits 불변 / active 2행 idx 위반 재현
+- [x] **Step 2 구현**: apply_auto(현행 FOR UPDATE→버전 MAX 숫자캐스팅→UPDATE(false)→INSERT(true)→correction SAVEPOINT 재시도 채번→⑤밴드폭 로그) + record_proposed. EPS/status/trigger recalc_engine 재사용.
+- [x] **Step 3 검증**: `pytest -k "recalc_writer"` — 10 passed(가드3+실 DB 7). 회귀 187 passed. ⚠️ **라이브 DB에 delta_sigma 컬럼 부재 발견**(라이브 DB가 init.sql ALTER보다 먼저 생성) → `ALTER ADD COLUMN IF NOT EXISTS`로 동기화 + skip 가드에 컬럼 존재 검사 추가(미sync 환경 우회).
 
 > **테스트 데이터 규약 (리뷰 M4 — 필수)**: ⓐ **테스트 전용 그룹**(`chamber_id='TEST_CH_*'`)을 **트랜잭션 안에서 INSERT → 검증 → rollback**. 기존 시딩(v1 270행) **의존 금지**. ⓑ **영향 행수 assert**(UPDATE/INSERT 0행이면 "조용한 그린" — 반드시 실패시킬 것). ⓒ ⚠️ 기존 `test_control_limits_loader.py:105`의 teardown이 `DELETE FROM control_limits WHERE trigger_type='initial'`을 **커밋**하므로(주석에 "공유 dev DB 오염"이라 명시됨), 실행 순서에 따라 v1 기저가 사라져 `reset_ref`가 flaky해질 수 있음 → **본 테스트는 자체 데이터만 사용**.
 > **제약 위반 재현 시 SAVEPOINT (리뷰 M5)**: "쓰기 순서 역전 → idx 위반" 테스트는 Postgres에서 트랜잭션을 aborted로 만들어 **이후 문장이 전부 `InFailedSqlTransaction`**이 된다. `conn.begin_nested()`(SAVEPOINT) 안에서 `pytest.raises`로 잡고 savepoint만 롤백할 것.
