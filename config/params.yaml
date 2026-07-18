@@ -24,6 +24,8 @@ limit_engine:
   shadow_pass_false_alarm_reduction_min_pct: 35.0  # A6 (M5 지표 동일)
   seasoning_exclude_wafers: 10          # A7 PM 후 첫 N wafer 재산정 표본 제외
   init_sample_rule: settled_after_reset # A8 리셋 이후 + C42=0 정착 구간 (B3-1 산출)
+  recalc_interval_wafers: 500           # A9 정기 리캘리 발동 주기(텀블링) — rolling_window_n(표본 폭)과 별개 키. 코어 미사용·B5-1 호출 주기용 (B4-3)
+  recalc_deadband_k_se: 2               # A10 dead band = k×SE(재산정 표본오차) — 이동량이 이내면 재설정 생략(무의미 이력·버전 증식 방지) (B4-3)
 
 # --- B. SPC / TTTM / Incident (B — Incident 항목은 PM) -------------------------
 spc:

@@ -60,9 +60,9 @@
 - 🔴 **`RecalcConfig`는 `LimitConfig` 합성**(리뷰 M1): `RecalcConfig(limit: LimitConfig, deadband_k_se, reset_delta_max_sigma, reset_cum_max_sigma_per_cycle)`. 산식 호출은 `compute_group_limits(values, cfg.limit)` — 필드명을 config 키명으로 복제하면 `cfg.k_sigma`에서 AttributeError. *`recalc_interval_wafers`는 코어 미사용(B5-1) — RecalcConfig 제외(L-A).*
 - q↔k 가드: `abs(NormalDist().inv_cdf(q_high) − control_limit_k_sigma) < tol` assert (tttm `_check_q_k` 패턴).
 
-- [ ] **Step 1 실패테스트**: 2키 로드 / 키 부재 시 명시적 예외 / q↔k assert(q_high 변조 시 raise)
-- [ ] **Step 2 구현**: params.yaml 2키 등재 + RecalcConfig.load
-- [ ] **Step 3 검증**: `pytest -k "config"` 그린. 합의안 sync 확인.
+- [x] **Step 1 실패테스트**: 2키 로드 / 키 부재 시 명시적 예외 / q↔k assert(q_high 변조 시 raise)
+- [x] **Step 2 구현**: params.yaml 2키 등재 + RecalcConfig.load
+- [x] **Step 3 검증**: `pytest -k "config"` 그린. 합의안 sync 확인. — ✅ 6 passed, 회귀 137 passed. A9/A10(500/2) sync 확인.
 
 ---
 
