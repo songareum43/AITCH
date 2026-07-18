@@ -242,7 +242,7 @@ control_limits 새 버전 — **쓰기 순서 불변식(리뷰 L2)**: **② curr
 | NaN 필터(L11) | values에 NaN 섞임 → 필터 후 n_used로 판정 |
 | **산식 공유** | compute_group_limits(values) == 기존 compute_limits 그룹 결과(회귀 0) |
 | trigger/status | trigger_type=periodic 고정 · status 영문(AUTO_APPLIED/PROPOSED) 매핑 |
-| **경계값(리뷰 L-E)** | delta1_σ == dead_band → auto / == cap_1(0.5σ) → 승인 / == cap_cum(1.0σ) → 승인 (등호 경계 포함 검증) |
+| **경계값(리뷰 L-E)** | delta1_σ == dead_band → auto / == cap_1(0.5σ) → **auto** / == cap_cum(1.0σ) → **auto** (등호 경계 포함 검증) *(2026-07-18 정정: 구 "== cap → 승인"은 오류 — 결정문서 4-a "상한 이내(≤)=자동·초과(>)=승인"·헌법 1-1 "초과" 정합. `<` dead_band / `>` cap 시맨틱. §3-3 의사코드가 정본)* |
 
 ### 계층 2 — DB 왕복 (recalc_writer·correction_history, 실 DB·rollback)
 

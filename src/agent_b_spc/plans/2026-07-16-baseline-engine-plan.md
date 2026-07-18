@@ -166,19 +166,26 @@ record_proposed(conn, proposal) -> None   # ★별도 함수 (M6) — 승인대�
 
 - reset_ref → recompute_group → apply_auto / record_proposed **왕복**(실 DB, rollback). 자동/승인/변화없음 3분기 시나리오.
 - ⚠️ **Task 4의 테스트 데이터 규약(M4)·SAVEPOINT(M5) 동일 적용** — 전용 그룹 `TEST_CH_*` INSERT→검증→rollback, 기존 시딩 의존 금지, 영향 행수 assert.
-- [ ] **Step 1 통합테스트**: 값 주입 → 판정 → **(자동)** control_limits 새 버전 적재 + load 확인 / **(승인)** `record_proposed` → limit_corrections **PROPOSED 1행** + control_limits **불변**(M6) / **(변화없음)** 양쪽 무적재
-- [ ] **Step 2 검증**: 전체 그린 + **기존 nelson/tttm/seed 회귀 0**. 무DB·컬럼 부재 시 skip 가드.
+- [x] **Step 1 통합테스트**: 4 E2E(reset_ref→recompute_group→writer, 실 DB rollback) — 자동(control_limits v2 active·AUTO_APPLIED) / 승인(record_proposed PROPOSED 1행·control_limits 불변 M6) / 변화없음(양쪽 무적재) / 누적 telescoping(리셋 v1 대비 cum 1.4σ→승인)
+- [x] **Step 2 검증**: 회귀 **191 passed**(nelson/tttm/seed/initial 회귀 0). 무DB·컬럼 부재 시 skip 가드(delta_sigma 컬럼 검사 포함).
 
 ---
 
-## 완료 판정 (DoD)
+## 완료 판정 (DoD) — ✅ 전 항목 완료 (2026-07-18)
 
-- [ ] Task 0~5 각 그린 + 크래시 0(가드 순서 H-A)
-- [ ] 헌법: 1-1(무이상 전제 문서화·자동/승인 경계)·1-3·3-2(control_limits 무변경)·4-1(그룹별 버전)·6-1(config·2·k_sigma) 정합
-- [ ] 리뷰 반영 확인: H-A(가드순서)·H-B(correction_id)·M-A(2-소스)·M-B(resolution)·M-C(group_key)·H2H3(telescoping) 테스트로 실증
-- [ ] 기존 테스트 회귀 0 (initial·nelson·tttm·seed)
-- [ ] **문서 동기화(4-3) — Task 5 종료 시 일괄(L3)**: `README.md` B4-3 상태 갱신 · `params.yaml`의 `min_group_n` 주석을 "표본 부족 QA 플래그(low_n)" → **"재산정 소표본 가드"**로 정정(용도 변경) · 결정 4-a 한계 문단(H5 실측) 반영 확인
-- [ ] params.yaml 2키 등재(Task 0) + 합의안 sync
+- [x] Task 0~5 각 그린 + 크래시 0(가드 순서 H-A)
+- [x] 헌법: 1-1(무이상 전제 문서화·자동/승인 경계)·1-3·3-2(control_limits 무변경)·4-1(그룹별 버전)·6-1(config·2·k_sigma) 정합
+- [x] 리뷰 반영 확인: H-A(가드순서)·H-B(correction_id)·M-A(2-소스)·M-B(resolution)·M-C(group_key)·H2H3(telescoping) 테스트로 실증
+- [x] 기존 테스트 회귀 0 (initial·nelson·tttm·seed) — 191 passed
+- [x] **문서 동기화(4-3) 일괄(L3)**: `README.md` B4-3 완료 섹션 추가 · `params.yaml min_group_n` 주석 "재산정 소표본 가드"로 정정 · 결정 4-a H5 실측 **15→9그룹 정정**(구현 실측) · spec §7 경계 "== cap→승인" **오류 정정(→auto)**
+- [x] params.yaml 2키 등재(Task 0) + 합의안 A9/A10 sync
+
+## 발견·처리 (구현 중)
+
+- **H5 실측 정정**: spec/결정문서 추정 15그룹 → 구현 실측 **9그룹**(C32 s5 3.18→2.12 등). resolution_bound 자동제외 대상 확정. 리포트: scratchpad/res_sigma_report.txt.
+- **경계 시맨틱**: spec §7 "== cap→승인"은 결정문서 4-a(이내=자동)·헌법 1-1(초과)과 모순 → `>` 시맨틱(==→auto)으로 구현, spec §7 정정.
+- **crash-safety**: compute_group_limits를 소표본·degenerate 가드 뒤로 이동(빈/소표본 np.quantile 방지, H-A 정신).
+- **라이브 DB delta_sigma 부재**: init.sql ALTER보다 먼저 생성된 라이브 DB에 컬럼 없음 → ALTER ADD 동기화 + skip 가드 컬럼 검사.
 
 ---
 
