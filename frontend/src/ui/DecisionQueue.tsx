@@ -10,12 +10,14 @@ const statusLabel: Record<QueueStatus, string> = {
   reopen: "↻ REOPEN",
   analyzing: "ANALYZING",
   pending: "PENDING",
+  verifying: "VERIFYING",
+  closed: "CLOSED",
 };
 
-function Row({ inc, idx, onSelect }: { inc: LiveIncident; idx: number; onSelect: (ch: string) => void }) {
+function Row({ inc, idx, onSelect }: { inc: LiveIncident; idx: number; onSelect: (id: string) => void }) {
   const crit = inc.sev === "critical";
   return (
-    <div className="qrow" onClick={() => onSelect(inc.chamber)}>
+    <div className="qrow" onClick={() => onSelect(inc.id)}>
       <span className="qidx">{`// ${String(idx).padStart(2, "0")}`}</span>
       <span className={"qtick " + (crit ? "crit" : "warn")} />
       <span className="qava" style={{ background: inc.owner?.color ?? "#9db9c9" }}>
@@ -35,8 +37,9 @@ function Row({ inc, idx, onSelect }: { inc: LiveIncident; idx: number; onSelect:
 }
 
 export default function DecisionQueue({
-  incidents, onSelect,
-}: { incidents: LiveIncident[]; onSelect: (ch: string) => void }) {
+  incidents, onOpen, onExpand, onKpi,
+}: { incidents: LiveIncident[]; onOpen: (id: string) => void; onExpand: () => void; onKpi: () => void }) {
+  const onSelect = onOpen; // 행 클릭 → S4 승인 체인 (정의서: 큐 = 진입점)
   const crit = incidents.filter((i) => i.sev === "critical");
   const warn = incidents.filter((i) => i.sev === "warning");
   let n = 0;
@@ -46,7 +49,7 @@ export default function DecisionQueue({
       <div className="chead">
         <span className="t">Decision Queue</span>
         <span className="cap num">{incidents.length} PENDING · PRIORITY</span>
-        <button className="ex" aria-label="확장">
+        <button className="ex" aria-label="전체 인시던트" title="전체 인시던트 (S3)" onClick={onExpand}>
           <svg className="ic" viewBox="0 0 24 24" style={{ width: 14, height: 14 }}>
             <path d="M15 4h5v5M9 20H4v-5M20 4l-6 6M4 20l6-6" />
           </svg>
@@ -62,7 +65,7 @@ export default function DecisionQueue({
       </div>
       <div className="qfoot">
         <span className="num">TODAY {kpis.today} · AVG RESP {kpis.avgResp}</span>
-        <a href="#">ALL INCIDENTS →</a>
+        <a href="#" onClick={(e) => { e.preventDefault(); onKpi(); }}>KPI →</a>
       </div>
     </div>
   );

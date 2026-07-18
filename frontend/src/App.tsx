@@ -1,5 +1,6 @@
-// AITCH S1 — 블루프린트 라이트 (라이브 목업)
+// AITCH — 블루프린트 라이트/다크 (라이브 목업)
 // 데이터 흐름: mock/fdc(베이스) → live/useLiveFdc(스트림·지터) → UI
+// 라우팅: 로컬 상태 (S1 모니터링 / S2 SPC / S3 인시던트 / S4 승인 / S6 처분 / S7 Qual / S8 KPI / S11 시뮬 / 설정)
 import { useMemo, useState } from "react";
 import { useLiveFdc } from "./live/useLiveFdc";
 import Header from "./ui/Header";
@@ -11,11 +12,21 @@ import ActionsCard from "./ui/ActionsCard";
 import DecisionQueue from "./ui/DecisionQueue";
 import LivePulse from "./ui/LivePulse";
 import { CopilotDock, CopilotFab } from "./ui/Copilot";
+import SpcScreen from "./ui/screens/SpcScreen";
+import IncidentsScreen from "./ui/screens/IncidentsScreen";
+import ApprovalsScreen from "./ui/screens/ApprovalsScreen";
+import DispositionScreen from "./ui/screens/DispositionScreen";
+import QualScreen from "./ui/screens/QualScreen";
+import KpiScreen from "./ui/screens/KpiScreen";
+import SimulatorScreen from "./ui/screens/SimulatorScreen";
+import SettingsScreen from "./ui/screens/SettingsScreen";
 
 export default function App() {
+  const [screen, setScreen] = useState("monitoring");
   const [selectedId, setSelectedId] = useState("CH3");
+  const [apprTarget, setApprTarget] = useState<string | null>(null);
   const [dockOpen, setDockOpen] = useState(false);
-  const [dark, setDark] = useState(false); // 라이트 우선 (정의서 v1.5) — 다크 = 블루프린트 다크 변주
+  const [dark, setDark] = useState(false); // 라이트 우선 (정의서 v1.5)
   const live = useLiveFdc();
 
   const view = useMemo(
@@ -26,6 +37,7 @@ export default function App() {
     () => live.incidents.find((i) => i.chamber === selectedId) ?? live.incidents[0],
     [live.incidents, selectedId],
   );
+  const openApprovals = (id: string | null) => { setApprTarget(id); setScreen("approvals"); };
 
   return (
     <div className={"app" + (dockOpen ? " open" : "") + (dark ? " dark" : "")}>
@@ -35,24 +47,47 @@ export default function App() {
         onSelect={setSelectedId}
         dark={dark}
         onToggleDark={() => setDark((v) => !v)}
+        onNav={setScreen}
+        onOpenIncident={openApprovals}
       />
 
       <div className="body">
-        <SideNav lag={live.lag} />
+        <SideNav lag={live.lag} active={screen} onNav={setScreen} />
 
         <main className="content">
-          <div className="grid">
-            <div className="col">
-              <ChamberSheet v={view} />
-              <SpcFlow v={view} />
-            </div>
-            <div className="col">
-              <VarBar worst={live.worst} />
-              <DecisionQueue incidents={live.incidents} onSelect={setSelectedId} />
-              <ActionsCard />
-            </div>
-          </div>
-          <LivePulse items={live.pulse} />
+          {screen === "monitoring" && (
+            <>
+              <div className="grid">
+                <div className="col">
+                  <ChamberSheet v={view} onQual={() => setScreen("qual")} />
+                  <SpcFlow v={view} onExpand={() => setScreen("spc")} />
+                </div>
+                <div className="col">
+                  <VarBar worst={live.worst} onGo={() => setScreen("disposition")} />
+                  <DecisionQueue
+                    incidents={live.incidents}
+                    onOpen={openApprovals}
+                    onExpand={() => setScreen("incidents")}
+                    onKpi={() => setScreen("kpi")}
+                  />
+                  <ActionsCard onExpand={() => openApprovals(null)} onQual={() => setScreen("qual")} />
+                </div>
+              </div>
+              <LivePulse items={live.pulse} />
+            </>
+          )}
+          {screen === "spc" && (
+            <SpcScreen views={live.views} selectedId={selectedId} onSelect={setSelectedId} />
+          )}
+          {screen === "incidents" && <IncidentsScreen onOpen={openApprovals} />}
+          {screen === "approvals" && <ApprovalsScreen initialId={apprTarget} />}
+          {screen === "disposition" && <DispositionScreen onApprove={openApprovals} />}
+          {screen === "qual" && <QualScreen onR9={() => openApprovals(null)} />}
+          {screen === "kpi" && <KpiScreen />}
+          {screen === "simulator" && <SimulatorScreen />}
+          {screen === "settings" && (
+            <SettingsScreen dark={dark} onToggleDark={() => setDark((v) => !v)} />
+          )}
         </main>
       </div>
 
