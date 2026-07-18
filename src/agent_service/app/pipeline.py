@@ -46,14 +46,38 @@ def _load_knob_map() -> list[dict] | None:
         return None
 
 
-def _tool_kwargs(tool: AgentTool, knob_map: list[dict] | None) -> dict:
-    """tool 별 추가 재료 선택 — recipe 만 knob_map(1-2)을 받는다. 나머지는 빈 kwargs.
+def _search_recipe_evidence(alert: AlertModel) -> dict:
+    """레시피 근거 재료(kb_hits·cases)를 컬렉션별 검색어로 Qdrant 에서 조회한다 (1-3).
+
+    검색어는 컬렉션마다 다르다(실측 2026-07-18): 지식은 센서 중심 짧게, 사례는 룰+서술 포함.
+    검색어 구성은 recipe.build_kb_query/build_case_query(순수 함수)가 단일 소스.
+    Qdrant 실패 시 빈 결과 + 경고 — 무중단(6-3). 빈 결과면 LLM 은 "근거 없음"으로 정직 반영.
+
+    Returns: {"kb_hits": [...], "cases": [...]} — payload 에 그대로 실릴 형.
+    """
+    from .tools.recipe import build_case_query, build_kb_query
+
+    top_k = 3  # 근거 상위 K (프롬프트 rationale 3층에 충분 — params 승격은 값 확정 후)
+    try:
+        from src.agent_service.vectordb import get_qdrant_client, search_kb
+
+        client = get_qdrant_client()
+        kb = [p.payload for p in search_kb(client, "process_knowledge", build_kb_query(alert), limit=top_k)]
+        cases = [p.payload for p in search_kb(client, "historical_case", build_case_query(alert), limit=top_k)]
+        return {"kb_hits": kb, "cases": cases}
+    except Exception as exc:  # Qdrant 연결/검색 실패 — 무중단
+        logger.warning("근거 검색 실패 — kb_hits/cases 없이 진행 (%s)", exc)
+        return {"kb_hits": [], "cases": []}
+
+
+def _tool_kwargs(tool: AgentTool, recipe_inputs: dict | None) -> dict:
+    """tool 별 추가 재료 선택 — recipe 만 근거 재료(knob_map·kb_hits·cases)를 받는다.
 
     재료가 특정 tool 에만 필요할 때 계약(run 시그니처)을 모든 tool 에 퍼뜨리지 않으려는 것.
-    recipe.run 은 knob_map 을 keyword-only 로 받으므로 안 넘기는 tool 은 영향 없다.
+    recipe.run 은 이 재료들을 keyword-only 로 받으므로 안 넘기는 tool 은 영향 없다.
     """
     if tool.name == "recipe":
-        return {"knob_map": knob_map}
+        return recipe_inputs or {}
     return {}
 
 
@@ -63,15 +87,15 @@ async def fan_out(
     settings: Settings,
     tools: tuple[AgentTool, ...] = TOOLS,
     *,
-    knob_map: list[dict] | None = None,
+    recipe_inputs: dict | None = None,
 ) -> list[OptionReport]:
     """3조수를 asyncio 로 병렬 실행해 리포트 리스트를 모은다 (헌법 1-2 병렬).
 
     backend·settings 를 각 tool 에 주입한다(의존성 주입) — tool 은 어느 엔진인지 모른다.
-    knob_map(1-2)은 recipe 만 소비 — _tool_kwargs 로 대상 tool 에만 전달한다.
+    recipe_inputs(knob_map·kb_hits·cases)는 recipe 만 소비 — _tool_kwargs 로 대상 tool 에만 전달.
     """
     reports = await asyncio.gather(
-        *(tool.run(alert, backend, settings, **_tool_kwargs(tool, knob_map)) for tool in tools)
+        *(tool.run(alert, backend, settings, **_tool_kwargs(tool, recipe_inputs)) for tool in tools)
     )
     return list(reports)
 
@@ -81,15 +105,16 @@ async def handle_alert(
     settings: Settings,
     tools: tuple[AgentTool, ...] = TOOLS,
     backend: LlmBackend | None = None,
-    knob_map: list[dict] | None = None,
+    recipe_inputs: dict | None = None,
 ) -> list[OptionReport]:
     """알람 1건 처리 — 게이트 통과 시에만 팬아웃. 미통과면 빈 리스트(기록만).
 
     Args:
         backend: 주입할 LLM 백엔드. None 이면 게이트 통과 후 settings 로 생성한다
             (게이트 미통과 시엔 만들지 않는다 — 미가동인데 엔드포인트를 요구하면 안 되므로).
-        knob_map: 손잡이 매핑표(1-2). None 이면 게이트 통과 후 Qdrant 에서 1회 조회한다
-            (게이트 미통과 시엔 조회하지 않는다 — backend 와 같은 지연 준비 원칙). 테스트는 주입.
+        recipe_inputs: recipe 근거 재료 묶음 {knob_map, kb_hits, cases}. None 이면 게이트 통과
+            후 Qdrant 에서 조회·검색한다(게이트 미통과 시엔 안 함 — backend 와 같은 지연 준비).
+            테스트는 이 dict 를 주입해 Qdrant 를 타지 않는다.
 
     Returns: 리포트 리스트. 게이트 미통과 → [] (LLM 미가동, B7).
     """
@@ -103,9 +128,10 @@ async def handle_alert(
 
     if backend is None:
         backend = make_backend(settings)
-    if knob_map is None:
-        knob_map = _load_knob_map()
-    reports = await fan_out(alert, backend, settings, tools, knob_map=knob_map)
+    if recipe_inputs is None:
+        # 게이트 통과분만 Qdrant 조회 — knob_map(1-2, 전수) + 근거 검색(1-3, alert별).
+        recipe_inputs = {"knob_map": _load_knob_map(), **_search_recipe_evidence(alert)}
+    reports = await fan_out(alert, backend, settings, tools, recipe_inputs=recipe_inputs)
     logger.info(
         "fan-out done: alert=%s score=%d → %d reports (%s)",
         alert.alert_id,

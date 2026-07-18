@@ -69,18 +69,23 @@ STUB_KNOB_MAP = [
 ]
 
 
+# 테스트용 recipe 근거 재료 묶음 — 실제 Qdrant 를 타지 않도록 명시 주입(결정적).
+STUB_RECIPE_INPUTS = {"knob_map": STUB_KNOB_MAP, "kb_hits": [], "cases": []}
+
+
 def _run(
     alert: AlertModel,
     responses: list[str | Exception] | None = None,
-    knob_map: list[dict] | None = STUB_KNOB_MAP,
+    recipe_inputs: dict | None = None,
 ):
     """MockBackend 를 주입해 handle_alert 구동. 기본 대본 = 정상 응답 1건(recipe 만 LLM 호출).
 
-    knob_map 은 STUB_KNOB_MAP 을 주입해 Qdrant 를 타지 않는다(테스트 결정성). Qdrant 조회 경로는
-    별도 테스트(_load_knob_map)에서만 검증한다.
+    recipe_inputs(knob_map·kb_hits·cases)는 STUB 를 주입해 Qdrant 를 타지 않는다(테스트 결정성).
+    Qdrant 조회·검색 경로는 별도 테스트(_load_knob_map/_search_recipe_evidence)에서만 검증한다.
     """
     backend = MockBackend(responses if responses is not None else [MOCK_RECIPE_JSON])
-    return asyncio.run(handle_alert(alert, SETTINGS, backend=backend, knob_map=knob_map))
+    inputs = recipe_inputs if recipe_inputs is not None else STUB_RECIPE_INPUTS
+    return asyncio.run(handle_alert(alert, SETTINGS, backend=backend, recipe_inputs=inputs))
 
 
 # --- 완료선: 1 alert → 3 리포트 -----------------------------------------------
@@ -145,7 +150,7 @@ def test_recipe_prompt_carries_alert_tuning_and_knob_map() -> None:
     backend = MockBackend([MOCK_RECIPE_JSON])
     asyncio.run(
         handle_alert(_alert("17_equipment_fault_high.json"),
-                     SETTINGS, backend=backend, knob_map=STUB_KNOB_MAP)
+                     SETTINGS, backend=backend, recipe_inputs=STUB_RECIPE_INPUTS)
     )
     assert len(backend.calls) == 1  # recipe 만 LLM 호출 (limit/maintenance 는 스텁)
     user_msg = backend.calls[0][-1]["content"]
@@ -198,6 +203,45 @@ def test_recipe_build_payload_carries_knob_map() -> None:
     alert = _alert("17_equipment_fault_high.json")
     payload = json.loads(R.build_payload(alert, tuning=None, knob_map=STUB_KNOB_MAP))
     assert payload["knob_map"] == STUB_KNOB_MAP
+
+
+def test_build_queries_are_collection_specific() -> None:
+    """[1-3] 검색어는 컬렉션별로 다르다 — 지식은 센서 중심 짧게, 사례는 룰+서술 포함(실측 근거)."""
+    from src.agent_service.app.tools import recipe as R
+
+    alert = _alert("24_escalate_critical.json")  # C17 Chamber_Temp N3
+    kb_q = R.build_kb_query(alert)
+    case_q = R.build_case_query(alert)
+    assert "C17" in kb_q and "Chamber_Temp" in kb_q
+    assert alert.violations[0].rule_id not in kb_q  # 지식 검색엔 룰 미포함(짧게)
+    assert alert.violations[0].rule_id in case_q     # 사례 검색엔 룰 포함(정확 매칭)
+    assert len(case_q) > len(kb_q)                    # 사례가 더 김(서술 포함)
+
+    # 위반 0건이면 빈 검색어 (검색 안 함 → 근거 없음으로 정직)
+    no_viol = alert.model_copy(update={"violations": []})
+    assert R.build_kb_query(no_viol) == "" and R.build_case_query(no_viol) == ""
+
+
+def test_search_recipe_evidence_empty_on_qdrant_failure(monkeypatch) -> None:
+    """[1-3] Qdrant 검색 실패 시 kb_hits/cases 는 빈 리스트(예외 전파 X) — 무중단(6-3)."""
+    from src.agent_service.app import pipeline as P
+    import src.agent_service.vectordb as V
+
+    monkeypatch.setattr(V, "get_qdrant_client", lambda: (_ for _ in ()).throw(ConnectionError("down")))
+    out = P._search_recipe_evidence(_alert("24_escalate_critical.json"))
+    assert out == {"kb_hits": [], "cases": []}
+
+
+def test_recipe_payload_carries_kb_hits_and_cases() -> None:
+    """[1-3] recipe.build_payload 는 주입된 kb_hits·cases 를 그대로 payload 에 싣는다."""
+    from src.agent_service.app.tools import recipe as R
+
+    alert = _alert("24_escalate_critical.json")
+    kb = [{"doc_id": "PK-TUNE-TEMP", "text": "온도 축"}]
+    cases = [{"doc_id": "CASE-SYN-02147", "text": "C17 드리프트 N3"}]
+    payload = json.loads(R.build_payload(alert, kb_hits=kb, cases=cases))
+    assert payload["kb_hits"] == kb
+    assert payload["cases"] == cases
 
 
 def test_stub_tools_remain_low_confidence() -> None:

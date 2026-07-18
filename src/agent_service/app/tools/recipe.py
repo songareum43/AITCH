@@ -104,6 +104,30 @@ def _stub_tuning_api(alert: AlertModel) -> dict[str, Any] | None:
     }
 
 
+# --- 1-3: 검색어 빌더 (순수 함수 — alert 만으로 구성, Qdrant 불필요) -----------------
+# 실측(2026-07-18)으로 컬렉션별 최적 검색어가 갈렸다:
+#   · process_knowledge(지식): 짧고 정확 — 룰·서술을 넣으면 노이즈로 엉뚱한 센서가 뜬다.
+#   · historical_case(사례): 룰+패턴 서술 포함 — 같은 Nelson 룰·같은 드리프트 사례를 정확 매칭.
+def _violation_terms(alert: AlertModel) -> tuple[str, str, str, str]:
+    """대표 위반에서 검색어 재료를 뽑는다 (센서·표시명·룰·서술). 위반 0건이면 빈 문자열."""
+    if not alert.violations:
+        return "", "", "", ""
+    v = alert.violations[0]
+    return v.sensor, (v.sensor_name or ""), (v.rule_id or ""), (v.description or "")
+
+
+def build_kb_query(alert: AlertModel) -> str:
+    """Process Knowledge 검색어 — 센서 중심 짧게(실측: 서술 넣으면 품질 하락)."""
+    sensor, name, _rule, _desc = _violation_terms(alert)
+    return " ".join(t for t in (sensor, name) if t).strip()
+
+
+def build_case_query(alert: AlertModel) -> str:
+    """historical_case 검색어 — 룰+패턴 서술 포함(실측: 같은 룰·드리프트 사례 정확 매칭)."""
+    sensor, name, rule, desc = _violation_terms(alert)
+    return " ".join(t for t in (sensor, name, rule, desc) if t).strip()
+
+
 def build_payload(
     alert: AlertModel,
     *,
@@ -135,6 +159,8 @@ async def run(
     settings: Settings,
     *,
     knob_map: list[dict[str, Any]] | None = None,
+    kb_hits: list[dict[str, Any]] | None = None,
+    cases: list[dict[str, Any]] | None = None,
 ) -> RecipeOption:
     """레시피 튜닝안 리포트 1건 생성 — LLM 실호출 (재시도·fallback 은 generate_structured 소관).
 
@@ -144,12 +170,16 @@ async def run(
         settings: 재시도 예산·생성 파라미터의 config 정본.
         knob_map: SHAP 축→손잡이 매핑표(1-2). pipeline 이 Qdrant 에서 조회해 주입한다.
             None 이면 규칙4 판정 근거 없음 → LLM 은 튜닝 손잡이를 확정하지 못한다(정직).
+        kb_hits: Process Knowledge 검색 결과(1-3, 근거 ②). pipeline 이 검색해 주입.
+        cases: historical_case 검색 결과(1-3, 근거 ③). None/[] 이면 규칙 "유사 사례 없음".
     """
     # 1-1: B5-4 튜닝 API 대역 스텁으로 tuning 수치를 채운다(⚠️합의 전 잠정).
     # 1-2: knob_map(손잡이 번역표)을 실어 규칙4(손잡이 검증)를 LLM 이 판정하게 한다.
-    #   kb_hits·cases(1-3)는 아직 []. 규칙 3·6 은 LLM 이 그 부재를 정직히 반영.
+    # 1-3: kb_hits(근거②)·cases(근거③) — pipeline 이 컬렉션별 검색어로 조회해 주입한다.
     tuning = _stub_tuning_api(alert)
-    payload = build_payload(alert, tuning=tuning, knob_map=knob_map)
+    payload = build_payload(
+        alert, tuning=tuning, knob_map=knob_map, kb_hits=kb_hits, cases=cases
+    )
 
     report = await generate_structured(
         backend,
