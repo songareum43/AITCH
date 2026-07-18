@@ -120,9 +120,9 @@ reset_ref(conn, group_key) -> {center, sigma_ref} | None   # 행 없으면 None 
 # quantile 그룹: robust σ=(ucl−lcl)/(2·k)
 ```
 
-- [ ] **Step 1 실패테스트**: periodic-only 사이클 → v1 기저 / qual·incident·승인적용 최신 덮어쓰기 / `(created_at,id)` 경계(동일 ts tie-break) / quantile robust σ / **행 없음 → `None` 반환(M7)**
-- [ ] **Step 2 구현**: 2-소스 병합
-- [ ] **Step 3 검증**: `pytest -k "correction_history"` 그린 (fake DB 단위 + 실 DB 왕복은 Task 5). ⚠️ delta_sigma 컬럼 무관(reset_ref는 center·σ만).
+- [x] **Step 1 실패테스트**: 순수 resolve_reset_ref(override 우선·base None→None·quantile robust σ) 4 + 실 DB(skipif) 7: initial 기저·비활성 v1도 조회(is_active 배제)·승인적용/incident 덮어쓰기·(created_at,id) tie-break·quantile·부재→None
+- [x] **Step 2 구현**: reset_ref(2-소스 SQL) + resolve_reset_ref(순수 병합) + sigma_ref_of 재사용(H4). is_active 조건 배제 불변식.
+- [x] **Step 3 검증**: `pytest -k "correction_history"` — 11 passed(순수4+실 DB 7, 이 환경 DB 가용). tie-break 실 Postgres 검증. delta_sigma 무관(center·σ만). ⚠️ loader teardown이 control_limits 비움(기존 격리 문제) → 재시딩으로 복원.
 
 ---
 
