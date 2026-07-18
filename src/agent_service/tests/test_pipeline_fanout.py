@@ -59,10 +59,28 @@ def _alert(name: str) -> AlertModel:
     return AlertModel.model_validate(json.loads((FIXTURES / name).read_text(encoding="utf-8")))
 
 
-def _run(alert: AlertModel, responses: list[str | Exception] | None = None):
-    """MockBackend 를 주입해 handle_alert 구동. 기본 대본 = 정상 응답 1건(recipe 만 LLM 호출)."""
+# 테스트용 knob_map — 실제 Qdrant 를 타지 않도록 명시 주입한다(외부 의존 없이 결정적).
+# 형은 vectordb.fetch_knob_map 반환과 동일(axis·knob_param·confidence·doc_id·note).
+STUB_KNOB_MAP = [
+    {"axis": "가스", "knob_param": ["C4", "C5"], "confidence": "✅",
+     "doc_id": "PK-TUNE-GAS", "note": "가스 setpoint 손잡이"},
+    {"axis": "플라즈마/이온에너지", "knob_param": ["C1"], "confidence": "🔶",
+     "doc_id": "PK-TUNE-PLASMA", "note": "C12=레짐 도장 손잡이 금지, 조정은 C1"},
+]
+
+
+def _run(
+    alert: AlertModel,
+    responses: list[str | Exception] | None = None,
+    knob_map: list[dict] | None = STUB_KNOB_MAP,
+):
+    """MockBackend 를 주입해 handle_alert 구동. 기본 대본 = 정상 응답 1건(recipe 만 LLM 호출).
+
+    knob_map 은 STUB_KNOB_MAP 을 주입해 Qdrant 를 타지 않는다(테스트 결정성). Qdrant 조회 경로는
+    별도 테스트(_load_knob_map)에서만 검증한다.
+    """
     backend = MockBackend(responses if responses is not None else [MOCK_RECIPE_JSON])
-    return asyncio.run(handle_alert(alert, SETTINGS, backend=backend))
+    return asyncio.run(handle_alert(alert, SETTINGS, backend=backend, knob_map=knob_map))
 
 
 # --- 완료선: 1 alert → 3 리포트 -----------------------------------------------
@@ -121,19 +139,24 @@ def test_recipe_uses_llm_response() -> None:
     assert "스텁" not in recipe.rationale
 
 
-def test_recipe_prompt_carries_alert_and_stub_tuning() -> None:
-    """LLM 입력에 alert 원문 + B5-4 대역 스텁 tuning 이 실리고, 아직 미연결인 재료
-    (knob_map/kb_hits/cases)는 '없음'으로 정직히 전달된다(§0). (1-1 — tuning 스텁 선행)"""
+def test_recipe_prompt_carries_alert_tuning_and_knob_map() -> None:
+    """LLM 입력에 alert 원문 + 스텁 tuning(1-1) + knob_map(1-2)이 실리고, 아직 미연결인
+    재료(kb_hits/cases)는 '없음'으로 정직히 전달된다(§0)."""
     backend = MockBackend([MOCK_RECIPE_JSON])
-    asyncio.run(handle_alert(_alert("17_equipment_fault_high.json"), SETTINGS, backend=backend))
+    asyncio.run(
+        handle_alert(_alert("17_equipment_fault_high.json"),
+                     SETTINGS, backend=backend, knob_map=STUB_KNOB_MAP)
+    )
     assert len(backend.calls) == 1  # recipe 만 LLM 호출 (limit/maintenance 는 스텁)
     user_msg = backend.calls[0][-1]["content"]
     assert "ALERT-20260713-SIMCH5-0017" in user_msg
     # 1-1: tuning 은 채워진다 — 위반 센서의 소폭 튜닝안(스텁 도장 _provisional 포함)
     assert '"tuning": null' not in user_msg
     assert '"_provisional": true' in user_msg  # ⚠️B5-4 합의 전 잠정 표지
-    # 아직 미연결인 재료는 숨기지 않는다
-    assert '"knob_map": null' in user_msg
+    # 1-2: knob_map 이 실린다 — C12 손잡이 금지 근거가 프롬프트에 도달
+    assert '"knob_map": null' not in user_msg
+    assert "PK-TUNE-PLASMA" in user_msg  # knob_map 카드가 payload 에 실림
+    # 아직 미연결인 재료(1-3)는 숨기지 않는다
     assert '"cases": []' in user_msg
 
 
@@ -153,6 +176,28 @@ def test_stub_tuning_api_within_d6_and_none_when_no_violation() -> None:
     # 위반 0건이면 tuning 없음 → 수치 창작 금지 경로
     no_viol = alert.model_copy(update={"violations": []})
     assert R._stub_tuning_api(no_viol) is None
+
+
+def test_load_knob_map_returns_none_on_qdrant_failure(monkeypatch) -> None:
+    """[1-2] Qdrant 조회 실패 시 _load_knob_map 은 None 반환(예외 전파 X) — 무중단(6-3)."""
+    from src.agent_service.app import pipeline as P
+    import src.agent_service.vectordb as V
+
+    def _boom():
+        raise ConnectionError("qdrant down")
+
+    monkeypatch.setattr(V, "get_qdrant_client", _boom)
+    assert P._load_knob_map() is None  # 예외 삼키고 None — 파이프라인 죽지 않음
+
+
+def test_recipe_build_payload_carries_knob_map() -> None:
+    """[1-2] recipe.build_payload 는 주입된 knob_map 을 그대로 payload 에 싣는다.
+    (knob_map 은 recipe 만 소비 — limit/maintenance 는 LLM 을 안 부르므로 payload 자체가 없다.)"""
+    from src.agent_service.app.tools import recipe as R
+
+    alert = _alert("17_equipment_fault_high.json")
+    payload = json.loads(R.build_payload(alert, tuning=None, knob_map=STUB_KNOB_MAP))
+    assert payload["knob_map"] == STUB_KNOB_MAP
 
 
 def test_stub_tools_remain_low_confidence() -> None:

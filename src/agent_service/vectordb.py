@@ -249,6 +249,40 @@ def hybrid_search(client, logical: str, query: str, limit: int = 5, query_filter
     return res.points
 
 
+def fetch_knob_map(client) -> list:
+    """튜닝 손잡이 매핑표(SHAP 축 → 조정 가능 손잡이 C코드) 전체를 반환한다.
+
+    process_knowledge 의 card_type='tuning_axis' 카드(현 5장: 온도·가스·압력·플라즈마·식각시간)를
+    **검색이 아니라 전수 조회**한다 — 레시피 조수 규칙4("SHAP 상위가 knob_map에 '없으면' 레짐
+    신호")는 목록 전체를 봐야 '없음'을 확정할 수 있기 때문(부분 검색이면 누락과 구분 불가).
+    C6-3 "SHAP 축→손잡이 변환의 단일 소스"이므로 Qdrant(적재 KB)를 유일 소스로 읽는다.
+
+    반환: 축별 요약 dict 리스트 — LLM 규칙4 판정에 필요한 최소 필드만 추린다(전체 26필드 X).
+      [{axis, knob_param, confidence, doc_id, note}, ...]
+    """
+    from qdrant_client import models
+    name = physical_name("process_knowledge")
+    pts, _ = client.scroll(
+        collection_name=name,
+        scroll_filter=models.Filter(
+            must=[models.FieldCondition(key="card_type", match=models.MatchValue(value="tuning_axis"))]
+        ),
+        limit=64, with_payload=True, with_vectors=False,  # 64 = 축 카드 상한 여유(현 5)
+    )
+    cards = []
+    for p in pts:
+        pl = p.payload
+        cards.append({
+            "axis": pl.get("shap_axis"),          # 온도/가스/압력/플라즈마·이온에너지/식각 시간
+            "knob_param": pl.get("knob_param"),   # 실제 손잡이 C코드(list/str) 또는 '미확정'
+            "confidence": pl.get("confidence_grade"),  # ✅/🔶 — 미확정 축 판단 보조
+            "doc_id": pl.get("doc_id"),           # 근거 인용용 [KB:PK-TUNE-…]
+            "note": (pl.get("basis_note") or pl.get("text") or "")[:200],  # 물리 근거 요약
+        })
+    cards.sort(key=lambda c: c.get("doc_id") or "")  # 결정적 순서(프롬프트 재현성)
+    return cards
+
+
 def search_kb(client, logical: str, query: str, limit: int = 5, query_filter=None, enrich: bool = True):
     """Agent 검색 진입점 — hybrid_search 후 컬렉션 lookup_complement 로 결과를 보강한다.
 

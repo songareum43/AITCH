@@ -129,18 +129,27 @@ def build_payload(
     )
 
 
-async def run(alert: AlertModel, backend: LlmBackend, settings: Settings) -> RecipeOption:
+async def run(
+    alert: AlertModel,
+    backend: LlmBackend,
+    settings: Settings,
+    *,
+    knob_map: list[dict[str, Any]] | None = None,
+) -> RecipeOption:
     """레시피 튜닝안 리포트 1건 생성 — LLM 실호출 (재시도·fallback 은 generate_structured 소관).
 
     Args:
         alert: 게이트를 통과한 fdc.alert.
         backend: 주입된 LLM 백엔드 (테스트=MockBackend / 운영=VllmBackend).
         settings: 재시도 예산·생성 파라미터의 config 정본.
+        knob_map: SHAP 축→손잡이 매핑표(1-2). pipeline 이 Qdrant 에서 조회해 주입한다.
+            None 이면 규칙4 판정 근거 없음 → LLM 은 튜닝 손잡이를 확정하지 못한다(정직).
     """
     # 1-1: B5-4 튜닝 API 대역 스텁으로 tuning 수치를 채운다(⚠️합의 전 잠정).
-    #   knob_map·RAG(1-2/1-3)는 후속 → 아직 None/[]. 규칙 4·6 은 LLM 이 그 부재를 정직히 반영.
+    # 1-2: knob_map(손잡이 번역표)을 실어 규칙4(손잡이 검증)를 LLM 이 판정하게 한다.
+    #   kb_hits·cases(1-3)는 아직 []. 규칙 3·6 은 LLM 이 그 부재를 정직히 반영.
     tuning = _stub_tuning_api(alert)
-    payload = build_payload(alert, tuning=tuning)
+    payload = build_payload(alert, tuning=tuning, knob_map=knob_map)
 
     report = await generate_structured(
         backend,
