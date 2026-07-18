@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AITCH 브리핑 · 2026-07-18 · 레시피 조수 판단 로직</title>
+<style>
+  :root{
+    --ink:#1a2230; --sub:#5b6675; --line:#e5e9f0; --bg:#f6f8fb; --card:#ffffff;
+    --accent:#1f6feb; --accent-soft:#e8f0fe; --green:#137a3f; --green-soft:#e6f4ea;
+    --amber:#9a6700; --amber-soft:#fff5e0; --purple:#6b3fa0; --purple-soft:#f0e9fb;
+    --red:#b42318; --red-soft:#fdeceb; --gray:#8a94a3;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:"Segoe UI","Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif;
+    line-height:1.65;font-size:15px;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:980px;margin:0 auto;padding:32px 24px 64px}
+  header{border-bottom:3px solid var(--accent);padding-bottom:18px;margin-bottom:26px}
+  .eyebrow{color:var(--accent);font-weight:700;font-size:13px;letter-spacing:.06em;text-transform:uppercase}
+  h1{margin:6px 0 4px;font-size:25px;letter-spacing:-.02em}
+  .meta{color:var(--sub);font-size:14px}
+  h2{font-size:19px;margin:34px 0 12px;padding-left:11px;border-left:4px solid var(--accent)}
+  h3{font-size:15px;margin:18px 0 8px}
+  p{margin:6px 0}
+  .lead{background:var(--accent-soft);border:1px solid #cfe0fb;border-radius:12px;padding:15px 18px}
+  .lead b{color:var(--accent)}
+  .notice{background:var(--amber-soft);border:1px solid #f0dca0;border-radius:12px;padding:14px 18px;margin:16px 0}
+  .notice ul{margin:6px 0 0;padding-left:18px} .notice li{margin:3px 0}
+  .grid{display:grid;gap:14px}
+  .g2{grid-template-columns:repeat(2,1fr)} .g3{grid-template-columns:repeat(3,1fr)}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:15px 16px}
+  .card.hold{border-style:dashed;border-color:#c7cfdb;background:#fbfcfe}
+  .pill{display:inline-block;padding:1px 9px;border-radius:999px;font-size:12px;font-weight:700}
+  .p-green{background:var(--green-soft);color:var(--green)}
+  .p-blue{background:var(--accent-soft);color:var(--accent)}
+  .p-amber{background:var(--amber-soft);color:var(--amber)}
+  .p-gray{background:#eef1f6;color:var(--sub)}
+  .order{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0 2px}
+  .muted{color:var(--sub);font-size:13px}
+  ul.tight{margin:6px 0;padding-left:18px} ul.tight li{margin:3px 0}
+  code{background:#eef1f6;border-radius:5px;padding:1px 5px;font-size:12.5px;font-family:"Cascadia Code",Consolas,monospace}
+  .legend{display:flex;gap:12px;flex-wrap:wrap;margin:6px 0 2px;font-size:11.5px;color:var(--sub)}
+  .legend span{display:inline-flex;align-items:center;gap:5px}
+  .legend i{width:11px;height:11px;border-radius:3px;display:inline-block}
+  .legend .lb{background:#a9dcbe} .legend .lk{background:#d3c1ec} .legend .lc{background:#f2c2bd}
+  .vconn{text-align:center;color:var(--gray);font-weight:800;font-size:18px;line-height:1;margin:2px 0}
+
+  /* 재료 4종 카드 */
+  .mats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:10px}
+  .mat{border:1px solid var(--line);border-radius:11px;background:#fff;padding:12px 13px}
+  .mat .mh{font-weight:800;font-size:13.5px;display:flex;align-items:center;gap:6px}
+  .mat .mq{font-size:11.4px;color:var(--sub);margin:5px 0 7px;line-height:1.45}
+  .mat .who{font-size:11px;font-weight:700;border-radius:6px;padding:2px 8px;display:inline-block}
+  .who.b{background:var(--green-soft);color:var(--green)}
+  .who.c{background:var(--purple-soft);color:var(--purple)}
+  .mat .st{margin-top:8px;font-size:11px;font-weight:700}
+
+  /* 검문소(가드) */
+  .guards{display:flex;flex-direction:column;gap:9px;margin-top:10px}
+  .guard{border:1.5px solid #8fc7a5;border-radius:11px;background:var(--green-soft);padding:12px 15px}
+  .guard .gh{font-weight:800;font-size:14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .guard .gbody{font-size:12.7px;color:#2f4738;margin-top:5px;line-height:1.5}
+  .guard .ex{font-size:11.7px;color:var(--sub);margin-top:6px;background:#fff;border-radius:7px;padding:6px 10px;border:1px solid #cde7d6}
+  .yn{background:#fff;border:1px solid #8fc7a5;color:var(--green);font-size:10.5px;font-weight:800;border-radius:999px;padding:1px 8px}
+
+  /* 스텝(파이프라인) */
+  .step2{border:1.5px solid var(--line);border-radius:12px;padding:13px 15px;margin:10px 0;background:var(--card)}
+  .step2.done{border-color:#8fc7a5;background:var(--green-soft)}
+  .step2.hold{border-style:dashed;border-color:#e0b878;background:var(--amber-soft)}
+  .step2.next{border-style:dashed;border-color:#c7cfdb;background:#fbfcff}
+  .step2 .hd{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .step2 .stepnum{font-size:11px;font-weight:800;color:var(--gray);letter-spacing:.04em}
+  .step2 .stept{font-weight:800;font-size:15px}
+  .step2 .body{font-size:13px;color:var(--sub);margin-top:5px;line-height:1.55}
+  .defn{background:#fff;border:1px dashed #c9b8e6;border-radius:8px;padding:8px 11px;margin-top:8px;font-size:12.7px}
+  .defn b{color:var(--purple)}
+
+  .nowline{display:flex;align-items:center;gap:10px;margin:16px 0 2px}
+  .nowline .lbl{background:var(--accent);color:#fff;font-weight:800;font-size:12px;padding:3px 12px;border-radius:999px;white-space:nowrap}
+  .nowline .ln{flex:1;height:2px;background:repeating-linear-gradient(90deg,var(--accent) 0 8px,transparent 8px 14px)}
+
+  /* 예시 리포트 박스 */
+  .report{border:1px solid #cfe0fb;border-radius:11px;background:#f6faff;padding:13px 16px;margin-top:10px;font-size:13px}
+  .report .rrow{display:flex;gap:8px;margin:3px 0}
+  .report .rk{color:var(--sub);flex:0 0 92px;font-weight:700}
+  .report .rv{color:var(--ink)}
+  .report .rv b{color:var(--accent)}
+  .layers{margin-top:6px}
+  .layers .ly{font-size:12.3px;margin:3px 0;padding-left:6px;border-left:3px solid}
+  .layers .l1{border-color:#a9dcbe} .layers .l2{border-color:#d3c1ec} .layers .l3{border-color:#f2c2bd}
+
+  footer{margin-top:38px;padding-top:16px;border-top:1px solid var(--line);color:var(--sub);font-size:12.5px}
+  @media(max-width:760px){.g2,.g3,.mats{grid-template-columns:1fr}}
+  @media print{body{background:#fff}.wrap{max-width:none}.card,.lead,.notice,.step2,.guard,.mat{break-inside:avoid}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="eyebrow">AITCH · Agent Service 브리핑 · 팀원 C (신은비)</div>
+    <h1>레시피 조수 — "판단 로직"의 속을 채운 하루</h1>
+    <div class="meta">2026-07-18(금) · 담당 = 능동형 제조 AI의 <b>원인 판단·조치 제안</b> 파트</div>
+  </header>
+
+  <!-- 리드 -->
+  <div class="lead">
+    지난주까지 <b>"알람 1건 → 리포트 3종"의 뼈대(배관)</b>가 완성됐습니다.
+    이번엔 그 배관에 <b>실제 재료를 흘려보내고(4종), AI가 규칙을 어겨도 위험한 제안이 새어나가지 않게 검문소(3개)를 세웠습니다.</b>
+    오늘로 <b>"AI 서버(LLM)만 켜면 실제로 도는 상태"</b>에 도달했습니다.
+  </div>
+
+  <!-- 0. 이 파트가 뭐 하는 곳인가 -->
+  <h2>0) 제가 맡은 곳 — "그래서 뭘 할까"를 정하는 판단 계층</h2>
+  <p>
+    공정에서 이상 알람이 오면, 다른 팀원이 <b>재료</b>를 만들어 넘겨줍니다.
+    저는 그걸 받아 <b>"진짜 장비 이상인가 / 공정 조건이 틀어졌나 / 기준선이 낡았나 / 판단 보류인가"</b>를 가려 조치안을 제안합니다.
+  </p>
+  <div class="order">
+    <span class="mat" style="padding:8px 12px"><b style="color:var(--green)">A·B</b> — 재료 생산 (예측·이상감지)</span>
+    <span class="vconn" style="margin:0 4px">▶</span>
+    <span class="mat" style="padding:8px 12px;border-color:#c9b8e6"><b style="color:var(--purple)">C (저)</b> — 받아서 <b>판단</b> · 조치 제안</span>
+    <span class="vconn" style="margin:0 4px">▶</span>
+    <span class="mat" style="padding:8px 12px">엔지니어 <b>승인</b> → 적용</span>
+  </div>
+  <p class="muted">※ AI는 <b>제안까지만</b>. 실제 설비/레시피 변경은 사람이 승인해야 반영됩니다(사람 최종결정 원칙).</p>
+
+  <!-- 1. 오늘의 결과물 예시 -->
+  <h2>1) 오늘 만든 것 — 이런 리포트가 나옵니다</h2>
+  <p class="muted">레시피 조수가 알람 하나를 받아 내놓는 결과물(예시). <b>숫자 + 근거 3층</b>이 핵심입니다.</p>
+  <div class="report">
+    <div class="rrow"><span class="rk">진단</span><span class="rv"><b>공정 조건 이탈</b> (process_shift)</span></div>
+    <div class="rrow"><span class="rk">튜닝안</span><span class="rv">가스 손잡이 <b>C4</b> : 40.0 → <b>39.2</b> (−2%)</span></div>
+    <div class="rrow"><span class="rk">근거</span><span class="rv layers">
+      <div class="ly l1">① <b>어떤 위반이</b> — N3 추세 위반이 가스 계열에서 시작 <span class="muted">[SPC 신호]</span></div>
+      <div class="ly l2">② <b>어떤 물리 축을</b> — 가스 유량 축, 조정 손잡이는 C4 <span class="muted">[공정지식 KB]</span></div>
+      <div class="ly l3">③ <b>과거에 뭐가 통했나</b> — 유사 사례 2건에서 같은 방향 소폭 튜닝으로 개선 <span class="muted">[과거 사례]</span></div>
+    </span></div>
+  </div>
+
+  <!-- 2. 재료 4종 -->
+  <h2>2) 재료 배선 — 리포트를 쓰려면 4가지가 필요합니다 <span class="pill p-green">완료</span></h2>
+  <div class="legend">
+    <span><i class="lb"></i>B(정량 엔진)가 주는 것</span>
+    <span><i class="lk"></i>KB(지식베이스, C 구축)에서 조회</span>
+  </div>
+  <div class="mats">
+    <div class="mat">
+      <div class="mh">🔢 튜닝 숫자</div>
+      <div class="mq">"얼마나 바꿀까?" — 40.0을 39.2로. <b>이 숫자는 AI가 만들면 안 됩니다.</b></div>
+      <span class="who b">B 정량 엔진</span>
+      <div class="st" style="color:var(--amber)">⚠️ B 엔진(7/31 예정) 전이라 <b>임시 대역</b>으로 채움</div>
+    </div>
+    <div class="mat">
+      <div class="mh">🎛️ 손잡이 번역표</div>
+      <div class="mq">"이 센서가 진짜 <b>돌릴 수 있는</b> 손잡이인가?" 판정용 표(5종).</div>
+      <span class="who c">KB 조회</span>
+      <div class="st p-green" style="color:var(--green)">✅ 실제 조회 동작</div>
+    </div>
+    <div class="mat">
+      <div class="mh">📚 공정 지식</div>
+      <div class="mq">"왜 이게 가스 축인가?" 물리적 근거(근거 ②층).</div>
+      <span class="who c">KB 검색</span>
+      <div class="st" style="color:var(--green)">✅ 실제 검색</div>
+    </div>
+    <div class="mat">
+      <div class="mh">🗂️ 과거 사례</div>
+      <div class="mq">"예전에 이런 상황에 뭐가 통했나?"(근거 ③층).</div>
+      <span class="who c">KB 검색</span>
+      <div class="st" style="color:var(--green)">✅ 실제 검색</div>
+    </div>
+  </div>
+
+  <div class="notice" style="margin-top:14px">
+    <b>실측으로 발견한 것 — 검색어를 지식/사례에 따라 다르게 써야 했습니다</b>
+    <ul>
+      <li><b>공정 지식</b> 검색: <b>짧게</b>(센서명만) 넣어야 정확. 위반 서술까지 넣으면 엉뚱한 센서가 나옴.</li>
+      <li><b>과거 사례</b> 검색: <b>위반 규칙·패턴까지</b> 넣어야 "같은 규칙·같은 드리프트" 사례를 정확히 찾음.</li>
+      <li>→ 하나의 검색어로 통일했다면 한쪽 결과가 망가졌을 것. <b>지식베이스를 실제로 붙여 눈으로 확인</b>해야 잡히는 문제였습니다.</li>
+    </ul>
+  </div>
+
+  <!-- 3. 검문소 3개 -->
+  <h2>3) 안전 검문소 3개 — AI가 규칙을 어겨도 코드가 막습니다 <span class="pill p-green">완료</span></h2>
+  <p>
+    AI에게 "규칙을 지켜라"고 <b>부탁</b>은 하지만, 어길 수 있습니다.
+    그래서 <b>물리적으로 위험한 세 가지는 코드가 최종 검문</b>합니다 — 어긴 제안은 사람에게 넘기고(에스컬레이션) 승인 큐로 못 가게.
+  </p>
+  <div class="defn">
+    판별 기준 = <b>"예/아니오로 딱 갈리는 것만 코드로 막는다."</b> 숫자가 3%를 넘었나(예/아니오)는 코드로,
+    "설명이 설득력 있나"(판단)는 AI에게. <b>검문소가 너무 많으면 AI의 판단을 죽이고 서로 충돌하므로 최소한만</b> 둡니다.
+  </div>
+
+  <div class="guards">
+    <div class="guard">
+      <div class="gh">🔒 ① 숫자 검문 <span class="yn">예/아니오</span></div>
+      <div class="gbody">AI가 <b>숫자를 지어내거나 몰래 바꿨는지</b> 검사. 숫자의 출처는 오직 B 엔진 — AI는 인용만 해야 합니다.</div>
+      <div class="ex">예) B가 준 값이 39.2인데 AI가 39.0으로 바꿈 → <b>39.2로 되돌림</b>(설명은 살리고 숫자만 정정)</div>
+    </div>
+    <div class="guard">
+      <div class="gh">🔒 ② 손잡이 검문 <span class="yn">예/아니오</span></div>
+      <div class="gbody">튜닝하려는 대상이 <b>진짜 돌릴 수 있는 손잡이인지</b> 검사. 온도계 눈금(측정값)은 돌린다고 방이 안 따뜻해집니다.</div>
+      <div class="ex">예) AI가 "C17(온도 측정값)을 튜닝하자" → <b>차단</b>. "이건 조절 대상이 아니라 챔버 상태 신호"로 분류해 사람에게 넘김</div>
+    </div>
+    <div class="guard">
+      <div class="gh">🔒 ③ 변화폭 검문 <span class="yn">예/아니오</span></div>
+      <div class="gbody">한 번에 바꾸는 폭이 <b>규정 상한(±3%)을 넘는지</b> 검사. 반도체 공정은 크게 바꾸면 위험 — 조금씩·확인하며.</div>
+      <div class="ex">예) AI가 "4% 낮추자" → <b>차단</b>. "상한 초과 — 분할하거나 사람 검토"로 넘김</div>
+    </div>
+  </div>
+  <p class="muted" style="margin-top:8px">※ 세 검문소 모두 <b>실제 AI 서버 없이(가짜 응답으로) 자동 테스트</b>로 검증 완료 — 코드로 강제한 규칙이라 가능합니다.</p>
+
+  <!-- 4. 전체 흐름에서 오늘 위치 -->
+  <h2>4) 전체 흐름에서 오늘 도달점</h2>
+  <div class="step2 done">
+    <div class="hd"><span class="stepnum">STEP 1~2</span><span class="stept">알람 수신 · 문지기 게이트</span><span class="pill p-green">완료(이전)</span></div>
+    <div class="body">B가 발행한 알람을 받아 형식 검증 → 중요도 점수가 기준(31점) 이상인 알람만 통과.</div>
+  </div>
+  <div class="vconn">▼</div>
+  <div class="step2 done">
+    <div class="hd"><span class="stepnum">STEP 3</span><span class="stept">레시피 조수 — 재료 4종 + 검문소 3개</span><span class="pill p-green">오늘 완료</span></div>
+    <div class="body">튜닝 숫자·손잡이표·공정지식·과거사례를 채워 <b>근거 있는 튜닝안</b> 생성 → 코드 검문소 3개가 위험한 제안을 차단. <b>AI 서버만 켜면 실제로 도는 상태.</b></div>
+  </div>
+  <div class="vconn">▼</div>
+  <div class="step2 hold">
+    <div class="hd"><span class="stepnum">STEP 3.5</span><span class="stept">근거 카드 정리</span><span class="pill p-amber">협의 대기</span></div>
+    <div class="body">근거를 <b>구조화된 카드</b>로 포장하는 단계. <b>대시보드와 공유하는 계약</b>이라 담당(PM)과 협의 후 진행 — 상세는 아래.</div>
+  </div>
+  <div class="vconn">▼</div>
+  <div class="step2 next">
+    <div class="hd"><span class="stepnum">STEP 4~5</span><span class="stept">총괄 종합 판정 → 사람 승인</span><span class="pill p-gray">다음(W5~)</span></div>
+    <div class="body">리포트 3종을 총괄이 비교해 결론 1건으로 종합 → 엔지니어 승인 → 적용.</div>
+  </div>
+
+  <div class="nowline"><span class="lbl">오늘까지 여기</span><span class="ln"></span></div>
+
+  <!-- 5. 판단이 필요해 멈춘 지점 -->
+  <h2>5) 판단이 필요해 잠시 멈춘 지점 — 근거 카드 <span class="pill p-amber">PM 협의</span></h2>
+  <div class="grid g2">
+    <div class="card">
+      <h3>무엇이 문제였나</h3>
+      <p class="muted">
+        근거 카드에는 "<b>서로 다른 출처 2종 이상</b>이어야 한다"는 규칙이 있습니다.
+        그런데 이 규칙을 어긴 카드가 하나 있으면, <b>멀쩡한 튜닝안 리포트까지 통째로 버려집니다</b>(실제 확인).
+        근거 포장 하나 잘못됐다고 본론까지 날아가는 <b>과잉</b>입니다.
+      </p>
+    </div>
+    <div class="card hold">
+      <h3>왜 혼자 안 고쳤나</h3>
+      <p class="muted">
+        고치려면 리포트의 <b>출력 형식(스키마)</b>을 살짝 바꿔야 하는데, 이 형식은 <b>대시보드가 받아 쓰는 "약속된 계약"</b>입니다.
+        실제 영향은 거의 없을 것으로 보이지만, <b>계약은 소비자(PM)와 맞춘 뒤 바꾸는 게 원칙</b>이라 담주 미팅에서 확정하기로 했습니다.
+      </p>
+    </div>
+  </div>
+  <p class="muted" style="margin-top:8px">※ 이 협의 대기는 <b>오늘 목표(AI 서버 직전까지)를 막지 않습니다</b> — 근거 카드 없이도 리포트에 근거 3층이 이미 들어가므로 실제 동작 검증은 가능합니다.</p>
+
+  <!-- 6. 다음 -->
+  <h2>6) 다음 주 계획</h2>
+  <ul class="tight">
+    <li><b>PM 협의</b> → 근거 카드 방식 확정 → 마지막 단계 구현</li>
+    <li><b>AI 서버(EC2·vLLM) 켜서 실제 호출</b> — 지금까지는 "배관·검문소"를 가짜 응답으로 검증. 여기서부터 <b>진짜 AI의 판단 품질</b>(검문소가 실제로 발동하나, 근거 서술이 좋은가)을 봅니다.</li>
+    <li>나머지 두 조수(기준선·정비)는 레시피 조수 패턴을 복제해 이어감</li>
+  </ul>
+
+  <div class="grid g2" style="margin-top:14px">
+    <div class="card">
+      <h3>오늘 만든 것 (한눈에)</h3>
+      <ul class="tight">
+        <li>재료 배선 4종(튜닝 숫자·손잡이표·공정지식·과거사례)</li>
+        <li>안전 검문소 3개(숫자·손잡이·변화폭) — 위험 제안 차단</li>
+        <li>컬렉션별 검색어 분기(실측 기반), 지식베이스 실검색 확인</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>검증 <span class="pill p-green">자동 테스트 115건 통과</span></h3>
+      <ul class="tight">
+        <li>재료 배선·검문소 3종·오류 시 무중단까지 자동 테스트로 잠금(101→115)</li>
+        <li>실제 지식베이스로 검색 품질 눈으로 확인(온도 알람 → 온도 사례 정확 매칭)</li>
+      </ul>
+    </div>
+  </div>
+
+  <footer>
+    AITCH · Agent Service 브리핑 · 2026-07-18 · 팀원 C(신은비) ·
+    상세 <code>notes/작업브리핑_2026-07-18.md</code> · 협의 항목 <code>notes/팀_연결_인터페이스맵.md</code><br>
+    ※ 용어는 발표용으로 풀어 썼습니다(코드·DB는 C코드 원본 사용). "손잡이=조정 가능 파라미터, 검문소=코드 강제 가드".
+  </footer>
+
+</div>
+</body>
+</html>
