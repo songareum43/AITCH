@@ -99,15 +99,9 @@ recompute_group(group_key, values, current, reset_ref, resolution, cfg) -> Recal
 ```
 *(RecalcProposal 필드는 위 주석이 정본 — `new_sigma`·`n_used` 포함. spec §3-1과 일치.)*
 
-- [ ] **Step 1 실패테스트**:
-  - 변화없음(delta1<dead_band) / 자동적용 / 승인-1회초과 / 승인-누적초과(telescoping)
-  - **누적 signed(H2)**: reset 대비 왕복 → cum≈0 자동 / 한방향 0.3σ×4 → 승인
-  - 분위수 그룹(sigma_ref=(ucl−lcl)/2k, center=mean, UCL/LCL=q) / q↔k assert
-  - **가드 순서(H-A)**: `sigma_ref=0.0`·`reset σ=0.0` → 크래시 없이 degenerate/보수승인
-  - 소표본(n_used<min) / NaN 필터 / resolution None→res_σ=0 / **경계값 ==(L-E)**
-  - **reset_ref=None → needs_approval(M7)** / **res_σ ≥ 0.5σ → `no_change(resolution_bound)`(H5)** / **center 불변 + σ 2배 → 현 설계상 auto**(M8 의도 확인 테스트 — 나중에 조용히 깨지지 않게)
-- [ ] **Step 2 구현**: 위 순서. `2·k_sigma` robust σ. group_key 관통.
-- [ ] **Step 3 검증**: `pytest -k "recalc_engine"` 그린. 크래시 0.
+- [x] **Step 1 실패테스트**: 18케이스 — 변화없음/자동/승인(1회·누적)/telescoping signed(왕복→auto·한방향→승인)/분위수(q경계≠mean+kσ)/가드순서(degenerate·reset σ=0)/소표본/NaN필터/resolution None·bound(H5)/reset None(M7)/경계(cap1 ==→auto·초과→승인, cap_cum ==→auto)/M8 σ확대 auto/dead_band resolution 하한
+- [x] **Step 2 구현**: RecalcProposal + sigma_ref_of(H4 공유헬퍼·2·k_sigma) + recompute_group. group_key 관통. EPS는 tttm 재사용(L7). status/trigger 모듈상수(L5). ⚠️ **crash-safety 개선**: spec 의사코드는 compute_group_limits를 최상단 호출하나 빈/소표본 입력 시 np.quantile 크래시 → 소표본·degenerate 가드 **뒤로 이동**(H-A 정신, 유효입력 결과 동일). **경계 `>` 시맨틱**(결정문서 4-a 이내=자동) — spec §7 "== cap→승인"은 오류(Task5 정정).
+- [x] **Step 3 검증**: `pytest -k "recalc_engine"` — 24 passed(config6+core18), 크래시 0. 회귀 159 passed.
 
 ---
 
