@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any
 
 from ..config import Settings
@@ -184,6 +185,65 @@ def enforce_delta_guard(report: RecipeOption, max_pct: float) -> RecipeOption:
     })
 
 
+# --- 2단계: 손잡이 가드 — 튜닝 대상이 진짜 조정 가능한 손잡이인지 검문 (규칙4, 헌법 1-1) ----
+# LLM 이 낸 parameter_id 가 knob_map 의 실제 손잡이 C코드에 없으면 강등한다(=레짐 신호).
+# **화이트리스트 방식**: 데이터 종류를 완전히 파악하지 못해 "확실한 손잡이"만 knob_map 에
+#   등재했으므로(현 C1·C4·C5·C48·C41), 목록에 없는 센서는 전부 튜닝 불가로 막는다 —
+#   측정값(C17)·상태값(C12)·미등록·존재안함(C99)까지 다 걸러 안전측으로 판정한다.
+#   knob_map 확장(데이터 파악 진전) 시 허용 집합이 자동으로 넓어진다(별도 코드 수정 불요).
+_C_CODE_RE = re.compile(r"C\d+")
+
+
+def allowed_knobs(knob_map: list[dict[str, Any]] | None) -> set[str]:
+    """knob_map 카드들의 knob_param 에서 실제 손잡이 C코드만 추출한 집합.
+
+    knob_param 은 형태가 섞여 있다: 'step_time(C41)' · ['C4(...)', 'C5(...)'] · '미확정' · 'temp_setpoint'.
+    여기서 C코드 패턴(C\\d+)만 뽑는다 → '미확정'·'temp_setpoint'(C코드 없음)는 자연히 제외되어
+    그 축 센서는 손잡이 집합에 안 들어간다(=튜닝 불가). knob_map 이 None/빈 값이면 빈 집합.
+    """
+    knobs: set[str] = set()
+    for card in knob_map or []:
+        kp = card.get("knob_param")
+        items = kp if isinstance(kp, list) else [kp]
+        for item in items:
+            if isinstance(item, str):
+                knobs.update(_C_CODE_RE.findall(item))
+    return knobs
+
+
+def enforce_knob_guard(
+    report: RecipeOption, knob_map: list[dict[str, Any]] | None
+) -> RecipeOption:
+    """parameter_id 가 knob_map 의 실제 손잡이(화이트리스트)에 없으면 강등 — 레짐 신호로 분류.
+
+    튜닝안이 없거나(parameter_id=None) 손잡이가 맞으면 통과. knob_map 이 비었으면(조회 실패 등)
+    판정 근거가 없으므로 강등하지 않는다(가드가 아예 작동 안 함 — 오탐 방지, 무중단 정신).
+    강등 시 튜닝 수치를 제거하고 hypothesis=regime_signal, escalate_reason 기입.
+    """
+    pid = report.parameter_id
+    allowed = allowed_knobs(knob_map)
+    # 판정 불가(재료 없음) 또는 튜닝안 없음 또는 손잡이 맞음 → 통과
+    if not allowed or pid is None or pid in allowed:
+        return report
+    reason = (
+        f"{pid} 은 조정 가능한 손잡이가 아님(knob_map 미등재 — 측정/상태 신호 추정). "
+        f"레시피 튜닝 대상 아님 → 상태 점검/에스컬레이션. 허용 손잡이: {sorted(allowed)}."
+    )
+    merged = reason if not report.escalate_reason else f"{report.escalate_reason} / {reason}"
+    logger.warning(
+        "손잡이 가드 강등: report=%s parameter_id=%s ∉ 허용%s — 레짐 신호로 분류",
+        report.report_id, pid, sorted(allowed),
+    )
+    return report.model_copy(update={
+        "parameter_id": None,   # 손잡이 아님 — 튜닝 수치 전체 무효화
+        "value_proposed": None,
+        "delta_pct": None,
+        "expected_effect": None,
+        "hypothesis": "regime_signal",  # 규칙4: 못 돌리는 신호는 레짐으로 명시
+        "escalate_reason": merged,
+    })
+
+
 async def run(
     alert: AlertModel,
     backend: LlmBackend,
@@ -227,7 +287,10 @@ async def run(
     # 네이밍 규칙(6-4)·결정성은 우리 소관이므로 무조건 덮어쓴다.
     report = report.model_copy(update={"report_id": make_report_id(RCP_PREFIX, alert)})
 
-    # 2단계: delta 상한(D6) 코드 강제 — LLM 이 규칙2를 어겨도 상한 초과 튜닝안은 승인 큐로 못 간다.
+    # 2단계: 코드 강제 가드 2종 (LLM 이 규칙을 어겨도 위험한 튜닝안은 승인 큐로 못 간다, 헌법 1-1).
+    #   ① 손잡이 가드(규칙4) 먼저 — 손잡이가 아니면 delta 를 볼 필요도 없이 레짐으로 강등.
+    #   ② delta 가드(규칙2) — 손잡이는 맞되 변화폭이 상한(D6) 초과면 에스컬레이션.
+    report = enforce_knob_guard(report, knob_map)
     report = enforce_delta_guard(report, float(settings.require("agent.recipe_delta_max_pct")))
 
     logger.debug(

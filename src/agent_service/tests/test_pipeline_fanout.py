@@ -244,6 +244,53 @@ def test_recipe_payload_carries_kb_hits_and_cases() -> None:
     assert payload["cases"] == cases
 
 
+def test_allowed_knobs_extracts_c_codes() -> None:
+    """[2단계] knob_map 의 knob_param(리스트/문자열 섞임)에서 C코드만 추출 —
+    'temp_setpoint'·'미확정'(C코드 없음)은 자연 제외(화이트리스트)."""
+    from src.agent_service.app.tools import recipe as R
+
+    km = [
+        {"knob_param": ["C4(가스유량_A)", "C5(가스유량_B)", "C48(Main)"]},
+        {"knob_param": "step_time(C41)"},
+        {"knob_param": "temp_setpoint"},  # C코드 없음 → 제외
+        {"knob_param": "미확정"},          # 제외
+    ]
+    assert R.allowed_knobs(km) == {"C4", "C5", "C48", "C41"}
+    assert R.allowed_knobs(None) == set()  # 재료 없음 → 빈 집합
+
+
+def test_knob_guard_demotes_non_knob_sensor() -> None:
+    """[2단계] parameter_id 가 허용 손잡이(화이트리스트)에 없으면 강등 → regime_signal."""
+    from src.agent_service.app.tools import recipe as R
+
+    km = [{"knob_param": ["C4(가스_A)", "C5(가스_B)"]}]  # 허용 = {C4, C5}
+
+    # 진짜 손잡이(C4)는 통과
+    ok = R.RecipeOption(report_id="RCP-A", confidence=0.7, rationale="r", uncertainty="u",
+                        parameter_id="C4", value_proposed=39.2, delta_pct=-2.0,
+                        hypothesis="process_condition_shift")
+    assert R.enforce_knob_guard(ok, km).parameter_id == "C4"  # 그대로
+
+    # 손잡이 아님(C17 온도 측정)은 강등
+    bad = R.RecipeOption(report_id="RCP-B", confidence=0.7, rationale="r", uncertainty="u",
+                         parameter_id="C17", value_proposed=1.0, delta_pct=-2.0,
+                         hypothesis="process_condition_shift")
+    out = R.enforce_knob_guard(bad, km)
+    assert out.parameter_id is None and out.value_proposed is None  # 튜닝 수치 무효화
+    assert out.hypothesis == "regime_signal"                        # 규칙4
+    assert out.escalate_reason and "손잡이가 아님" in out.escalate_reason
+
+
+def test_knob_guard_no_op_when_knob_map_empty() -> None:
+    """[2단계] knob_map 이 비면(조회 실패) 판정 근거 없음 → 강등하지 않는다(오탐 방지)."""
+    from src.agent_service.app.tools import recipe as R
+
+    r = R.RecipeOption(report_id="RCP-C", confidence=0.7, rationale="r", uncertainty="u",
+                       parameter_id="C17", value_proposed=1.0, delta_pct=-2.0)
+    assert R.enforce_knob_guard(r, None).parameter_id == "C17"  # knob_map 없으면 통과
+    assert R.enforce_knob_guard(r, []).parameter_id == "C17"
+
+
 def test_delta_guard_demotes_over_limit(monkeypatch) -> None:
     """[2단계] LLM 이 D6(±3%) 초과 튜닝안을 내면 코드가 강등한다 — 승인 큐로 못 감(헌법 1-1)."""
     from src.agent_service.app.tools import recipe as R
