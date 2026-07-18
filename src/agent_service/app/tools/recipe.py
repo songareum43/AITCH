@@ -244,6 +244,52 @@ def enforce_knob_guard(
     })
 
 
+# --- 2단계: 숫자 가드 — LLM 이 tuning 수치를 창작·변조하지 않았는지 검문 (규칙1·6, 헌법 1-1) ---
+# 수치의 유일한 소스는 B(tuning)다. LLM 은 인용만 해야 하는데 두 가지로 어길 수 있다:
+#   ③ 창작: tuning=None(B가 값 없음)인데 value_proposed 를 지어냄 → 통째로 무효화·에스컬레이션.
+#   ④ 변조: tuning 값과 다른 value_proposed → B 값으로 교정(근거 서술은 살리고 숫자만 정답으로).
+# tuning 이 스텁이든 실 API 든 "LLM 이 주어진 값을 바꿨나"를 보는 것이므로 B 확정 후에도 유효.
+def enforce_number_guard(
+    report: RecipeOption, tuning: dict[str, Any] | None
+) -> RecipeOption:
+    """LLM 이 tuning 수치를 창작(③)·변조(④)하지 않았는지 검문한다.
+
+    ③ tuning 이 None/빈값인데 report 에 value_proposed 가 있으면 창작 → 수치 무효화 + 에스컬레이션.
+    ④ tuning 값과 report 의 value_proposed/delta_pct 가 다르면 변조 → B 값으로 교정(경고).
+    report 에 튜닝 수치가 없으면(이미 강등됨 등) 검사할 게 없어 통과.
+    """
+    # 이미 앞선 가드가 수치를 지웠으면 검사 불필요
+    if report.value_proposed is None and report.delta_pct is None:
+        return report
+
+    tv = (tuning or {}).get("value_proposed")
+    td = (tuning or {}).get("delta_pct")
+
+    # ③ 창작: 정답지(tuning)에 값이 없는데 리포트엔 수치가 있다 → 지어냄
+    if tv is None:
+        reason = (
+            "tuning 미제공(B 수치 없음)인데 튜닝 수치를 냄 — 수치 창작 금지(§1 규칙6). "
+            "값 무효화·에스컬레이션."
+        )
+        merged = reason if not report.escalate_reason else f"{report.escalate_reason} / {reason}"
+        logger.warning("숫자 가드(창작) 강등: report=%s value_proposed=%s (tuning 없음)",
+                       report.report_id, report.value_proposed)
+        return report.model_copy(update={
+            "value_proposed": None, "delta_pct": None, "expected_effect": None,
+            "escalate_reason": merged,
+        })
+
+    # ④ 변조: 정답지와 다른 값 → B 값으로 교정(근거 서술은 유지, 숫자만 정정)
+    if report.value_proposed != tv or report.delta_pct != td:
+        logger.warning(
+            "숫자 가드(변조) 교정: report=%s LLM(value=%s,delta=%s) → tuning(value=%s,delta=%s)",
+            report.report_id, report.value_proposed, report.delta_pct, tv, td,
+        )
+        return report.model_copy(update={"value_proposed": tv, "delta_pct": td})
+
+    return report  # 충실히 인용함 — 통과
+
+
 async def run(
     alert: AlertModel,
     backend: LlmBackend,
@@ -287,9 +333,12 @@ async def run(
     # 네이밍 규칙(6-4)·결정성은 우리 소관이므로 무조건 덮어쓴다.
     report = report.model_copy(update={"report_id": make_report_id(RCP_PREFIX, alert)})
 
-    # 2단계: 코드 강제 가드 2종 (LLM 이 규칙을 어겨도 위험한 튜닝안은 승인 큐로 못 간다, 헌법 1-1).
-    #   ① 손잡이 가드(규칙4) 먼저 — 손잡이가 아니면 delta 를 볼 필요도 없이 레짐으로 강등.
-    #   ② delta 가드(규칙2) — 손잡이는 맞되 변화폭이 상한(D6) 초과면 에스컬레이션.
+    # 2단계: 코드 강제 가드 3종 (LLM 이 규칙을 어겨도 위험한 튜닝안은 승인 큐로 못 간다, 헌법 1-1).
+    # 순서 = 숫자 → 손잡이 → delta:
+    #   ① 숫자 가드(규칙1·6): tuning 수치 창작·변조를 먼저 정정 — 이후 가드가 정답 정렬된 값을 본다.
+    #   ② 손잡이 가드(규칙4): 손잡이가 아니면 delta 를 볼 필요도 없이 레짐으로 강등.
+    #   ③ delta 가드(규칙2): 손잡이는 맞되 변화폭이 상한(D6) 초과면 에스컬레이션.
+    report = enforce_number_guard(report, tuning)
     report = enforce_knob_guard(report, knob_map)
     report = enforce_delta_guard(report, float(settings.require("agent.recipe_delta_max_pct")))
 

@@ -291,6 +291,40 @@ def test_knob_guard_no_op_when_knob_map_empty() -> None:
     assert R.enforce_knob_guard(r, []).parameter_id == "C17"
 
 
+def test_number_guard_corrects_tampered_value() -> None:
+    """[2단계] LLM 이 tuning 값과 다른 수치를 내면(변조 ④) B 값으로 교정 — 근거는 유지."""
+    from src.agent_service.app.tools import recipe as R
+
+    tuning = {"value_proposed": 39.2, "delta_pct": -2.0}
+    r = R.RecipeOption(report_id="RCP-A", confidence=0.7, rationale="근거 서술", uncertainty="u",
+                       parameter_id="C4", value_proposed=39.0, delta_pct=-2.5)  # LLM이 바꿈
+    out = R.enforce_number_guard(r, tuning)
+    assert out.value_proposed == 39.2 and out.delta_pct == -2.0  # B 값으로 교정
+    assert out.rationale == "근거 서술"  # 근거는 유지
+
+
+def test_number_guard_demotes_fabrication() -> None:
+    """[2단계] tuning 이 없는데 LLM 이 수치를 내면(창작 ③) 무효화 + 에스컬레이션."""
+    from src.agent_service.app.tools import recipe as R
+
+    r = R.RecipeOption(report_id="RCP-B", confidence=0.7, rationale="r", uncertainty="u",
+                       parameter_id="C4", value_proposed=39.2, delta_pct=-2.0)
+    out = R.enforce_number_guard(r, None)  # tuning 없음
+    assert out.value_proposed is None and out.delta_pct is None
+    assert out.escalate_reason and "창작 금지" in out.escalate_reason
+
+
+def test_number_guard_passes_faithful_citation() -> None:
+    """[2단계] LLM 이 tuning 값을 충실히 인용하면 그대로 통과."""
+    from src.agent_service.app.tools import recipe as R
+
+    tuning = {"value_proposed": 39.2, "delta_pct": -2.0}
+    r = R.RecipeOption(report_id="RCP-C", confidence=0.7, rationale="r", uncertainty="u",
+                       parameter_id="C4", value_proposed=39.2, delta_pct=-2.0)
+    out = R.enforce_number_guard(r, tuning)
+    assert out.value_proposed == 39.2 and out.escalate_reason is None  # 통과
+
+
 def test_delta_guard_demotes_over_limit(monkeypatch) -> None:
     """[2단계] LLM 이 D6(±3%) 초과 튜닝안을 내면 코드가 강등한다 — 승인 큐로 못 감(헌법 1-1)."""
     from src.agent_service.app.tools import recipe as R
