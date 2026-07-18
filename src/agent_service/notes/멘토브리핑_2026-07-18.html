@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AITCH 브리핑 · 2026-07-18 · 레시피 조수 판단 로직</title>
+<title>AITCH 브리핑 · 2026-07-18 · 레시피 tool 판단 로직</title>
 <style>
   :root{
     --ink:#1a2230; --sub:#5b6675; --line:#e5e9f0; --bg:#f6f8fb; --card:#ffffff;
@@ -100,7 +100,7 @@
 
   <header>
     <div class="eyebrow">AITCH · Agent Service 브리핑 · 팀원 C (신은비)</div>
-    <h1>레시피 조수 — "판단 로직"의 속을 채운 하루</h1>
+    <h1>레시피 분석 도구(tool) — "판단 로직"의 속을 채운 하루</h1>
     <div class="meta">2026-07-18(금) · 담당 = 능동형 제조 AI의 <b>원인 판단·조치 제안</b> 파트</div>
   </header>
 
@@ -128,7 +128,7 @@
 
   <!-- 1. 오늘의 결과물 예시 -->
   <h2>1) 오늘 만든 것 — 이런 리포트가 나옵니다</h2>
-  <p class="muted">레시피 조수가 알람 하나를 받아 내놓는 결과물(예시). <b>숫자 + 근거 3층</b>이 핵심입니다.</p>
+  <p class="muted">레시피 tool이 알람 하나를 받아 내놓는 결과물(예시). <b>숫자 + 근거 3층</b>이 핵심입니다.</p>
   <div class="report">
     <div class="rrow"><span class="rk">진단</span><span class="rv"><b>공정 조건 이탈</b> (process_shift)</span></div>
     <div class="rrow"><span class="rk">튜닝안</span><span class="rv">가스 손잡이 <b>C4</b> : 40.0 → <b>39.2</b> (−2%)</span></div>
@@ -219,7 +219,7 @@
   </div>
   <div class="vconn">▼</div>
   <div class="step2 done">
-    <div class="hd"><span class="stepnum">STEP 3</span><span class="stept">레시피 조수 — 재료 4종 + 검문소 3개</span><span class="pill p-green">오늘 완료</span></div>
+    <div class="hd"><span class="stepnum">STEP 3</span><span class="stept">레시피 tool — 재료 4종 + 검문소 3개</span><span class="pill p-green">오늘 완료</span></div>
     <div class="body">튜닝 숫자·손잡이표·공정지식·과거사례를 채워 <b>근거 있는 튜닝안</b> 생성 → 코드 검문소 3개가 위험한 제안을 차단. <b>AI 서버만 켜면 실제로 도는 상태.</b></div>
   </div>
   <div class="vconn">▼</div>
@@ -261,7 +261,7 @@
   <ul class="tight">
     <li><b>PM 협의</b> → 근거 카드 방식 확정 → 마지막 단계 구현</li>
     <li><b>AI 서버(EC2·vLLM) 켜서 실제 호출</b> — 지금까지는 "배관·검문소"를 가짜 응답으로 검증. 여기서부터 <b>진짜 AI의 판단 품질</b>(검문소가 실제로 발동하나, 근거 서술이 좋은가)을 봅니다.</li>
-    <li>나머지 두 조수(기준선·정비)는 레시피 조수 패턴을 복제해 이어감</li>
+    <li>나머지 두 tool(기준선·정비)은 레시피 tool 패턴을 복제해 이어감</li>
   </ul>
 
   <div class="grid g2" style="margin-top:14px">
