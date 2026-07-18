@@ -111,23 +111,27 @@
     오늘로 <b>"AI 서버(LLM)만 켜면 실제로 도는 상태"</b>에 도달했습니다.
   </div>
 
-  <!-- 0. 이 파트가 뭐 하는 곳인가 -->
-  <h2>0) 제가 맡은 곳 — "그래서 뭘 할까"를 정하는 판단 계층</h2>
-  <p>
-    공정에서 이상 알람이 오면, 다른 팀원이 <b>재료</b>를 만들어 넘겨줍니다.
-    저는 그걸 받아 <b>"진짜 장비 이상인가 / 공정 조건이 틀어졌나 / 기준선이 낡았나 / 판단 보류인가"</b>를 가려 조치안을 제안합니다.
-  </p>
-  <div class="order">
-    <span class="mat" style="padding:8px 12px"><b style="color:var(--green)">A·B</b> — 재료 생산 (예측·이상감지)</span>
-    <span class="vconn" style="margin:0 4px">▶</span>
-    <span class="mat" style="padding:8px 12px;border-color:#c9b8e6"><b style="color:var(--purple)">C (저)</b> — 받아서 <b>판단</b> · 조치 제안</span>
-    <span class="vconn" style="margin:0 4px">▶</span>
-    <span class="mat" style="padding:8px 12px">엔지니어 <b>승인</b> → 적용</span>
+  <!-- 0. 이번 주 구현 요약 -->
+  <h2>0) 이번 주 구현 — 한눈에</h2>
+  <p class="muted">담당 파트(원인 판단·조치 제안) 소개는 지난번에 드렸으므로, 이번엔 <b>이번 주 구현한 내용</b>만 짧게 정리합니다.</p>
+  <div class="grid g3" style="margin-top:8px">
+    <div class="card">
+      <h3 style="margin-top:2px">📦 재료 배선 4종</h3>
+      <p class="muted">리포트를 쓸 재료(튜닝 숫자·손잡이표·공정지식·과거사례)를 실제로 채움. 지식베이스 실검색까지 연결.</p>
+    </div>
+    <div class="card">
+      <h3 style="margin-top:2px">🔒 안전 검문소 3개</h3>
+      <p class="muted">AI가 규칙을 어겨도 위험한 제안(숫자 창작·못 돌리는 손잡이·과도한 변화폭)을 코드가 차단.</p>
+    </div>
+    <div class="card">
+      <h3 style="margin-top:2px">✅ AI 서버 직전 도달</h3>
+      <p class="muted">가짜 응답 기준 자동 테스트 115건 통과. <b>AI 서버(LLM)만 켜면 실제 리포트가 나오는 상태.</b></p>
+    </div>
   </div>
-  <p class="muted">※ AI는 <b>제안까지만</b>. 실제 설비/레시피 변경은 사람이 승인해야 반영됩니다(사람 최종결정 원칙).</p>
+  <p class="muted" style="margin-top:8px">※ AI는 <b>제안까지만</b> — 실제 설비/레시피 변경은 엔지니어 승인 후 반영(사람 최종결정 원칙).</p>
 
-  <!-- 1. 오늘의 결과물 예시 -->
-  <h2>1) 오늘 만든 것 — 이런 리포트가 나옵니다</h2>
+  <!-- 1. 결과물 예시 -->
+  <h2>1) 이런 리포트가 나옵니다 <span class="pill p-gray">담주 실물 시연</span></h2>
   <p class="muted">레시피 tool이 알람 하나를 받아 내놓는 결과물(예시). <b>숫자 + 근거 3층</b>이 핵심입니다.</p>
   <div class="report">
     <div class="rrow"><span class="rk">진단</span><span class="rv"><b>공정 조건 이탈</b> (process_shift)</span></div>
@@ -143,7 +147,11 @@
   <h2>2) 재료 배선 — 리포트를 쓰려면 4가지가 필요합니다 <span class="pill p-green">완료</span></h2>
   <div class="legend">
     <span><i class="lb"></i>B(정량 엔진)가 주는 것</span>
-    <span><i class="lk"></i>KB(지식베이스, C 구축)에서 조회</span>
+    <span><i class="lk"></i>KB(지식베이스, C 구축)에서 가져오는 것</span>
+  </div>
+  <div class="defn" style="margin:6px 0 2px">
+    KB에서 가져오는 방식은 <b>둘로 나뉩니다</b> — <b>전수 조회</b>(목록 전체를 다 가져옴)와 <b>관련 검색</b>(이 알람에 관련된 것만 찾음).
+    손잡이표는 <b>"없음"을 확정</b>해야 해서(→ 목록 전체 필요) <b>전수 조회</b>, 공정지식·사례는 <b>이 알람에 맞는 근거</b>를 찾는 거라 <b>관련 검색</b>입니다.
   </div>
   <div class="mats">
     <div class="mat">
@@ -155,19 +163,19 @@
     <div class="mat">
       <div class="mh">🎛️ 손잡이 번역표</div>
       <div class="mq">"이 센서가 진짜 <b>돌릴 수 있는</b> 손잡이인가?" 판정용 표(5종).</div>
-      <span class="who c">KB 조회</span>
-      <div class="st p-green" style="color:var(--green)">✅ 실제 조회 동작</div>
+      <span class="who c">KB 전수 조회</span>
+      <div class="st p-green" style="color:var(--green)">✅ 실제 동작</div>
     </div>
     <div class="mat">
       <div class="mh">📚 공정 지식</div>
       <div class="mq">"왜 이게 가스 축인가?" 물리적 근거(근거 ②층).</div>
-      <span class="who c">KB 검색</span>
+      <span class="who c">KB 관련 검색</span>
       <div class="st" style="color:var(--green)">✅ 실제 검색</div>
     </div>
     <div class="mat">
       <div class="mh">🗂️ 과거 사례</div>
       <div class="mq">"예전에 이런 상황에 뭐가 통했나?"(근거 ③층).</div>
-      <span class="who c">KB 검색</span>
+      <span class="who c">KB 관련 검색</span>
       <div class="st" style="color:var(--green)">✅ 실제 검색</div>
     </div>
   </div>
@@ -259,6 +267,8 @@
   <!-- 6. 다음 -->
   <h2>6) 다음 주 계획</h2>
   <ul class="tight">
+    <li>🎯 <b>실물 샘플 리포트 시연 (멘토님께)</b> — AI 서버를 켜서 진짜 LLM으로 리포트 초안을 뽑아 보여드릴 예정입니다. 지금은 가짜 응답(테스트용)이라 실제 문장이 없고, <b>서버를 켜면 위 「1) 이런 리포트가 나옵니다」의 실물 버전</b>이 생성됩니다.
+      <span class="muted">(진짜 LLM을 처음 붙이면 프롬프트를 몇 번 다듬어야 할 수 있어, 담주엔 <b>완성본보다 "초안 + 멘토 피드백"</b>이 현실적입니다.)</span></li>
     <li><b>PM 협의</b> → 근거 카드 방식 확정 → 마지막 단계 구현</li>
     <li><b>AI 서버(EC2·vLLM) 켜서 실제 호출</b> — 지금까지는 "배관·검문소"를 가짜 응답으로 검증. 여기서부터 <b>진짜 AI의 판단 품질</b>(검문소가 실제로 발동하나, 근거 서술이 좋은가)을 봅니다.</li>
     <li>나머지 두 tool(기준선·정비)은 레시피 tool 패턴을 복제해 이어감</li>
