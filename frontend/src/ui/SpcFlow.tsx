@@ -29,7 +29,7 @@ const halo = { paintOrder: "stroke" as const, stroke: "var(--card)", strokeWidth
 
 /** AURA 플로우 문법 SPC 차트 — 주시 센서 기본 + 센서 칩 전환.
  *  파랑=측정 σ(append-only, 과거 동결), 핑크 점선=UCL +3σ, 핑크 해치=Nelson 위반 구간 */
-export default function SpcFlow({ v }: { v: LiveChamberView }) {
+export default function SpcFlow({ v, onExpand }: { v: LiveChamberView; onExpand?: () => void }) {
   const ch = v.ch;
   const watch = watchOf(ch);
   const [sel, setSel] = useState<SensorKey>(watch);
@@ -91,11 +91,18 @@ export default function SpcFlow({ v }: { v: LiveChamberView }) {
             {data.delta}
           </div>
         </div>
-        <div className="flegend">
+        <div className="flegend" style={onExpand ? { paddingRight: 40 } : undefined}>
           <span className="lgi"><i className="swf" />MEASURED σ</span>
           <span className="lgi"><i className="swd" />UCL +3σ</span>
           <span className="lgi"><i className="sww" />NELSON WINDOW</span>
         </div>
+        {onExpand && (
+          <button className="ex exabs" aria-label="센서 상세 (S2)" title="센서 상세 — SPC Charts" onClick={onExpand}>
+            <svg className="ic" viewBox="0 0 24 24" style={{ width: 14, height: 14 }}>
+              <path d="M15 4h5v5M9 20H4v-5M20 4l-6 6M4 20l6-6" />
+            </svg>
+          </button>
+        )}
       </div>
 
       <div className="fchart">
