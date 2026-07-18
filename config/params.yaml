@@ -24,6 +24,8 @@ limit_engine:
   shadow_pass_false_alarm_reduction_min_pct: 35.0  # A6 (M5 지표 동일)
   seasoning_exclude_wafers: 10          # A7 PM 후 첫 N wafer 재산정 표본 제외
   init_sample_rule: settled_after_reset # A8 리셋 이후 + C42=0 정착 구간 (B3-1 산출)
+  recalc_interval_wafers: 500           # A9 정기 리캘리 발동 주기(텀블링) — rolling_window_n(표본 폭)과 별개 키. 코어 미사용·B5-1 호출 주기용 (B4-3)
+  recalc_deadband_k_se: 2               # A10 dead band = k×SE(재산정 표본오차) — 이동량이 이내면 재설정 생략(무의미 이력·버전 증식 방지) (B4-3)
 
 # --- B. SPC / TTTM / Incident (B — Incident 항목은 PM) -------------------------
 spc:
@@ -44,7 +46,7 @@ spc:
   min_trim_n: 100                       # 트림 적용 최소 표본 수 (이하면 원본 그대로)
   q_low: 0.00135                        # 조합② 분위수 하한 (±3σ 등가 0.135% — KEEP* 분위수 관리선, B 등재 2026-07-12)
   q_high: 0.99865                       # 조합② 분위수 상한 (±3σ 등가 99.865%)
-  min_group_n: 30                       # 표본 부족 QA 플래그(low_n) 기준
+  min_group_n: 30                       # 재산정 소표본 가드 (B4-3 recompute_group — n_used<이하면 no_change). 초기 baseline 게이트는 min_trim_n
   false_alarm_warn_pct: 2.0             # 자기표본 재적용 오탐율 경고 기준(%) — initial_limits·monitoring_whitelist 공용 (단일 등재)
   cv_warn: 0.5                          # 변동계수(σ/|center|) 경고 기준 (넓은 한계 감지)
   activity_min: 0.05                    # 준-꺼짐 판정 — 센서 최대 range 대비 활성도 임계

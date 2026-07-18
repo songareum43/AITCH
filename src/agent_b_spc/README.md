@@ -290,3 +290,19 @@ C6_0  6824장  (2019-01-01 ~ 02-08)   생산 복귀
 
 **완료 판정**: 위 5단계 후 확정 baseline이 DB에서 가상 챔버별로 조회 가능 → B2-1 종료.
 이후 B3-1(Nelson 판정)·B4-3(실력치 엔진 재산정)로 이어짐.
+
+---
+
+## B4-3 — 실력치 재산정 엔진 1차 *(✅ 완료 2026-07-18)*
+
+정기 리캘리 시점에 `(group_key, 최근 N장 값, 현행 관리선, 리셋 기준점, 분해능)` → 새 관리선 재산정
++ **변화없음/자동적용/승인대기** 판정 → 자동만 DB 반영. 설계·결정: `specs/2026-07-16-baseline-engine-*.md`.
+
+- **`recalc_engine.py`** — `RecalcConfig`(LimitConfig 합성) · `recompute_group`(순수 코어) · `sigma_ref_of`(H4 공유 헬퍼) · `RecalcProposal`. 3구간 판정 σ 단위 통일: dead_band `<`(2·SE / 분해능 하한) / cap `>`(1회 0.5σ·누적 1.0σ — 이내=자동·초과=승인). 누적은 telescoping(`|new−reset|/reset σ`, signed 순이동). 가드는 나눗셈·compute 前(H-A). 분위수 그룹 sigma_ref=(ucl−lcl)/2k·UCL/LCL=q 경계. `resolution_bound`(res_σ≥0.5σ 이산센서 9그룹 자동 제외).
+- **`correction_history.py`** — `reset_ref`(누적 telescoping 기준점): ⓐ control_limits initial v1 기저(is_active 배제) ⓑ limit_corrections {qual,incident,APPROVED_APPLIED} 최신((created_at,id) DESC) 덮어쓰기. 읽기 전용.
+- **`recalc_writer.py`** — `apply_auto`(자동: UPDATE(is_active=false)→INSERT(new active)→limit_corrections AUTO_APPLIED, 버전 숫자캐스팅·correction_id SAVEPOINT 재시도 채번) / `record_proposed`(승인대기: limit_corrections PROPOSED만·control_limits 불변). commit=호출자, 진입 가드 이중 방어.
+- **`initial_limits.compute_group_limits`** 추출 — initial·recalc 산식 공유(회귀 0). `resolution`(정렬 unique 최소 인접 간격) meta 저장 + `load_resolutions`(chamber 제외 4-tuple 키 — H1).
+- **config**: `limit_engine.recalc_interval_wafers:500`(A9, 코어 미사용·B5-1) · `recalc_deadband_k_se:2`(A10). `min_group_n`(spc) = 재산정 소표본 가드로 용도 재활용.
+- **테스트**: recalc_engine 24(config6+core18) · correction_history 11(순수4+실 DB 7) · recalc_writer 10(가드3+실 DB 7) · 통합 E2E 4. 회귀 191 passed.
+- **이월(B5-1)**: 라이브 값 수급 · 무이상 게이팅(호출 조건) · PROPOSED→승인/반려 전이 · fdc.correction 구독 · 섀도 평가.
+- **DB 주의**: 라이브 `limit_corrections`에 `delta_sigma` 컬럼 필요(init.sql 정본) — 미sync 시 `ALTER TABLE limit_corrections ADD COLUMN IF NOT EXISTS delta_sigma FLOAT`.

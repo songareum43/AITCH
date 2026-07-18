@@ -1,4 +1,5 @@
 """initial_limits 유닛테스트 (config 로드·주입·2-track·게이트)."""
+import json
 from pathlib import Path
 
 import numpy as np
@@ -177,3 +178,58 @@ def test_derived_features_no_ch5960():
     out = il.add_derived_features(df)
     assert "D_VDC_RES" in out.columns
     assert "D_CH5960" not in out.columns
+
+
+# ── Task 1 (B4-3): compute_group_limits 추출 + resolution 산출 ──────────────────
+
+def test_compute_group_limits_matches_compute_limits_row(tmp_path):
+    """추출된 compute_group_limits가 기존 compute_limits 그룹 산식과 동일 (회귀 0 — 산식 공유)."""
+    cfg = il.LimitConfig.load(_write_cfg(tmp_path))
+    rng = np.random.default_rng(42)
+    vals = list(rng.normal(100.0, 5.0, size=300))
+    summ = pd.DataFrame({
+        "C24": "C24_0", "C6": "C6_0", "C7": 4, "sensor_window": "settled",
+        "sensor_id": "C11", "C64": [f"W{i}" for i in range(300)],
+        "t0": range(300), "value": vals,
+    })
+    row = il.compute_limits(summ, cfg).iloc[0]
+    g = il.compute_group_limits(np.array(vals), cfg)
+    for f in ["n_wafers", "n_used", "center", "sigma", "ucl", "lcl", "cv",
+              "sample_min", "sample_max", "n_distinct", "false_alarm_pct",
+              "qa_flags", "q_lcl", "q_ucl"]:
+        assert g[f] == row[f], f"{f}: {g[f]!r} != {row[f]!r}"
+
+
+def test_compute_group_limits_constant_sample(tmp_path):
+    """상수 표본 → sigma=0·zero_sigma 플래그·resolution=0 (uniq≤1 무예외)."""
+    cfg = il.LimitConfig.load(_write_cfg(tmp_path))
+    g = il.compute_group_limits(np.array([10.0] * 100), cfg)
+    assert g["center"] == 10.0
+    assert g["sigma"] == 0.0
+    assert "zero_sigma" in g["qa_flags"]
+    assert g["resolution"] == 0.0          # uniq 1개 → 0.0, np.diff 빈 배열 예외 없음
+
+
+def test_compute_group_limits_resolution_quantized(tmp_path):
+    """양자화(이산) 표본 → 최소 인접 간격이 분해능."""
+    cfg = il.LimitConfig.load(_write_cfg(tmp_path))
+    # 값이 0.5 스텝: 1.0, 1.5, 2.0, ... → min diff = 0.5
+    vals = np.array([1.0, 1.5, 2.0, 2.5, 3.0] * 30)
+    g = il.compute_group_limits(vals, cfg)
+    assert g["resolution"] == pytest.approx(0.5)
+
+
+def test_load_resolutions_key_excludes_chamber(tmp_path):
+    """resolution 로드 키 = chamber 제외 4-tuple (recipe·step·window·sensor) — H1.
+
+    CSV는 C24_0 하나, 라이브는 SIM_CH_*라 chamber 포함 키면 전 그룹 miss(무음 고장).
+    """
+    meta_path = tmp_path / "meta.json"
+    meta_path.write_text(json.dumps({
+        "resolutions": {"C6_0|4|settled|C11": 0.5, "C6_0|4|settled|C31": 0.1}
+    }, ensure_ascii=False), encoding="utf-8")
+    res = il.load_resolutions(meta_path)
+    assert res[("C6_0", 4, "settled", "C11")] == 0.5
+    assert res[("C6_0", 4, "settled", "C31")] == 0.1
+    # 4-tuple 키 (chamber 없음) — 5-tuple(chamber 포함)로 조회하면 miss
+    assert ("SIM_CH_1", "C6_0", 4, "settled", "C11") not in res
