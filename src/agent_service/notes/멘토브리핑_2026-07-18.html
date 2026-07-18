@@ -246,8 +246,8 @@
   </div>
   <div class="vconn">▼</div>
   <div class="step2 next">
-    <div class="hd"><span class="stepnum">STEP 4~5</span><span class="stept">총괄 종합 판정 → 사람 승인</span><span class="pill p-gray">다음(W5~)</span></div>
-    <div class="body">리포트 3종을 총괄이 비교해 결론 1건으로 종합 → 엔지니어 승인 → 적용.</div>
+    <div class="hd"><span class="stepnum">STEP 4~5</span><span class="stept">총괄 종합 판정 → 사람 승인</span><span class="pill p-gray">C5-3 · 담주~</span></div>
+    <div class="body">리포트 3종을 총괄이 비교해 결론 1건으로 종합 → 엔지니어 승인 → 적용. <span class="muted">(7/29 시나리오 관통 M2의 핵심 경로)</span></div>
   </div>
 
   <div class="nowline"><span class="lbl">오늘까지 여기</span><span class="ln"></span></div>
@@ -263,12 +263,13 @@
   </div>
 
   <!-- 6. 다음 -->
-  <h2>6) 다음 주 계획</h2>
+  <h2>6) 다음 주 계획 <span class="muted" style="font-size:14px;font-weight:600">— C5-1 완료 → C5-2 착수</span></h2>
   <ul class="tight">
-    <li>🎯 <b>AI 서버(EC2)에 올려 실제 실험 — 세팅 완료, 담주 착수</b>. 지금까지는 가짜 응답으로 배관·검문소를 검증했고, <b>서버만 켜면 진짜 리포트가 나옵니다</b>. 여기서부터 <b>진짜 AI의 판단 품질</b>(검문소가 실제로 발동하나, 근거 서술이 좋은가)을 봅니다.</li>
+    <li>🎯 <b>C5-2 — AI 서버(EC2)에 올려 실제 실험 · 환각 제어 튜닝</b> <span class="muted">(세팅 완료, 담주 착수)</span>. 지금까지는 가짜 응답으로 배관·검문소를 검증했고, <b>서버만 켜면 진짜 리포트가 나옵니다</b>. 여기서부터 <b>진짜 AI의 판단 품질</b>(검문소가 실제로 발동하나, 근거 서술이 좋은가, 헛소리 안 하나)을 보고 <b>프롬프트를 다듬습니다</b>.</li>
     <li><b>실물 샘플 리포트 시연 (멘토님께)</b> — 위 실험에서 나온 <b>「1) 이런 리포트가 나옵니다」의 실물 버전</b>을 보여드릴 예정입니다.
       <span class="muted">(진짜 LLM을 처음 붙이면 프롬프트를 몇 번 다듬어야 할 수 있어, 담주엔 <b>완성본보다 "초안 + 피드백"</b>이 현실적입니다.)</span></li>
-    <li><b>근거 카드 빈도 측정</b>(§5) — 실험 중 "포장 실수" 빈도를 세어 현행 유지 vs 개선을 판단합니다.</li>
+    <li><b>근거 카드 빈도 측정</b>(§5) — 실험 중 "포장 실수" 빈도를 세어 현행 유지 vs 개선을 판단합니다. <span class="muted">(C5-2 완료조건 = 스키마 검증 통과)</span></li>
+    <li><b>C5-3 — 총괄(Supervisor) 판단 로직</b> — tool 3종 리포트를 받아 4지선다로 종합(STEP 4). C5-2 다음 순서이자 <b>7/29 시나리오 관통(M2)의 핵심 경로</b>입니다.</li>
     <li><b>나머지 두 tool(기준선·정비) 구현</b> — 레시피 tool 뼈대를 복제하되, <b>재료·프롬프트는 새로 설계</b>합니다. 특히 정비 tool은 <b>에러 매뉴얼</b>이 근거라 지시문이 레시피와 달라집니다.</li>
   </ul>
 
