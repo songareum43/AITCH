@@ -121,15 +121,38 @@ def test_recipe_uses_llm_response() -> None:
     assert "스텁" not in recipe.rationale
 
 
-def test_recipe_prompt_carries_alert_and_empty_evidence() -> None:
-    """LLM 입력에 alert 원문이 실리고, 미연결 재료는 '없음'으로 정직히 전달된다(§0)."""
+def test_recipe_prompt_carries_alert_and_stub_tuning() -> None:
+    """LLM 입력에 alert 원문 + B5-4 대역 스텁 tuning 이 실리고, 아직 미연결인 재료
+    (knob_map/kb_hits/cases)는 '없음'으로 정직히 전달된다(§0). (1-1 — tuning 스텁 선행)"""
     backend = MockBackend([MOCK_RECIPE_JSON])
     asyncio.run(handle_alert(_alert("17_equipment_fault_high.json"), SETTINGS, backend=backend))
     assert len(backend.calls) == 1  # recipe 만 LLM 호출 (limit/maintenance 는 스텁)
     user_msg = backend.calls[0][-1]["content"]
     assert "ALERT-20260713-SIMCH5-0017" in user_msg
-    assert '"tuning": null' in user_msg  # B5-4 미연결을 숨기지 않는다
+    # 1-1: tuning 은 채워진다 — 위반 센서의 소폭 튜닝안(스텁 도장 _provisional 포함)
+    assert '"tuning": null' not in user_msg
+    assert '"_provisional": true' in user_msg  # ⚠️B5-4 합의 전 잠정 표지
+    # 아직 미연결인 재료는 숨기지 않는다
+    assert '"knob_map": null' in user_msg
     assert '"cases": []' in user_msg
+
+
+def test_stub_tuning_api_within_d6_and_none_when_no_violation() -> None:
+    """[1-1] B5-4 대역 스텁 tuning — 위반 센서에서 delta 를 뽑되 D6(±3%) 이내,
+    위반이 없으면 None(→ 프롬프트 규칙6 insufficient_evidence)."""
+    from src.agent_service.app.tools import recipe as R
+
+    alert = _alert("17_equipment_fault_high.json")
+    t = R._stub_tuning_api(alert)
+    assert t is not None
+    assert t["parameter_id"] == alert.violations[0].sensor  # 위반 센서를 손잡이 후보로
+    assert t["value_current"] == alert.violations[0].current_value  # 실측 인용(창작 금지)
+    assert abs(t["delta_pct"]) <= 3.0  # D6 상한 이내
+    assert t["_provisional"] is True   # 스텁 도장
+
+    # 위반 0건이면 tuning 없음 → 수치 창작 금지 경로
+    no_viol = alert.model_copy(update={"violations": []})
+    assert R._stub_tuning_api(no_viol) is None
 
 
 def test_stub_tools_remain_low_confidence() -> None:

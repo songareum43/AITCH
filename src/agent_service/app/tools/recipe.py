@@ -66,6 +66,44 @@ SCHEMA_EXAMPLE = """{
 }"""
 
 
+# ⚠️ B5-4(Recipe 정량 엔진, 7/31) 합의 전 **잠정 인터페이스 스텁** -------------------
+# 일정표 C5-1("B5-4 전이면 인터페이스 스텁으로 선행") + 완충규칙 8("고정 delta 최소 시연") 근거.
+# B5-4 확정 시 이 함수 하나만 실 API 호출로 교체한다 — tool 로직·프롬프트·payload 형은 불변.
+# 값의 유일한 소스는 B(수치 창작 금지 §0)이므로, 스텁도 delta 를 지어내지 않고
+#   alert 의 실측(current_value)에서 D6 상한(±3%) 내 소폭으로 역산한다(=B 감도 산출 대역).
+_STUB_TUNING_DELTA_PCT = -2.0  # B5-4 대역 고정 delta (D6 ±3% 이내). B 확정 시 감도 통계로 대체.
+
+
+def _stub_tuning_api(alert: AlertModel) -> dict[str, Any] | None:
+    """[잠정] B5-4 튜닝 정량 API 대역 — SHAP 상위 중 위반 센서 1건의 소폭 튜닝안을 만든다.
+
+    ⚠️ **계약 상태: C 단독 초안 — B 미대조.** 반환 dict 의 필드/타입은 프롬프트 §1 [입력]
+    tuning 명세(parameter_id·value_current·value_proposed·delta_pct·감도통계)를 그대로 따른
+    것이나, 이 스키마는 프롬프트 라이브러리 초안 이후 **B5-4 담당(B)과 실제 요청/응답 모양을
+    맞춰본 적이 없다**(B 진행 지연). B 확정 시 필드명이 달라질 수 있으므로:
+      · tuning dict 필드를 참조하는 코드는 이 스텁이 유일 계약 소스임을 전제하지 말 것.
+      · B 확정 시 이 함수 하나만 실 API 로 교체 → 필드 매핑 차이는 여기서 흡수한다.
+    위반이 없으면 None → 프롬프트 규칙 6(tuning null → insufficient_evidence)이 발동한다.
+    """
+    if not alert.violations:
+        return None
+    v = alert.violations[0]  # 대표 위반 센서 (B 는 SHAP 감도로 선정 — 스텁은 첫 위반)
+    current = v.current_value
+    proposed = round(current * (1 + _STUB_TUNING_DELTA_PCT / 100.0), 4)
+    return {
+        "parameter_id": v.sensor,  # 조정 손잡이 후보 — knob_map(1-2) 통과 여부는 LLM 이 규칙4로 판정
+        "value_current": current,
+        "value_proposed": proposed,
+        "delta_pct": _STUB_TUNING_DELTA_PCT,
+        "sensitivity": {  # 감도 통계 — B5-4 산출 대역(스텁 표지)
+            "basis": "stub",
+            "note": "⚠️B5-4 합의 전 잠정값 — 감도 통계 미산출",
+            "sample_window": "settled_only",
+        },
+        "_provisional": True,  # B5-4 실 API 로 교체되면 사라지는 스텁 도장
+    }
+
+
 def build_payload(
     alert: AlertModel,
     *,
@@ -99,9 +137,10 @@ async def run(alert: AlertModel, backend: LlmBackend, settings: Settings) -> Rec
         backend: 주입된 LLM 백엔드 (테스트=MockBackend / 운영=VllmBackend).
         settings: 재시도 예산·생성 파라미터의 config 정본.
     """
-    # C5-1 진행 중: B5-4 튜닝 API·knob_map·RAG 미연결 → None/[] 로 넘긴다.
-    # 규칙 6에 따라 모델은 수치를 창작하지 않고 insufficient_evidence 로 응답해야 한다.
-    payload = build_payload(alert)
+    # 1-1: B5-4 튜닝 API 대역 스텁으로 tuning 수치를 채운다(⚠️합의 전 잠정).
+    #   knob_map·RAG(1-2/1-3)는 후속 → 아직 None/[]. 규칙 4·6 은 LLM 이 그 부재를 정직히 반영.
+    tuning = _stub_tuning_api(alert)
+    payload = build_payload(alert, tuning=tuning)
 
     report = await generate_structured(
         backend,
