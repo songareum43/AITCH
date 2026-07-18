@@ -244,6 +244,37 @@ def test_recipe_payload_carries_kb_hits_and_cases() -> None:
     assert payload["cases"] == cases
 
 
+def test_delta_guard_demotes_over_limit(monkeypatch) -> None:
+    """[2단계] LLM 이 D6(±3%) 초과 튜닝안을 내면 코드가 강등한다 — 승인 큐로 못 감(헌법 1-1)."""
+    from src.agent_service.app.tools import recipe as R
+
+    # 상한 내(-2%)는 통과
+    within = R.RecipeOption(report_id="RCP-X", confidence=0.7, rationale="r", uncertainty="u",
+                            parameter_id="C4", value_proposed=39.2, delta_pct=-2.0)
+    out = R.enforce_delta_guard(within, max_pct=3.0)
+    assert out.delta_pct == -2.0 and out.value_proposed == 39.2  # 그대로
+    assert out.escalate_reason is None
+
+    # 상한 초과(-4%)는 강등: 수치 제거 + escalate
+    over = R.RecipeOption(report_id="RCP-Y", confidence=0.7, rationale="r", uncertainty="u",
+                          parameter_id="C4", value_proposed=38.4, delta_pct=-4.0)
+    out = R.enforce_delta_guard(over, max_pct=3.0)
+    assert out.delta_pct is None and out.value_proposed is None  # 승인 큐로 새지 않게 제거
+    assert out.escalate_reason and "상한 초과" in out.escalate_reason
+
+
+def test_delta_guard_preserves_existing_escalate() -> None:
+    """[2단계] LLM 이 이미 쓴 escalate_reason 은 가드가 강등해도 보존·병기한다."""
+    from src.agent_service.app.tools import recipe as R
+
+    r = R.RecipeOption(report_id="RCP-Z", confidence=0.5, rationale="r", uncertainty="u",
+                       parameter_id="C4", value_proposed=38.4, delta_pct=-4.0,
+                       escalate_reason="LLM이 이미 쓴 사유")
+    out = R.enforce_delta_guard(r, max_pct=3.0)
+    assert "LLM이 이미 쓴 사유" in out.escalate_reason  # 보존
+    assert "상한 초과" in out.escalate_reason           # 병기
+
+
 def test_stub_tools_remain_low_confidence() -> None:
     """아직 스텁인 limit/maintenance 는 confidence 0.0 + 스텁 표지 (미연결 정직 표지)."""
     reports = _run(_alert("17_equipment_fault_high.json"))

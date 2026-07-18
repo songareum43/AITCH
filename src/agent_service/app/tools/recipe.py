@@ -153,6 +153,37 @@ def build_payload(
     )
 
 
+# --- 2단계: delta 상한(D6) 가드 — LLM 응답을 코드가 검문 (헌법 1-1) -------------------
+# 프롬프트 규칙2가 "3% 초과 튜닝 금지"를 지시하지만, LLM 이 어길 수 있으므로 코드로 강제한다.
+# 상한 초과 튜닝안이 승인 큐로 흘러가면 설비가 상한 넘게 바뀔 수 있어 — LLM 선의에 맡기지 않는다.
+def enforce_delta_guard(report: RecipeOption, max_pct: float) -> RecipeOption:
+    """|delta_pct| > D6 상한이면 튜닝안을 강등한다: 수치 필드 제거 + escalate_reason 기입.
+
+    이미 LLM 이 규칙2를 지켜 escalate 했거나 튜닝안이 없으면(delta_pct=None) 그대로 둔다.
+    강등 시 튜닝 수치(value_proposed·parameter_id 등)를 지워 승인 큐로 새지 않게 하고,
+    hypothesis 는 손대지 않는다(원인 후보 판단은 LLM 소관 — 가드는 '적용 가능 여부'만 판정).
+    """
+    d = report.delta_pct
+    if d is None or abs(d) <= max_pct:
+        return report  # 튜닝안 없음 또는 상한 내 — 통과
+    reason = (
+        f"1스텝 상한 초과(|delta|={abs(d):.2f}% > D6 {max_pct:.1f}%) — 분할 스텝 또는 "
+        f"에스컬레이션 필요. 상한 초과 튜닝안은 자동 적용 금지(헌법 1-1)."
+    )
+    # 기존 escalate_reason 이 있으면 보존하며 병기(LLM 이 다른 사유를 이미 썼을 수 있음).
+    merged = reason if not report.escalate_reason else f"{report.escalate_reason} / {reason}"
+    logger.warning(
+        "delta 가드 강등: report=%s |delta|=%.2f%% > %.1f%% — 튜닝안 제거·에스컬레이션",
+        report.report_id, abs(d), max_pct,
+    )
+    return report.model_copy(update={
+        "value_proposed": None,   # 상한 초과 제안은 지운다 — 승인 큐로 새지 않게
+        "delta_pct": None,
+        "expected_effect": None,
+        "escalate_reason": merged,
+    })
+
+
 async def run(
     alert: AlertModel,
     backend: LlmBackend,
@@ -195,6 +226,9 @@ async def run(
     # report_id 는 LLM 이 정할 값이 아니다 — 예시를 그대로 베끼는 것이 실측됨(2026-07-16 스모크).
     # 네이밍 규칙(6-4)·결정성은 우리 소관이므로 무조건 덮어쓴다.
     report = report.model_copy(update={"report_id": make_report_id(RCP_PREFIX, alert)})
+
+    # 2단계: delta 상한(D6) 코드 강제 — LLM 이 규칙2를 어겨도 상한 초과 튜닝안은 승인 큐로 못 간다.
+    report = enforce_delta_guard(report, float(settings.require("agent.recipe_delta_max_pct")))
 
     logger.debug(
         "recipe report: %s (alert %s, hypothesis=%s, conf=%.2f)",
