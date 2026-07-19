@@ -1,5 +1,10 @@
 name: Claude AI Code Review
 
+# 2026-07-16 수리 (그간 exit 128 전멸 원인 2건):
+#   ① git diff가 origin/<base>·origin/<head> ref 부재로 fatal(128) → PR SHA를 명시 fetch 후 diff
+#   ② 프롬프트를 셸 보간으로 JSON에 삽입 → diff에 따옴표만 있어도 API 400 → python json.dumps로 안전 생성
+#   + checkout@v5 (Node 20 경고 해소)
+
 on:
   pull_request:
     paths:
@@ -17,42 +22,78 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+        uses: actions/checkout@v5
 
       - name: Get PR diff
         id: diff
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          git diff origin/${{ github.base_ref }}...origin/${{ github.head_ref }} -- src/ db/ docker-compose.yml docs/API_Contract_*.md > pr_diff.txt
-          echo "diff_size=$(wc -c < pr_diff.txt)" >> $GITHUB_OUTPUT
+          # PR 이벤트 payload의 SHA를 직접 fetch — ref 이름 의존 제거 (구 128 원인)
+          git fetch --no-tags --depth=200 origin "$BASE_SHA" "$HEAD_SHA"
+          git diff "$BASE_SHA" "$HEAD_SHA" -- src/ db/ docker-compose.yml 'docs/API_Contract_*.md' > pr_diff.txt
+          echo "diff_size=$(wc -c < pr_diff.txt)" >> "$GITHUB_OUTPUT"
 
       - name: Claude Review
         if: steps.diff.outputs.diff_size > 0
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
-          DIFF=$(cat pr_diff.txt | head -c 50000)
-          CLAUDE_MD=$(cat CLAUDE.md | head -c 20000)
+          # 요청 JSON을 python으로 안전 생성 (이스케이프 버그 원천 차단)
+          python3 - <<'PY'
+          import json
 
-          RESPONSE=$(curl -s https://api.anthropic.com/v1/messages \
+          diff = open("pr_diff.txt", encoding="utf-8", errors="replace").read()[:50000]
+          claude_md = open("CLAUDE.md", encoding="utf-8", errors="replace").read()[:20000]
+
+          prompt = (
+              "당신은 AITCH(반도체 Etch 공정 AI 플랫폼) 프로젝트의 시니어 코드 리뷰어입니다.\n\n"
+              "아래 CLAUDE.md(프로젝트 헌법)을 기준으로 PR diff를 리뷰해주세요.\n\n"
+              "## 리뷰 기준 (CLAUDE.md)\n" + claude_md + "\n\n"
+              "## PR Diff\n```diff\n" + diff + "\n```\n\n"
+              "## 리뷰 출력 형식\n"
+              "1. **헌법 위반 사항** (있으면 BLOCKER로 표시)\n"
+              "2. **스키마/Contract 변경 감지** (docs 동시 업데이트 여부)\n"
+              "3. **코드 품질 이슈** (버그, 예외 처리 누락 등)\n"
+              "4. **개선 제안** (선택사항)\n\n"
+              "한국어로 작성해주세요."
+          )
+
+          payload = {
+              "model": "claude-sonnet-4-20250514",
+              "max_tokens": 4096,
+              "messages": [{"role": "user", "content": prompt}],
+          }
+          json.dump(payload, open("request.json", "w", encoding="utf-8"), ensure_ascii=False)
+          PY
+
+          HTTP_CODE=$(curl -s -o response.json -w "%{http_code}" https://api.anthropic.com/v1/messages \
             -H "content-type: application/json" \
             -H "x-api-key: $ANTHROPIC_API_KEY" \
             -H "anthropic-version: 2023-06-01" \
-            -d "{
-              \"model\": \"claude-sonnet-4-20250514\",
-              \"max_tokens\": 4096,
-              \"messages\": [{
-                \"role\": \"user\",
-                \"content\": \"당신은 AITCH(반도체 Etch 공정 AI 플랫폼) 프로젝트의 시니어 코드 리뷰어입니다.\\n\\n아래 CLAUDE.md(프로젝트 헌법)을 기준으로 PR diff를 리뷰해주세요.\\n\\n## 리뷰 기준 (CLAUDE.md)\\n${CLAUDE_MD}\\n\\n## PR Diff\\n\`\`\`diff\\n${DIFF}\\n\`\`\`\\n\\n## 리뷰 출력 형식\\n1. **헌법 위반 사항** (있으면 BLOCKER로 표시)\\n2. **스키마/Contract 변경 감지** (docs 동시 업데이트 여부)\\n3. **코드 품질 이슈** (버그, 예외 처리 누락 등)\\n4. **개선 제안** (선택사항)\\n\\n한국어로 작성해주세요.\"
-              }]
-            }")
+            --data-binary @request.json)
 
-          REVIEW=$(echo "$RESPONSE" | python3 -c "import sys,json; print(json.load(sys.stdin)['content'][0]['text'])" 2>/dev/null || echo "Claude 리뷰를 가져오지 못했습니다.")
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "::error::Anthropic API HTTP $HTTP_CODE"
+            cat response.json
+            exit 1
+          fi
 
-          # Post review as PR comment
-          curl -s -X POST \
+          # 댓글 JSON도 python으로 안전 생성
+          python3 - <<'PY'
+          import json
+
+          resp = json.load(open("response.json", encoding="utf-8"))
+          review = resp["content"][0]["text"]
+          body = {"body": "## 🤖 Claude AI 코드 리뷰\n\n" + review}
+          json.dump(body, open("comment.json", "w", encoding="utf-8"), ensure_ascii=False)
+          PY
+
+          curl -sf -X POST \
             -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
             -H "Accept: application/vnd.github.v3+json" \
             "https://api.github.com/repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" \
-            -d "{\"body\": \"## 🤖 Claude AI 코드 리뷰\\n\\n${REVIEW}\"}"
+            --data-binary @comment.json > /dev/null
+
+          echo "리뷰 댓글 게시 완료"

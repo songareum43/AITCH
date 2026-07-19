@@ -1,14 +1,21 @@
 import type { LiveChamberView } from "../live/useLiveFdc";
 
 /** 좌: 백지 도면(회색 격자 + 하늘 잉크) / 우: Drift·C65(AI)·SHAP·Nelson — 라이브 값 */
-export default function ChamberSheet({ v }: { v: LiveChamberView }) {
+export default function ChamberSheet({ v, onQual }: { v: LiveChamberView; onQual?: () => void }) {
   const ch = v.ch;
   const chNum = ch.id.replace("CH", "0");
   return (
     <div className="sheet">
       <div className="strip">
         <span className="dwg">DWG · CH{chNum} ETCH CHAMBER · REV.{ch.rev}</span>
-        <span className={"runchip " + ch.runState.toLowerCase()}>{ch.runState}</span>
+        <span
+          className={"runchip " + ch.runState.toLowerCase()}
+          onClick={ch.runState === "PM" && onQual ? onQual : undefined}
+          style={ch.runState === "PM" && onQual ? { cursor: "pointer" } : undefined}
+          title={ch.runState === "PM" ? "Qual 판정 보기 (S7)" : undefined}
+        >
+          {ch.runState}{ch.runState === "PM" ? " · QUAL →" : ""}
+        </span>
         {ch.alarmText
           ? <span className="alarm" style={{ marginLeft: "auto" }}>{ch.alarmText}</span>
           : <span className="dwg" style={{ color: "var(--faint)", marginLeft: "auto" }}>NO ACTIVE ALARM</span>}
