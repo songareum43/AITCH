@@ -1,6 +1,12 @@
-import type { Severity } from "../mock/fdc";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { Severity, NotifItem } from "../mock/fdc";
 import type { LiveChamberView } from "../live/useLiveFdc";
-import { site } from "../mock/fdc";
+import { site, incidentsAll, dispositions, notifications } from "../mock/fdc";
+
+const NOTIF_DOT: Record<NotifItem["kind"], string> = {
+  incident: "var(--pink)", reopen: "var(--pink-deep)", sla: "var(--pink-deep)",
+  verifying: "var(--alarm)", qual: "var(--blue)",
+};
 
 // ISA-101: 정상 = 무채색 (색은 신호에만 — 주의·심각·상태만 유채색)
 const sevDot: Record<Severity, string> = {
@@ -11,15 +17,71 @@ const sevDot: Record<Severity, string> = {
   pm: "var(--faint)",
 };
 
+type SearchHit =
+  | { kind: "CH"; id: string; label: string; sub: string }
+  | { kind: "INC"; id: string; label: string; sub: string }
+  | { kind: "WF"; id: string; label: string; sub: string };
+
 export default function Header({
-  views, selectedId, onSelect, dark, onToggleDark,
+  views, selectedId, onSelect, dark, onToggleDark, onNav, onOpenIncident,
 }: {
   views: LiveChamberView[];
   selectedId: string;
   onSelect: (id: string) => void;
   dark: boolean;
   onToggleDark: () => void;
+  onNav: (screen: string) => void;
+  onOpenIncident: (id: string) => void;
 }) {
+  const [q, setQ] = useState("");
+  const [nOpen, setNOpen] = useState(false);
+  const [nSeen, setNSeen] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const isMac = typeof navigator !== "undefined" && navigator.userAgent.toUpperCase().includes("MAC");
+
+  // Ctrl/⌘+K → 검색 포커스 (실제 단축키)
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault(); inputRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, []);
+
+  const hits = useMemo<SearchHit[]>(() => {
+    const t = q.trim().toUpperCase();
+    if (!t) return [];
+    const out: SearchHit[] = [];
+    views.forEach((v) => {
+      if (v.ch.id.includes(t)) out.push({ kind: "CH", id: v.ch.id, label: `${v.ch.id} · ${v.ch.bay}`, sub: v.sigChip });
+    });
+    incidentsAll.forEach((i) => {
+      if (i.id.toUpperCase().includes(t) || i.title.toUpperCase().includes(t))
+        out.push({ kind: "INC", id: i.id, label: i.title, sub: `${i.id} · ${i.status.toUpperCase()}` });
+    });
+    dispositions.forEach((d) => {
+      if (d.wafer.toUpperCase().includes(t))
+        out.push({ kind: "WF", id: d.wafer, label: `${d.wafer} · ${d.chamber}`, sub: `${d.rec} 권고 · HOLD` });
+    });
+    return out.slice(0, 8);
+  }, [q, views]);
+
+  const pick = (h: SearchHit) => {
+    if (h.kind === "CH") { onSelect(h.id); onNav("monitoring"); }
+    else if (h.kind === "INC") onOpenIncident(h.id);
+    else onNav("disposition");
+    setQ("");
+  };
+
+  const goNotif = (n: NotifItem) => {
+    setNOpen(false);
+    if (n.ref) onOpenIncident(n.ref);
+    else if (n.kind === "qual") onNav("qual");
+    else onNav("approvals");
+  };
+
   return (
     <header className="header">
       <div className="h-left">
@@ -44,7 +106,7 @@ export default function Header({
           <button
             key={v.ch.id}
             className={"chch" + (v.ch.id === selectedId ? " sel" : "")}
-            onClick={() => onSelect(v.ch.id)}
+            onClick={() => { onSelect(v.ch.id); onNav("monitoring"); }}
           >
             <span
               className={"dot" + (v.ch.sev === "critical" ? " crit" : "")}
@@ -58,13 +120,37 @@ export default function Header({
       <div style={{ flex: 1 }} />
 
       <div className="h-right">
-        <div className="search">
-          <svg className="ic" viewBox="0 0 24 24" style={{ width: 14, height: 14 }}>
-            <circle cx="11" cy="11" r="7" /><path d="M21 21l-4-4" />
-          </svg>
-          <input placeholder="INC · Wafer · Chamber 검색" />
-          <span className="kbd">⌘K</span>
+        <div className="searchwrap">
+          <div className="search">
+            <svg className="ic" viewBox="0 0 24 24" style={{ width: 14, height: 14 }}>
+              <circle cx="11" cy="11" r="7" /><path d="M21 21l-4-4" />
+            </svg>
+            <input
+              ref={inputRef}
+              placeholder="INC · Wafer · Chamber 검색"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && hits.length) pick(hits[0]);
+                if (e.key === "Escape") { setQ(""); inputRef.current?.blur(); }
+              }}
+            />
+            <span className="kbd">{isMac ? "⌘K" : "Ctrl K"}</span>
+          </div>
+          {q.trim() !== "" && (
+            <div className="sdrop">
+              {hits.length === 0 && <div className="snull num">결과 없음 — "{q}"</div>}
+              {hits.map((h) => (
+                <div className="sitem" key={h.kind + h.id} onMouseDown={() => pick(h)}>
+                  <span className="k">{h.kind}</span>
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{h.label}</span>
+                  <span className="s">{h.sub}</span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
+
         <button className="icon-btn" aria-label="테마 전환" title={dark ? "라이트 모드" : "다크 모드"} onClick={onToggleDark}>
           {dark ? (
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">
@@ -77,13 +163,35 @@ export default function Header({
             </svg>
           )}
         </button>
-        <button className="icon-btn" aria-label="알림">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7 2.5 7h-17S6 15 6 9" />
-            <path d="M10.5 20a2 2 0 0 0 3 0" />
-          </svg>
-          <span className="badge" />
-        </button>
+
+        <div className="bellwrap">
+          <button className="icon-btn" aria-label="알림" onClick={() => { setNOpen((v) => !v); setNSeen(true); }}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7 2.5 7h-17S6 15 6 9" />
+              <path d="M10.5 20a2 2 0 0 0 3 0" />
+            </svg>
+            {!nSeen && <span className="badge" />}
+          </button>
+          {nOpen && (
+            <>
+              <div className="ddback" onClick={() => setNOpen(false)} />
+              <div className="ndrop">
+                <div className="ndh num">이벤트 피드 — 상태 전이 (결정 대기 목록은 Queue)</div>
+                {notifications.map((n, i) => (
+                  <div className="sitem nitem" key={i} onClick={() => goNotif(n)}>
+                    <span className="dot" style={{ width: 7, height: 7, background: NOTIF_DOT[n.kind], marginTop: 4 }} />
+                    <span style={{ flex: 1, minWidth: 0 }}>
+                      <span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: 500 }}>{n.text}</span>
+                      <span className="num" style={{ display: "block", fontSize: 9.5, color: "var(--faint)", marginTop: 1 }}>{n.sub}</span>
+                    </span>
+                    <span className="s">{n.at}</span>
+                  </div>
+                ))}
+                <div className="ndf num" onClick={() => { setNOpen(false); onNav("incidents"); }}>ALL INCIDENTS →</div>
+              </div>
+            </>
+          )}
+        </div>
         <div className="avatar" />
       </div>
     </header>

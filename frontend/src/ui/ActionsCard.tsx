@@ -33,13 +33,13 @@ function Scrolly({ className, children }: { className: string; children: ReactNo
   );
 }
 
-export default function ActionsCard() {
+export default function ActionsCard({ onExpand, onQual }: { onExpand: () => void; onQual: () => void }) {
   return (
     <div className="card acts">
       <div className="chead">
         <span className="t">Actions & Effect</span>
         <span className="cap num">CLOSED LOOP · {actions.length} APPLIED</span>
-        <button className="ex" aria-label="전체 이력 — Approvals" title="전체 이력 — Approvals">
+        <button className="ex" aria-label="전체 이력 — Approvals" title="전체 이력 — Approvals" onClick={onExpand}>
           <svg className="ic" viewBox="0 0 24 24" style={{ width: 14, height: 14 }}>
             <path d="M15 4h5v5M9 20H4v-5M20 4l-6 6M4 20l6-6" />
           </svg>
@@ -49,7 +49,13 @@ export default function ActionsCard() {
       {actions.map((a) => {
         const m = statusMeta[a.status];
         return (
-          <div className="arow" key={a.id}>
+          <div
+            className="arow"
+            key={a.id}
+            onClick={() => (a.type === "MNT" ? onQual() : onExpand())}
+            style={{ cursor: "pointer" }}
+            title={a.type === "MNT" ? "Qual 판정 (S7)" : "조치 이력 (S4)"}
+          >
             <span className={"atype " + a.type.toLowerCase()}>{a.type}</span>
             <div className="abd">
               <div className="at">{a.title}</div>

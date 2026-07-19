@@ -134,6 +134,10 @@ export function useLiveFdc(): LiveState {
   const [tick, setTick] = useState(0);           // 2s — 연속 계측(센서 트레이스)만
   const [waferTick, setWaferTick] = useState(0); // 플릿 wafer 클럭 — wafer 단위 수치(σ·C65) 갱신
   const [pulse, setPulse] = useState<PulseItem[]>(initialPulse);
+  // 챔버별 최신 wafer C65 — 시트 표시와 스트림의 단일 소스 (초기값 = 스트림 초기 항목)
+  const [lastC65, setLastC65] = useState<Record<string, number>>(
+    () => Object.fromEntries(initialPulse.map((p) => [p.ch, p.c65])),
+  );
   const [ageBump, setAgeBump] = useState(0);
   // [챔버][센서] y 시리즈 — 초기 이력에서 시작, 이후 append-only
   const [series, setSeries] = useState<number[][][]>(
@@ -153,15 +157,18 @@ export function useLiveFdc(): LiveState {
   useEffect(() => {
     const active = baseChambers.filter((c) => c.drift != null).map((c) => c.id);
     const intervalMs = Math.round((CHAMBER_WAFER_SEC * 1000) / Math.max(1, active.length));
+    const Y_P95 = 1404; // 실데이터 C65 P95 — 위험 wafer 기준 (시트 예측과 동일 스케일)
     const t = setInterval(() => {
       const n = waferNo.current++;
       const chId = active[n % active.length];
-      const c65 = 2430 + Math.round((Math.sin(n * 12.9898) * 0.5 + 0.5) * 40) - 10;
+      const chObj = baseChambers.find((c) => c.id === chId);
+      const c65 = Math.round((chObj?.c65 ?? 980) + jit(7, n, 38)); // 챔버 예측 베이스 ± 자연 변동
       freshRef.current = true;
       setPulse((prev) => [
-        { wafer: `W26-0714-${n}`, c65, warn: c65 < 2400, ch: chId, lot: `L${231 + (n % 3)}` },
+        { wafer: `W26-0714-${n}`, c65, warn: c65 >= Y_P95, ch: chId, lot: `L${231 + (n % 3)}` },
         ...prev.slice(0, 7),
       ]);
+      setLastC65((m) => ({ ...m, [chId]: c65 }));
       setSeries((prev) => prev.map((bySensor, ci) => {
         const ch = baseChambers[ci];
         if (ch.id !== chId || ch.drift == null) return bySensor;
@@ -192,16 +199,8 @@ export function useLiveFdc(): LiveState {
 
     return baseChambers.map((ch, ci) => {
       const s = ci + 1;
-      // C65 예측은 wafer 단위 산출 — wafer 클럭으로만 갱신 (2s 지터와 분리)
-      const c65 = ch.c65 == null ? null : Math.round(ch.c65 + jit(s * 17, waferTick, 3));
-      const sensors = ch.sensors == null
-        ? { c11: "—", c32: "—", c17: "—", c4: "—" }
-        : {
-            c11: `${(ch.sensors.c11 + jit(s * 3, tick, 0.2)).toFixed(1)} V`,
-            c32: `${Math.max(0, ch.sensors.c32 + jit(s * 5, tick, 0.4)).toFixed(0)} W`,
-            c17: `${(ch.sensors.c17 + jit(s * 7, tick, 0.15)).toFixed(1)}°C`,
-            c4: `${(ch.sensors.c4 + jit(s * 9, tick, 0.6)).toFixed(1)} sccm`,
-          };
+      // C65 예측 = 해당 챔버의 "최신 스트림 wafer" 값 — Live Wafer와 단일 소스 (모순 방지)
+      const c65 = ch.c65 == null ? null : (lastC65[ch.id] ?? ch.c65);
 
       // 센서 3종 차트 — 한 wafer = 한 측정 = 곡선 1점, 전 점 동결
       const step = xGrid[1] - xGrid[0];
@@ -247,6 +246,19 @@ export function useLiveFdc(): LiveState {
         };
       });
 
+      // 도면 센서 수치 = 차트 헤드와 단일 소스 (σ 위치 → 공학단위 환산 + 미세 지터) — 차트/도면 모순 방지
+      const headOf = (k: SensorKey) => charts.find((c) => c.sensor === k)?.headSig ?? 0;
+      const engNum = (k: SensorKey) =>
+        ch.sensors == null ? 0 : ch.sensors[SENSOR_CENTER[k]] + headOf(k) * SENSOR_UNIT[k].sig;
+      const sensors = ch.sensors == null
+        ? { c11: "—", c32: "—", c17: "—", c4: "—" }
+        : {
+            c4: `${(engNum("C4") + jit(s * 9, tick, 0.3)).toFixed(1)} sccm`,
+            c11: `${(engNum("C11") + jit(s * 3, tick, 0.1)).toFixed(1)} V`,
+            c17: `${(engNum("C17") + jit(s * 7, tick, 0.08)).toFixed(1)}°C`,
+            c32: `${Math.max(0, ch.sensors.c32 + jit(s * 5, tick, 0.4)).toFixed(0)} W`,
+          };
+
       const watchChart = charts.find((c) => c.isWatch) ?? charts[0];
       const headSig = watchChart.headSig;
       const fd = headSig == null ? null : headSig - fleetMedian;
@@ -266,7 +278,7 @@ export function useLiveFdc(): LiveState {
         nelsonLabel,
       };
     });
-  }, [tick, waferTick, series, ageBump]);
+  }, [tick, waferTick, series, ageBump, lastC65]);
 
   const liveIncidents = useMemo(
     () => baseIncidents.map((inc) => ({
