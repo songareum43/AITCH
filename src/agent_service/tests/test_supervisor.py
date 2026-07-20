@@ -303,3 +303,36 @@ def test_summarize_report_drops_evidence_cards() -> None:
     assert "evidence_cards" not in s
     assert s["report_id"] == "LIM-20260713-SIMCH5-0017"
     assert s["center_after"] == -302.4
+
+
+def test_citation_guard_accepts_ids_from_all_evidence_sources() -> None:
+    """정답지는 **tool 에 들어간 모든 근거 재료**여야 한다 (2026-07-20 실측 오탐 11건).
+
+    cases 만 정답지로 쓰면 knob_map·KB 문서의 실존 ID(PK-…/EM-…)가 유령으로 오탐된다.
+    """
+    brief = _brief(evidence=[
+        "손잡이 매핑 [PK-TUNE-PLASMA]", "매뉴얼 증상 [EM-042]", "사례 [CASE-0077]",
+    ])
+    out = sup.enforce_citation_guard(
+        brief, _reports(), _alert(),
+        evidence_sources=[
+            [{"case_id": "CASE-0077"}],          # cases
+            [{"doc_id": "EM-042"}],              # manual_hits
+            [{"doc_id": "PK-TUNE-PLASMA"}],      # knob_map
+        ],
+    )
+    for e in out.supervisor_recommendation.evidence:
+        assert "미확인 인용" not in e
+
+
+def test_citation_guard_still_catches_ghost_among_real_sources() -> None:
+    """재료를 다 줘도 **없는 ID 는 여전히 잡는다** — 가드가 무력화되면 안 된다."""
+    brief = _brief(evidence=[
+        "근거1 [SPC]", "매뉴얼 [EM-042]", "사례 [CASE-9999]",  # CASE-9999 는 없음
+    ])
+    out = sup.enforce_citation_guard(
+        brief, _reports(), _alert(),
+        evidence_sources=[[{"case_id": "CASE-0077"}], [{"doc_id": "EM-042"}]],
+    )
+    assert "[미확인 인용: CASE-9999]" in out.supervisor_recommendation.evidence[2]
+    assert "[EM-042]" in out.supervisor_recommendation.evidence[1]  # 실존은 그대로

@@ -242,6 +242,20 @@ async def handle_alert_with_brief(
     from .schemas.report import INC_PREFIX, make_report_id
     from .supervisor import run as supervisor_run
 
+    # ⚠️ 재료를 **여기서 먼저 준비**한다. handle_alert 안에서 만들면 그건 지역 변수라
+    #    Supervisor 인용 가드의 정답지(evidence_sources)가 비어 버린다 — 실존 문서 ID
+    #    (PK-TUNE-PLASMA 등)가 "미확인 인용"으로 오탐됐다(2026-07-20 실측 10~11건).
+    if gate_open(alert, settings):
+        if recipe_inputs is None:
+            evidence = _search_recipe_evidence(alert)
+            recipe_inputs = {
+                "knob_map": _load_knob_map(),
+                **evidence,
+                **_fetch_pairing_logs(evidence.get("cases")),
+            }
+        if manual_inputs is None:
+            manual_inputs = _search_manual_evidence(alert)
+
     reports = await handle_alert(
         alert, settings, tools, backend, recipe_inputs, manual_inputs
     )
@@ -262,5 +276,15 @@ async def handle_alert_with_brief(
         incident_id=incident_id,
         incident_type=incident_type,
         cases=(recipe_inputs or {}).get("cases"),
+        # 인용 가드 정답지 — tool 에 들어간 **모든** 근거 재료. cases 만 주면 knob_map·KB 문서
+        # ID(PK-…/EM-…)가 유령으로 오탐된다(2026-07-20 실측 11건).
+        evidence_sources=[
+            (recipe_inputs or {}).get("cases"),
+            (recipe_inputs or {}).get("kb_hits"),
+            (recipe_inputs or {}).get("knob_map"),
+            (recipe_inputs or {}).get("limit_logs"),
+            (recipe_inputs or {}).get("recipe_logs"),
+            (manual_inputs or {}).get("manual_hits"),
+        ],
     )
     return reports, brief

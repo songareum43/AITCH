@@ -66,7 +66,16 @@ function Set-EnvKey([string[]]$lines, [string]$key, [string]$value) {
 $lines = Get-Content $EnvFile
 $lines = Set-EnvKey $lines "AGENT_LLM_BASE_URL" $endpoint
 $lines = Set-EnvKey $lines "AGENT_LLM_MODE" $mode
-Set-Content -Path $EnvFile -Value $lines -Encoding utf8
+# ⚠️ Set-Content -Encoding utf8 은 PowerShell 5.1 에서 **BOM 을 붙인다**.
+#    python-dotenv 는 BOM 이 붙은 첫 줄의 키를 못 읽어 .env 를 통째로 무시하고,
+#    그 결과 AGENT_LLM_BASE_URL 이 None 이 되어 "엔드포인트 미설정" 으로 죽는다
+#    (2026-07-20 EC2 첫 연결에서 실측 — 원인 파악에 시간을 썼다).
+#    BOM 없는 UTF-8 로 직접 쓴다.
+[System.IO.File]::WriteAllLines(
+    (Resolve-Path $EnvFile).Path,
+    $lines,
+    (New-Object System.Text.UTF8Encoding($false))
+)
 
 Write-Output ""
 Write-Output "완료 — .env 갱신:"

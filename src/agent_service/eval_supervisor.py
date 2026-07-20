@@ -117,6 +117,12 @@ async def evaluate_one(alert, settings, backend, *, real: bool) -> dict[str, Any
             if t != r.selected and o.rejected_because
         ),
         "reports_n": len(reports),
+        # evidence_cards 실패 형태 수집 (ADR-31 완화 설계용) — 리포트가 낸 카드의 **키 목록**만 남긴다.
+        # 본문은 길고 개인차가 없으므로 형태만 보면 충분하다.
+        "card_shapes": [sorted(c.keys()) for r in reports
+                        for c in (r.model_dump(mode="json").get("evidence_cards") or [])],
+        "cards_n": sum(len(r.model_dump(mode="json").get("evidence_cards") or []) for r in reports),
+        "report_fallbacks": sum(1 for r in reports if _FALLBACK_MARK in r.rationale),
     }
 
 

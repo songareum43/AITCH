@@ -257,20 +257,39 @@ def enforce_verdict_option_guard(brief: SupervisorBrief) -> SupervisorBrief:
 _ID_RE = re.compile(r"\b(?:RCP|LIM|MNT|SUP|CASE|INC|ALERT|EM|PK)-[A-Za-z0-9_-]+")
 
 
-def known_refs(reports: list[OptionReport], alert: AlertModel, cases: list[dict] | None) -> set[str]:
-    """인용 가능한 실존 ID 집합 — 유령 인용 가드의 정답지."""
+# 근거 재료의 ID 가 실릴 수 있는 키들 — 컬렉션마다 이름이 다르다.
+#   historical_case: case_id·incident_id / process_knowledge·error_manual: doc_id·chunk_id
+_REF_KEYS = ("case_id", "incident_id", "doc_id", "chunk_id", "correction_id", "recipe_correction_id")
+
+
+def known_refs(
+    reports: list[OptionReport],
+    alert: AlertModel,
+    evidence_sources: list[list[dict] | None] | None = None,
+) -> set[str]:
+    """인용 가능한 실존 ID 집합 — 유령 인용 가드의 정답지.
+
+    ⚠️ **tool 에 들어간 모든 근거 재료**를 받아야 한다(2026-07-20 실측). cases 만 받았을 때
+    knob_map 의 `PK-TUNE-PLASMA` 같은 실존 문서 ID 가 "미확인 인용"으로 오탐됐다(11건).
+    가드가 진짜 유령만 잡으려면 정답지가 재료 전체를 덮어야 한다.
+    """
     refs = {alert.alert_id} | {r.report_id for r in reports}
-    for c in cases or []:
-        for key in ("case_id", "incident_id", "doc_id"):
-            v = (c or {}).get(key)
-            if isinstance(v, str) and v:
-                refs.add(v)
+    for src in evidence_sources or []:
+        for item in src or []:
+            if not isinstance(item, dict):
+                continue
+            for key in _REF_KEYS:
+                v = item.get(key)
+                if isinstance(v, str) and v:
+                    refs.add(v)
     return refs
 
 
 def enforce_citation_guard(
     brief: SupervisorBrief, reports: list[OptionReport], alert: AlertModel,
     cases: list[dict] | None = None,
+    *,
+    evidence_sources: list[list[dict] | None] | None = None,
 ) -> SupervisorBrief:
     """가드 ③: evidence 에 **실존하지 않는 ID 를 인용**했으면 표시한다 (§0 창작 금지).
 
@@ -281,8 +300,9 @@ def enforce_citation_guard(
     ⚠️ cases 가 없으면 KB 사례 ID 를 검증할 수 없다 → 그 경우 사례 ID(CASE-)는 검사하지 않는다
     (판정 근거 없이 강등하지 않는 원칙 — tool 가드와 동일).
     """
-    refs = known_refs(reports, alert, cases)
-    check_cases = bool(cases)
+    sources = evidence_sources if evidence_sources is not None else [cases]
+    refs = known_refs(reports, alert, sources)
+    check_cases = any(bool(s) for s in sources)
     ghosts: list[str] = []
 
     def _mask(line: str) -> str:
@@ -342,6 +362,7 @@ async def run(
     incident_type: Optional[str] = None,
     merged_alert_count: int = 1,
     cases: list[dict] | None = None,
+    evidence_sources: list[list[dict] | None] | None = None,
 ) -> SupervisorBrief:
     """리포트 3종 → Brief 1건 (헌법 1-4 통합). LLM 실호출 + 형식 가드 4종.
 
@@ -388,7 +409,9 @@ async def run(
     #   ④ 최종 selected 기준으로 기각 사유 누락을 채운다(①②가 selected 를 바꾸므로 마지막)
     brief = enforce_executable_guard(brief, reports)
     brief = enforce_verdict_option_guard(brief)
-    brief = enforce_citation_guard(brief, reports, alert, cases)
+    brief = enforce_citation_guard(
+        brief, reports, alert, cases, evidence_sources=evidence_sources
+    )
     brief = enforce_rejection_reason_guard(brief)
 
     rec = brief.supervisor_recommendation

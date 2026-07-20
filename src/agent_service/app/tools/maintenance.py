@@ -28,12 +28,15 @@ from ..llm.client import LlmBackend, generate_structured
 from ..schemas.alert import AlertModel
 from ..schemas.report import MNT_PREFIX, ManualOption, make_fallback_report, make_report_id
 
+from .base import EVIDENCE_CARD_RULES
+
 logger = logging.getLogger(__name__)
 
 name = "maintenance"
 
 # --- 역할 프롬프트 (라이브러리 §3 — 문서가 단일 소스, 개정 시 문서 먼저) ------------
-SYSTEM_PROMPT = """[역할] 장비 이상 가능성에 대한 정비 조치안 리포트를 작성한다.
+SYSTEM_PROMPT = (
+    """[역할] 장비 이상 가능성에 대한 정비 조치안 리포트를 작성한다.
 
 [입력]
 - alert: fdc.alert 원문 (특히 severity, anomaly 계열, 급변 패턴)
@@ -48,8 +51,10 @@ SYSTEM_PROMPT = """[역할] 장비 이상 가능성에 대한 정비 조치안 �
 3. crazy wafer(HOLD) 동반 시 wafer 처분 의견을 disposition_note에 쓴다 — 스크랩은 rework 불가이므로
    "예측+anomaly 이중 확인" 없이 SCRAP을 단정하지 않는다 (승인은 어차피 엔지니어 몫).
 4. downtime은 매뉴얼·사례의 값만 인용. 없으면 null + "매뉴얼에 다운타임 정보 없음".
-
-[JSON 스키마로만 응답]"""
+"""
+    + EVIDENCE_CARD_RULES
+    + "\n[JSON 스키마로만 응답]"
+)
 
 # 프롬프트에 중복 탑재할 JSON 예시 (헌법 6-3 이중 방어 — guided_json 과 별개).
 SCHEMA_EXAMPLE = """{

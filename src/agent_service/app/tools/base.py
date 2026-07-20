@@ -33,3 +33,32 @@ class AgentTool(Protocol):
     async def run(  # pragma: no cover - 프로토콜 선언
         self, alert: AlertModel, backend: LlmBackend, settings: Settings
     ) -> OptionReport: ...
+
+# --- §5 Evidence Card 규칙 (라이브러리 §5 — 3 tool 공통) --------------------------
+# ⚠️ 2026-07-20 실측: 이 블록이 **없어서** LLM 이 카드를 즉흥 형식으로 만들었다.
+#    guided_json 스키마에 EvidenceCard 구조는 있었지만 "어떻게 묶느냐"는 지시가 없었고,
+#    모델은 **출처마다 카드 1장**({"type":"manual","content":...})으로 쪼갰다 — §5 의도와 반대.
+#    그 결과 리포트 3건 중 1건꼴(16%)로 검증 실패 → fallback 사망.
+#    카드는 tool 3종이 공유하는 §5 규격이므로 프롬프트도 한 곳에서 관리한다.
+EVIDENCE_CARD_RULES = """
+[근거 카드(evidence_cards) 규칙 — §5]
+1. **카드 1장 = 주장(claim) 1개**다. 출처마다 카드를 쪼개지 마라 —
+   하나의 주장을 여러 출처가 함께 떠받치는 구조다.
+   (SPC 카드 / 매뉴얼 카드 / 사례 카드로 나누는 것은 틀린 해석이다.)
+2. 각 카드는 반드시 다음 5개를 모두 채운다:
+   card_id · claim · evidence[] · counter_evidence · uncertainty
+3. evidence 는 2~4개, **서로 다른 source_type 최소 2종**(spc/model/kb/case).
+   각 항목은 {source_type, ref, snippet} 세 칸을 모두 채운다.
+4. ref 는 **실존 ID만** (ALERT-… / CASE-… / MAN-… / doc_id). 창작 금지.
+5. counter_evidence 가 없으면 "반증 탐색 실패 — 확신 주의"라고 쓴다.
+6. 근거가 부족해 출처 2종을 못 채우면 **카드를 억지로 만들지 말고 evidence_cards 를 []로 둔다.**
+   부실한 카드보다 없는 편이 낫다 — 근거 서술은 rationale 에 이미 실려 있다.
+
+예시(형태 참고):
+{"card_id":"EC-LIM-20260713-SIMCH3-001-1",
+ "claim":"C11 상승은 기준선 노후이지 장비 이상이 아니다",
+ "evidence":[{"source_type":"spc","ref":"ALERT-20260713-SIMCH3-0412","snippet":"N3 추세 위반, 급변 없음"},
+             {"source_type":"case","ref":"CASE-0077","snippet":"동일 패턴 재설정 후 재발 없음"}],
+ "counter_evidence":"이동 속도 과거 대비 1.4배 — 열화 전조 가능성 [SPC]",
+ "uncertainty":"PM 직후 데이터가 재산정 창에 일부 포함"}
+"""

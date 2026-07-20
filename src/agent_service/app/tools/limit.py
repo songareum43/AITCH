@@ -26,12 +26,15 @@ from ..llm.client import LlmBackend, generate_structured
 from ..schemas.alert import AlertModel
 from ..schemas.report import LIM_PREFIX, LimitOption, make_fallback_report, make_report_id
 
+from .base import EVIDENCE_CARD_RULES
+
 logger = logging.getLogger(__name__)
 
 name = "limit"
 
 # --- 역할 프롬프트 (라이브러리 §2 — 문서가 단일 소스, 개정 시 문서 먼저) ------------
-SYSTEM_PROMPT = """[역할] 기준선(실력치) 노후에 대한 재설정안 리포트를 작성한다.
+SYSTEM_PROMPT = (
+    """[역할] 기준선(실력치) 노후에 대한 재설정안 리포트를 작성한다.
 
 [입력]
 - alert: fdc.alert 원문
@@ -56,8 +59,10 @@ SYSTEM_PROMPT = """[역할] 기준선(실력치) 노후에 대한 재설정안 �
    근거로 쓴다 — "같은 센서 재설정 시 과거 오탐 N% 감소·미탐 M건" 형태로 인용하고, 그것이 현재
    재산정의 검증이 아님을 uncertainty에 명시한다.
 6. recalc 가 null 이면 재설정 수치를 창작하지 말고 escalate_reason 에 사유를 쓴다.
-
-[JSON 스키마로만 응답]"""
+"""
+    + EVIDENCE_CARD_RULES
+    + "\n[JSON 스키마로만 응답]"
+)
 
 # 프롬프트에 중복 탑재할 JSON 예시 (헌법 6-3 이중 방어 — guided_json 과 별개).
 SCHEMA_EXAMPLE = """{
