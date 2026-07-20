@@ -733,3 +733,87 @@ def test_limit_number_guard_fills_omitted_sigma_when_numbers_present() -> None:
     """수치를 내면서 σ 만 빠뜨리면 변조로 보고 recalc 값으로 채운다 (상한 근거 누락 방지)."""
     out = limit_tool.enforce_number_guard(_limit_report(delta_sigma=None), RECALC_OK)
     assert out.delta_sigma == 0.3
+
+
+# =============================================================================
+# C5-2: KB 로그 페어링 — 벡터(서사) + Postgres(정밀 수치) 2단 근거
+# =============================================================================
+from agent_service.app import db as db_mod  # noqa: E402
+
+
+def test_incident_ids_extracts_and_dedupes() -> None:
+    """cases 에서 페어링 키만 뽑는다 — 없는 사례는 조용히 제외, 중복은 1건으로."""
+    cases = [
+        {"case_id": "CASE-1", "incident_id": "INC-A"},
+        {"case_id": "CASE-2"},                      # 신규 데이터엔 incident_id 없을 수 있다
+        {"case_id": "CASE-3", "incident_id": "INC-A"},  # 중복
+        {"case_id": "CASE-4", "incident_id": "INC-B"},
+    ]
+    assert db_mod.incident_ids_of(cases) == ["INC-A", "INC-B"]
+
+
+def test_incident_ids_empty_inputs() -> None:
+    """None/빈 리스트/키 없음 → 빈 리스트 (조회 자체를 건너뛰게)."""
+    assert db_mod.incident_ids_of(None) == []
+    assert db_mod.incident_ids_of([]) == []
+    assert db_mod.incident_ids_of([{"case_id": "X"}]) == []
+
+
+def test_pairing_logs_empty_without_incident_ids(monkeypatch) -> None:
+    """페어링 키가 없으면 Postgres 를 아예 안 친다 (불필요한 연결 방지)."""
+    from agent_service.app import pipeline
+
+    def _boom(*a, **k):  # 호출되면 실패
+        raise AssertionError("incident_id 없는데 DB 조회 시도")
+
+    monkeypatch.setattr(db_mod, "fetch_limit_logs", _boom)
+    monkeypatch.setattr(db_mod, "fetch_recipe_logs", _boom)
+    assert pipeline._fetch_pairing_logs([{"case_id": "X"}]) == {"limit_logs": [], "recipe_logs": []}
+
+
+def test_pairing_logs_survive_db_failure_fast(monkeypatch) -> None:
+    """Postgres 미기동이어도 **빨리 포기하고** 빈 결과로 진행한다 (헌법 6-2 무중단).
+
+    타임아웃이 없으면 OS 기본값(수십 초~분)까지 파이프라인이 멈춘다 — "빈 결과로 진행"이
+    의미가 있으려면 빨리 실패해야 한다. D4 지연 예산(30s) 안에 들어와야 하므로 여유 있게 검증.
+    """
+    import time
+
+    monkeypatch.setattr(db_mod, "dsn", lambda: "postgresql://x:y@127.0.0.1:59999/none")
+    monkeypatch.setattr(db_mod, "CONNECT_TIMEOUT_SEC", 1)
+    started = time.monotonic()
+    assert db_mod.fetch_limit_logs(["INC-A"]) == []
+    assert db_mod.fetch_recipe_logs(["INC-A"]) == []
+    assert time.monotonic() - started < 10  # 타임아웃이 빠지면 여기서 걸린다
+
+
+def test_limit_payload_carries_pairing_logs() -> None:
+    """limit payload 에 limit_logs 가 실린다 — '얼마나 바꿨고 섀도가 어땠나'."""
+    alert = _alert("17_equipment_fault_high.json")
+    logs = [{"correction_id": "LIM-0001", "shadow_false_alarm_reduction_pct": 51.2,
+             "shadow_missed_detection": 0}]
+    payload = json.loads(limit_tool.build_payload(alert, limit_logs=logs))
+    assert payload["limit_logs"][0]["shadow_false_alarm_reduction_pct"] == 51.2
+
+
+def test_recipe_payload_carries_pairing_logs() -> None:
+    """recipe payload 에 recipe_logs 가 실린다 — '무엇을 얼마나 바꿔서 통했나'."""
+    from agent_service.app.tools import recipe as recipe_tool
+
+    alert = _alert("17_equipment_fault_high.json")
+    logs = [{"recipe_correction_id": "RCP-0001", "parameter_id": "C4", "delta_pct": -2.1}]
+    payload = json.loads(recipe_tool.build_payload(alert, recipe_logs=logs))
+    assert payload["recipe_logs"][0]["parameter_id"] == "C4"
+
+
+def test_tool_kwargs_routes_logs_to_right_tool() -> None:
+    """limit_logs 는 limit 에만, recipe_logs 는 recipe 에만 — 서로 남의 로그를 받지 않는다."""
+    from agent_service.app import pipeline
+    from agent_service.app.tools import TOOLS
+
+    inputs = {"knob_map": [], "kb_hits": [], "cases": [],
+              "limit_logs": [{"correction_id": "L"}], "recipe_logs": [{"recipe_correction_id": "R"}]}
+    by_name = {t.name: pipeline._tool_kwargs(t, inputs, {"manual_hits": []}) for t in TOOLS}
+    assert "recipe_logs" in by_name["recipe"] and "limit_logs" not in by_name["recipe"]
+    assert "limit_logs" in by_name["limit"] and "recipe_logs" not in by_name["limit"]
+    assert "limit_logs" not in by_name["maintenance"]

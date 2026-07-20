@@ -95,24 +95,45 @@ def _search_manual_evidence(alert: AlertModel) -> dict:
         return {"manual_hits": []}
 
 
+def _fetch_pairing_logs(cases: list[dict] | None) -> dict:
+    """유사 사례의 incident_id 로 Postgres 조치로그를 페어링 조회한다 (C5-2).
+
+    벡터 KB(historical_case)는 **서사**만 준다 — "무슨 일이 있었나". "얼마나 바꿨고 결과가
+    어땠나"의 정밀 수치는 Postgres 로그에 있다(kb_schema.yaml:9 역할 경계, 2026-07-10).
+    두 축은 incident_id 로 짝지어진다(형제 관계).
+
+    Postgres 미기동·조회 실패 시 빈 결과 — 근거가 얕아질 뿐 파이프라인은 산다(헌법 6-2).
+
+    Returns: {"limit_logs": [...], "recipe_logs": [...]}
+    """
+    from .db import fetch_limit_logs, fetch_recipe_logs, incident_ids_of
+
+    ids = incident_ids_of(cases)
+    if not ids:
+        return {"limit_logs": [], "recipe_logs": []}
+    return {"limit_logs": fetch_limit_logs(ids), "recipe_logs": fetch_recipe_logs(ids)}
+
+
 def _tool_kwargs(tool: AgentTool, recipe_inputs: dict | None, manual_inputs: dict | None) -> dict:
     """tool 별 추가 재료 선택 — 각 tool 이 자기 재료만 받는다.
 
     재료가 특정 tool 에만 필요할 때 계약(run 시그니처)을 모든 tool 에 퍼뜨리지 않으려는 것.
     각 run 은 재료를 keyword-only 로 받으므로 안 넘기는 tool 은 영향 없다.
 
-    · recipe      : knob_map · kb_hits · cases  (§1)
-    · limit       : cases                        (§2 — recalc·chamber_context 는 tool 이 자체 조회)
-    · maintenance : manual_hits · cases          (§3)
+    · recipe      : knob_map · kb_hits · cases · recipe_logs  (§1)
+    · limit       : cases · limit_logs                        (§2 — recalc·chamber_context 는 tool 자체 조회)
+    · maintenance : manual_hits · cases                        (§3 — 정비는 조치로그 테이블 없음)
+
+    cases·*_logs 는 recipe_inputs 에 함께 담겨 온다(같은 검색·조회분 재사용 — 중복 조회 방지).
     """
     recipe_inputs = recipe_inputs or {}
+    cases = recipe_inputs.get("cases")
     if tool.name == "recipe":
-        return recipe_inputs
+        return {k: v for k, v in recipe_inputs.items() if k != "limit_logs"}
     if tool.name == "limit":
-        # 사례는 recipe 검색분을 재사용한다 — 같은 컬렉션·같은 검색어라 재조회는 낭비.
-        return {"cases": recipe_inputs.get("cases")}
+        return {"cases": cases, "limit_logs": recipe_inputs.get("limit_logs")}
     if tool.name == "maintenance":
-        return {**(manual_inputs or {}), "cases": recipe_inputs.get("cases")}
+        return {**(manual_inputs or {}), "cases": cases}
     return {}
 
 
@@ -152,7 +173,7 @@ async def handle_alert(
     Args:
         backend: 주입할 LLM 백엔드. None 이면 게이트 통과 후 settings 로 생성한다
             (게이트 미통과 시엔 만들지 않는다 — 미가동인데 엔드포인트를 요구하면 안 되므로).
-        recipe_inputs: recipe 근거 재료 묶음 {knob_map, kb_hits, cases}. None 이면 게이트 통과
+        recipe_inputs: 근거 재료 묶음 {knob_map, kb_hits, cases, limit_logs, recipe_logs}. None 이면 게이트 통과
             후 Qdrant 에서 조회·검색한다(게이트 미통과 시엔 안 함 — backend 와 같은 지연 준비).
             테스트는 이 dict 를 주입해 Qdrant 를 타지 않는다.
         manual_inputs: 정비 근거 재료 묶음 {manual_hits}. recipe_inputs 와 같은 지연 준비 규칙.
@@ -171,7 +192,12 @@ async def handle_alert(
         backend = make_backend(settings)
     if recipe_inputs is None:
         # 게이트 통과분만 Qdrant 조회 — knob_map(1-2, 전수) + 근거 검색(1-3, alert별).
-        recipe_inputs = {"knob_map": _load_knob_map(), **_search_recipe_evidence(alert)}
+        evidence = _search_recipe_evidence(alert)
+        recipe_inputs = {
+            "knob_map": _load_knob_map(),
+            **evidence,
+            **_fetch_pairing_logs(evidence.get("cases")),
+        }
     if manual_inputs is None:
         manual_inputs = _search_manual_evidence(alert)
     reports = await fan_out(

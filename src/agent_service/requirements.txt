@@ -13,6 +13,7 @@ python-dotenv>=1.0     # .env 스위치 로딩 (config.py)
 fastapi>=0.110         # 승인 API·헬스체크 (P4-1 연동 지점)
 uvicorn[standard]>=0.27
 httpx>=0.27            # B 실력치 엔진 / A 예측 / Ollama·vLLM HTTP 클라이언트
+psycopg[binary]>=3.1   # Postgres — KB 조치로그 페어링 조회 (app/db.py, C5-2)
 
 # --- 테스트 ---
 pytest>=8.0
