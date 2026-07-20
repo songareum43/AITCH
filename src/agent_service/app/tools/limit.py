@@ -233,35 +233,50 @@ def enforce_number_guard(report: LimitOption, recalc: dict[str, Any] | None) -> 
     return report  # 충실히 인용함 — 통과
 
 
-# --- 가드 ②: 변동폭 상한 가드 — 1회 재설정 폭이 A2 상한(σ) 이내인지 (헌법 1-1 ⓐ) -----------
-# 헌법 1-1 예외ⓐ: 정기 리캘리브레이션 자동 적용은 "변동폭 상한(config) 이내"가 조건이다.
-# 상한 초과 재설정안은 승인 없이 적용될 수 없으므로 튜닝안을 지우고 에스컬레이션으로 돌린다.
-# recipe 의 delta 가드와 모양은 같지만 **단위(σ)와 config 키가 다르다** — 복제 금물.
+# --- 가드 ②: 변동폭 상한 가드 — A2 초과 시 "승인 전환" 표시 (수치는 유지) -----------------
+# ⚠️ **recipe 의 delta 가드와 동작이 다르다 — 복제 금물.** 모양이 비슷해 보여 같게 짰다가
+#    합의안 위반이 발견되어 정정했다(2026-07-20). 대상이 다르기 때문:
+#
+#   · recipe D6(±3%) = **설비 setpoint** 를 실제로 바꾼다(물리 세계). 한 번에 크게 바꾸는 건
+#     방법론상 있을 수 없다(F16 보수 스텝→검증→재조정). 계약도 "수신 측에서도 거부"(이중 방어선)
+#     → **제안 자체를 버린다.**
+#   · limit A2(0.5σ) = **관리선**(감시 기준)을 바꾼다. 설비는 안 건드린다. 큰 이동이 **정답일 수도**
+#     있다(요란 PM 후 실제로 상태가 크게 이동). 합의안 A2 정의:
+#         "N500 재산정 표본오차(≈0.045σ)의 ~11배 — 정상 드리프트는 통과, 비정상 점프는 차단.
+#          **정기 리캘리브레이션의 자동 적용 한계도 겸함 (초과 시 승인 전환)**"  (config 합의안, B4-4)
+#     즉 A2 는 위험선이 아니라 "노이즈냐 진짜 이동이냐"를 가르는 선이다.
+#     헌법 1-1 예외ⓐ도 "상한 초과는 **승인 필수**"이지 금지가 아니다.
+#     B 엔진도 초과 시 값을 채운 채 decision='needs_approval' 로 반환한다(recalc_engine.py).
+#     → **수치를 유지하고 "승인 전환 필요"만 표시한다.** 지우면 엔지니어가 승인할 대상이 사라진다.
 def enforce_reset_cap_guard(
     report: LimitOption, recalc: dict[str, Any] | None, max_sigma: float
 ) -> LimitOption:
-    """|delta_sigma| > A2 상한이면 재설정안을 강등한다: 수치 제거 + escalate_reason 기입.
+    """|delta_sigma| > A2 상한이면 **승인 전환 사유를 기입**한다 (수치는 그대로 둔다).
 
-    delta_sigma 는 B 산출값(recalc)에서만 읽는다 — 리포트 스키마엔 σ 필드가 없고(delta_pct 만),
-    LLM 이 계산할 값도 아니기 때문. recalc 에 delta_sigma 가 없으면 **판정 근거가 없으므로
-    강등하지 않는다**(오탐 방지 — 손잡이 가드와 같은 무중단 정신). B 대조 시 최우선 확인 항목.
+    자동 적용 경로(정기 리캘리)만 차단되고 승인 경로는 열려 있다 — 합의안 A2 "초과 시 승인 전환".
+    수치를 지우면 승인 화면에 승인할 안이 없어져 오히려 조치를 막는다.
+
+    delta_sigma 는 B 산출값(recalc)에서만 읽는다 — LLM 이 계산할 값이 아니기 때문.
+    recalc 에 delta_sigma 가 없으면 판정 근거가 없으므로 표시하지 않는다(오탐 방지).
     """
     if not _has_numbers(report):
-        return report  # 이미 앞선 가드가 수치를 지웠다
+        return report  # 이미 앞선 가드가 수치를 지웠다(창작 등) — 표시할 대상 없음
     ds = (recalc or {}).get("delta_sigma")
     if ds is None or abs(ds) <= max_sigma:
-        return report  # 판정 불가 또는 상한 내 — 통과
-    logger.warning(
-        "변동폭 상한 가드 강등: report=%s |delta|=%.3fσ > A2 %.2fσ — 재설정안 제거·에스컬레이션",
+        return report  # 판정 불가 또는 상한 내(=자동 적용 가능) — 통과
+    reason = (
+        f"자동 적용 한계 초과(|delta|={abs(ds):.3f}σ > A2 {max_sigma:.2f}σ) — **승인 전환 필요**. "
+        f"수치는 유효하며 엔지니어 승인 시 적용 가능(합의안 A2 '초과 시 승인 전환', 헌법 1-1 ⓐ). "
+        f"분할 재설정도 대안."
+    )
+    merged = reason if not report.escalate_reason else f"{report.escalate_reason} / {reason}"
+    logger.info(
+        "변동폭 상한: report=%s |delta|=%.3fσ > A2 %.2fσ — 자동 적용 불가·승인 전환 (수치 유지)",
         report.report_id,
         abs(ds),
         max_sigma,
     )
-    return _clear_numbers(
-        report,
-        f"1회 재설정 폭 상한 초과(|delta|={abs(ds):.3f}σ > A2 {max_sigma:.2f}σ) — "
-        f"분할 재설정 또는 에스컬레이션 필요. 상한 초과분은 자동 적용 금지(헌법 1-1 ⓐ).",
-    )
+    return report.model_copy(update={"escalate_reason": merged})
 
 
 # --- 가드 ③: 가한계(provisional) 가드 — Phase 진행 중엔 정기 재설정 금지 (§2 규칙4·R2) -------
