@@ -119,3 +119,9 @@ frontend/.vite/
 /EDA_v2/
 # _v1 없는 파일명도 잡도록 (2026-07-16 — 인라인 주석은 gitignore 에서 패턴 일부로 먹히니 금지)
 /kb_5collections_overview*.xlsx
+
+frontend/src.bak-*/
+frontend/tsconfig.tsbuildinfo
+frontend/trav-dashboard/
+zz_ox_test/
+�鳻��_Ŭ��.html

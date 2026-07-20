@@ -94,3 +94,104 @@ export const INITIAL_STREAM: WaferRow[] = (() => {
   const rr = mulberry32(7);
   return Array.from({ length: 9 }, () => nextWaferRow(rr)).reverse();
 })();
+
+/* ============================================================================
+   S1 v1.3 — 결정 대기 큐 · VaR · 포커스 챔버 주석 (목업)
+   W4에서 GET /incidents?status=pending&sort=priority 로 교체
+   ========================================================================== */
+
+export const WAFER_UNIT_COST_USD = 18_500; // $15k~22k 중간값 (기획서 §비용)
+
+export type IncidentOption = "recipe" | "limit" | "maintenance" | "escalate";
+
+export interface PendingIncident {
+  incidentId: string;          // INC-<YYYYMMDD>-<CHAMBER>-<SEQ> (헌법 6-4)
+  chamberId: string;
+  severity: number;            // 0~1
+  holdCount: number;
+  elapsedMin: number;          // 발생 후 경과(분) — 타임아웃 24h
+  recommendation: string;      // Supervisor 추천 1줄
+  option: IncidentOption;
+  confidence: "high" | "mid" | "low";
+  claimedBy: string | null;    // null=미지정
+  lifecycle: "pending" | "reopened";
+}
+
+export const PENDING_INCIDENTS: PendingIncident[] = [
+  {
+    incidentId: "INC-20260711-CH_3-001",
+    chamberId: "SIM_CH_3",
+    severity: 0.82,
+    holdCount: 3,
+    elapsedMin: 47,
+    recommendation: "공정 조건 이탈 — Recipe 튜닝안 (C4 gas flow -1.8%)",
+    option: "recipe",
+    confidence: "high",
+    claimedBy: null,
+    lifecycle: "pending",
+  },
+  {
+    incidentId: "INC-20260710-CH_5-002",
+    chamberId: "SIM_CH_5",
+    severity: 0.55,
+    holdCount: 0,
+    elapsedMin: 1130,
+    recommendation: "기준선 노후 — 실력치 재설정 (C31, +4.2%)",
+    option: "limit",
+    confidence: "mid",
+    claimedBy: "김엔지",
+    lifecycle: "reopened",
+  },
+];
+
+/** 우선순위 = severity × (1 + HOLD 물량 가중) — 정의서 S3 정렬 기준과 동일 */
+export function incidentPriority(i: PendingIncident): number {
+  return i.severity * (1 + i.holdCount * 0.4);
+}
+
+export const OPTION_LABEL: Record<IncidentOption, string> = {
+  recipe: "Recipe R2R",
+  limit: "실력치",
+  maintenance: "정비",
+  escalate: "에스컬레이션",
+};
+
+/** 포커스 챔버 렌더 주석 — 센서 3점 (표시명 + C코드 병기, 헌법 6-4) */
+export interface FocusSensor {
+  num: 1 | 2 | 3;
+  code: string;        // C코드 (판정 로직 기준)
+  label: string;       // 표시명 (표시 계층 전용)
+  value: string;
+  unit: string;
+  alarm: boolean;
+  lo: string;          // 레인지 밴드 하한 라벨
+  hi: string;          // 레인지 밴드 상한 라벨
+  pos: number;         // 0~1 — 밴드 내 현재 위치
+  spark: number[];     // 최근 추이 (표시용 합성)
+}
+
+function synthSeries(seed: number, n: number, base: number, noise: number, drift = 0): number[] {
+  const rr = mulberry32(seed);
+  return Array.from({ length: n }, (_, i) => base + (rr() - 0.5) * 2 * noise + drift * (i / n));
+}
+
+export function focusSensors(ch: ChamberSummary): FocusSensor[] {
+  const warn = ch.status === "WARNING" || ch.status === "CRITICAL";
+  return [
+    {
+      num: 1, code: "C11", label: "DC bias", value: warn ? "-71.4" : "-64.9", unit: "V", alarm: warn,
+      lo: "-80", hi: "-55", pos: warn ? 0.30 : 0.58,
+      spark: synthSeries(11, 24, -65, 1.6, warn ? -6.5 : 0),
+    },
+    {
+      num: 2, code: "C4", label: "Gas flow", value: warn ? "418.2" : "402.6", unit: "sccm", alarm: false,
+      lo: "380", hi: "430", pos: warn ? 0.76 : 0.45,
+      spark: synthSeries(4, 24, 403, 3.5, warn ? 14 : 0),
+    },
+    {
+      num: 3, code: "C17", label: "Temp", value: "61.4", unit: "°C", alarm: false,
+      lo: "55", hi: "70", pos: 0.43,
+      spark: synthSeries(17, 24, 61.4, 0.7),
+    },
+  ];
+}

@@ -1,58 +1,102 @@
-// S0 공통 레이아웃 + 라우팅 (화면 정의서 v1.1) — 테마 토큰 기반 셸
-import { Routes, Route } from "react-router-dom";
-import { TriangleAlert } from "lucide-react";
-import { GlobalProvider, useGlobal } from "./state/GlobalContext";
-import Sidebar from "./layout/Sidebar";
-import TopBar from "./layout/TopBar";
-import Placeholder from "./pages/Placeholder";
-import MonitoringPage from "./pages/MonitoringPage";
-
-function HeartbeatBanner() {
-  // S0 엣지: heartbeat 끊김 시 전 화면 상단 경고 배너
-  const { heartbeatOk } = useGlobal();
-  if (heartbeatOk) return null;
-  return (
-    <div
-      className="flex items-center justify-center gap-2 py-2 text-[13px] font-semibold"
-      style={{ background: "var(--status-critical-fg)", color: "#fff" }}
-    >
-      <TriangleAlert size={15} />
-      감시 시스템 이상 — 데이터 신뢰 불가 (Gateway 연결 끊김)
-    </div>
-  );
-}
-
-function Shell() {
-  return (
-    <div className="flex min-h-screen" style={{ background: "var(--bg)" }}>
-      <Sidebar />
-      <div className="flex min-w-0 flex-1 flex-col">
-        <TopBar />
-        <HeartbeatBanner />
-        <main className="flex-1 p-6">
-          <Routes>
-            {/* 라우트 ← 화면 정의서 ID (헌법 6-4) */}
-            <Route path="/" element={<MonitoringPage />} />
-            <Route path="/spc" element={<Placeholder screenId="S2" title="SPC / TTTM 차트 뷰" plannedTask="P4-2" />} />
-            <Route path="/incidents" element={<Placeholder screenId="S3" title="승인 큐 (Pending Incidents)" plannedTask="P5-2" />} />
-            <Route path="/incidents/:id" element={<Placeholder screenId="S4" title="Incident 상세 — Approval Brief" plannedTask="P5-2" />} />
-            <Route path="/dispositions" element={<Placeholder screenId="S6" title="Wafer Disposition" plannedTask="P6-2" />} />
-            <Route path="/qual" element={<Placeholder screenId="S7" title="Qual 검증 (RECOVERY_VERIFY)" plannedTask="P6-2" />} />
-            <Route path="/approvals" element={<Placeholder screenId="S8" title="승인 이력 + Agent KPI" plannedTask="P7-2 (여유 시)" />} />
-            <Route path="/query" element={<Placeholder screenId="S9" title="자연어 질의" plannedTask="P7-2 (여유 시)" />} />
-            <Route path="/models" element={<Placeholder screenId="S10" title="모델 / CT 상태" plannedTask="Could" />} />
-            <Route path="/simulator" element={<Placeholder screenId="S11" title="시나리오 시뮬레이터 (가상 Fab 제어)" plannedTask="P6-3" />} />
-          </Routes>
-        </main>
-      </div>
-    </div>
-  );
-}
+// AITCH — 블루프린트 라이트/다크 (라이브 목업)
+// 데이터 흐름: mock/fdc(베이스) → live/useLiveFdc(스트림·지터) → UI
+// 라우팅: 로컬 상태 (S1 모니터링 / S2 SPC / S3 인시던트 / S4 승인 / S6 처분 / S7 Qual / S8 KPI / S11 시뮬 / 설정)
+import { useMemo, useState } from "react";
+import { useLiveFdc } from "./live/useLiveFdc";
+import Header from "./ui/Header";
+import SideNav from "./ui/SideNav";
+import ChamberSheet from "./ui/ChamberSheet";
+import SpcFlow from "./ui/SpcFlow";
+import VarBar from "./ui/VarBar";
+import ActionsCard from "./ui/ActionsCard";
+import DecisionQueue from "./ui/DecisionQueue";
+import LivePulse from "./ui/LivePulse";
+import { CopilotDock, CopilotFab } from "./ui/Copilot";
+import SpcScreen from "./ui/screens/SpcScreen";
+import IncidentsScreen from "./ui/screens/IncidentsScreen";
+import ApprovalsScreen from "./ui/screens/ApprovalsScreen";
+import DispositionScreen from "./ui/screens/DispositionScreen";
+import QualScreen from "./ui/screens/QualScreen";
+import KpiScreen from "./ui/screens/KpiScreen";
+import SimulatorScreen from "./ui/screens/SimulatorScreen";
+import SettingsScreen from "./ui/screens/SettingsScreen";
 
 export default function App() {
+  const [screen, setScreen] = useState("monitoring");
+  const [selectedId, setSelectedId] = useState("CH3");
+  const [apprTarget, setApprTarget] = useState<string | null>(null);
+  const [dockOpen, setDockOpen] = useState(false);
+  const [dark, setDark] = useState(false); // 라이트 우선 (정의서 v1.5)
+  const live = useLiveFdc();
+
+  const view = useMemo(
+    () => live.views.find((v) => v.ch.id === selectedId) ?? live.views[0],
+    [live.views, selectedId],
+  );
+  const ctxIncident = useMemo(
+    () => live.incidents.find((i) => i.chamber === selectedId) ?? live.incidents[0],
+    [live.incidents, selectedId],
+  );
+  const openApprovals = (id: string | null) => { setApprTarget(id); setScreen("approvals"); };
+
   return (
-    <GlobalProvider>
-      <Shell />
-    </GlobalProvider>
+    <div className={"app" + (dockOpen ? " open" : "") + (dark ? " dark" : "")}>
+      <Header
+        views={live.views}
+        selectedId={selectedId}
+        onSelect={setSelectedId}
+        dark={dark}
+        onToggleDark={() => setDark((v) => !v)}
+        onNav={setScreen}
+        onOpenIncident={openApprovals}
+      />
+
+      <div className="body">
+        <SideNav lag={live.lag} active={screen} onNav={setScreen} />
+
+        <main className="content">
+          {screen === "monitoring" && (
+            <>
+              <div className="grid">
+                <div className="col">
+                  <ChamberSheet v={view} onQual={() => setScreen("qual")} />
+                  <SpcFlow v={view} onExpand={() => setScreen("spc")} />
+                </div>
+                <div className="col">
+                  <VarBar worst={live.worst} onGo={() => setScreen("disposition")} />
+                  <DecisionQueue
+                    incidents={live.incidents}
+                    onOpen={openApprovals}
+                    onExpand={() => setScreen("incidents")}
+                    onKpi={() => setScreen("kpi")}
+                  />
+                  <ActionsCard onExpand={() => openApprovals(null)} onQual={() => setScreen("qual")} />
+                </div>
+              </div>
+              <LivePulse items={live.pulse} />
+            </>
+          )}
+          {screen === "spc" && (
+            <SpcScreen views={live.views} selectedId={selectedId} onSelect={setSelectedId} />
+          )}
+          {screen === "incidents" && <IncidentsScreen onOpen={openApprovals} />}
+          {screen === "approvals" && <ApprovalsScreen initialId={apprTarget} />}
+          {screen === "disposition" && <DispositionScreen onApprove={openApprovals} />}
+          {screen === "qual" && <QualScreen onR9={() => openApprovals(null)} />}
+          {screen === "kpi" && <KpiScreen />}
+          {screen === "simulator" && <SimulatorScreen />}
+          {screen === "settings" && (
+            <SettingsScreen dark={dark} onToggleDark={() => setDark((v) => !v)} />
+          )}
+        </main>
+      </div>
+
+      <CopilotDock
+        chamber={view.ch.id}
+        incidentId={ctxIncident.id}
+        onClose={() => setDockOpen(false)}
+      />
+      <CopilotFab onToggle={() => setDockOpen((v) => !v)} />
+    </div>
   );
 }

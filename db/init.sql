@@ -151,6 +151,7 @@ CREATE TABLE IF NOT EXISTS limit_corrections (
     ucl_after       FLOAT,
     lcl_after       FLOAT,
     delta_pct       FLOAT,
+    delta_sigma     FLOAT,                          -- 이동량 σ 단위 (2026-07-16 추가 — B4-3, 헌법 3-2 ALTER ADD): 재산정 시점 σ로 환산 저장(B 엔진 산출값), 사이클 누적 = Σ delta_sigma ≤ A3 1.0σ. delta_pct(%)는 그룹별 σ/center 환산율이 달라 사후 역산 불가(σ_ref 미보존·분위수 그룹은 σ 부재) — "트립미터에 km·마일 혼재" 문제
     trigger_type    VARCHAR(16)   NOT NULL DEFAULT 'incident',  -- incident / qual / periodic (정기 자동 리캘리브레이션 — 멘토 확인)
     calc_window_n   SMALLINT,                       -- rolling window 표본 수 (mean ± 3σ 산식, EWMA 폐기)
     status          VARCHAR(16)   NOT NULL DEFAULT 'PROPOSED',

@@ -5,13 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>AITCH — Etch FDC Copilot</title>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" />
-    <script>
-      // FOUC 방지: 페인트 전에 테마 결정 (localStorage → 시스템 설정 순)
-      document.documentElement.dataset.theme =
-        localStorage.getItem("aitch-theme") ??
-        (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&family=Titillium+Web:wght@400;600;700&display=swap" />
   </head>
   <body>
     <div id="root"></div>

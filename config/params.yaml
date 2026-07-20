@@ -11,15 +11,21 @@
 # --- A. 실력치 엔진 (B 송아름) ------------------------------------------------
 limit_engine:
   control_limit_k_sigma: 3.0            # A1 [멘토확정] 평균 ± 3σ
-  reset_delta_max_pct: 5.0              # A2 1회 재설정 폭 상한 (정기 자동 적용 한계 겸함)
-  reset_cum_max_pct_per_cycle: 10.0     # A3 PM 사이클 내 누적 상한
+  reset_delta_max_sigma: 0.5            # A2 1회 재설정 폭 상한 (σ 단위, B4-4ⓐ %→σ). 실제 상한 = max(0.5σ, 분해능)
+                                        #    σ = 현행 활성 관리선 σ. 정기 자동 적용 한계 겸함. (구 5%)
+  reset_cum_max_sigma_per_cycle: 1.0    # A3 PM 사이클 내 누적 상한 (σ 단위). σ = 사이클 시작값 고정. (구 10%)
+  # 분해능 = 그룹 정상표본 고유값의 최소 인접 간격 (계산·집행은 B4-3).
+  # KEEP* 분위수 그룹(σ 없음): robust σ = (ucl − lcl)/6 [±3σ 등가 밴드 역산] 대입 후 동일 0.5/1.0 배수 + 분해능 하한.
+  #   상·하한 비대칭 크면 side별 분리는 B4-3 재량.
   recalc_method: rolling_mean_3sigma    # A4 [멘토확정] EWMA 폐기
-  rolling_window_n: 500                 # A4 값 유지 확정 (B4-4, 2026-07-11) — 처리율 231 정정으로 ≈2일치, "최근 구간" 의도 유지
+  rolling_window_n: 500                 # A4 값 유지 확정 (B4-4, 2026-07-11) — 500÷231wpd≈2.2일치 "최근 구간" 의도 유지 (구 "3일치"는 처리율 170 과소집계, 2026-07-10 정정; E2 확정 후 재점검)
   shadow_eval_wafers: 30                # A5 (승인 필요 재설정만 섀도 평가)
   shadow_pass_missed_detection_max: 0   # A6
   shadow_pass_false_alarm_reduction_min_pct: 35.0  # A6 (M5 지표 동일)
   seasoning_exclude_wafers: 10          # A7 PM 후 첫 N wafer 재산정 표본 제외
   init_sample_rule: settled_after_reset # A8 리셋 이후 + C42=0 정착 구간 (B3-1 산출)
+  recalc_interval_wafers: 500           # A9 정기 리캘리 발동 주기(텀블링) — rolling_window_n(표본 폭)과 별개 키. 코어 미사용·B5-1 호출 주기용 (B4-3)
+  recalc_deadband_k_se: 2               # A10 dead band = k×SE(재산정 표본오차) — 이동량이 이내면 재설정 생략(무의미 이력·버전 증식 방지) (B4-3)
 
 # --- B. SPC / TTTM / Incident (B — Incident 항목은 PM) -------------------------
 spc:
@@ -27,6 +33,8 @@ spc:
   tttm_critical: 3.0                    # B1
   tttm_reference: fleet_median          # B2 [멘토확정] + 자기 Qual 스냅샷 절대 비교
   reverse_rule_min_chambers: 4          # B3 동시 이탈 ≥ 4/6 (오탐↑→5, 미탐↑→3 튜닝)
+  tttm_window_wafers: 20                # B4-2 챔버별 rolling median window 길이 (Incident 병합창 20 정합)
+  tttm_window_min_fill: 10              # B4-2 fleet median·판정 warmup 최소 충전 (⌈W/2⌉). 미충전 챔버는 판정 유예
   drift_score_threshold: 0.7            # B4 초기값 — ROC 재산출 예정. (C6 AE와 별개 신호)
   context_score_agent_min: 31           # B7 미만은 기록만 (LLM 미가동)
   auto_inhibit_severity: critical       # B8 N1, TTTM > 3.0
@@ -38,7 +46,7 @@ spc:
   min_trim_n: 100                       # 트림 적용 최소 표본 수 (이하면 원본 그대로)
   q_low: 0.00135                        # 조합② 분위수 하한 (±3σ 등가 0.135% — KEEP* 분위수 관리선, B 등재 2026-07-12)
   q_high: 0.99865                       # 조합② 분위수 상한 (±3σ 등가 99.865%)
-  min_group_n: 30                       # 표본 부족 QA 플래그(low_n) 기준
+  min_group_n: 30                       # 재산정 소표본 가드 (B4-3 recompute_group — n_used<이하면 no_change). 초기 baseline 게이트는 min_trim_n
   false_alarm_warn_pct: 2.0             # 자기표본 재적용 오탐율 경고 기준(%) — initial_limits·monitoring_whitelist 공용 (단일 등재)
   cv_warn: 0.5                          # 변동계수(σ/|center|) 경고 기준 (넓은 한계 감지)
   activity_min: 0.05                    # 준-꺼짐 판정 — 센서 최대 range 대비 활성도 임계
