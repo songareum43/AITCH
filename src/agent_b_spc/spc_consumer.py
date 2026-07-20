@@ -164,7 +164,7 @@ class SpcConsumer:
 
     def __init__(self, *, consumer, limits: dict | None = None, whitelist=None,
                  nelson=None, tttm=None, collector=None,
-                 idle_flush_sec: float | None = None,
+                 idle_flush_sec: float | None = None, topic_raw: str = TOPIC_RAW,
                  clock=time.monotonic, offset_factory=_default_offset_factory) -> None:
         """Kafka consumer를 주입받는다. 실제 구동은 `make_consumer()` 산출물을 넘긴다.
 
@@ -176,6 +176,7 @@ class SpcConsumer:
         `offset_factory`는 테스트가 시간·Kafka 타입 없이 돌게 하는 주입점(Nelson 패턴).
         """
         self.consumer = consumer
+        self.topic_raw = topic_raw
         self.limits = limits or {}
         self.whitelist = set(whitelist) if whitelist is not None else set(self.limits)
         self.nelson = nelson if nelson is not None else NelsonEngine(self.limits, self.whitelist)
@@ -207,7 +208,7 @@ class SpcConsumer:
         """메인 루프 — poll → 역직렬화 → 검증 → 토픽 디스패치. 종료 시 close."""
         self._install_signals()
         self._running = True
-        self.consumer.subscribe([TOPIC_RAW])   # 결정 1 — 뼈대, 토픽 추가는 후속 태스크
+        self.consumer.subscribe([self.topic_raw])   # 결정 1 — 뼈대, 토픽 추가는 후속 태스크
         try:
             while self._running:
                 msg = self.consumer.poll(POLL_TIMEOUT_SEC)
@@ -240,7 +241,7 @@ class SpcConsumer:
 
     def _dispatch(self, msg, row: dict) -> None:
         """토픽별 핸들러 라우팅. 미등록 토픽은 무시(후속 태스크에서 추가)."""
-        if msg.topic() == TOPIC_RAW:
+        if msg.topic() == self.topic_raw:
             self._handle_raw(row, msg)
 
     def _handle_raw(self, row: dict, msg) -> None:
@@ -362,7 +363,8 @@ def _bootstrap() -> str:
     return value
 
 
-def make_consumer(bootstrap: str, group: str = CONSUMER_GROUP):
+def make_consumer(bootstrap: str, group: str = CONSUMER_GROUP,
+                  auto_offset_reset: str = "latest"):
     """실제 confluent_kafka Consumer 생성 (lazy import — 순수 테스트 무의존).
 
     수동 커밋(`enable.auto.commit=False`) — flush된 웨이퍼까지만 커밋해 in-flight 웨이퍼
@@ -373,7 +375,7 @@ def make_consumer(bootstrap: str, group: str = CONSUMER_GROUP):
     return Consumer({
         "bootstrap.servers": bootstrap,
         "group.id": group,
-        "auto.offset.reset": "latest",
+        "auto.offset.reset": auto_offset_reset,
         "enable.auto.commit": False,
     })
 

@@ -570,3 +570,69 @@ def test_real_engines_end_to_end_nelson_fires():
     flags = [f for _, sf, _ in collected for f in sf]
     assert {"sensor": "C11", "rule": "N1"} in flags
     assert fake.closed is True
+
+
+# ── 통합(skipif): 실제 Kafka 브로커 관통 ─────────────────────────────
+
+def _kafka_available() -> bool:
+    """로컬 브로커 접속 가능 여부 — 미가동/미설치면 통합 테스트 skip."""
+    try:
+        from confluent_kafka.admin import AdminClient
+
+        import os
+        from dotenv import load_dotenv
+        load_dotenv()
+        bootstrap = os.environ.get("KAFKA_BOOTSTRAP_SERVERS")
+        if not bootstrap:
+            return False
+        AdminClient({"bootstrap.servers": bootstrap}).list_topics(timeout=5)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+@pytest.mark.skipif(not _kafka_available(), reason="Kafka 브로커 미접속 — 통합테스트 skip")
+def test_live_kafka_end_to_end_nelson_fires():
+    """통합 — 실제 브로커로 fdc.raw 발행 → 실 Consumer 구독 → 집계 → Nelson N1.
+
+    가짜 컨슈머가 못 잡는 것을 잡는다: 실제 Consumer/Message API 정합, JSON 왕복,
+    수동 커밋(TopicPartition offset+1) 호출 성공, idle tail flush의 실시간 동작.
+    """
+    import threading
+    import time as _time
+
+    from confluent_kafka import Producer
+
+    bootstrap = sc._bootstrap()
+    topic = "test.fdc.raw.d02"
+    group = f"test-spc-{_time.time_ns()}"        # 매 실행 새 그룹 → earliest 재현성
+
+    # ① 발행: W1(정상) → W2(UCL 초과). 실제 파티셔닝과 동일하게 wafer_id를 키로.
+    producer = Producer({"bootstrap.servers": bootstrap})
+    for i, (w, val) in enumerate([("LW1", 100.0), ("LW1", 101.0),
+                                  ("LW2", 200.0), ("LW2", 201.0)]):
+        row = _row(wafer_id=w, chamber_id="LIVE_CH", sensors={"C11": val, "C12": 1.0},
+                   timestamp=f"2026-07-20T02:0{i}:00.000Z")
+        producer.produce(topic, key=w.encode(), value=json.dumps(row).encode())
+    producer.flush(10)
+
+    # ② 구독: 실 Consumer + 실 엔진
+    gk = ("LIVE_CH", "C6_0", 4, "settled", "C11")
+    collected: list = []
+    consumer = sc.make_consumer(bootstrap, group=group, auto_offset_reset="earliest")
+    c = sc.SpcConsumer(consumer=consumer, limits=_limits(gk), whitelist={gk},
+                       collector=collected.append, idle_flush_sec=3.0,
+                       topic_raw=topic)
+
+    t = threading.Thread(target=c.run, daemon=True)
+    t.start()
+    # W1은 관리선 내 정상이라 수집 대상이 아니다 — 위반은 W2에서만 나온다.
+    deadline = _time.time() + 45                 # 미도달 시 무한대기 방지
+    while not collected and _time.time() < deadline:
+        _time.sleep(0.3)
+    c.request_stop()
+    t.join(timeout=15)
+
+    flags = [f for _, sf, _ in collected for f in sf]
+    assert {"sensor": "C11", "rule": "N1"} in flags, f"수집 결과: {collected}"
+    assert c.stats["flushed"] >= 2               # W1 경계 flush + W2 tail/shutdown flush
