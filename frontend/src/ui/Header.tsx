@@ -55,7 +55,7 @@ export default function Header({
     if (!t) return [];
     const out: SearchHit[] = [];
     views.forEach((v) => {
-      if (v.ch.id.includes(t)) out.push({ kind: "CH", id: v.ch.id, label: `${v.ch.id} · ${v.ch.bay}`, sub: v.sigChip });
+      if (v.ch.id.includes(t)) out.push({ kind: "CH", id: v.ch.id, label: `${v.ch.id} · ${v.ch.tool}`, sub: v.sigChip });
     });
     incidentsAll.forEach((i) => {
       if (i.id.toUpperCase().includes(t) || i.title.toUpperCase().includes(t))
@@ -101,7 +101,7 @@ export default function Header({
       {/* 챔버 선택 그룹 — 콘텐츠 좌측 라인 정렬 (h-left를 사이드바 폭에 고정, 2026-07-20) */}
       <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
         <button className="bpill">
-          {site.bay} <i>▾</i>
+          {site.tool} <i>▾</i>
         </button>
         {views.map((v) => (
           <button

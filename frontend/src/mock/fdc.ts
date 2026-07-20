@@ -16,7 +16,8 @@ export interface ShapItem {
 
 export interface Chamber {
   id: string;
-  bay: string;
+  /** 소속 장비 (세계관: Etch 클러스터 1대 = 4PM — 시뮬 스펙 v1.3) */
+  tool: string;
   sev: Severity;
   recipe: string;
   rev: number;
@@ -62,7 +63,7 @@ export interface Incident {
 
 export const chambers: Chamber[] = [
   {
-    id: "CH1", bay: "BAY 3", sev: "normal", recipe: "OX-ETCH-114", rev: 4, alarmText: null,
+    id: "CH1", tool: "ETCH-01", sev: "normal", recipe: "OX-ETCH-114", rev: 4, alarmText: null,
     sensors: { c11: -63.8, c32: 2, c17: 60.9, c4: 421.0 }, c4Alarm: false,
     drift: 0.41, c65: 941,
     shap: [
@@ -74,7 +75,7 @@ export const chambers: Chamber[] = [
     runState: "RUN", spcLabel: "C11 · STEP 4 · SETTLED", limitVer: "v2 · 07/01", predConf: 0.92,
   },
   {
-    id: "CH2", bay: "BAY 3", sev: "warning", recipe: "OX-ETCH-114", rev: 4, alarmText: null,
+    id: "CH2", tool: "ETCH-01", sev: "warning", recipe: "OX-ETCH-114", rev: 4, alarmText: null,
     sensors: { c11: -65.6, c32: 4, c17: 62.8, c4: 417.1 }, c4Alarm: false,
     drift: 2.13, c65: 1152,
     shap: [
@@ -86,7 +87,7 @@ export const chambers: Chamber[] = [
     runState: "RUN", spcLabel: "C11 · STEP 4 · SETTLED", limitVer: "v2 · 07/05", predConf: 0.86,
   },
   {
-    id: "CH3", bay: "BAY 3", sev: "critical", recipe: "OX-ETCH-114", rev: 4,
+    id: "CH3", tool: "ETCH-01", sev: "critical", recipe: "OX-ETCH-114", rev: 4,
     alarmText: "⚠ ALARM · C4 GAS FLOW",
     sensors: { c11: -64.9, c32: 8, c17: 61.4, c4: 418.2 }, c4Alarm: true,
     drift: 3.42, c65: 1284,
@@ -100,7 +101,7 @@ export const chambers: Chamber[] = [
     runState: "RUN", spcLabel: "C4 · STEP 4 · SETTLED", limitVer: "v3 · 07/12", predConf: 0.78,
   },
   {
-    id: "CH4", bay: "BAY 3", sev: "provisional", recipe: "OX-ETCH-114", rev: 4, alarmText: null,
+    id: "CH4", tool: "ETCH-01", sev: "provisional", recipe: "OX-ETCH-114", rev: 4, alarmText: null,
     sensors: { c11: -64.4, c32: 3, c17: 61.2, c4: 420.3 }, c4Alarm: false,
     drift: 1.8, c65: 1021,
     shap: [
@@ -425,7 +426,7 @@ export const copilot = {
 };
 
 export const site = {
-  fab: "FAB A", org: "SK HYNIX", cycle: "CYCLE 424", bay: "BAY 3",
+  fab: "FAB A", org: "SK HYNIX", cycle: "CYCLE 424", tool: "ETCH-01",
   versions: "LGBM v1 · AE v1",
 };
 
