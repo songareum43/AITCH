@@ -34,7 +34,7 @@ def _pt(gk, value, wafer="W1", ts="2026-07-15T10:00:00.000Z", pm=1, ver="v1"):
 
 
 def _engine(limits, whitelist, *, window=5, min_fill=5, warning=2.0, critical=3.0,
-            reverse_min=4, k_sigma=3.0, excluded=frozenset()):
+            reverse_min=3, k_sigma=3.0, excluded=frozenset()):
     """모든 config 값을 주입해 hermetic 구성 (params.yaml 미접근)."""
     return TTTMEngine(limits, whitelist, window=window, min_fill=min_fill,
                       warning=warning, critical=critical, reverse_min=reverse_min,
@@ -181,7 +181,7 @@ def test_module_constants():
 # Task 2 — fleet median + score (개별 outlier)
 # ============================================================================
 
-CHAMBERS = [f"SIM_CH_{i}" for i in range(1, 7)]     # 6 가상 챔버
+CHAMBERS = [f"SIM_CH_{i}" for i in range(1, 5)]     # 4 가상 챔버 (6→4 축소, 멘토 2026-07-19)
 
 
 def _warm_ch(eng, ch, value, *, fk=FK, n=5, base_min=0):
@@ -256,8 +256,7 @@ def test_rollup_field_set():
 
 def test_gap_pct_null_when_median_zero():
     # |fleet_median|≤EPS → gap_pct NULL, score는 정상(σ-등가)
-    vals = {"SIM_CH_1": 1.0, "SIM_CH_2": 1.0, "SIM_CH_3": 1.0,
-            "SIM_CH_4": -1.0, "SIM_CH_5": -1.0, "SIM_CH_6": -1.0}
+    vals = {"SIM_CH_1": 1.0, "SIM_CH_2": 1.0, "SIM_CH_3": -1.0, "SIM_CH_4": -1.0}
     eng = _fleet_engine(vals)
     out = eng.chamber_rollup("SIM_CH_1")
     assert out["gap_pct"] is None
@@ -268,11 +267,11 @@ def test_excluded_chamber_out_of_fleet_median():
     # pin ⑥: 제외 챔버는 fleet median 표본에서 빠짐
     limits = {_gk(c): _lim() for c in CHAMBERS}
     eng = _engine(limits, set(limits))
-    eng.set_excluded({"SIM_CH_6"})
+    eng.set_excluded({"SIM_CH_4"})
     for c in CHAMBERS:
-        _warm_ch(eng, c, 0.0 if c != "SIM_CH_6" else 99.0)   # CH6 극단이지만 제외
+        _warm_ch(eng, c, 0.0 if c != "SIM_CH_4" else 99.0)   # CH4 극단이지만 제외
     out = eng.chamber_rollup("SIM_CH_1")
-    # CH6(99) 제외라 median 오염 없음 → CH1(0) score≈0
+    # CH4(99) 제외라 median 오염 없음 → CH1(0) score≈0
     assert out is not None
     assert out["score"] < 1e-9
 
@@ -281,8 +280,8 @@ def test_excluded_chamber_out_of_fleet_median():
 # Task 3 — 역방향 룰 (집단 이동)
 # ============================================================================
 
-def _fire_setup(eng, *, drift_val=3.0, drift=("SIM_CH_1", "SIM_CH_2", "SIM_CH_3", "SIM_CH_4"),
-                stable=("SIM_CH_5", "SIM_CH_6")):
+def _fire_setup(eng, *, drift_val=3.0, drift=("SIM_CH_1", "SIM_CH_2", "SIM_CH_3"),
+                stable=("SIM_CH_4",)):
     """안정 챔버 먼저 warm(0.0), 그다음 drift 챔버 warm(drift_val) — 마지막 feed에 전원 warm."""
     for c in stable:
         _warm_ch(eng, c, 0.0)
@@ -290,8 +289,8 @@ def _fire_setup(eng, *, drift_val=3.0, drift=("SIM_CH_1", "SIM_CH_2", "SIM_CH_3"
         _warm_ch(eng, c, drift_val)
 
 
-def test_reverse_rule_fires_4_of_6():
-    # 4/6 챔버 C17 동일방향 >warning → fk suspect=true
+def test_reverse_rule_fires_3_of_4():
+    # 3/4 챔버 C17 동일방향 >warning → fk suspect=true (과반, reverse_min=3)
     limits = {_gk(c): _lim() for c in CHAMBERS}
     eng = _engine(limits, set(limits))
     _fire_setup(eng)
@@ -299,12 +298,12 @@ def test_reverse_rule_fires_4_of_6():
 
 
 def test_reverse_rule_release_no_latch():
-    # #1: 발동 후 1챔버 복귀 → up=3(<4) → discard (래칭 없음)
+    # #1: 발동 후 1챔버 복귀 → up=2(<3) → discard (래칭 없음)
     limits = {_gk(c): _lim() for c in CHAMBERS}
     eng = _engine(limits, set(limits))
     _fire_setup(eng)
     assert FK in eng._suspect_sensors
-    _warm_ch(eng, "SIM_CH_4", 0.0, base_min=10)      # CH4 복귀
+    _warm_ch(eng, "SIM_CH_3", 0.0, base_min=10)      # CH3 복귀 → up=2
     assert FK not in eng._suspect_sensors
 
 
@@ -313,34 +312,31 @@ def test_reference_suspect_flags_innocent_chamber():
     limits = {_gk(c): _lim() for c in CHAMBERS}
     eng = _engine(limits, set(limits))
     _fire_setup(eng)
-    out = eng.chamber_rollup("SIM_CH_5")             # 안정 챔버
+    out = eng.chamber_rollup("SIM_CH_4")             # 안정 챔버 (유일)
     assert out["reference_suspect"] is True
     assert out["score"] > 2.0                        # 끌려간 median 대비 outlier
 
 
 def test_reverse_rule_direction_split():
-    # 2 up + 2 down (각 <4) → suspect false
+    # 2 up + 2 down (각 <3) → suspect false
     limits = {_gk(c): _lim() for c in CHAMBERS}
     eng = _engine(limits, set(limits))
     _warm_ch(eng, "SIM_CH_1", 3.0)
     _warm_ch(eng, "SIM_CH_2", 3.0)
     _warm_ch(eng, "SIM_CH_3", -3.0)
     _warm_ch(eng, "SIM_CH_4", -3.0)
-    _warm_ch(eng, "SIM_CH_5", 0.0)
-    _warm_ch(eng, "SIM_CH_6", 0.0)
-    assert FK not in eng._suspect_sensors             # max(2,2)=2 < 4
+    assert FK not in eng._suspect_sensors             # max(2,2)=2 < 3
 
 
 def test_reverse_rule_skips_degenerate_sigma_chamber():
-    # #2: σ_ref=0 챔버는 feed·members에서 제외 → 크래시 없이 나머지 4 up으로 발동
+    # #2: σ_ref=0 챔버는 feed·members에서 제외 → 크래시 없이 나머지 3 up으로 발동
     limits = {_gk(c): _lim() for c in CHAMBERS}
-    limits[_gk("SIM_CH_6")] = _lim(method="quantile", ucl=1.0, lcl=1.0, sigma=None)
+    limits[_gk("SIM_CH_4")] = _lim(method="quantile", ucl=1.0, lcl=1.0, sigma=None)
     eng = _engine(limits, set(limits))
-    for c in ["SIM_CH_1", "SIM_CH_2", "SIM_CH_3", "SIM_CH_4"]:
+    for c in ["SIM_CH_1", "SIM_CH_2", "SIM_CH_3"]:
         _warm_ch(eng, c, 3.0)
-    _warm_ch(eng, "SIM_CH_5", 0.0)
-    _warm_ch(eng, "SIM_CH_6", 5.0)                    # σ_ref=0 → feed skip
-    assert FK in eng._suspect_sensors                 # CH6 제외해도 4 up
+    _warm_ch(eng, "SIM_CH_4", 5.0)                    # σ_ref=0 → feed skip
+    assert FK in eng._suspect_sensors                 # CH4 제외해도 3 up
 
 
 def test_reverse_rule_discard_when_fleet_below_min():
@@ -349,8 +345,8 @@ def test_reverse_rule_discard_when_fleet_below_min():
     eng = _engine(limits, set(limits))
     _fire_setup(eng)
     assert FK in eng._suspect_sensors
-    eng.set_excluded({"SIM_CH_1", "SIM_CH_2", "SIM_CH_3", "SIM_CH_4", "SIM_CH_5"})
-    _warm_ch(eng, "SIM_CH_6", 0.0, base_min=20)       # members={CH6}<2 → discard
+    eng.set_excluded({"SIM_CH_1", "SIM_CH_2", "SIM_CH_3"})
+    _warm_ch(eng, "SIM_CH_4", 0.0, base_min=20)       # members={CH4}<2 → discard
     assert FK not in eng._suspect_sensors
 
 
@@ -397,7 +393,7 @@ def test_quantile_k_consistency_raises():
 
 SCENARIO = (Path(__file__).resolve().parents[2] / "simulator" / "scenarios"
             / "multi_chamber_common_c17.yaml")
-ALL_CHAMBERS = [f"SIM_CH_{i}" for i in range(1, 7)]
+ALL_CHAMBERS = [f"SIM_CH_{i}" for i in range(1, 5)]   # 4 챔버 (6→4)
 
 
 def _scenario_stream(sc, fk, *, total, sigma=1.0):
@@ -419,6 +415,8 @@ def _scenario_stream(sc, fk, *, total, sigma=1.0):
     return targets, stream
 
 
+@pytest.mark.skip(reason="챔버 6→4 축소 — PM 4챔버 시나리오(multi_chamber_common_c17.yaml) 재검증 대기 "
+                         "(Phase 3). 현 시나리오는 6챔버 target 가정이라 4챔버선 안정 챔버<2로 미성립.")
 def test_dod_multi_chamber_common_c17():
     sc = yaml.safe_load(SCENARIO.read_text(encoding="utf-8"))
     stable = [c for c in ALL_CHAMBERS if c not in set(sc["target_chambers"])]
@@ -460,7 +458,7 @@ def test_dod_single_chamber_drift_not_suspect():
             gk = (c,) + fk
             v = 4.0 if (c == "SIM_CH_1" and i >= 20) else 0.0
             eng.feed(_pt(gk, v, wafer=f"{c}_W{i}", ts=ts))
-    assert fk not in eng._suspect_sensors              # 1대뿐 → max(1,0)<4 미발동
+    assert fk not in eng._suspect_sensors              # 1대뿐 → max(1,0)<3 미발동
     r = eng.chamber_rollup("SIM_CH_1")
     assert r["score"] > 3.0                            # 개별 경로 (critical 초과)
     assert r["reference_suspect"] is False
@@ -476,10 +474,10 @@ def test_rollup_none_after_fleet_collapse():
     eng = _engine(limits, set(limits))
     for c in CHAMBERS:
         _warm_ch(eng, c, 0.0)
-    assert eng.chamber_rollup("SIM_CH_6") is not None          # 정상 fleet
-    eng.set_excluded({"SIM_CH_1", "SIM_CH_2", "SIM_CH_3", "SIM_CH_4", "SIM_CH_5"})
-    _warm_ch(eng, "SIM_CH_6", 0.0, base_min=20)                # members={CH6}<2 → 캐시 pop
-    assert eng.chamber_rollup("SIM_CH_6") is None               # stale median 사용 안 함
+    assert eng.chamber_rollup("SIM_CH_4") is not None          # 정상 fleet
+    eng.set_excluded({"SIM_CH_1", "SIM_CH_2", "SIM_CH_3"})
+    _warm_ch(eng, "SIM_CH_4", 0.0, base_min=20)                # members={CH4}<2 → 캐시 pop
+    assert eng.chamber_rollup("SIM_CH_4") is None               # stale median 사용 안 함
 
 
 def test_rollup_none_for_excluded_chamber():
