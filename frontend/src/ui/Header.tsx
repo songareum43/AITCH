@@ -84,7 +84,8 @@ export default function Header({
 
   return (
     <header className="header">
-      <div className="h-left">
+      {/* 로고 박스 = 사이드바 폭 정렬 (206+20−20−14=192) → 다음 그룹이 콘텐츠 좌측 라인(226px)에서 시작 */}
+      <div className="h-left" style={{ flex: "0 0 192px" }}>
         <span className="logo">
           <span className="o">
             <svg className="aA" viewBox="0 0 52 56">
@@ -95,11 +96,11 @@ export default function Header({
           </span>
           TCH
         </span>
-        <span className="pill-ok">
-          <span className="dot" style={{ width: 6, height: 6, background: "var(--mint)" }} />
-          Online
-        </span>
-        <button className="bpill" style={{ marginLeft: 10 }}>
+      </div>
+
+      {/* 챔버 선택 그룹 — 콘텐츠 좌측 라인 정렬 (h-left를 사이드바 폭에 고정, 2026-07-20) */}
+      <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+        <button className="bpill">
           {site.bay} <i>▾</i>
         </button>
         {views.map((v) => (
@@ -116,7 +117,6 @@ export default function Header({
           </button>
         ))}
       </div>
-
       <div style={{ flex: 1 }} />
 
       <div className="h-right">

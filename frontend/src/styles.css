@@ -99,7 +99,15 @@ svg.ic{width:17px;height:17px;stroke:currentColor;stroke-width:1.7;fill:none;str
 .nav-item:hover svg{stroke:var(--ink-strong)}
 .nav-item.active{color:var(--navy);font-weight:600}
 .nav-item.active svg{stroke:var(--navy)}
-.adot{position:absolute;left:8px;top:50%;transform:translateY(-50%);width:9px;height:9px;border-radius:50%;background:var(--panel);border:2.5px solid var(--mint);box-shadow:0 0 6px rgba(47,201,167,.55);opacity:var(--blinkO)}
+/* 점멸 문법 (ISA-101, 2026-07-20 확정): 점멸 = 이상 신호만 (critical 챔버 점·위반 센서 점).
+   연결/위치 상태(adot·syncdot)는 정적 속 빈 원 — 시선 분산 방지 */
+.adot{position:absolute;left:8px;top:50%;transform:translateY(-50%);width:9px;height:9px;border-radius:50%;background:var(--panel);border:2.5px solid var(--mint);box-shadow:0 0 6px rgba(47,201,167,.55)}
+.syncdot{flex:none;width:9px;height:9px;border-radius:50%;background:var(--panel);border:2.5px solid var(--mint);box-shadow:0 0 6px rgba(47,201,167,.55)}
+/* 테마 3단 세그먼트 (Settings) — 시스템/라이트/다크 */
+.tseg{display:inline-flex;align-items:center;gap:2px;background:var(--paper);border:1px solid var(--frame);border-radius:9px;padding:2px}
+.tseg button{display:grid;place-items:center;width:26px;height:22px;border:none;border-radius:7px;background:transparent;color:var(--faint);cursor:pointer}
+.tseg button:hover{color:var(--label)}
+.tseg button.on{background:var(--panel);color:var(--navy);box-shadow:0 1px 3px rgba(16,42,67,.14)}
 .nav-item.sim{color:var(--faint)}
 .balance{margin:auto 12px 0;background:var(--paper);border:1px solid var(--frame);border-radius:14px;padding:11px 13px}
 .balance .cap{font:400 9px var(--mono);letter-spacing:1.4px;color:var(--faint)}
