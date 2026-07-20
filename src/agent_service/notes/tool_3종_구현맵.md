@@ -24,26 +24,60 @@
 
 ## 2. 데이터 소스
 
-| tool | 재료 | 출처 | 상태 |
+### 2-0. 출처는 5가지 — 헷갈리지 말 것
+
+| 출처 | 무엇 | 누가 만드나 | 신뢰 성격 |
 |---|---|---|---|
-| **recipe** | `tuning` | B5-4 튜닝 API | ⚠️ 스텁 (`_stub_tuning_api`, D6 ±3% 대역) |
-| | `knob_map` | Qdrant `process_knowledge` (tuning_axis 5장) | ✅ 실조회 |
-| | `kb_hits` | Qdrant `process_knowledge` | ✅ 실검색 |
-| | `cases` | Qdrant `historical_case` | ✅ 실검색 |
-| **limit** | `recalc` | B4-3 재산정 API | ⚠️ 스텁 (`_stub_recalc_api`) |
-| | `chamber_context` | Postgres (chamber 상태) | ❌ **미연결 — 전부 null** |
-| | `cases` | Qdrant `historical_case` (recipe 검색분 재사용) | ✅ 실검색 |
-| **maintenance** | `manual_hits` | Qdrant `error_manual` | ✅ 실검색 (검색어는 초안) |
-| | `cases` | Qdrant `historical_case` (재사용) | ✅ 실검색 |
-| | `chamber_context` | Postgres (정비 이력) | ❌ **미연결 — 전부 null** |
+| **ⓐ alert** | `fdc.alert` 원문 (violations·tttm·context_score·prediction_context) | **B** (B4-1 발행) | 실측 — 이미 손에 있음 |
+| **ⓑ B API** | 정량 산출 (`tuning` · `recalc`) | **B** (B5-4 · B4-3) | 수치의 **유일한 소스** — LLM 창작 금지 |
+| **ⓒ KB** | Qdrant 벡터 검색 (`knob_map`·`kb_hits`·`cases`·`manual_hits`) | **C** (적재 완료) | 근거·서술 — 수치 아님 |
+| **ⓓ Postgres** | chamber 상태·정비 이력 | PM/B | ❌ 아직 조회 경로 없음 |
+| **ⓔ config** | 가드 임계값 (`params.yaml`) | 팀 합의 | 판정 기준 |
+
+> **ⓐ와 ⓑ는 둘 다 B가 준 것이지만 성격이 다르다.** ⓐ는 알람에 실려 이미 도착한 실측이고,
+> ⓑ는 별도 엔진이 계산해줘야 하는 정량이다(아직 스텁). **ⓒ(KB)는 숫자를 만들지 않는다** —
+> 왜 그런지(근거)만 준다. 이 셋을 섞으면 "수치는 B, 근거는 KB" 경계가 무너진다.
+
+### 2-1. tool별 재료
+
+| tool | 재료 | 출처 | 무엇을 참조하나 | 상태 |
+|---|---|---|---|---|
+| **recipe** | `alert` | **ⓐ** | 전문 그대로 payload에 실림 | ✅ |
+| | `tuning` | **ⓑ** B5-4 | 스텁은 `alert.violations[0].current_value`에서 D6 내 역산 | ⚠️ 스텁 |
+| | `knob_map` | **ⓒ** `process_knowledge` (tuning_axis 5장, 전수) | — | ✅ |
+| | `kb_hits` | **ⓒ** `process_knowledge` | 검색어 = **ⓐ** `sensor`+`sensor_name` (짧게) | ✅ |
+| | `cases` | **ⓒ** `historical_case` | 검색어 = **ⓐ** `sensor`+`name`+`rule_id`+`description` | ✅ |
+| **limit** | `alert` | **ⓐ** | 전문 그대로 | ✅ |
+| | `recalc` | **ⓑ** B4-3 | 스텁은 **ⓐ** `control_limit_upper/lower`에서 σ 역산 | ⚠️ 스텁 |
+| | `chamber_context` | **ⓓ** + **ⓐ** | `chamber_id`만 ⓐ에서, pm_count·wafers_since_open·provisional은 ⓓ | ❌ **null** |
+| | `cases` | **ⓒ** `historical_case` | recipe 검색분 재사용 (같은 컬렉션·검색어) | ✅ |
+| **maintenance** | `alert` | **ⓐ** | 전문 그대로 (특히 severity·급변 패턴) | ✅ |
+| | `manual_hits` | **ⓒ** `error_manual` | 검색어 = **ⓐ** `sensor`+`name`+`description`+**`severity`** | ✅ (검색어 초안) |
+| | `cases` | **ⓒ** `historical_case` | 재사용 | ✅ |
+| | `chamber_context` | **ⓓ** + **ⓐ** | 정비 이력은 ⓓ — 미연결 | ❌ **null** |
+| | — | **ⓑ 없음** | 정비는 B 정량 API가 아예 없다 → 정답지가 ⓒ(검색 결과) | — |
+
+### 2-2. 스텁이 "창작"이 아닌 이유
+
+`_stub_tuning_api`·`_stub_recalc_api`는 값을 지어내지 않는다. **ⓐ(alert)의 실측값에서 역산**한다:
+
+```
+recipe : alert.violations[0].current_value        → ±3%(D6) 내 소폭 튜닝안
+limit  : alert.violations[0].control_limit_upper/lower → center·σ 역산 → 0.3σ 이동안
+```
+
+즉 **B가 준 실측(ⓐ)을 근거로 B가 낼 법한 대역(ⓑ)을 흉내낸 것**이고,
+B 실물이 오면 이 함수 하나만 교체하면 된다. 스텁 도장(`_provisional: True`)이 재료에 남는다.
 
 > 없는 재료는 **null/[]로 명시**한다. 숨기면 LLM이 근거를 지어낸다(§0 불확실성 원칙).
-> Qdrant 실패는 빈 결과 + 경고 — 파이프라인 무중단(헌법 6-2).
+> Qdrant(ⓒ) 실패는 빈 결과 + 경고 — 파이프라인 무중단(헌법 6-2).
 
 ---
 
 ## 3. 가드 — 무엇을 코드로 막나
 
+> 정답지 출처 기호는 2-0 표와 같다: **ⓐ**alert **ⓑ**B API **ⓒ**KB **ⓓ**Postgres **ⓔ**config
+>
 > 원칙: **YES/NO는 코드, 판단은 프롬프트.** 물리 위험(설비가 실제로 바뀌는 것)만 코드로 강제한다.
 > 과하게 막으면 LLM 판단이 죽고 가드끼리 밟는다.
 
@@ -51,17 +85,17 @@
 
 | 가드 | 막는 것 | 정답지 | 걸리면 |
 |---|---|---|---|
-| **숫자** (규칙1·6) | tuning 수치 창작 / 변조 | `tuning` | 창작→무효화·에스컬 / 변조→B값 교정 |
-| **손잡이** (규칙4) | 조정 불가 센서 튜닝 (C17 측정·C12 레짐) | `knob_map` **화이트리스트** | 튜닝안 제거 + `hypothesis=regime_signal` |
-| **delta 상한** (규칙2) | D6 ±3% 초과 | `agent.recipe_delta_max_pct` | 튜닝안 제거 + escalate |
+| **숫자** (규칙1·6) | tuning 수치 창작 / 변조 | **ⓑ** `tuning` | 창작→무효화·에스컬 / 변조→B값 교정 |
+| **손잡이** (규칙4) | 조정 불가 센서 튜닝 (C17 측정·C12 레짐) | **ⓒ** `knob_map` **화이트리스트** | 튜닝안 제거 + `hypothesis=regime_signal` |
+| **delta 상한** (규칙2) | D6 ±3% 초과 | **ⓔ** `agent.recipe_delta_max_pct` | 튜닝안 제거 + escalate |
 
 ### ② limit — 숫자 → 변동폭 상한 → 가한계
 
 | 가드 | 막는 것 | 정답지 | 걸리면 |
 |---|---|---|---|
-| **숫자** (규칙1·6) | recalc 수치 창작 / 변조 (σ 포함) | `recalc` | 창작→무효화 / 변조→B값 교정 |
-| **변동폭 상한** (헌법 1-1ⓐ) | 1회 이동 > A2 **0.5σ** | `recalc.delta_sigma` · `limit_engine.reset_delta_max_sigma` | 재설정안 제거 + escalate |
-| **가한계** (규칙4·R2) | provisional 구간 정기 재설정 | `chamber_context.provisional` | 재설정안 제거 + escalate |
+| **숫자** (규칙1·6) | recalc 수치 창작 / 변조 (σ 포함) | **ⓑ** `recalc` | 창작→무효화 / 변조→B값 교정 |
+| **변동폭 상한** (헌법 1-1ⓐ) | 1회 이동 > A2 **0.5σ** | **ⓑ** `recalc.delta_sigma` vs **ⓔ** `reset_delta_max_sigma` | 재설정안 제거 + escalate |
+| **가한계** (규칙4·R2) | provisional 구간 정기 재설정 | **ⓓ** `chamber_context.provisional` ❌미연결 | 재설정안 제거 + escalate |
 
 > **손잡이 가드 없음** — 실력치엔 '조정 손잡이' 개념이 없다.
 > **단위는 σ가 정본** (B4-4 %→σ). `delta_pct`는 center≈0에서 왜곡되어 [비권장]·기본 null.
@@ -70,8 +104,8 @@
 
 | 가드 | 막는 것 | 정답지 | 걸리면 |
 |---|---|---|---|
-| **출처** (규칙1·§6) | manual_hits·cases **둘 다 0건**인데 조치를 냄 | 검색 결과 | `action` 무효화 + escalate (KB 미커버) |
-| **downtime** (규칙4) | 재료에 없는 다운타임 추정값 | 검색 결과 | 값 제거 + 사유를 `uncertainty`에 기록 |
+| **출처** (규칙1·§6) | manual_hits·cases **둘 다 0건**인데 조치를 냄 | **ⓒ** 검색 결과 | `action` 무효화 + escalate (KB 미커버) |
+| **downtime** (규칙4) | 재료에 없는 다운타임 추정값 | **ⓒ** 검색 결과 | 값 제거 + 사유를 `uncertainty`에 기록 |
 
 > **숫자 가드 대신 출처 가드** — B 정량 API가 없어 정답지가 '검색 결과'다.
 > 검증은 **재료 유무까지만**. 조치 문구가 매뉴얼과 얼마나 같은지를 코드가 판정하면
