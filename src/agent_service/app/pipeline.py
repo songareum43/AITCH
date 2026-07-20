@@ -211,3 +211,51 @@ async def handle_alert(
         ", ".join(r.option_type for r in reports),
     )
     return reports
+
+
+async def handle_alert_with_brief(
+    alert: AlertModel,
+    settings: Settings,
+    tools: tuple[AgentTool, ...] = TOOLS,
+    backend: LlmBackend | None = None,
+    recipe_inputs: dict | None = None,
+    manual_inputs: dict | None = None,
+    *,
+    incident_id: str | None = None,
+    incident_type: str | None = None,
+) -> tuple[list[OptionReport], "SupervisorBrief | None"]:
+    """관통 (C5-3): alert → 게이트 → 리포트 3종 → **Supervisor Brief 1건** (헌법 1-4).
+
+    handle_alert 를 감싸는 얇은 층이다 — 기존 호출부(리포트만 필요한 곳)를 깨지 않으려는 것.
+
+    incident_id 는 PM 그루퍼가 채번한다(계약 §4). alert 는 자기 incident_id 를 모르므로
+    주입받으며, 미주입 시 **alert 1건 = Incident 1건**으로 임시 채번한다(M2 시연 경로).
+    PM 그래프가 붙으면 실제 묶음 ID 를 넘겨주면 되고 이 함수는 그대로다.
+
+    Returns: (리포트 리스트, Brief). 게이트 미통과면 ([], None) — LLM 미가동(B7).
+    """
+    from .schemas.report import INC_PREFIX, make_report_id
+    from .supervisor import run as supervisor_run
+
+    reports = await handle_alert(
+        alert, settings, tools, backend, recipe_inputs, manual_inputs
+    )
+    if not reports:
+        return [], None  # 게이트 미통과 — Supervisor 도 돌리지 않는다
+
+    if backend is None:
+        backend = make_backend(settings)
+    if incident_id is None:
+        incident_id = make_report_id(INC_PREFIX, alert)
+        logger.debug("incident_id 미주입 — alert 1건=Incident 1건으로 임시 채번: %s", incident_id)
+
+    brief = await supervisor_run(
+        reports,
+        alert,
+        backend,
+        settings,
+        incident_id=incident_id,
+        incident_type=incident_type,
+        cases=(recipe_inputs or {}).get("cases"),
+    )
+    return reports, brief

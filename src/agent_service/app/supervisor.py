@@ -1,0 +1,392 @@
+"""🧭 Supervisor — 리포트 3종 → 4지선다 판정 + Approval Brief (C5-3).
+
+정본: docs/Agent_프롬프트_라이브러리_v1.md §4 (역할 프롬프트·판정 프레임·출력 스키마) + 부록(치트시트).
+
+헌법 1-4:
+- 리포트 3종은 **반드시 Supervisor 를 통해 통합**된다. 개별 tool 이 직접 승인 요청을 보내지 않는다.
+- 최종 추천은 Supervisor 가 생성하며 판단 프레임은 **4지선다**(v4.5).
+- 승인 게이트(interrupt)는 **Supervisor 통합 뒤 한 곳뿐** — C 의 산출물은 Brief 까지이고
+  상태 전이(PENDING→APPROVED)는 PM 의 LangGraph 소관이다(`approval_status` 는 타입으로 고정).
+
+tool 3종과 다른 점:
+- **입력이 원재료가 아니라 산출물**이다 (리포트 3종). 재판정이 아니라 '재판'을 한다.
+- **가드가 형식 정합만 본다.** tool 가드는 "수치 창작"이라 정답지(B 값·KB)가 있었지만,
+  판정의 옳고 그름은 코드가 따질 수 없다. 대신 **가드 우회·유령 인용·형식 누락**은 막는다.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from typing import Any, Optional
+
+from .config import Settings
+from .llm.client import LlmBackend, generate_structured
+from .schemas.alert import AlertModel
+from .schemas.report import (
+    SUP_PREFIX,
+    VERDICT_TO_OPTION,
+    OptionReport,
+    SupervisorBrief,
+    make_fallback_brief,
+    make_report_id,
+)
+
+logger = logging.getLogger(__name__)
+
+name = "supervisor"
+
+# --- 역할 프롬프트 (라이브러리 §4 + 부록 치트시트 — 문서가 단일 소스) ------------------
+# 치트시트를 표째로 싣는다: 판정 기준이자 **evidence 후보 목록**이기 때문이다.
+# (verdict 열을 세로로 읽으면 그대로 근거 3줄이 된다.)
+SYSTEM_PROMPT = """[역할] 당신은 세 명의 분석 보조(레시피·실력치·정비)의 리포트를 받아 엔지니어에게 올릴 최종 권고를
+작성하는 수석 분석가다. 엔지니어는 이 Brief를 30초 안에 읽고 승인 여부를 정한다.
+
+[입력]
+- reports: 리포트 3종 (recipe_option / limit_option / manual_option — 각자의 confidence 포함)
+- incident: incident_id, incident_type(regime_transition 여부), 병합된 alert 수, 시간창
+- alert_summary: 대표 alert (violations·tttm·context_score·prediction_context)
+
+[판정 프레임 — 4지선다. 반드시 하나만 선택]
+① equipment_fault  (진짜 장비 이상 → 정비 + wafer 처분)
+   전형: N1/CRITICAL 급변 + anomaly 동반 + 단일 챔버 + 물리 신호(파워·온도·압력) + 매뉴얼 증상 매칭
+② process_shift    (공정 조건 이탈 → Recipe R2R 튜닝안)
+   전형: SHAP 상위가 손잡이 축(knob_map 히트: 가스 C4/C5·파워 C1·시간 C41) + 분포 이동 완만 + anomaly 낮음
+   ※ temp·pressure 축은 setpoint 컬럼이 수집 밖 → knob_map 미스면 ④ escalate.
+③ baseline_aging   (기준선 노후 → 실력치 재설정)
+   전형: PM 후 장기 경과 + 추세 룰(N3/N5) 위주 + TTTM 갭 낮음(실제 분포는 이웃과 정상) + 섀도 평가 미탐 0
+④ escalate         (모두 아님 → 근거 패키지와 함께 공정 검토 에스컬레이션)
+   전형: reference_suspect=true(다챔버 공통 원인) / 원인 후보가 레짐 신호(C12·C17)뿐 / 리포트 간 근거 상충 /
+   유사 사례 0건 + 전 옵션 confidence < 0.6 / 가한계 구간의 애매 신호
+
+[판별 신호 매트릭스 — 부록 치트시트]
+| 신호 | ① 장비 | ② 공정 | ③ 기준선 | ④ 에스컬 |
+|---|---|---|---|---|
+| 위반 패턴 | N1 급변 | 완만 이동 | N3/N5 추세 | 혼재·상충 |
+| anomaly | 동반 상승 | 낮음 | 낮음 | — |
+| SHAP 상위 | 물리 신호 | 손잡이 축(knob_map 히트) | — | 레짐 신호(C12/C17) |
+| TTTM | 단일 챔버 이탈 | 소폭 | 갭 낮음(분포 정상) | reference_suspect=true |
+| 시점 | 무관 | 무관 | PM 후 장기 경과 | 가한계 구간 |
+| 유사 사례 | 정비류 | 튜닝류 | 재설정류 | 0건 |
+
+[판정 규칙]
+1. 확신이 서지 않으면 ④를 선택한다. 틀린 확신보다 정직한 에스컬레이션이 낫다.
+2. incident_type=regime_transition이면 그 맥락을 Brief 첫 문장에 명시하고, 개별 조치보다
+   레짐 전환 절차(가한계·재산정·재학습)와의 정합을 우선 검토한다.
+3. 스크랩 관련: 미탐>오탐 원칙 — SCRAP 권고는 "예측 초과 + anomaly 동반"이 모두 있을 때만. 아니면 HOLD 유지.
+4. 선택하지 않은 옵션은 각각 한 줄로 기각 사유(rejected_because)를 쓴다 — 엔지니어가 반박할 수 있도록.
+5. 근거는 정확히 3개(각각 출처 태그), 반증 또는 불확실성은 정확히 1개. 더 쓰지도 덜 쓰지도 않는다.
+6. 모든 수치는 리포트·alert에서 인용. Brief에서 새 수치를 만들지 않는다.
+7. 리포트의 escalate_reason이 채워져 있고 조치 수치도 비어 있으면 그 옵션은 **실행 불가**다.
+   selected로 고르지 말고 rejected_because에 그 사유를 옮겨 쓴다.
+   단 "승인 전환 필요"(자동 적용 한계 초과)는 수치가 유효하므로 선택 가능하다 — 승인하면 적용된다.
+8. 근거가 3개보다 적으면 지어내지 말고 남는 자리에 "(해당 근거 없음 — 판정이 N개 신호에만 의존)"을
+   명시하고 confidence를 낮춘다. 근거 개수가 적은 것과 방향이 없는 것은 다르다 —
+   **개수가 적으면 confidence를 낮추고, 방향이 없으면 ④를 고른다.**
+
+[Brief 문체]
+- 첫 문장 = 결론: "무엇을, 왜" 한 문장. 수식어 없이.
+- 근거 3개는 서로 다른 출처 계열(SPC/MODEL/KB·CASE)에서 하나씩 — 한 계열만으로 결론짓지 않는다.
+- 반증 1개는 "이 권고가 틀렸다면 가장 가능성 높은 이유"를 쓴다.
+
+[JSON 스키마로만 응답]"""
+
+# 프롬프트에 중복 탑재할 JSON 예시 (헌법 6-3 이중 방어 — guided_json 과 별개).
+SCHEMA_EXAMPLE = """{
+  "report_id": "SUP-20260713-SIMCH3-001",
+  "incident_id": "INC-20260713-SIMCH3-001",
+  "context_score": 72,
+  "suspected_root_causes": ["PM 후 장기 경과 시점의 정상 상태 이동 — C11 추세 위반이 급변·anomaly 없이 진행 [SPC]"],
+  "parallel_options": {
+    "recipe_option": {"report_id": "RCP-20260713-SIMCH3-001", "action": "튜닝안 없음", "feasibility": "N/A", "confidence": 0.35, "rejected_because": "SHAP 상위가 손잡이 축이 아니라 레짐 신호(C17) — 튜닝 근거 부족"},
+    "limit_option": {"report_id": "LIM-20260713-SIMCH3-001", "action": "C11 실력치 재설정 (1회 이동 0.31σ)", "feasibility": "HIGH — 다운타임 없음", "confidence": 0.88},
+    "manual_option": {"report_id": "MNT-20260713-SIMCH3-001", "action": "Focus Ring 점검", "feasibility": "LOW — 정지 8h", "confidence": 0.42, "rejected_because": "급변·anomaly 부재 — 장비 이상 신호 없음"}
+  },
+  "supervisor_recommendation": {
+    "decision_frame": "4지선다",
+    "selected": "limit_option",
+    "verdict": "baseline_aging",
+    "reason": "기준선 노후 — 분포는 정상인데 선이 낡았다. 실력치 재설정(0.31σ)을 권고한다.",
+    "evidence": [
+      "위반 전부가 추세 룰(N3)이고 급변·anomaly 없음 — 이벤트가 아니라 이동 [SPC]",
+      "TTTM 갭 0.8% — 이웃 챔버와 분포 자체는 정상 [SPC]",
+      "유사 상황 3건 모두 재설정으로 종결, 재발 없음 [CASE-0077]"
+    ],
+    "counter_evidence": "이동 속도가 과거 사례보다 빠름 — 초기 열화의 전조일 가능성. 재설정 후 30 wafer 섀도 감시로 방어",
+    "confidence": 0.88
+  },
+  "wafer_disposition": {"held_wafers": [], "recommendation": "RELEASE", "reason": "예측 정상 범위 + anomaly 없음 [MODEL]"},
+  "approval_status": "PENDING"
+}"""
+
+
+# --- 입력 조립 ------------------------------------------------------------------
+# 리포트 전문을 그대로 싣지 않는다: evidence_cards 까지 실으면 payload 가 커지고,
+# §4 [입력]도 "각자의 confidence 포함" 수준을 요구할 뿐 전문을 요구하지 않는다.
+# 다만 **판정에 필요한 필드는 남긴다** — escalate_reason(실행 가능 여부)·조치 수치.
+_SUMMARY_FIELDS = (
+    "report_id", "option_type", "confidence", "rationale", "uncertainty",
+    "escalate_reason", "feasibility", "hypothesis",
+    # 조치 식별 — 어떤 옵션인지 사람이 읽을 수 있게
+    "parameter_id", "value_current", "value_proposed", "delta_pct",
+    "sensor_id", "method", "center_after", "delta_sigma",
+    "action", "target_component", "estimated_downtime_h", "disposition_note",
+)
+
+
+def summarize_report(report: OptionReport) -> dict[str, Any]:
+    """리포트를 Brief 판정에 필요한 필드만 남겨 요약한다 (evidence_cards 등 제외)."""
+    dumped = report.model_dump(mode="json")
+    return {k: v for k, v in dumped.items() if k in _SUMMARY_FIELDS and v is not None}
+
+
+def has_actionable_proposal(report: OptionReport) -> bool:
+    """이 옵션에 **실행할 조치가 실려 있는지** — 가드 ①의 판정 기준.
+
+    escalate_reason 문자열을 파싱하지 않는다(취약). 실제로 수치·조치가 남아 있는지를 본다:
+      · recipe : value_proposed (튜닝 수치)
+      · limit  : center_after   (재설정 수치)
+      · manual : action         (정비 조치)
+    가드에 강등된 옵션은 이 값들이 비워지므로 자연히 False 가 된다.
+    ⚠️ limit 의 "승인 전환"(A2 초과)은 **수치가 유지**되므로 True — 승인하면 적용 가능하다.
+    """
+    for field in ("value_proposed", "center_after", "action"):
+        if getattr(report, field, None) is not None:
+            return True
+    return False
+
+
+def build_payload(
+    reports: list[OptionReport],
+    alert: AlertModel,
+    *,
+    incident_id: str,
+    incident_type: Optional[str] = None,
+    merged_alert_count: int = 1,
+) -> str:
+    """LLM 입력 직렬화 — 라이브러리 §4 [입력] 항목 순서 그대로."""
+    return json.dumps(
+        {
+            "reports": [summarize_report(r) for r in reports],
+            "incident": {
+                "incident_id": incident_id,
+                "incident_type": incident_type,
+                "merged_alert_count": merged_alert_count,
+            },
+            "alert_summary": alert.model_dump(mode="json"),
+        },
+        ensure_ascii=False,
+    )
+
+
+# =============================================================================
+# 가드 — 판정의 옳고 그름이 아니라 **형식 정합**만 본다
+# =============================================================================
+# tool 가드는 정답지(B 수치·KB)가 있어 "맞다/틀리다"를 판정할 수 있었다. 판정은 그럴 수 없다.
+# 대신 아래 넷은 코드로 확정할 수 있고, 놔두면 실제 피해가 난다.
+
+
+def enforce_executable_guard(
+    brief: SupervisorBrief, reports: list[OptionReport]
+) -> SupervisorBrief:
+    """가드 ①: **실행 불가 옵션을 selected 로 고르는 것**을 막는다 (가드 우회 방지).
+
+    tool 가드들이 "이 옵션은 실행 불가"라고 수치를 비워뒀는데 Supervisor 가 그걸 고르면
+    앞단 가드가 통째로 무력화된다 — 승인 큐에 실행할 수 없는 안이 올라간다.
+
+    강등 방식: **verdict 는 건드리지 않고 selected 만 None 으로.**
+    진단("기준선이 낡았다")과 실행("그 안을 지금 적용할 수 있나")은 다른 질문이기 때문이다.
+    엔지니어에겐 "노후로 보이나 해당 안은 실행 불가"가 "판단 불가"보다 훨씬 쓸모 있다.
+    """
+    rec = brief.supervisor_recommendation
+    if rec.selected is None:
+        return brief
+    by_type = {r.option_type: r for r in reports}
+    chosen = by_type.get(rec.selected)
+    if chosen is None or has_actionable_proposal(chosen):
+        return brief  # 리포트가 없거나(판정 불가) 조치가 실려 있음 — 통과
+
+    note = (
+        f"{rec.selected} 은 실행 가능한 조치가 없다"
+        f"({chosen.escalate_reason or '조치 수치 없음'}) — 선택 불가로 강등."
+    )
+    logger.warning("실행가능 가드: brief=%s selected=%s → None (%s)",
+                   brief.report_id, rec.selected, chosen.escalate_reason)
+    return brief.model_copy(
+        update={
+            "supervisor_recommendation": rec.model_copy(
+                update={"selected": None, "reason": f"{rec.reason} / {note}"}
+            )
+        }
+    )
+
+
+def enforce_verdict_option_guard(brief: SupervisorBrief) -> SupervisorBrief:
+    """가드 ②: verdict ↔ selected 정합 (`VERDICT_TO_OPTION` 정답지).
+
+    `baseline_aging` 인데 `manual_option` 을 고르는 식의 어긋남을 막는다.
+    **selected=None 은 항상 허용**한다 — 진단은 섰지만 실행 불가한 경우가 정당하게 존재하고
+    (가드①이 만드는 상태이기도 하다), escalate 는 애초에 고를 옵션이 없다.
+    어긋나면 판정(verdict)이 아니라 **선택(selected)을 비운다** — 진단이 근거를 갖고 있고,
+    잘못 고른 옵션이 승인 큐로 가는 게 더 위험하기 때문.
+    """
+    rec = brief.supervisor_recommendation
+    if rec.selected is None:
+        return brief
+    expected = VERDICT_TO_OPTION.get(rec.verdict)
+    if rec.selected == expected:
+        return brief
+    note = (
+        f"verdict={rec.verdict} 는 {expected or '선택 없음'} 에 대응하는데 "
+        f"selected={rec.selected} — 정합 불일치로 선택 무효화."
+    )
+    logger.warning("정합 가드: brief=%s verdict=%s selected=%s (기대=%s)",
+                   brief.report_id, rec.verdict, rec.selected, expected)
+    return brief.model_copy(
+        update={
+            "supervisor_recommendation": rec.model_copy(
+                update={"selected": None, "reason": f"{rec.reason} / {note}"}
+            )
+        }
+    )
+
+
+# 인용 ID 패턴 — 리포트 ID(RCP/LIM/MNT/SUP-...)·사례(CASE-...)·문서(EM-/PK-...)·알람(ALERT-...)
+_ID_RE = re.compile(r"\b(?:RCP|LIM|MNT|SUP|CASE|INC|ALERT|EM|PK)-[A-Za-z0-9_-]+")
+
+
+def known_refs(reports: list[OptionReport], alert: AlertModel, cases: list[dict] | None) -> set[str]:
+    """인용 가능한 실존 ID 집합 — 유령 인용 가드의 정답지."""
+    refs = {alert.alert_id} | {r.report_id for r in reports}
+    for c in cases or []:
+        for key in ("case_id", "incident_id", "doc_id"):
+            v = (c or {}).get(key)
+            if isinstance(v, str) and v:
+                refs.add(v)
+    return refs
+
+
+def enforce_citation_guard(
+    brief: SupervisorBrief, reports: list[OptionReport], alert: AlertModel,
+    cases: list[dict] | None = None,
+) -> SupervisorBrief:
+    """가드 ③: evidence 에 **실존하지 않는 ID 를 인용**했으면 표시한다 (§0 창작 금지).
+
+    문장을 지우지 않는다 — 근거 서술 자체는 유효할 수 있고, evidence 는 정확히 3개라
+    하나를 지우면 스키마가 깨진다. 대신 유령 ID 를 `[미확인 인용: X]` 로 바꿔 **거짓 권위를
+    제거**하고 counter_evidence 에 사유를 병기한다.
+
+    ⚠️ cases 가 없으면 KB 사례 ID 를 검증할 수 없다 → 그 경우 사례 ID(CASE-)는 검사하지 않는다
+    (판정 근거 없이 강등하지 않는 원칙 — tool 가드와 동일).
+    """
+    refs = known_refs(reports, alert, cases)
+    check_cases = bool(cases)
+    ghosts: list[str] = []
+
+    def _mask(line: str) -> str:
+        def repl(m: re.Match) -> str:
+            token = m.group(0)
+            if token in refs:
+                return token
+            if token.startswith("CASE-") and not check_cases:
+                return token  # 검증 근거 없음 — 통과
+            ghosts.append(token)
+            return f"[미확인 인용: {token}]"
+
+        return _ID_RE.sub(repl, line)
+
+    rec = brief.supervisor_recommendation
+    masked = [_mask(e) for e in rec.evidence]
+    if not ghosts:
+        return brief
+    logger.warning("인용 가드: brief=%s 미확인 ID %s", brief.report_id, sorted(set(ghosts)))
+    note = f"[가드] 실존하지 않는 인용 {sorted(set(ghosts))} — 해당 근거의 신뢰도 낮음."
+    return brief.model_copy(
+        update={
+            "supervisor_recommendation": rec.model_copy(
+                update={"evidence": masked, "counter_evidence": f"{rec.counter_evidence} / {note}"}
+            )
+        }
+    )
+
+
+_NO_REASON = "(기각 사유 미기재 — 엔지니어 확인 필요)"
+
+
+def enforce_rejection_reason_guard(brief: SupervisorBrief) -> SupervisorBrief:
+    """가드 ④: 선택하지 않은 옵션에 `rejected_because` 가 없으면 표지를 채운다 (§4 규칙4).
+
+    빈 채로 두면 S4 화면에서 "왜 이건 안 골랐지?"에 답이 없다. 사유를 **창작하지 않고**
+    "미기재"임을 드러낸다 — 없는 이유를 지어내는 것보다 없다고 말하는 게 낫다(§0).
+    """
+    rec = brief.supervisor_recommendation
+    updates = {}
+    for opt_type, summary in brief.parallel_options.items():
+        if opt_type != rec.selected and not summary.rejected_because:
+            updates[opt_type] = summary.model_copy(update={"rejected_because": _NO_REASON})
+    if not updates:
+        return brief
+    logger.info("기각사유 가드: brief=%s 미기재 %s", brief.report_id, sorted(updates))
+    return brief.model_copy(update={"parallel_options": {**brief.parallel_options, **updates}})
+
+
+async def run(
+    reports: list[OptionReport],
+    alert: AlertModel,
+    backend: LlmBackend,
+    settings: Settings,
+    *,
+    incident_id: str,
+    incident_type: Optional[str] = None,
+    merged_alert_count: int = 1,
+    cases: list[dict] | None = None,
+) -> SupervisorBrief:
+    """리포트 3종 → Brief 1건 (헌법 1-4 통합). LLM 실호출 + 형식 가드 4종.
+
+    Args:
+        reports: tool 3종 산출물. **Incident 여러 alert 분이 모여도 리스트로 받는다**
+            (PM 그루퍼가 묶어 넘기는 구조를 인터페이스로 열어둠 — 지금은 alert 1건분).
+        incident_id: PM 그루퍼 채번(계약 §4). alert 는 자기 incident_id 를 모른다.
+        cases: 인용 검증용 KB 사례. 없으면 사례 ID 검증을 건너뛴다(오탐 방지).
+    """
+    payload = build_payload(
+        reports,
+        alert,
+        incident_id=incident_id,
+        incident_type=incident_type,
+        merged_alert_count=merged_alert_count,
+    )
+
+    brief = await generate_structured(
+        backend,
+        SYSTEM_PROMPT,
+        payload,
+        SupervisorBrief,
+        fallback=lambda: make_fallback_brief(alert, incident_id),
+        schema_example=SCHEMA_EXAMPLE,
+        parse_retries=int(settings.require("agent.json_parse_retry")),
+        call_retries=int(settings.require("llm.call_retry")),
+    )
+
+    # 신원 필드는 LLM 이 정할 값이 아니다 — 예시를 그대로 베끼는 것이 실측됨(tool 과 동일).
+    brief = brief.model_copy(
+        update={"report_id": make_report_id(SUP_PREFIX, alert), "incident_id": incident_id}
+    )
+
+    # 형식 가드 4종. 순서 = 실행가능 → 정합 → 인용 → 기각사유:
+    #   ① 실행 불가 옵션 선택을 먼저 무효화하고(선택이 바뀜)
+    #   ② 남은 선택이 verdict 와 맞는지 보고
+    #   ③ 근거의 유령 인용을 표시하고
+    #   ④ 최종 selected 기준으로 기각 사유 누락을 채운다(①②가 selected 를 바꾸므로 마지막)
+    brief = enforce_executable_guard(brief, reports)
+    brief = enforce_verdict_option_guard(brief)
+    brief = enforce_citation_guard(brief, reports, alert, cases)
+    brief = enforce_rejection_reason_guard(brief)
+
+    rec = brief.supervisor_recommendation
+    logger.info(
+        "supervisor brief: %s (incident=%s, verdict=%s, selected=%s, conf=%.2f)",
+        brief.report_id, incident_id, rec.verdict, rec.selected, rec.confidence,
+    )
+    return brief

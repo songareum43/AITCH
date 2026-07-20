@@ -28,6 +28,7 @@ from .alert import AlertModel, Window
 RCP_PREFIX = "RCP"  # recipe_option
 LIM_PREFIX = "LIM"  # limit_option
 MNT_PREFIX = "MNT"  # manual_option
+INC_PREFIX = "INC"  # incident (PM 그루퍼 채번이 정본 — C 는 미주입 시 임시 채번만)
 
 
 def chamber_token(chamber_id: str) -> str:
@@ -239,9 +240,10 @@ class SupervisorRecommendation(BaseModel):
     )
     verdict: Verdict = Field(..., description="4지선다 판정 — 부록 치트시트 기준")
     reason: str = Field(..., description="판정 사유 한 문단 (엔지니어가 30초에 읽는다)")
-    # 계약 v4.6 확장필드는 evidence[3]·counter_evidence[1] — 개수를 **스키마로 강제**한다.
-    # 느슨하게 두면 tool 마다 2개/4개가 섞여 S4 화면 레이아웃과 채점 기준이 흔들린다.
-    # (§5 EvidenceCard 가 min/max 로 강제하는 것과 같은 기준 — 일관성)
+    # 계약 v4.6 원문: Brief(§6)에 `evidence[]`(**정확히 3**)·`counter_evidence`(정확히 1).
+    # Brief 는 S4 화면에 3줄로 렌더되므로(30초 화면) 개수가 고정이어야 레이아웃이 안 흔들린다.
+    # ⚠️ §5 EvidenceCard 의 2~4개(범위)와 **다른 정책이다** — 카드는 "충분한가"(범위+출처 2종↑),
+    #    Brief 는 "읽히는가"(고정 3). 한쪽을 바꿀 때 다른 쪽을 따라 바꾸지 말 것.
     # ⚠️ 강제의 대가: LLM 이 개수를 어기면 Brief 전체가 §6 fallback 으로 죽는다.
     #    ADR-31 방향("수정 없이 진행, 드랍률 >10% 면 조정")대로 **먼저 강제하고 실측**한다.
     #    완화 순서(합의): 재시도 → 정규화 레이어 → 필수/선택 분리.
