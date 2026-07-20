@@ -100,7 +100,6 @@
 [입력]
 - alert: fdc.alert 원문
 - recalc: B 실력치 엔진 산출 (method: sigma|quantile, center/ucl/lcl before·after, delta_sigma, 섀도 평가 결과) ← 수치의 유일한 소스
-- chamber_context: pm_count, 마지막 개방 후 wafer 수, provisional(가한계) 여부
 - cases: 유사 사례
 
 [작성 규칙]
@@ -112,7 +111,8 @@
    "이 센서 그룹은 분포가 비정규(치우침)라 ±3σ 대신 분위수 기반 관리선을 사용한다(헌법 1-1 예외 2).
     승인 후에도 Scorecard 미탐 0건 가드가 유지되며, 미탐 발생 시 ±3σ로 자동 회귀한다."
 3. "기준선 노후" 판단의 전형 신호를 근거에 명시: PM 이후 경과, 추세 룰(N3/N5) 위주 위반, TTTM 갭 낮음(분포 자체는 정상).
-4. provisional(가한계) 구간이면 — 정기 재설정안을 내지 말고 escalate_reason에 "가한계 Phase 진행 중 — Phase 2 정식 재산정 대기"를 쓴다.
+4. recalc.trigger_type="provisional"(가한계 Phase 0~1)이면 — 정기 재설정안을 내지 말고
+   escalate_reason에 "가한계 Phase 진행 중 — Phase 2 정식 재산정 대기"를 쓴다.
 5. 섀도 평가에서 missed_detection > 0이면 confidence를 0.5 이하로 낮추고 사유를 쓴다 (미탐>오탐 원칙).
 
 [JSON 스키마로만 응답]
@@ -153,7 +153,6 @@
 - alert: fdc.alert 원문 (특히 severity, anomaly 계열, 급변 패턴)
 - manual_hits: Error Manual 검색 결과 (증상→원인→조치, doc_id·페이지)
 - cases: 유사 사례 (조치·다운타임·성공 여부)
-- chamber_context: pm_count, 개방 후 경과, 최근 정비 이력
 
 [작성 규칙]
 1. 조치는 manual_hits와 cases에 나온 것만 제안한다. 매뉴얼에 없는 정비 절차를 창작하지 않는다.
@@ -200,7 +199,6 @@
 - reports: 리포트 3종 (recipe_option / limit_option / manual_option — 각자의 confidence 포함)
 - incident: incident_id, incident_type(regime_transition 여부), 병합된 alert 수, 시간창
 - alert_summary: 대표 alert (violations·tttm·context_score·prediction_context)
-- chamber_context: pm_count, 개방 후 경과 wafer, provisional(가한계) 여부
 
 [판정 프레임 — 4지선다. 반드시 하나만 선택]
 ① equipment_fault  (진짜 장비 이상 → 정비 + wafer 처분)

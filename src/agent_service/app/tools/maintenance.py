@@ -39,7 +39,6 @@ SYSTEM_PROMPT = """[역할] 장비 이상 가능성에 대한 정비 조치안 �
 - alert: fdc.alert 원문 (특히 severity, anomaly 계열, 급변 패턴)
 - manual_hits: Error Manual 검색 결과 (증상→원인→조치, doc_id·페이지)
 - cases: 유사 사례 (조치·다운타임·성공 여부)
-- chamber_context: pm_count, 개방 후 경과, 최근 정비 이력
 
 [작성 규칙]
 1. 조치는 manual_hits와 cases에 나온 것만 제안한다. 매뉴얼에 없는 정비 절차를 창작하지 않는다.
@@ -96,27 +95,11 @@ def build_case_query(alert: AlertModel) -> str:
     return " ".join(t for t in parts if t).strip()
 
 
-def build_chamber_context(alert: AlertModel) -> dict[str, Any]:
-    """chamber_context (§3 [입력]) — pm_count·개방 후 경과·최근 정비 이력.
-
-    ⚠️ 정본은 Postgres(chamber 상태·정비 이력)이나 조회 경로가 아직 없다. 없는 값은 None 으로
-    **명시**한다 — 숨기면 LLM 이 "PM 후 경과가 길다" 같은 근거를 지어낼 여지가 생긴다(§0).
-    """
-    return {
-        "chamber_id": alert.chamber_id,
-        "pm_count": None,  # TODO(Postgres 연결): PM 사이클 카운트
-        "wafers_since_open": None,  # TODO(Postgres 연결): 마지막 개방 후 경과
-        "recent_maintenance": None,  # TODO(Postgres 연결): 최근 정비 이력
-        "_source": "stub — Postgres chamber 상태·정비 이력 미연결",
-    }
-
-
 def build_payload(
     alert: AlertModel,
     *,
     manual_hits: list[dict[str, Any]] | None = None,
     cases: list[dict[str, Any]] | None = None,
-    chamber_context: dict[str, Any] | None = None,
 ) -> str:
     """LLM 입력(user 메시지) 직렬화 — 라이브러리 §3 [입력] 항목 순서 그대로."""
     return json.dumps(
@@ -124,7 +107,6 @@ def build_payload(
             "alert": alert.model_dump(mode="json"),
             "manual_hits": manual_hits or [],
             "cases": cases or [],
-            "chamber_context": chamber_context,
         },
         ensure_ascii=False,
     )
@@ -231,10 +213,7 @@ async def run(
         cases: historical_case 검색 결과(근거 ④). None/[] 이면 D5 정책대로 "사례 없음" 명시.
             manual_hits·cases 가 모두 비면 §6 KB 미커버 경로(action=null)로 간다.
     """
-    chamber_context = build_chamber_context(alert)
-    payload = build_payload(
-        alert, manual_hits=manual_hits, cases=cases, chamber_context=chamber_context
-    )
+    payload = build_payload(alert, manual_hits=manual_hits, cases=cases)
 
     report = await generate_structured(
         backend,

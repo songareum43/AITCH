@@ -36,7 +36,6 @@ SYSTEM_PROMPT = """[역할] 기준선(실력치) 노후에 대한 재설정안 �
 [입력]
 - alert: fdc.alert 원문
 - recalc: B 실력치 엔진 산출 (method: sigma|quantile, center/ucl/lcl before·after, delta_sigma, 섀도 평가 결과) ← 수치의 유일한 소스
-- chamber_context: pm_count, 마지막 개방 후 wafer 수, provisional(가한계) 여부
 - cases: 유사 사례 (서사 — 무슨 일이 있었나)
 - limit_logs: 그 사례들의 실제 재설정 조치 기록 (정밀 수치 — 얼마나 바꿨고 섀도가 어땠나).
   cases와 incident_id로 짝지어져 있다.
@@ -50,7 +49,8 @@ SYSTEM_PROMPT = """[역할] 기준선(실력치) 노후에 대한 재설정안 �
    "이 센서 그룹은 분포가 비정규(치우침)라 ±3σ 대신 분위수 기반 관리선을 사용한다(헌법 1-1 예외 2).
     승인 후에도 Scorecard 미탐 0건 가드가 유지되며, 미탐 발생 시 ±3σ로 자동 회귀한다."
 3. "기준선 노후" 판단의 전형 신호를 근거에 명시: PM 이후 경과, 추세 룰(N3/N5) 위주 위반, TTTM 갭 낮음(분포 자체는 정상).
-4. provisional(가한계) 구간이면 — 정기 재설정안을 내지 말고 escalate_reason에 "가한계 Phase 진행 중 — Phase 2 정식 재산정 대기"를 쓴다.
+4. recalc.trigger_type="provisional"(가한계 Phase 0~1)이면 — 정기 재설정안을 내지 말고
+   escalate_reason에 "가한계 Phase 진행 중 — Phase 2 정식 재산정 대기"를 쓴다.
 5. 섀도 평가에서 missed_detection > 0이면 confidence를 0.5 이하로 낮추고 사유를 쓴다 (미탐>오탐 원칙).
    현재 재산정의 섀도 평가가 아직 없으면(recalc.shadow_eval 미산출), limit_logs의 **과거 섀도 실적**을
    근거로 쓴다 — "같은 센서 재설정 시 과거 오탐 N% 감소·미탐 M건" 형태로 인용하고, 그것이 현재
@@ -147,22 +147,6 @@ def fetch_recalc(alert: AlertModel, settings: Settings) -> dict[str, Any] | None
     return _stub_recalc_api(alert)
 
 
-def build_chamber_context(alert: AlertModel) -> dict[str, Any]:
-    """chamber_context (§2 [입력]) — pm_count·개방 후 wafer 수·가한계 여부.
-
-    ⚠️ 정본은 Postgres(chamber 상태 테이블)이나 조회 경로가 아직 없다. 지금은 alert 에서
-    확인 가능한 것만 싣고 나머지는 None 으로 **명시**한다 — "없음"을 숨기지 않아야
-    LLM 이 §0 불확실성 원칙대로 정직하게 반응한다(규칙3 근거를 못 쓰면 안 쓴다).
-    """
-    return {
-        "chamber_id": alert.chamber_id,
-        "pm_count": None,  # TODO(Postgres 연결): PM 사이클 카운트
-        "wafers_since_open": None,  # TODO(Postgres 연결): 마지막 개방 후 wafer 수
-        "provisional": None,  # TODO(B5-1/B6-3 연동): 가한계 Phase 진행 여부 — 규칙4 판정 근거
-        "_source": "stub — Postgres chamber 상태 미연결",
-    }
-
-
 def build_case_query(alert: AlertModel) -> str:
     """historical_case 검색어 — 룰+서술 포함(recipe 1-3 실측과 동일 성질의 컬렉션).
 
@@ -180,7 +164,6 @@ def build_payload(
     alert: AlertModel,
     *,
     recalc: dict[str, Any] | None = None,
-    chamber_context: dict[str, Any] | None = None,
     cases: list[dict[str, Any]] | None = None,
     limit_logs: list[dict[str, Any]] | None = None,
 ) -> str:
@@ -189,7 +172,6 @@ def build_payload(
         {
             "alert": alert.model_dump(mode="json"),
             "recalc": recalc,
-            "chamber_context": chamber_context,
             "cases": cases or [],
             "limit_logs": limit_logs or [],
         },
@@ -285,17 +267,18 @@ def enforce_reset_cap_guard(
 # --- 가드 ③: 가한계(provisional) 가드 — Phase 진행 중엔 정기 재설정 금지 (§2 규칙4·R2) -------
 # 가한계 구간에서 정기 재설정을 끼워 넣으면 Phase 2 정식 재산정 절차가 훼손된다.
 # 프롬프트 규칙4 가 지시하지만 LLM 이 어길 수 있으므로 코드로 강제한다.
-def enforce_provisional_guard(
-    report: LimitOption, chamber_context: dict[str, Any] | None
-) -> LimitOption:
-    """provisional=True 면 재설정안을 강등한다 — Phase 2 정식 재산정 대기.
+def enforce_provisional_guard(report: LimitOption, recalc: dict[str, Any] | None) -> LimitOption:
+    """recalc.trigger_type="provisional" 이면 재설정안을 강등한다 — Phase 2 정식 재산정 대기.
 
-    provisional 이 None(미연결/미확인)이면 판정 근거가 없어 강등하지 않는다(오탐 방지).
+    판정 근거는 **B 가 주는 trigger_type** 이다(db/init.sql:187 에 provisional 값 등재 — B6-3).
+    C 가 챔버 상태를 따로 읽어 판정하지 않는다: 가한계 Phase 는 B6-3 소유이고, C 가 원데이터로
+    같은 판단을 다시 하면 B 와 어긋난다("정량은 B, 근거는 C" 경계).
+    trigger_type 이 없으면 판정 근거가 없어 강등하지 않는다(오탐 방지).
     """
     if not _has_numbers(report):
         return report
-    if (chamber_context or {}).get("provisional") is not True:
-        return report  # False 또는 판정 불가 — 통과
+    if (recalc or {}).get("trigger_type") != "provisional":
+        return report  # 정기/사건/Qual 또는 판정 불가 — 통과
     logger.warning("가한계 가드 강등: report=%s — Phase 2 정식 재산정 대기", report.report_id)
     return _clear_numbers(
         report,
@@ -323,14 +306,7 @@ async def run(
             벡터 KB 는 서사만 준다 — "얼마나 바꿨고 섀도가 어땠나"는 여기서 온다(app/db.py).
     """
     recalc = fetch_recalc(alert, settings)
-    chamber_context = build_chamber_context(alert)
-    payload = build_payload(
-        alert,
-        recalc=recalc,
-        chamber_context=chamber_context,
-        cases=cases,
-        limit_logs=limit_logs,
-    )
+    payload = build_payload(alert, recalc=recalc, cases=cases, limit_logs=limit_logs)
 
     report = await generate_structured(
         backend,
@@ -355,7 +331,7 @@ async def run(
     report = enforce_reset_cap_guard(
         report, recalc, float(settings.require("limit_engine.reset_delta_max_sigma"))
     )
-    report = enforce_provisional_guard(report, chamber_context)
+    report = enforce_provisional_guard(report, recalc)
 
     logger.debug(
         "limit report: %s (alert %s, method=%s, conf=%.2f)",

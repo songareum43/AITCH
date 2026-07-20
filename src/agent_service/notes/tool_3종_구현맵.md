@@ -32,7 +32,7 @@
 | **ⓐ alert** | `fdc.alert` 원문 (violations·tttm·context_score·prediction_context) | Kafka | **B** (B4-1) | 실측 — 이미 도착 |
 | **ⓑ B 정량 엔진** | `tuning` · `recalc` | API | **B** (B5-4·B4-3) | 수치의 **유일한 소스** — LLM 창작 금지 |
 | **ⓒ KB (근거)** | 서사: `knob_map`·`kb_hits`·`cases`·`manual_hits`<br>정밀: `limit_logs`·`recipe_logs` | **Qdrant 3컬렉션<br>+ Postgres 로그 2종** | **C** | 근거 — 이번 조치의 수치는 아님 |
-| **ⓓ 운영 상태** | chamber 상태·PM 이력·가한계 Phase (`chamber_context`) | Postgres | PM/B | ❌ 조회 경로 없음 |
+| ~~ⓓ 운영 상태~~ | ~~chamber 상태·PM 이력~~ — **폐기 (2026-07-20)**. 아래 2-3 참조 | — | — | C는 원데이터를 받지 않는다 |
 | **ⓔ config** | 가드 임계값 (`params.yaml`) | 파일 | 팀 합의 | 판정 기준 |
 
 > **ⓐ와 ⓑ는 둘 다 B가 준 것이지만 성격이 다르다.** ⓐ는 알람에 실려 이미 도착한 실측이고,
@@ -69,18 +69,41 @@ historical_case 벡터 검색  →  payload.incident_id  →  Postgres 로그  �
 | | **`recipe_logs`** | **ⓒ** PG `recipe_corrections` | **ⓒ** `cases[].incident_id` 로 페어링 | ✅ 648행 |
 | **limit** | `alert` | **ⓐ** | 전문 그대로 | ✅ |
 | | `recalc` | **ⓑ** B4-3 | 스텁은 **ⓐ** `control_limit_upper/lower`에서 σ 역산 | ⚠️ 스텁 |
-| | `chamber_context` | **ⓓ** + **ⓐ** | `chamber_id`만 ⓐ에서, pm_count·wafers_since_open·provisional은 ⓓ | ❌ **null** |
 | | `cases` | **ⓒ** Qdrant `historical_case` | recipe 검색분 재사용 (같은 컬렉션·검색어) | ✅ |
 | | **`limit_logs`** | **ⓒ** PG `limit_corrections` | **ⓒ** `cases[].incident_id` 로 페어링 | ✅ 1,775행 |
 | **maintenance** | `alert` | **ⓐ** | 전문 그대로 (특히 severity·급변 패턴) | ✅ |
 | | `manual_hits` | **ⓒ** Qdrant `error_manual` | 검색어 = **ⓐ** `sensor`+`name`+`description`+**`severity`** | ✅ (검색어 초안) |
 | | `cases` | **ⓒ** Qdrant `historical_case` | 재사용 | ✅ |
-| | `chamber_context` | **ⓓ** + **ⓐ** | 정비 이력은 ⓓ — 미연결 | ❌ **null** |
 | | — | **ⓑ·PG로그 없음** | 정비는 B 정량 API도 조치로그 테이블도 없다 → 정답지가 ⓒ(벡터 검색) | — |
 
 > **`cases` → `*_logs` 페어링은 한 번만 조회해 나눠 쓴다** (`pipeline._fetch_pairing_logs`).
 > `incident_id`가 없는 사례는 조용히 제외되어 서사 근거로만 쓰인다(신규 데이터엔 없을 수 있음 —
 > `kb_schema.yaml:123` "발번 필수"). 페어링 키가 하나도 없으면 **DB를 아예 치지 않는다.**
+
+### 2-3. `chamber_context` 폐기 (2026-07-20) — 왜 없앴나
+
+라이브러리 §2·§3·§4 [입력]에 `chamber_context`(pm_count·개방 후 경과·provisional·정비 이력)가
+있었다(PM 초안, 7/13 인수 — B4-3 엔진이 존재하기 전에 도메인 논리로 작성). **전부 제거했다.**
+
+**이유: C는 원데이터를 받지 않는다.** 필요했던 정보가 전부 *이미 가공된 형태*로 존재한다:
+
+| 알고 싶던 것 | 실제 담당 | 어디에 |
+|---|---|---|
+| 이 챔버만 이상한가 | **TTTM** (fleet median 대비 편차) | **ⓐ** alert `tttm` |
+| PM 후 얼마나 지났나 (마모) | **`cycle_phase`** (early/mid/late) | **ⓒ** `historical_case` payload |
+| PM 직후 문제인가 | **`pattern='post_pm_gap'`** | **ⓒ** `historical_case` payload |
+| 이 챔버가 최근 뭘 정비했나 | **`chamber_id` payload 필터** (index 有) | **ⓒ** `historical_case` |
+| 마모인가 (인과) | **증상→원인→조치** 매칭 | **ⓒ** `error_manual` |
+| PM 사이클 보정 | A7 seasoning 제외·reset_ref 누적 | **ⓑ** B recalc가 이미 반영 |
+| 가한계 구간인가 | **`trigger_type='provisional'`** | **ⓑ** B recalc |
+| 대시보드 표시용 pm_count | `QualVerdictConfirmed` 직접 구독 | Dashboard S2·S7 (C 경유 아님) |
+
+C가 `pm_count`를 직접 받아 판단하면 **B가 이미 한 판단을 다시 하는 것**이고("정량은 B, 근거는 C"
+경계 위반), 대시보드에 실어 나르면 **같은 값이 두 경로로 흘러** 시점 차로 어긋난다.
+
+> 🔎 **후속 개선**: `historical_case` 검색에 `chamber_id` payload 필터가 아직 안 걸려 있다
+> (Qdrant로 전환한 이유가 payload 필터인데 미사용). 걸면 "이 챔버의 정비 이력"이 되지만,
+> 너무 좁히면 사례 0건이 될 수 있어 **EC2 스모크에서 챔버당 사례 수 실측 후 판단**.
 
 ### 2-2. 스텁이 "창작"이 아닌 이유
 
@@ -120,7 +143,7 @@ B 실물이 오면 이 함수 하나만 교체하면 된다. 스텁 도장(`_pro
 |---|---|---|---|
 | **숫자** (규칙1·6) | recalc 수치 창작 / 변조 (σ 포함) | **ⓑ** `recalc` | 창작→무효화 / 변조→B값 교정 |
 | **변동폭 상한** (헌법 1-1ⓐ) | 1회 이동 > A2 **0.5σ** | **ⓑ** `recalc.delta_sigma` vs **ⓔ** `reset_delta_max_sigma` | 재설정안 제거 + escalate |
-| **가한계** (규칙4·R2) | provisional 구간 정기 재설정 | **ⓓ** `chamber_context.provisional` ❌미연결 | 재설정안 제거 + escalate |
+| **가한계** (규칙4·R2) | provisional 구간 정기 재설정 | **ⓑ** `recalc.trigger_type=='provisional'` | 재설정안 제거 + escalate |
 
 > **손잡이 가드 없음** — 실력치엔 '조정 손잡이' 개념이 없다.
 > **단위는 σ가 정본** (B4-4 %→σ). `delta_pct`는 center≈0에서 왜곡되어 [비권장]·기본 null.
@@ -147,7 +170,7 @@ B 실물이 오면 이 함수 하나만 교체하면 된다. 스텁 도장(`_pro
 |---|---|---|
 | 손잡이 | `knob_map` 비었음 | 조회 실패 시 전부 강등되면 무중단이 깨진다 |
 | 변동폭 상한 | `delta_sigma` 없음 | B 미제공 시 σ 판정 불가 |
-| 가한계 | `provisional`이 None | **현재 항상 해당 — Postgres 미연결로 발동 불가** |
+| 가한계 | `trigger_type` 없음 | B recalc 미연결 동안은 판정 불가 — B 규격 확정 시 살아난다 |
 | 출처 | 재료가 하나라도 있음 | 근거 존재 = 프롬프트 소관 |
 | (가드 아님) 로그 페어링 | `incident_id` 0건 / PG 미기동 | 3초 타임아웃 후 빈 결과 — 근거만 얕아지고 파이프라인은 산다 |
 
@@ -163,7 +186,7 @@ B 실물이 오면 이 함수 하나만 교체하면 된다. 스텁 도장(`_pro
 | 4 | **`LimitOption.delta_sigma` 추가 승인** — PM결정요청서 제출 (소비자 = 대시보드 S4, P5-2 7/24 전 필요) | PM |
 | 5 | **현재 재산정의 섀도 평가는 M2(7/24)에 없음** — B5-1b(7/28) 분리. 단 `limit_logs` 과거 섀도 실적으로 §2 규칙5 **부분 대체 가능**(7/20 페어링 후) | 공유 |
 | 6 | **alert에 `anomaly_score` 없음** — §3 규칙2가 요구하는 근거 재료 미도착 | B |
-| 7 | `chamber_context`(ⓓ 운영 상태) 미연결 → **가한계 가드 발동 불가**. 단 가한계 Phase는 B6-3(B 소유)이 관리하므로 **C가 직접 PG를 읽는 게 아니라 B가 주는 게 맞을 수 있음** | B 협의 |
+| 7 | ✅ **`chamber_context` 폐기 (2026-07-20)** — 2-3 참조. 가한계 가드는 `recalc.trigger_type` 기반으로 전환 | — |
 | 8 | **리포트 적재(`agent_reports`·`recipe_corrections`·`limit_corrections`) 태스크 일정표에 0건** — 계약 §5가 "[C 통합 Agent]" 구간으로 적재를 명시하고, §6 트리거("리포트 3종 수합 완료 시 Supervisor 실행")·프론트 S3/S4가 이를 소비. **누락으로 보임** | PM |
 | 9 | `error_manual` 검색어 초안 — recipe 실측(7/18)은 다른 컬렉션 것. EC2 스모크에서 실측 필요 | C (EC2) |
 

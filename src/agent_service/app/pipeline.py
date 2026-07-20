@@ -121,7 +121,7 @@ def _tool_kwargs(tool: AgentTool, recipe_inputs: dict | None, manual_inputs: dic
     각 run 은 재료를 keyword-only 로 받으므로 안 넘기는 tool 은 영향 없다.
 
     · recipe      : knob_map · kb_hits · cases · recipe_logs  (§1)
-    · limit       : cases · limit_logs                        (§2 — recalc·chamber_context 는 tool 자체 조회)
+    · limit       : cases · limit_logs                        (§2 — recalc 는 tool 자체 조회)
     · maintenance : manual_hits · cases                        (§3 — 정비는 조치로그 테이블 없음)
 
     cases·*_logs 는 recipe_inputs 에 함께 담겨 온다(같은 검색·조회분 재사용 — 중복 조회 방지).

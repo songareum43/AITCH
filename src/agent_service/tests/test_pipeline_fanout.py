@@ -616,15 +616,29 @@ def test_limit_reset_cap_guard_no_op_without_delta_sigma() -> None:
 
 
 def test_limit_provisional_guard_blocks_during_phase() -> None:
-    """가한계(provisional) 구간이면 정기 재설정안을 내지 않는다 (§2 규칙4·R2)."""
-    out = limit_tool.enforce_provisional_guard(_limit_report(), {"provisional": True})
+    """가한계 구간이면 정기 재설정안을 내지 않는다 (§2 규칙4·R2).
+
+    판정 근거는 **B가 주는 trigger_type** — C가 챔버 상태를 따로 읽어 판정하지 않는다
+    (가한계 Phase는 B6-3 소유. C가 같은 판단을 다시 하면 B와 어긋난다).
+    """
+    out = limit_tool.enforce_provisional_guard(
+        _limit_report(), {**RECALC_OK, "trigger_type": "provisional"}
+    )
     assert out.center_after is None
     assert "가한계" in out.escalate_reason
 
 
+def test_limit_provisional_guard_no_op_for_periodic() -> None:
+    """정기(periodic) 재산정은 통과 — 가한계일 때만 막는다."""
+    out = limit_tool.enforce_provisional_guard(
+        _limit_report(), {**RECALC_OK, "trigger_type": "periodic"}
+    )
+    assert out.center_after == -302.4
+
+
 def test_limit_provisional_guard_no_op_when_unknown() -> None:
-    """provisional 이 None(미연결)이면 판정 불가 — 강등하지 않는다."""
-    out = limit_tool.enforce_provisional_guard(_limit_report(), {"provisional": None})
+    """trigger_type 이 없으면(B 미연결) 판정 근거가 없어 강등하지 않는다 (오탐 방지)."""
+    out = limit_tool.enforce_provisional_guard(_limit_report(), RECALC_OK)
     assert out.center_after == -302.4
 
 
