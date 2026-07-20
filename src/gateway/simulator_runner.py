@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import re
+import os
 import subprocess
 import sys
 import threading
@@ -112,8 +113,9 @@ class SimulatorRunner:
             if self.is_running():
                 raise RunnerBusy(f"실행 중: {self._meta.get('scenario')} (동시 1개 가드)")
             self._logs.clear()
+            env = {**os.environ, "PYTHONIOENCODING": "utf-8"}  # Windows cp949 깨짐 방지
             self._proc = subprocess.Popen(
-                self._cmd(path, delay, limit), cwd=str(self.root),
+                self._cmd(path, delay, limit), cwd=str(self.root), env=env,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace", bufsize=1)
             self._meta = {"scenario": sid,
