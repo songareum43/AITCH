@@ -59,6 +59,71 @@ export async function fetchPending(): Promise<unknown[] | null> {
   }
 }
 
+// ---------------------------------------------------------------------------
+// P6-3 — S11 시뮬레이터 실배선 (RUN = CLI와 동일 효과, 실패 시 목업 연출 폴백)
+// ---------------------------------------------------------------------------
+export interface SimScenario {
+  id: string;
+  scenario_id?: string;
+  pattern?: string;
+  chambers?: string[];
+  description?: string;
+  ground_truth_type?: string;
+  error?: string;
+}
+export interface SimStatus {
+  running: boolean;
+  scenario: string | null;
+  started_at?: string | null;
+  returncode?: number | null;
+  last_line?: string | null;
+}
+
+export async function fetchScenarios(): Promise<SimScenario[] | null> {
+  try {
+    const r = await fetch("/api/simulator/scenarios", { signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (!r.ok) return null;
+    const b = await r.json();
+    return Array.isArray(b?.scenarios) ? b.scenarios : null;
+  } catch { return null; }
+}
+
+export async function simStatus(): Promise<SimStatus | null> {
+  try {
+    const r = await fetch("/api/simulator/status", { signal: AbortSignal.timeout(TIMEOUT_MS) });
+    return r.ok ? await r.json() : null;
+  } catch { return null; }
+}
+
+export async function simLogs(n = 60): Promise<string[] | null> {
+  try {
+    const r = await fetch(`/api/simulator/logs?n=${n}`, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (!r.ok) return null;
+    const b = await r.json();
+    return Array.isArray(b?.lines) ? b.lines : null;
+  } catch { return null; }
+}
+
+export async function runScenario(id: string, opts?: { delay?: number; limit?: number }):
+  Promise<{ ok: boolean; detail: string }> {
+  try {
+    const r = await fetch(`/api/simulator/scenarios/${encodeURIComponent(id)}/run`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(opts ?? {}), signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    const b = await r.json().catch(() => ({} as any));
+    if (!r.ok) return { ok: false, detail: String(b.detail ?? `HTTP ${r.status}`) };
+    return { ok: true, detail: `기동 — pid ${b.pid ?? "?"}` };
+  } catch { return { ok: false, detail: "게이트 오프라인 — 목업 연출" }; }
+}
+
+export async function stopScenario(): Promise<boolean> {
+  try {
+    const r = await fetch("/api/simulator/stop", { method: "POST", signal: AbortSignal.timeout(TIMEOUT_MS) });
+    return r.ok;
+  } catch { return false; }
+}
+
 /** 수정 값 소프트 가드 — 최종 검증은 엔진(B)·게이트 몫, 프론트는 경고만 (차단 안 함)
  *  "+3.2%" → D6 ±3% / "+0.6σ" → A2 0.5σ */
 export function modifyGuard(v: string): string | null {

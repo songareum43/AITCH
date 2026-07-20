@@ -177,3 +177,50 @@ def approvals_decide(incident_id: str, body: dict = Body(...)) -> dict:
         raise HTTPException(status_code=400, detail=str(e))
     resume_decision(_gate["app"], incident_id, payload)
     return {"incident_id": incident_id, "action": payload["action"], "status": "resumed"}
+
+
+# ---------------------------------------------------------------------------
+# P6-3 — S11 시뮬레이터 실배선 (RUN 버튼 = CLI와 동일 효과)
+# 코어는 gateway/simulator_runner.py (fastapi 무의존) — 여기는 라우트만.
+# ---------------------------------------------------------------------------
+from gateway.simulator_runner import (RunnerBusy, SimulatorRunner,  # noqa: E402
+                                      UnknownScenario)
+
+_runner = SimulatorRunner()
+
+
+@app.get("/simulator/scenarios")
+def simulator_scenarios() -> dict:
+    """시나리오 라이브러리 (src/simulator/scenarios/*.yaml) — S11 목록 소스."""
+    return {"scenarios": _runner.list_scenarios()}
+
+
+@app.get("/simulator/status")
+def simulator_status() -> dict:
+    """실행 상태 (running·scenario·pid·returncode·last_line)."""
+    return _runner.status()
+
+
+@app.get("/simulator/logs")
+def simulator_logs(n: int = 120) -> dict:
+    """producer stdout 링버퍼 tail — S11 주입 로그 패널."""
+    return {"lines": _runner.logs(n)}
+
+
+@app.post("/simulator/scenarios/{sid}/run")
+def simulator_run(sid: str, body: dict = Body(default={})) -> dict:
+    """시나리오 기동 — 동시 1개 가드(409). body: {delay?: float, limit?: int}."""
+    try:
+        return _runner.start(sid,
+                             delay=float(body.get("delay", 0.01)),
+                             limit=int(body.get("limit", 900)))
+    except UnknownScenario as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except RunnerBusy as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+@app.post("/simulator/stop")
+def simulator_stop() -> dict:
+    """실행 중지 (terminate — 데모 허용 범위, 헌법 6-2 주석 참조)."""
+    return _runner.stop()
