@@ -52,6 +52,26 @@ services:
       retries: 5
 
   # ---------------------------------------------------------------------------
+  # 1-1. Kafka 토픽 초기화 (원샷 — 기동 시 6토픽 생성 후 종료)  [2026-07-20 추가]
+  # ---------------------------------------------------------------------------
+  # Kafka는 의도적 무볼륨(스트림 휘발 — 리허설마다 클린 슬레이트, 정본은 PG)이라
+  # 컨테이너 재생성 시 토픽이 사라진다 → 이 서비스가 매 기동마다 자동 복구한다.
+  # 토픽 계약 단일 소스: docs/API_Contract_명세서.md (fdc.<domain> 6종, 헌법 6-4)
+  kafka-init:
+    image: apache/kafka:latest
+    container_name: fdc-kafka-init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "-c"]
+    command: >
+      "for t in fdc.raw fdc.prediction fdc.alert fdc.correction fdc.actual fdc.agent; do
+         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9093
+           --create --if-not-exists --topic $$t --partitions 1 --replication-factor 1;
+       done && echo '✅ fdc.* 6토픽 준비 완료'"
+    restart: "no"
+
+  # ---------------------------------------------------------------------------
   # 2. PostgreSQL (TimescaleDB 대신 가벼운 vanilla PG로 시작)
   # ---------------------------------------------------------------------------
   postgres:
