@@ -5,7 +5,7 @@ train_data.csv를 Row(3초 샘플) 단위로 리플레이하여 가상 챔버 N�
 `fdc.raw` 스트림을 발행한다.
 
 [P3-1 개정 — 2026-07-07, API Contract v4.4/4.5 정합화]
-  - chamber_id = 시뮬레이터가 부여하는 가상 챔버 SIM_CH_1~6
+  - chamber_id = 시뮬레이터가 부여하는 가상 챔버 SIM_CH_1~4 (장비 1대=4PM, 시뮬 스펙 v1.3)
     (구버전의 chamber_id=C6 은 오류 — C6는 Recipe ID)
   - pm_count = 챔버별 C33(RF time) 리셋 감지 카운터 (C33≠pm_count — v4.5 멘토 확정)
   - 계약 필수 필드 추가: lot_id, slot_no, seq_in_step, elapsed_in_step,
@@ -16,7 +16,7 @@ train_data.csv를 Row(3초 샘플) 단위로 리플레이하여 가상 챔버 N�
   - graceful shutdown (SIGINT/SIGTERM — 헌법 6-2)
 
 사용법:
-    python -m src.simulator.kafka_producer                            # 6챔버, 0.1초 간격
+    python -m src.simulator.kafka_producer                            # 4챔버(params E1), 0.1초 간격
     python -m src.simulator.kafka_producer --scenario src/simulator/scenarios/drift_c11.yaml
     python -m src.simulator.kafka_producer --delay 0 --limit 500      # 최대 속도, wafer 500장
     python -m src.simulator.kafka_producer --loop                     # 무한 리플레이
