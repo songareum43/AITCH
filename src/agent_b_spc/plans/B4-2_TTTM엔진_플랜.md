@@ -134,11 +134,11 @@ def reverse_rule(fk, members):        # members = Task2와 동일 집합
     else:                            suspect_sensors.discard(fk)      # #1 래칭 금지
 ```
 - 앵커=각 챔버 center_ref(고정), 자=σ_ref. σ_ref≤EPS·비warm·excluded 챔버는 members에서 이미 제외.
-- 분모=active members. min-active floor는 B6-3(코어 threshold=4 무해).
+- 분모=active members. min-active floor는 B6-3(코어 threshold=3 무해, 챔버 6→4 멘토 2026-07-19).
 - **챔버 reference_suspect = `worst_gk[1:] ∈ suspect_sensors`**(rollup, #1). score는 전 센서 max 유지(#3배경).
 
 - [x] **Step 1: 실패 테스트**:
-  - **발동**: 4/6 챔버 C17 동일방향 >warning → fk suspect=true
+  - **발동**: 3/4 챔버 C17 동일방향 >warning → fk suspect=true *(챔버 6→4, reverse_min 4→3, 2026-07-19)*
   - **해제(#1 래칭)**: 발동 후 해소 point → suspect=false (동일 인스턴스 순차)
   - **reference_suspect 실발동(#1)**: suspect fk일 때 그 fk가 top인 챔버 → `reference_suspect==True`(fleet_key 비교가 실제로 매칭됨을 검증 — 문자열이면 항상 False라 여기서 잡힘)
   - **방향 분리**: 2up+2down → false
