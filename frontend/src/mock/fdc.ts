@@ -234,6 +234,38 @@ export const briefs: Record<string, Brief> = {
   },
 };
 
+/** S4 시스템 제안 — 프라이어 자기 개선 루프 (마커 개정, 모델 갱신 원칙 4호 준용)
+ *  전이 원장(BL2)이 임계(N건 + 오차 개선률) 충족 시 자동 생성 — 승인 경유(자동 개정 금지).
+ *  시뮬 세계 시연: 전이 전부 주입 생성 → "메커니즘 검증" 지위 (주입 공개 원칙, counter에 명시) */
+export interface MarkerProposal {
+  id: string;
+  kind: "prior_marker";
+  title: string;
+  ledgerN: number;                 // 전이 원장 축적 건수
+  current: string;
+  proposed: string;
+  candidates: { marker: string; errPct: number; note?: string }[];
+  /** 프라이어 오차 |추정−실측|/실측 (%) — 회차별 추이 (수렴 곡선) */
+  errTrend: number[];
+  counter: string;
+  guard: string;
+}
+export const markerProposal: MarkerProposal = {
+  id: "PRI-20260720-SIM-001", kind: "prior_marker",
+  title: "프라이어 마커 개정 — C17 단독 → C17+C11(wf_min) 조합",
+  ledgerN: 12,
+  current: "v1 · C17 델타 × 앵커 기울기 (실측 전이 1건 기반 — '추정' 플래그)",
+  proposed: "v2 후보 · C17 + C11 wf_min 2축 회귀 (원장 12건)",
+  candidates: [
+    { marker: "C17 단독 (현행 v1)", errPct: 18.2 },
+    { marker: "C11 wf_min 단독", errPct: 12.4 },
+    { marker: "C17 + C11 조합 (제안 v2)", errPct: 9.1, note: "원장 12건 회귀 — 오차 절반" },
+  ],
+  errTrend: [31, 24, 19, 15, 12, 9],
+  counter: "원장 12건 전부 시뮬 주입 전이 — 실운전 전이 재검증 전까지 '메커니즘 검증' 지위 (주입 공개 원칙)",
+  guard: "개정 시 prior_marker v1→v2 · models/CHANGELOG 기록 · 롤백 = v1 재지정 (물리 미개입 — correction 미발행)",
+};
+
 /** S6 Disposition — HOLD wafer */
 export interface DispoRow {
   wafer: string; lot: string; chamber: string;
@@ -308,13 +340,14 @@ export const scenarios: Scenario[] = [
 /** 알림 벨 — 이벤트 피드 (푸시: 상태 전이만. 결정 대기 스냅샷은 Decision Queue 몫) */
 export interface NotifItem {
   at: string;
-  kind: "incident" | "reopen" | "verifying" | "qual" | "sla";
+  kind: "incident" | "reopen" | "verifying" | "qual" | "sla" | "system";
   text: string;
   sub: string;
   ref: string | null; // incident_id — 있으면 S4로
 }
 export const notifications: NotifItem[] = [
   { at: "방금", kind: "qual", text: "CH4 Qual 판정 — 요란 (4지표 FAIL)", sub: "레짐 전환 Incident 개설 · 가한계 진입", ref: "INC-20260714-CH4-001" },
+  { at: "12m", kind: "system", text: "SYSTEM 제안 — 프라이어 마커 개정 (v1→v2 후보)", sub: "전이 원장 12건 · 오차 18.2→9.1% · 승인 대기", ref: "PRI-20260720-SIM-001" },
   { at: "3m", kind: "sla", text: "CRITICAL SLA 초과 — C11 기준선 노후", sub: "REOPEN 후 30분 경과 · 재승인 대기", ref: "INC-20260713-CH3-001" },
   { at: "8m", kind: "incident", text: "신규 Incident — RF 반사파 급등 (CH3)", sub: "critical 즉시 게이트 · 리포트 수합 중", ref: "INC-20260714-CH3-002" },
   { at: "23m", kind: "reopen", text: "REOPEN — 실력치 재설정 권고", sub: "반려 → 재분석 완료", ref: "INC-20260713-CH3-001" },

@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { briefs, incidentsAll, type Incident } from "../../mock/fdc";
+import { briefs, incidentsAll, markerProposal, type Incident } from "../../mock/fdc";
+import { APPROVER, modifyGuard, postDecision, type DecisionPayload, type GateResult } from "../../live/api";
 
 /** S4 승인 센터 — TypeBot형 가로 선택지 체인 (정의서 v1.6: 쓰기(resume)는 이 체인에서만) */
 const VERDICT_COLOR: Record<string, string> = {
@@ -15,18 +16,36 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
   const [selId, setSelId] = useState(initialId ?? open[0]?.id ?? "");
   const inc: Incident | undefined = open.find((i) => i.id === selId);
   const brief = briefs[selId];
+  // SYSTEM 제안 트랙 (프라이어 마커 개정 — 모델 갱신 원칙 4호 준용, 승인 경유)
+  const isProposal = selId === markerProposal.id;
+  const P = markerProposal;
   const [opt, setOpt] = useState<string | null>(null);
   const [decision, setDecision] = useState<"" | "approve" | "modify" | "reject" | "escalate">("");
   const [reason, setReason] = useState("");
   const [reanalyze, setReanalyze] = useState(true);
   const [modVal, setModVal] = useState("");
   const [done, setDone] = useState(false);
-  const pick = (id: string) => { setSelId(id); setOpt(null); setDecision(""); setDone(false); setReason(""); };
-  const chosen = opt ?? brief?.recommended ?? null;
+  const [busy, setBusy] = useState(false);
+  const [gate, setGate] = useState<GateResult | null>(null);
+  const pick = (id: string) => { setSelId(id); setOpt(null); setDecision(""); setDone(false); setReason(""); setGate(null); };
+  const chosen = opt ?? (isProposal ? "revise" : brief?.recommended ?? null);
   const canConfirm =
     decision === "approve" || decision === "escalate" ||
     (decision === "modify" && modVal.trim() !== "") ||
     (decision === "reject" && reason.trim() !== "");
+  const guard = decision === "modify" ? modifyGuard(modVal) : null;
+
+  // P5-2 실배선 — 확정 = 게이트 resume 실호출 (실패 시 목업 폴백, 화면은 동일 흐름 유지)
+  const confirm = async () => {
+    if (!canConfirm || busy || done) return;
+    setBusy(true);
+    const payload: DecisionPayload = { action: decision as DecisionPayload["action"], ...APPROVER };
+    if (decision === "modify") payload.modified_value = modVal.trim();
+    if (decision === "reject") { payload.reason = reason.trim(); payload.reanalyze = reanalyze; }
+    setGate(await postDecision(selId, payload));
+    setDone(true);
+    setBusy(false);
+  };
 
   return (
     <div className="scr">
@@ -48,13 +67,50 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
               <span className="ss num">{i.chamber} · score {i.score}{i.regime ? " · REGIME" : ""}</span>
             </button>
           ))}
+          {/* SYSTEM 제안 — 자동 개정 금지, 승인 경유 (원칙 4호). 원장 임계 충족 시 자동 생성 */}
+          <div className="cnh num" style={{ marginTop: 10 }}>SYSTEM · 자기 개선 제안</div>
+          <button className={"cinc" + (isProposal ? " on" : "")} onClick={() => pick(P.id)}>
+            <span className="qtick" style={{ background: "var(--mint)" }} />
+            <span className="tt">{P.title}</span>
+            <span className="ss num">{P.id} · 원장 {P.ledgerN}건 · PROPOSAL</span>
+          </button>
         </div>
         <div className="carrow">→</div>
 
         {/* ② 상황·근거 */}
         <div className="cnode wide">
           <div className="cnh num">02 · 판정 & 근거</div>
-          {brief ? (
+          {isProposal ? (
+            <>
+              <div className="verdict">
+                <span className="vp" style={{ background: "var(--mint)" }} />
+                <b>프라이어 자기 개선 — 마커 개정 제안</b>
+                <span className="num" style={{ color: "var(--faint)" }}>원장 {P.ledgerN}건</span>
+              </div>
+              <div className="vreason">{P.current} → {P.proposed}</div>
+              {P.candidates.map((c, i) => (
+                <div className="ev" key={i}>
+                  <i className="num">E{i + 1}</i>
+                  {c.marker} — 프라이어 오차 <b>{c.errPct}%</b>{c.note ? ` (${c.note})` : ""}
+                </div>
+              ))}
+              <div style={{ padding: "6px 2px 2px" }}>
+                <div className="num" style={{ fontSize: 9.5, color: "var(--faint)", marginBottom: 8 }}>
+                  프라이어 오차 추이 (%) — 전이 회차별 · 수렴 곡선
+                </div>
+                {/* 셀 = [바(위로 성장) + 라벨] 세로 스택, 고정 높이 제거 — 겹침 방지 (2026-07-20) */}
+                <div style={{ display: "flex", gap: 5, alignItems: "flex-end" }}>
+                  {P.errTrend.map((v, i) => (
+                    <span key={i} className="num" style={{ display: "grid", justifyItems: "center", gap: 3 }}>
+                      <span style={{ width: 14, height: Math.max(3, Math.round(v * 0.7)), background: "var(--mint)", opacity: .8, borderRadius: 2 }} />
+                      <span style={{ fontSize: 8, color: "var(--faint)" }}>{v}</span>
+                    </span>
+                  ))}
+                </div>
+              </div>
+              <div className="ev counter"><i className="num">반증</i>{P.counter}</div>
+            </>
+          ) : brief ? (
             <>
               <div className="verdict">
                 <span className="vp" style={{ background: VERDICT_COLOR[brief.verdict] }} />
@@ -77,8 +133,21 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
 
         {/* ③ 옵션 3종 */}
         <div className="cnode wide">
-          <div className="cnh num">03 · 옵션 (병렬 리포트 3종)</div>
-          {brief ? brief.options.map((o) => (
+          <div className="cnh num">03 · {isProposal ? "옵션 (마커 결정)" : "옵션 (병렬 리포트 3종)"}</div>
+          {isProposal ? ([
+            { k: "revise", t: "개정 — v2 조합 마커", d: `오차 18.2% → 9.1% · ${P.guard}`, rec: true },
+            { k: "keep", t: "유지 — v1 (C17 단독)", d: "실측 전이 1건 기반 보수 유지 — 실운전 원장 축적 대기", rec: false },
+            { k: "hold", t: "보류 — 원장 추가 축적", d: "N 상향 후 재평가 (제안 재생성 조건 유지)", rec: false },
+          ] as const).map((o) => (
+            <button key={o.k} className={"opt" + (chosen === o.k ? " on" : "")} onClick={() => setOpt(o.k)}>
+              <div className="oh">
+                <span className="atype lim">PRI</span>
+                <b>{o.t}</b>
+                {o.rec && <span className="rec num">추천 1위</span>}
+              </div>
+              <div className="oa">{o.d}</div>
+            </button>
+          )) : brief ? brief.options.map((o) => (
             <button
               key={o.key}
               className={"opt" + (chosen === o.key ? " on" : "") + (o.rejected ? " rej" : "")}
@@ -125,7 +194,12 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
                   </div>
                 </>
               ) : (
-                <input className="cinput" placeholder="수정 값 (예: +3.2%)" value={modVal} onChange={(e) => setModVal(e.target.value)} />
+                <>
+                  <input className="cinput" placeholder="수정 값 (예: +3.2% / +0.4σ)" value={modVal} onChange={(e) => setModVal(e.target.value)} />
+                  {guard && (
+                    <div className="num" style={{ color: "var(--alarm)", fontSize: 10, marginTop: 4 }}>⚠ {guard}</div>
+                  )}
+                </>
               )}
             </div>
           </>
@@ -135,15 +209,24 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
         {/* ⑥ 확정 */}
         <div className="cnode">
           <div className="cnh num">확정</div>
-          <button className="gopill" disabled={!canConfirm || done} style={{ opacity: canConfirm && !done ? 1 : .45 }} onClick={() => setDone(true)}>
-            Command(resume) 실행
+          <button className="gopill" disabled={!canConfirm || done || busy} style={{ opacity: canConfirm && !done && !busy ? 1 : .45 }} onClick={confirm}>
+            {busy ? "게이트 호출 중…" : "Command(resume) 실행"}
           </button>
           {done && (
             <div className="cdone">
               <div className="num" style={{ color: "var(--mint-deep)", fontWeight: 700 }}>✓ {decision === "approve" ? "APPROVED" : decision === "modify" ? "APPROVED (MODIFIED)" : decision === "reject" ? (reanalyze ? "REJECTED → 재분석" : "REJECTED → 종료") : "ESCALATED"}</div>
               <div className="num" style={{ color: "var(--faint)", fontSize: 10 }}>
-                approval_records 기록 · {decision === "approve" || decision === "modify" ? `fdc.correction 발행 (${chosen})` : "correction 미발행"}
+                {isProposal
+                  ? (decision === "approve" || decision === "modify"
+                    ? "prior_marker v1→v2 반영 · models/CHANGELOG 기록 · correction 미발행 (물리 미개입)"
+                    : "approval_records 기록 · 마커 v1 유지")
+                  : <>approval_records 기록 · {decision === "approve" || decision === "modify" ? `fdc.correction 발행 (${chosen})` : "correction 미발행"}</>}
               </div>
+              {gate && (
+                <div className="num" style={{ fontSize: 10, marginTop: 3, color: gate.live ? "var(--mint-deep)" : "var(--alarm)" }}>
+                  {gate.live ? "● LIVE — " : "○ MOCK — "}{gate.detail}
+                </div>
+              )}
             </div>
           )}
           <div className="cnfoot num">Incident당 pending 1건 · 감사 추적 보존</div>

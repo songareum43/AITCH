@@ -5,7 +5,7 @@ import { site, incidentsAll, dispositions, notifications } from "../mock/fdc";
 
 const NOTIF_DOT: Record<NotifItem["kind"], string> = {
   incident: "var(--pink)", reopen: "var(--pink-deep)", sla: "var(--pink-deep)",
-  verifying: "var(--alarm)", qual: "var(--blue)",
+  verifying: "var(--alarm)", qual: "var(--blue)", system: "var(--mint)",
 };
 
 // ISA-101: 정상 = 무채색 (색은 신호에만 — 주의·심각·상태만 유채색)
