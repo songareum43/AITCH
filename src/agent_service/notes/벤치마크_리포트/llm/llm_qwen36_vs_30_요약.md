@@ -2,7 +2,7 @@
 
 > 실험일 2026-07-13 · g6e.xlarge(L40S 48GB) 스팟 · Ollama Q4_K_M · temp=0.15 · 단일 런
 > 원본: [llm_qwen36_vs_30_report.md](./llm_qwen36_vs_30_report.md) · raw: [llm_qwen36_vs_30_results.json](./llm_qwen36_vs_30_results.json)
-> 배경: [기존 재대결(qwen vs exaone)](../README.md) 결과 gen_model=qwen3:30b-a3b 확정 후, 최신 3.6 추가 검증.
+> 배경: [기존 재대결(qwen vs exaone)](../../README.md) 결과 gen_model=qwen3:30b-a3b 확정 후, 최신 3.6 추가 검증.
 
 ## 결론 (한 줄)
 **qwen3.6:35b-a3b 우세 — 판정·지연은 소폭, 리포트 생성·RAG 정밀도는 큰 폭.** gen_model 교체 권장.

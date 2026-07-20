@@ -128,3 +128,6 @@ zz_ox_test/
 
 # 평가 하네스 실행 결과 (실행마다 달라짐 — 리포트만 notes/ 에 남긴다)
 /src/agent_service/notes/eval/
+
+# 실행 로그 (agent_service) — git 미추적
+/src/agent_service/logs/
