@@ -18,6 +18,8 @@ pytest 와 다른 도구다:
     python eval_supervisor.py --only equipment_fault  # 특정 판정만
     python eval_supervisor.py --real                  # 실 LLM (EC2 필요)
     python eval_supervisor.py --real --resume         # 중단분 이어서
+    python eval_supervisor.py --read                  # **실제 서술 읽기** (LLM 재호출 없음)
+    python eval_supervisor.py --read --only-wrong     # 오판정 건만 — 프롬프트 튜닝용
 
 ⚠️ 실 LLM 은 29건 × 4호출 = 116회, 7~10분. 안전장치:
    ① 부분 실행  ② 증분 저장(--resume)  ③ 동시 제한  ④ Mock 먼저
@@ -123,6 +125,30 @@ async def evaluate_one(alert, settings, backend, *, real: bool) -> dict[str, Any
                         for c in (r.model_dump(mode="json").get("evidence_cards") or [])],
         "cards_n": sum(len(r.model_dump(mode="json").get("evidence_cards") or []) for r in reports),
         "report_fallbacks": sum(1 for r in reports if _FALLBACK_MARK in r.rationale),
+        # ⚠️ **실제 서술을 남긴다.** 지표만 저장했다가 "근거가 설득력 있나"를 눈으로 볼 수
+        # 없었다(2026-07-20). 판정 품질은 숫자로만 못 재고, 프롬프트를 고치려면 LLM 이
+        # 무슨 문장을 썼는지 읽어야 한다. 재현이 비싸므로(EC2 재기동 + 7~10분) 반드시 보존.
+        "brief": {
+            "reason": r.reason,
+            "evidence": list(r.evidence),
+            "counter_evidence": r.counter_evidence,
+            "suspected_root_causes": list(brief.suspected_root_causes),
+            "wafer_disposition": brief.wafer_disposition.model_dump(mode="json"),
+            "rejected_because": {
+                t: o.rejected_because for t, o in brief.parallel_options.items()
+            },
+        },
+        "reports": [
+            {
+                "option_type": rp.option_type,
+                "confidence": rp.confidence,
+                "rationale": rp.rationale,
+                "uncertainty": rp.uncertainty,
+                "escalate_reason": rp.escalate_reason,
+                "evidence_cards": rp.model_dump(mode="json").get("evidence_cards"),
+            }
+            for rp in reports
+        ],
     }
 
 
@@ -191,6 +217,50 @@ def score(records: list[dict[str, Any]]) -> None:
     print()
 
 
+# --- 읽기용 덤프 --------------------------------------------------------------------
+# 지표(숫자)만으로는 "근거가 설득력 있나"를 판단할 수 없다. 프롬프트를 고치려면
+# LLM 이 실제로 쓴 문장을 읽어야 한다 — 그 용도의 출력.
+def dump_readable(records: list[dict[str, Any]], only_wrong: bool = False) -> None:
+    """저장된 결과를 사람이 읽는 형태로 출력한다 (--read)."""
+    live = [r for r in records if r.get("brief")]
+    if only_wrong:
+        live = [r for r in live if r.get("expected") and r["verdict"] != r["expected"]]
+        print(f"\n\n※ 오판정 {len(live)}건만 표시\n")
+    if not live:
+        print("표시할 결과가 없다 — 이전 실행이 서술을 저장하지 않았거나(구버전) 대상이 없다.")
+        return
+    for r in live:
+        b = r["brief"]
+        hit = "OK " if r.get("verdict") == r.get("expected") else "XX "
+        print("=" * 78)
+        print(f"{hit}{r['alert_id']}  ({r['chamber_id']}, score {r['context_score']})")
+        print(f"   기대={r.get('expected') or '-'}  실제={r['verdict']}  "
+              f"selected={r['selected']}  conf={r['confidence']}")
+        print(f"\n[판정 사유]\n  {b['reason']}")
+        print("\n[근거 3]")
+        for e in b["evidence"]:
+            print(f"  - {e}")
+        print(f"\n[반증]\n  {b['counter_evidence']}")
+        if b.get("suspected_root_causes"):
+            print("\n[원인 후보]")
+            for c in b["suspected_root_causes"]:
+                print(f"  - {c}")
+        print("\n[기각 사유]")
+        for t, why in (b.get("rejected_because") or {}).items():
+            if t != r["selected"]:
+                print(f"  {t}: {why}")
+        wd = b.get("wafer_disposition") or {}
+        print(f"\n[wafer 처분] {wd.get('recommendation')} - {wd.get('reason')}")
+        print("\n[tool 리포트]")
+        for rp in r.get("reports", []):
+            cards = len(rp.get("evidence_cards") or [])
+            print(f"  - {rp['option_type']} (conf {rp['confidence']}, 카드 {cards}장)")
+            print(f"      {rp['rationale'][:150]}")
+            if rp.get("escalate_reason"):
+                print(f"      ! {rp['escalate_reason'][:120]}")
+        print()
+
+
 # --- 실행 ------------------------------------------------------------------------
 def load_done(path: Path) -> set[str]:
     """--resume 용 — 이미 평가한 alert_id (증분 저장의 요점)."""
@@ -239,6 +309,14 @@ def select_targets(args) -> list[tuple[Path, Optional[str]]]:
 
 
 async def main_async(args) -> int:
+    if args.read:  # 저장본 읽기 — LLM 을 부르지 않는다
+        if not RESULTS.exists():
+            logger.error("결과 파일 없음: %s (먼저 평가를 돌릴 것)", RESULTS)
+            return 1
+        recs = [json.loads(l) for l in RESULTS.read_text(encoding="utf-8").splitlines() if l.strip()]
+        dump_readable(recs, only_wrong=args.only_wrong)
+        return 0
+
     backend, settings = build_backend(args.real)
     targets = select_targets(args)
     RESULTS.parent.mkdir(parents=True, exist_ok=True)
@@ -304,6 +382,10 @@ def main() -> int:
                     help="판정별 N건만 (튜닝 루프용 — 1이면 4건)")
     ap.add_argument("--gate-open-only", action="store_true",
                     help="게이트 통과(score>=31) fixture 만 — 판정 품질 측정용")
+    ap.add_argument("--read", action="store_true",
+                    help="저장된 결과의 **실제 서술**을 읽기 좋게 출력 (LLM 재호출 없음)")
+    ap.add_argument("--only-wrong", action="store_true",
+                    help="--read 와 함께: 오판정 건만 표시 (프롬프트 튜닝용)")
     ap.add_argument("--resume", action="store_true", help="이전 결과 이어서")
     ap.add_argument("--concurrency", type=int, default=3, help="동시 실행 수 (기본 3)")
     args = ap.parse_args()
