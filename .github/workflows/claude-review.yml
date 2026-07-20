@@ -40,6 +40,11 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
+          # 시크릿 가드 — 미등록이면 401 대신 자명한 에러로 즉시 실패
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::error ::ANTHROPIC_API_KEY 레포 시크릿 미등록 — Settings > Secrets and variables > Actions에서 등록 필요"
+            exit 1
+          fi
           # 요청 JSON을 python으로 안전 생성 (이스케이프 버그 원천 차단)
           python3 - <<'PY'
           import json
