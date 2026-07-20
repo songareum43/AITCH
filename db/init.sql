@@ -28,7 +28,7 @@
 --           spc_violations(+window/limit_version/alert_id/incident_id),
 --           agent_reports(옵션명 limit_option), ct_decisions(+ct_type/qual)
 --   · 네이밍: 헌법 6-4 준수 (snake_case 복수형, *_at, is_*, idx_<table>_<cols>)
---   · chamber_id: 시뮬레이터가 부여하는 가상 챔버 (SIM_CH_1 ~ SIM_CH_6)
+--   · chamber_id: 시뮬레이터가 부여하는 가상 챔버 (SIM_CH_1 ~ SIM_CH_4 — 장비 1대=4PM, 시뮬 스펙 v1.3)
 --   · LangGraph 체크포인터 테이블은 라이브러리가 자체 생성 (별도 스키마 langgraph)
 -- =============================================================================
 

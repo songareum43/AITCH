@@ -5,7 +5,7 @@ import { site, incidentsAll, dispositions, notifications } from "../mock/fdc";
 
 const NOTIF_DOT: Record<NotifItem["kind"], string> = {
   incident: "var(--pink)", reopen: "var(--pink-deep)", sla: "var(--pink-deep)",
-  verifying: "var(--alarm)", qual: "var(--blue)",
+  verifying: "var(--alarm)", qual: "var(--blue)", system: "var(--mint)",
 };
 
 // ISA-101: 정상 = 무채색 (색은 신호에만 — 주의·심각·상태만 유채색)
@@ -55,7 +55,7 @@ export default function Header({
     if (!t) return [];
     const out: SearchHit[] = [];
     views.forEach((v) => {
-      if (v.ch.id.includes(t)) out.push({ kind: "CH", id: v.ch.id, label: `${v.ch.id} · ${v.ch.bay}`, sub: v.sigChip });
+      if (v.ch.id.includes(t)) out.push({ kind: "CH", id: v.ch.id, label: `${v.ch.id} · ${v.ch.tool}`, sub: v.sigChip });
     });
     incidentsAll.forEach((i) => {
       if (i.id.toUpperCase().includes(t) || i.title.toUpperCase().includes(t))
@@ -84,7 +84,8 @@ export default function Header({
 
   return (
     <header className="header">
-      <div className="h-left">
+      {/* 로고 박스 = 사이드바 폭 정렬 (206+20−20−14=192) → 다음 그룹이 콘텐츠 좌측 라인(226px)에서 시작 */}
+      <div className="h-left" style={{ flex: "0 0 192px" }}>
         <span className="logo">
           <span className="o">
             <svg className="aA" viewBox="0 0 52 56">
@@ -95,12 +96,12 @@ export default function Header({
           </span>
           TCH
         </span>
-        <span className="pill-ok">
-          <span className="dot" style={{ width: 6, height: 6, background: "var(--mint)" }} />
-          Online
-        </span>
-        <button className="bpill" style={{ marginLeft: 10 }}>
-          {site.bay} <i>▾</i>
+      </div>
+
+      {/* 챔버 선택 그룹 — 콘텐츠 좌측 라인 정렬 (h-left를 사이드바 폭에 고정, 2026-07-20) */}
+      <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+        <button className="bpill">
+          {site.tool} <i>▾</i>
         </button>
         {views.map((v) => (
           <button
@@ -116,7 +117,6 @@ export default function Header({
           </button>
         ))}
       </div>
-
       <div style={{ flex: 1 }} />
 
       <div className="h-right">

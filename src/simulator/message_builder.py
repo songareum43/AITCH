@@ -87,16 +87,21 @@ def build_message(chamber_id: str, row: pd.Series, seq_in_step: int,
         if isinstance(val, (int, float)):
             v = replicator.perturb(chamber_id, col, float(val))
             if injector is not None:
-                v += injector.delta(chamber_id, col, chamber_wafer_index)
+                v += injector.delta(chamber_id, col, chamber_wafer_index,
+                                    transient=(msg["stabilization_flag"] == 1))
             if recipe_applier is not None:
                 v = recipe_applier.apply(chamber_id, msg["recipe_id"], msg["step"],
                                          col, v)
             sensors[col] = round(v, 4)
         else:
             sensors[col] = val
-    # C33(RF time)은 오프셋·노이즈 없이 원본 그대로 — B의 PM 감지 입력
+    # C33(RF time)은 오프셋·노이즈 없이 원본 그대로 — B의 PM 감지 입력.
+    # 가상 PM(pm_reset) 활성 시에는 1부터 재시작하도록 리베이스 (P5-3).
     if pd.notna(row.get("C33")):
-        sensors["C33"] = float(row["C33"])
+        c33v = float(row["C33"])
+        if injector is not None:
+            c33v = injector.c33_rebase(chamber_id, chamber_wafer_index, c33v)
+        sensors["C33"] = c33v
     msg["sensors"] = sensors
     if overrides:
         msg.update(overrides)

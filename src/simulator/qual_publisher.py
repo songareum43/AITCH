@@ -190,7 +190,7 @@ def run_dry(args) -> int:
         total += 1
         if total % 1000 == 0:
             log.info(f"… 스트림 {total:,}/{args.limit:,} (트리거 {triggers}건)")
-    expected_triggers = sim_cfg["chamber_count"]  # 실데이터 리셋 1회 × 6챔버 복제
+    expected_triggers = sim_cfg["chamber_count"]  # 실데이터 리셋 1회 × 챔버 수(E1=4) 복제
     q6 = triggers == expected_triggers and qual_msgs == triggers * qual.qual_count
     results.append((f"Q6 스트림 트리거 (개방 감지 → 자동 발행, 기대 {expected_triggers}건)",
                     q6, f"트리거 {triggers}건 / Qual wafer {qual_msgs}장 "

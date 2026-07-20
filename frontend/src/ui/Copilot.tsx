@@ -7,7 +7,12 @@ export function CopilotDock({
     <aside className="dock">
       <div className="dockin">
         <div className="dockh">
-          <span className="t">Agent Copilot</span><span className="on">● ONLINE</span>
+          {/* ONLINE = LLM 세션 연결 상태 (6-3 fallback 시 OFFLINE 전환 예정) — 점은 전역 점멸 문법(syncdot) 통일 */}
+          <span className="t">Agent Copilot</span>
+          <span className="on" style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+            <span className="syncdot" style={{ width: 7, height: 7, borderWidth: 2 }} />
+            ONLINE
+          </span>
           <span className="x" onClick={onClose}>
             <svg className="ic" viewBox="0 0 24 24" style={{ width: 13, height: 13 }}><path d="M6 6l12 12M18 6L6 18" /></svg>
           </span>
