@@ -105,8 +105,8 @@ def _wire_approval_gate() -> None:
         import psycopg2
         from psycopg2.pool import ThreadedConnectionPool
         from langgraph.checkpoint.postgres import PostgresSaver
-        from orchestrator.approval_graph import ApprovalStore, build_graph, emit_event
-        from orchestrator.events import build_producer, make_kafka_emit
+        from ..orchestrator.approval_graph import ApprovalStore, build_graph, emit_event
+        from ..orchestrator.events import build_producer, make_kafka_emit
         dsn = os.environ["DATABASE_URL"]
         pool = ThreadedConnectionPool(1, 8, dsn)     # A6: 동시 resume 대비 (op당 acquire/release)
         conn = psycopg2.connect(dsn)                 # /approvals/pending 읽기 전용
@@ -161,7 +161,7 @@ def approvals_pending() -> dict:
     """승인 대기 목록 (S3 큐) — approval_records PENDING."""
     if _gate["conn"] is None:
         raise HTTPException(status_code=503, detail="approval gate not wired (DATABASE_URL/langgraph 필요)")
-    from gateway.approvals import fetch_pending
+    from .approvals import fetch_pending
     return {"pending": fetch_pending(_gate["conn"])}
 
 
@@ -170,7 +170,7 @@ def approvals_decide(incident_id: str, body: dict = Body(...)) -> dict:
     """엔지니어 결정(approve/modify/reject/escalate) → 그래프 resume (헌법 1-1 HITL)."""
     if _gate["app"] is None:
         raise HTTPException(status_code=503, detail="approval gate not wired")
-    from gateway.approvals import resume_decision, validate_decision
+    from .approvals import resume_decision, validate_decision
     try:
         payload = validate_decision(body)
     except ValueError as e:
@@ -183,7 +183,7 @@ def approvals_decide(incident_id: str, body: dict = Body(...)) -> dict:
 # P6-3 — S11 시뮬레이터 실배선 (RUN 버튼 = CLI와 동일 효과)
 # 코어는 gateway/simulator_runner.py (fastapi 무의존) — 여기는 라우트만.
 # ---------------------------------------------------------------------------
-from gateway.simulator_runner import (RunnerBusy, SimulatorRunner,  # noqa: E402
+from .simulator_runner import (RunnerBusy, SimulatorRunner,  # noqa: E402
                                       UnknownScenario)
 
 _runner = SimulatorRunner()
