@@ -52,6 +52,10 @@ spc:
   activity_min: 0.05                    # 준-꺼짐 판정 — 센서 최대 range 대비 활성도 임계
   mag_min: 0.10                         # 준-꺼짐 판정 — 센서 최대 |center| 대비 크기 임계
   time_gap_threshold_hours: 72          # Nelson 버퍼 리셋 시간공백 임계(h — >관측 최대 양성공백)
+  wafer_idle_flush_sec: 30              # D0-2 웨이퍼 완성 tail 트리거 — 마지막 raw 후 이 시간 무입력이면 flush.
+                                        #   [잠정] 종료 마커가 없어 다음 웨이퍼 시작(경계 감지)이 1차 신호이고,
+                                        #   이건 마지막 웨이퍼·유휴 구간용 안전망. 확정값은 dry-run 웨이퍼 간격 실측 후.
+                                        #   ※ PM 합의안 문서 등재 요청 예정 (헌법 4-3, non-blocking)
   context_score_pred_weight: null       # B7 후속 [TODO — B4-1 착수 시 B 확정] predicted_c65 심각도 가중치.
                                         #   단독 알람 불가·센서 알람에만 가산 + 가한계 Phase 0~1 구간 가중 0 (2026-07-10 확정).
                                         #   ※ B 제안의 별도 context_score: 섹션 대신 spc 내 등재 — context_score_agent_min(B7)과 나란히 (섹션 통일)

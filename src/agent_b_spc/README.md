@@ -24,9 +24,11 @@
 | `tttm_engine.py` | **B4-2 코어**: fleet median 대비 개별 outlier(`score`) + baseline 대비 집단 이동(`reference_suspect`) 판정. 입력 `fdc.raw`만(D0 독립). 발행·DB·가한계 제외는 이월(설계 §9) | ✅ 단위 34 |
 | `control_limits_loader.py` | **B3-2**: `control_limits`(is_active) → `(limits, whitelist)` 로더 (Nelson·TTTM 공용 reference 소스) | ✅ |
 | `tttm_writer.py` | **③ writer**: 엔진 `chamber_rollup` dict → `tttm_comparisons` **append-only** INSERT(`rollups_to_rows`·`write_comparisons`). **commit은 호출자 소유**(테스트=rollback / 라이브=commit), 스키마 변경 0(DML only). | ✅ 단위 9 + 왕복 1 |
+| `spc_consumer.py` | **D0-2(B쪽)**: `fdc.raw` 구독 → 웨이퍼 버퍼링·완성 트리거 → **집계 브리지**(배치 산식 재사용) → Point → Nelson·TTTM 팬아웃. 발행·`context_score`는 B4-1 이월(수집 seam까지) | ✅ 단위 52 |
 
-> 설계·계획: `specs/B4-2_TTTM엔진_설계.md` · `plans/B4-2_TTTM엔진_플랜.md` · ③ writer `specs/B4-2_TTTM_writer_스펙플랜.md`.
+> 설계·계획: `specs/B4-2_TTTM엔진_설계.md` · `plans/B4-2_TTTM엔진_플랜.md` · ③ writer `specs/B4-2_TTTM_writer_스펙플랜.md` · 컨슈머 `specs/D0-2_컨슈머배선_스펙플랜.md`.
 > config 2키(`tttm_window_wafers`/`tttm_window_min_fill`) = `spc:`절 B 권한, **합의안 공식 등재는 PM sync 대기**.
+> D0-2 신규 1키(`wafer_idle_flush_sec`) 동일 — **[잠정값 30s]**, dry-run 웨이퍼 간격 실측 후 확정 + 합의안 등재 요청.
 
 ## 초기 실력치 산출 방법 (B2-1)
 
