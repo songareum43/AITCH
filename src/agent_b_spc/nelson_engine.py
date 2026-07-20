@@ -1,7 +1,7 @@
 """NelsonEngine — 그룹별 버퍼·리셋·trigger로 위반을 생성하는 상태 엔진 (B3-1).
 
 인스턴스당 단일 스레드. limits·whitelist는 주입받고, Kafka·DB·alert와 분리.
-설계: src/agent_b_spc/specs/2026-07-09-nelson-engine-design.md
+설계: src/agent_b_spc/specs/B3-1_Nelson엔진_설계.md
 """
 
 from __future__ import annotations

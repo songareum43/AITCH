@@ -1,7 +1,7 @@
 """TTTMEngine 상태·판정 테스트 (합성 데이터, Kafka·DB 불필요).
 
-설계: src/agent_b_spc/specs/2026-07-14-tttm-engine-design.md (v5)
-계획: src/agent_b_spc/plans/2026-07-14-tttm-engine-plan.md
+설계: src/agent_b_spc/specs/B4-2_TTTM엔진_설계.md (v5)
+계획: src/agent_b_spc/plans/B4-2_TTTM엔진_플랜.md
 """
 import logging
 import math

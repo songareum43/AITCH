@@ -1,6 +1,6 @@
 """③ TTTM DB writer — 엔진 `chamber_rollup` dict → `tttm_comparisons` 적재.
 
-spec: `specs/2026-07-15-tttm-writer.md`. 엔진 산출 rollup(7키)을 DDL 컬럼으로 변환해
+spec: `specs/B4-2_TTTM_writer_스펙플랜.md`. 엔진 산출 rollup(7키)을 DDL 컬럼으로 변환해
 `tttm_comparisons`에 append-only INSERT한다. 스키마 변경 0(DML only, 헌법 3-1/3-2) →
 PM 승인 불요. `alert_id` 없음 → alert 채널 무관(헌법 1-2, writer는 발행 안 함).
 
