@@ -146,7 +146,18 @@ class LimitOption(OptionReportBase):
     center_after: Optional[float] = None
     ucl_after: Optional[float] = None
     lcl_after: Optional[float] = None
-    delta_pct: Optional[float] = None
+    # 이동량은 σ 가 정본이다 (B4-4, 2026-07-11 %→σ 전환 — A2 상한 0.5σ·A3 누적 1.0σ).
+    # delta_pct 는 v4.3 기획서(실력치를 %로 관리하던 시절)의 잔재로 계약에 남아 있으나,
+    # B 재산정 엔진(RecalcProposal)은 % 를 산출하지 않는다 → 기본 null.
+    # ⚠️ % 는 center 를 분모로 쓰므로 center≈0 인 센서에서 왜곡된다
+    #    (실측 C32: center 1.5·σ 1.0 → 0.3σ 이동이 20% 로 표시). 삭제는 금지(헌법 2-2)이므로 유지만.
+    delta_pct: Optional[float] = Field(
+        default=None, description="[비권장] 이동량 %. B 미산출·center≈0 왜곡 — σ 를 볼 것"
+    )
+    delta_sigma: Optional[float] = Field(
+        default=None,
+        description="이동량 σ 단위 — 상한 판정 정본(A2 0.5σ). B RecalcProposal.delta_sigma 인용",
+    )
     shadow_eval: Optional[dict[str, Any]] = Field(
         default=None, description="{false_alarm_reduction_pct, missed_detection}"
     )

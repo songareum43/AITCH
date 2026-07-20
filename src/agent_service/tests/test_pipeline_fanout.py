@@ -6,8 +6,10 @@
   · report_id 포맷 = <PREFIX>-<YYYYMMDD>-<CHAMBER>-<SEQ> (LLM 응답값이 아니라 우리가 스탬프)
   · replay 소스: 30건 중 파손 1건 스킵 → 29건 파싱 (헌법 6-2 무중단)
 
-C5-1: recipe 는 LLM 실호출 경로 — 테스트는 **MockBackend 를 주입**해 엔진 없이 검증한다
-(의존성 주입의 요점). limit/maintenance 는 아직 스텁이라 LLM 을 부르지 않는다.
+C5-2: **3조수가 모두** LLM 실호출 경로다 (C5-1 까지는 recipe 만). 테스트는 백엔드를 주입해
+엔진 없이 검증한다(의존성 주입의 요점) — 병렬 호출이라 순서 기반 대본은 tool↔응답이 어긋나므로
+기본 백엔드는 요청 스키마로 대본을 고르는 RoutingBackend 다.
+가드는 tool 별로 다르다: recipe=숫자·손잡이·delta / limit=숫자·변동폭상한·가한계 / manual=출처·downtime.
 
 pytest-asyncio 미의존 — asyncio.run 으로 코루틴을 직접 구동한다.
 """
@@ -55,6 +57,111 @@ MOCK_RECIPE_JSON = json.dumps(
 )
 
 
+# C5-2: limit·maintenance 도 LLM 경로가 되면서 3조수가 **동시에** LLM 을 부른다.
+# MockBackend 는 대본을 호출 순서대로 pop 하므로, 병렬 팬아웃에서는 어느 tool 이 몇 번째로
+# 부를지에 리포트 내용이 좌우된다(순서 의존 = 깨지기 쉬운 테스트).
+# → 아래 대본은 tool 별로 나누고, RoutingBackend 가 **요청 스키마로 골라** 돌려준다.
+MOCK_LIMIT_JSON = json.dumps(
+    {
+        "report_id": "LIM-LLM이-지어낸-값",
+        "option_type": "limit_option",
+        "sensor_id": "C11",
+        "method": "sigma",
+        "center_after": None,
+        "ucl_after": None,
+        "lcl_after": None,
+        "delta_pct": None,
+        "delta_sigma": None,
+        "rationale": "① 추세 룰 위주 위반 [SPC] ② 섀도 평가 미실행 ③ 유사 사례 없음 [CASE]",
+        "escalate_reason": "recalc 스텁 — 섀도 평가 미실행",
+        "evidence_cards": [],
+        "confidence": 0.45,
+        "uncertainty": "B4-3 재산정 API 대조 전 — 정량 근거 잠정",
+    },
+    ensure_ascii=False,
+)
+
+MOCK_MANUAL_JSON = json.dumps(
+    {
+        "report_id": "MNT-LLM이-지어낸-값",
+        "option_type": "manual_option",
+        "action": None,
+        "target_component": None,
+        "estimated_downtime_h": None,
+        "similar_cases": [],
+        "rationale": "① N1 급변 [SPC] ② 매뉴얼 검색 0건 — 조치 창작 금지 [KB]",
+        "escalate_reason": "KB 미커버 — manual_hits 0건(§6)",
+        "evidence_cards": [],
+        "confidence": 0.3,
+        "uncertainty": "manual_hits 0건 — 증상 매칭 불가",
+    },
+    ensure_ascii=False,
+)
+
+# option_type → 기본 대본. RoutingBackend 가 guided_json 스키마로 tool 을 식별해 고른다.
+MOCK_BY_TYPE = {
+    "recipe_option": MOCK_RECIPE_JSON,
+    "limit_option": MOCK_LIMIT_JSON,
+    "manual_option": MOCK_MANUAL_JSON,
+}
+
+
+class RoutingBackend(MockBackend):
+    """요청 스키마(guided_json)의 option_type 으로 대본을 고르는 백엔드.
+
+    MockBackend 의 순서 기반 대본은 3조수 병렬 호출에서 tool↔응답 짝이 어긋난다
+    (recipe 가 limit 대본을 받는 식). 여기서는 **어느 tool 이 물었는지**로 고르므로
+    asyncio.gather 의 실행 순서와 무관하게 결정적이다.
+
+    by_type 에 없는 option_type 을 물으면 MockBackend 의 순서 대본으로 폴백한다 —
+    "깨진 JSON 3연발" 같은 재시도 시나리오를 그대로 쓰기 위함.
+    """
+
+    def __init__(
+        self,
+        by_type: dict[str, str | Exception] | None = None,
+        responses: list[str | Exception] | None = None,
+    ) -> None:
+        super().__init__(responses or [])
+        self._by_type = dict(by_type or {})
+
+    @staticmethod
+    def _option_type(guided_json: dict | None) -> str | None:
+        """guided_json(스키마)에서 option_type 리터럴을 읽는다 — 어느 tool 의 요청인지 식별."""
+        prop = ((guided_json or {}).get("properties") or {}).get("option_type") or {}
+        if "const" in prop:
+            return prop["const"]
+        enum = prop.get("enum")
+        return enum[0] if enum else None
+
+    async def complete(self, messages, *, guided_json=None, **kwargs):  # type: ignore[override]
+        opt = self._option_type(guided_json)
+        if opt in self._by_type:
+            self.calls.append(messages)
+            self.guided.append(guided_json)
+            self.gen_params.append(
+                {
+                    "temperature": kwargs.get("temperature"),
+                    "seed": kwargs.get("seed"),
+                    "max_output_tokens": kwargs.get("max_output_tokens"),
+                }
+            )
+            item = self._by_type[opt]
+            if isinstance(item, Exception):
+                raise item
+            return item
+        return await super().complete(messages, guided_json=guided_json, **kwargs)
+
+
+def _calls_for(backend: MockBackend, option_type: str) -> list:
+    """특정 tool 의 LLM 호출만 골라낸다 (병렬이라 호출 순서로는 못 고른다)."""
+    return [
+        msgs
+        for msgs, g in zip(backend.calls, backend.guided)
+        if RoutingBackend._option_type(g) == option_type
+    ]
+
+
 def _alert(name: str) -> AlertModel:
     return AlertModel.model_validate(json.loads((FIXTURES / name).read_text(encoding="utf-8")))
 
@@ -72,20 +179,37 @@ STUB_KNOB_MAP = [
 # 테스트용 recipe 근거 재료 묶음 — 실제 Qdrant 를 타지 않도록 명시 주입(결정적).
 STUB_RECIPE_INPUTS = {"knob_map": STUB_KNOB_MAP, "kb_hits": [], "cases": []}
 
+# 테스트용 정비 근거 재료 묶음 — 같은 이유로 명시 주입 (C5-2).
+# ⚠️ 이걸 안 넘기면 handle_alert 가 error_manual 컬렉션을 **실제로** 검색하러 간다(테스트 hang).
+STUB_MANUAL_INPUTS: dict = {"manual_hits": []}
+
 
 def _run(
     alert: AlertModel,
     responses: list[str | Exception] | None = None,
     recipe_inputs: dict | None = None,
+    manual_inputs: dict | None = None,
 ):
-    """MockBackend 를 주입해 handle_alert 구동. 기본 대본 = 정상 응답 1건(recipe 만 LLM 호출).
+    """백엔드를 주입해 handle_alert 구동. 기본 대본 = 3조수 각각의 정상 응답 1건.
 
-    recipe_inputs(knob_map·kb_hits·cases)는 STUB 를 주입해 Qdrant 를 타지 않는다(테스트 결정성).
-    Qdrant 조회·검색 경로는 별도 테스트(_load_knob_map/_search_recipe_evidence)에서만 검증한다.
+    C5-2 부터 3조수가 **모두** LLM 을 부르므로 기본 백엔드는 RoutingBackend(스키마로 대본 선택)다.
+    responses 를 주면 순서 기반 MockBackend 로 돌아간다 — 재시도/fallback 시나리오용.
+
+    재료(recipe_inputs·manual_inputs)는 STUB 를 주입해 Qdrant 를 타지 않는다(테스트 결정성).
+    Qdrant 조회·검색 경로는 별도 테스트(_load_knob_map/_search_*_evidence)에서만 검증한다.
     """
-    backend = MockBackend(responses if responses is not None else [MOCK_RECIPE_JSON])
-    inputs = recipe_inputs if recipe_inputs is not None else STUB_RECIPE_INPUTS
-    return asyncio.run(handle_alert(alert, SETTINGS, backend=backend, recipe_inputs=inputs))
+    backend = (
+        MockBackend(responses) if responses is not None else RoutingBackend(MOCK_BY_TYPE)
+    )
+    return asyncio.run(
+        handle_alert(
+            alert,
+            SETTINGS,
+            backend=backend,
+            recipe_inputs=recipe_inputs if recipe_inputs is not None else STUB_RECIPE_INPUTS,
+            manual_inputs=manual_inputs if manual_inputs is not None else STUB_MANUAL_INPUTS,
+        )
+    )
 
 
 # --- 완료선: 1 alert → 3 리포트 -----------------------------------------------
@@ -147,13 +271,15 @@ def test_recipe_uses_llm_response() -> None:
 def test_recipe_prompt_carries_alert_tuning_and_knob_map() -> None:
     """LLM 입력에 alert 원문 + 스텁 tuning(1-1) + knob_map(1-2)이 실리고, 아직 미연결인
     재료(kb_hits/cases)는 '없음'으로 정직히 전달된다(§0)."""
-    backend = MockBackend([MOCK_RECIPE_JSON])
+    backend = RoutingBackend(MOCK_BY_TYPE)
     asyncio.run(
-        handle_alert(_alert("17_equipment_fault_high.json"),
-                     SETTINGS, backend=backend, recipe_inputs=STUB_RECIPE_INPUTS)
+        handle_alert(_alert("17_equipment_fault_high.json"), SETTINGS, backend=backend,
+                     recipe_inputs=STUB_RECIPE_INPUTS, manual_inputs=STUB_MANUAL_INPUTS)
     )
-    assert len(backend.calls) == 1  # recipe 만 LLM 호출 (limit/maintenance 는 스텁)
-    user_msg = backend.calls[0][-1]["content"]
+    # C5-2: 3조수가 모두 LLM 을 부르므로 recipe 호출만 골라 본다(순서 의존 제거).
+    recipe_calls = _calls_for(backend, "recipe_option")
+    assert len(recipe_calls) == 1
+    user_msg = recipe_calls[0][-1]["content"]
     assert "ALERT-20260713-SIMCH5-0017" in user_msg
     # 1-1: tuning 은 채워진다 — 위반 센서의 소폭 튜닝안(스텁 도장 _provisional 포함)
     assert '"tuning": null' not in user_msg
@@ -356,14 +482,35 @@ def test_delta_guard_preserves_existing_escalate() -> None:
     assert "상한 초과" in out.escalate_reason           # 병기
 
 
-def test_stub_tools_remain_low_confidence() -> None:
-    """아직 스텁인 limit/maintenance 는 confidence 0.0 + 스텁 표지 (미연결 정직 표지)."""
+def test_all_three_tools_call_llm() -> None:
+    """C5-2: 3조수가 **전부** LLM 경로다 — 더 이상 limit/maintenance 스텁이 아니다.
+
+    (C5-1 까지는 recipe 만 호출하고 나머지는 confidence 0.0 스텁이었다.)
+    """
+    backend = RoutingBackend(MOCK_BY_TYPE)
+    asyncio.run(
+        handle_alert(
+            _alert("17_equipment_fault_high.json"),
+            SETTINGS,
+            backend=backend,
+            recipe_inputs=STUB_RECIPE_INPUTS,
+            manual_inputs=STUB_MANUAL_INPUTS,
+        )
+    )
+    assert len(backend.calls) == 3
+    for option_type in EXPECTED_OPTION_TYPES:
+        assert len(_calls_for(backend, option_type)) == 1
+
+
+def test_tools_reflect_their_own_llm_response() -> None:
+    """각 tool 이 **자기 대본**을 받는다 — 병렬 호출에서 응답이 뒤섞이지 않는다."""
     reports = _run(_alert("17_equipment_fault_high.json"))
+    by_type = {r.option_type: r for r in reports}
+    assert by_type["recipe_option"].confidence == 0.4
+    assert by_type["limit_option"].confidence == 0.45
+    assert by_type["manual_option"].confidence == 0.3
     for r in reports:
-        if r.option_type == "recipe_option":
-            continue
-        assert r.confidence == 0.0
-        assert "스텁" in r.rationale
+        assert "스텁" not in r.rationale  # 미연결 표지가 남아 있으면 안 된다
 
 
 def test_recipe_falls_back_when_llm_unparseable() -> None:
@@ -371,7 +518,8 @@ def test_recipe_falls_back_when_llm_unparseable() -> None:
 
     파싱 재시도(D3=2) 소진 → fallback 리포트. 그래도 리포트 3건은 유지되고 report_id 는 정상.
     """
-    reports = _run(_alert("17_equipment_fault_high.json"), responses=["깨진 JSON"] * 3)
+    # 3조수 × (최초 1 + 파싱 재시도 D3=2) = 9회 — 전부 깨진 JSON 이어도 3건은 나온다.
+    reports = _run(_alert("17_equipment_fault_high.json"), responses=["깨진 JSON"] * 9)
     assert len(reports) == 3
     recipe = next(r for r in reports if r.option_type == "recipe_option")
     assert recipe.confidence == 0.0
@@ -394,3 +542,194 @@ def test_replay_end_to_end_report_count() -> None:
     for a in alerts:
         total += len(_run(a))
     assert total == len(gate_open) * 3
+
+
+# =============================================================================
+# C5-2: limit tool 가드 3종 (숫자 → 변동폭 상한 → 가한계) — 헌법 1-1 코드 강제
+# =============================================================================
+from agent_service.app.tools import limit as limit_tool  # noqa: E402
+from agent_service.app.tools import maintenance as mnt_tool  # noqa: E402
+from agent_service.app.schemas.report import LimitOption, ManualOption  # noqa: E402
+
+
+def _limit_report(**over) -> LimitOption:
+    """가드 입력용 최소 LimitOption — 재설정 수치가 실린 상태가 기본."""
+    base = dict(
+        report_id="LIM-20260713-SIMCH5-0017",
+        sensor_id="C11",
+        method="sigma",
+        center_after=-302.4,
+        ucl_after=-280.1,
+        lcl_after=-324.7,
+        delta_pct=None,
+        delta_sigma=0.3,
+        rationale="근거",
+        uncertainty="불확실성",
+        confidence=0.8,
+    )
+    base.update(over)
+    return LimitOption(**base)
+
+
+RECALC_OK = {
+    "center_after": -302.4, "ucl_after": -280.1, "lcl_after": -324.7,
+    "delta_pct": None, "delta_sigma": 0.3,
+}
+
+
+def test_limit_stub_recalc_stays_within_reset_cap() -> None:
+    """B4-3 대역 스텁은 A2 상한(0.5σ) 이내 값만 낸다 — 스텁이 헌법 상한을 넘으면 안 된다."""
+    recalc = limit_tool._stub_recalc_api(_alert("17_equipment_fault_high.json"))
+    cap = float(SETTINGS.require("limit_engine.reset_delta_max_sigma"))
+    assert recalc is not None
+    assert abs(recalc["delta_sigma"]) <= cap
+    assert recalc["_provisional"] is True  # 스텁 도장이 재료에 남는다
+
+
+def test_limit_number_guard_demotes_fabrication() -> None:
+    """recalc 가 없는데 관리선 수치를 내면 무효화 + 에스컬레이션 (수치 창작 금지)."""
+    out = limit_tool.enforce_number_guard(_limit_report(), None)
+    assert out.center_after is None and out.ucl_after is None and out.delta_pct is None
+    assert "창작 금지" in out.escalate_reason
+
+
+def test_limit_number_guard_corrects_tampered_value() -> None:
+    """LLM 이 B 값을 바꿔 쓰면 recalc 값으로 교정한다 (근거 서술은 유지)."""
+    out = limit_tool.enforce_number_guard(_limit_report(center_after=-999.9), RECALC_OK)
+    assert out.center_after == -302.4  # B 값으로 정정
+    assert out.rationale == "근거"  # 서술은 살린다
+
+
+def test_limit_reset_cap_guard_demotes_over_limit() -> None:
+    """1회 재설정 폭이 A2 상한(σ)을 넘으면 강등 — 헌법 1-1 ⓐ 자동 적용 조건 위반."""
+    over = {**RECALC_OK, "delta_sigma": 0.9}  # A2 = 0.5σ
+    out = limit_tool.enforce_reset_cap_guard(_limit_report(), over, 0.5)
+    assert out.center_after is None
+    assert "상한 초과" in out.escalate_reason
+
+
+def test_limit_reset_cap_guard_no_op_without_delta_sigma() -> None:
+    """delta_sigma 가 없으면(=B 미제공) 판정 근거가 없어 강등하지 않는다 (오탐 방지)."""
+    no_sigma = {k: v for k, v in RECALC_OK.items() if k != "delta_sigma"}
+    out = limit_tool.enforce_reset_cap_guard(_limit_report(), no_sigma, 0.5)
+    assert out.center_after == -302.4  # 통과
+
+
+def test_limit_provisional_guard_blocks_during_phase() -> None:
+    """가한계(provisional) 구간이면 정기 재설정안을 내지 않는다 (§2 규칙4·R2)."""
+    out = limit_tool.enforce_provisional_guard(_limit_report(), {"provisional": True})
+    assert out.center_after is None
+    assert "가한계" in out.escalate_reason
+
+
+def test_limit_provisional_guard_no_op_when_unknown() -> None:
+    """provisional 이 None(미연결)이면 판정 불가 — 강등하지 않는다."""
+    out = limit_tool.enforce_provisional_guard(_limit_report(), {"provisional": None})
+    assert out.center_after == -302.4
+
+
+# =============================================================================
+# C5-2: maintenance tool 가드 2종 (출처 → downtime)
+# =============================================================================
+def _manual_report(**over) -> ManualOption:
+    base = dict(
+        report_id="MNT-20260713-SIMCH5-0017",
+        action="Focus Ring 교체",
+        target_component="focus_ring",
+        estimated_downtime_h=8.0,
+        rationale="근거",
+        uncertainty="불확실성",
+        confidence=0.7,
+    )
+    base.update(over)
+    return ManualOption(**base)
+
+
+def test_manual_source_guard_demotes_when_no_material() -> None:
+    """manual_hits·cases 가 모두 0건인데 조치를 내면 무효화 — 조치 창작 금지(§3 규칙1)."""
+    out = mnt_tool.enforce_source_guard(_manual_report(), [], [])
+    assert out.action is None and out.target_component is None
+    assert "창작 금지" in out.escalate_reason
+
+
+def test_manual_source_guard_passes_with_material() -> None:
+    """재료가 하나라도 있으면 통과 — 문구 수준 충실도는 프롬프트·근거카드 소관."""
+    out = mnt_tool.enforce_source_guard(_manual_report(), [{"doc_id": "EM-042"}], [])
+    assert out.action == "Focus Ring 교체"
+
+
+def test_manual_downtime_guard_strips_unsourced_value() -> None:
+    """재료에 다운타임 근거가 없으면 추정값을 지우고 사유를 uncertainty 에 남긴다(§3 규칙4)."""
+    out = mnt_tool.enforce_downtime_guard(_manual_report(), [{"doc_id": "EM-042"}], [])
+    assert out.estimated_downtime_h is None
+    assert "다운타임 정보 없음" in out.uncertainty
+
+
+def test_manual_downtime_guard_keeps_sourced_value() -> None:
+    """매뉴얼·사례에 다운타임이 있으면 그대로 둔다."""
+    out = mnt_tool.enforce_downtime_guard(
+        _manual_report(), [{"doc_id": "EM-042", "estimated_downtime_h": 8.0}], []
+    )
+    assert out.estimated_downtime_h == 8.0
+
+
+def test_manual_query_differs_from_case_query() -> None:
+    """error_manual 은 증상 중심(severity 포함), historical_case 는 룰 중심 — 검색어가 다르다."""
+    a = _alert("17_equipment_fault_high.json")
+    assert mnt_tool.build_manual_query(a) != mnt_tool.build_case_query(a)
+
+
+# --- C5-2: 이동량 단위 = σ 정본 (B4-4 %→σ 전환 정합) --------------------------
+def test_recalc_stub_leaves_delta_pct_null() -> None:
+    """B 는 % 를 산출하지 않는다 — 스텁도 delta_pct 를 창작하지 않고 σ 만 낸다.
+
+    (%는 center 를 분모로 써서 center≈0 센서에서 왜곡됨: 실측 C32 는 0.3σ 가 20% 로 표시됐다.)
+    """
+    recalc = limit_tool._stub_recalc_api(_alert("17_equipment_fault_high.json"))
+    assert recalc["delta_pct"] is None
+    assert recalc["delta_sigma"] == 0.3
+
+
+def test_limit_number_guard_corrects_tampered_delta_sigma() -> None:
+    """LLM 이 σ 를 바꿔 쓰면 recalc 값으로 교정 — 화면에 뜨는 상한 근거가 틀리면 안 된다."""
+    out = limit_tool.enforce_number_guard(_limit_report(delta_sigma=0.05), RECALC_OK)
+    assert out.delta_sigma == 0.3
+
+
+def test_limit_report_carries_sigma_not_pct() -> None:
+    """관통: LLM 이 재설정안을 내면 σ 가 실리고 % 는 null 로 남는다 (승인 화면 오해 방지).
+
+    가드는 '검문'이지 '채우기'가 아니다 — 값을 싣는 건 LLM 의 몫(규칙1 인용)이고,
+    가드는 그 값이 recalc 와 다를 때만 교정한다. 그래서 여기선 값을 실은 대본을 쓴다.
+    """
+    alert = _alert("17_equipment_fault_high.json")
+    recalc = limit_tool._stub_recalc_api(alert)
+    cited = json.dumps(
+        {
+            **json.loads(MOCK_LIMIT_JSON),
+            "center_after": recalc["center_after"],
+            "ucl_after": recalc["ucl_after"],
+            "lcl_after": recalc["lcl_after"],
+            "delta_pct": None,  # B 미산출 — 규칙1대로 비운다
+            "delta_sigma": recalc["delta_sigma"],
+        },
+        ensure_ascii=False,
+    )
+    reports = asyncio.run(
+        handle_alert(
+            alert,
+            SETTINGS,
+            backend=RoutingBackend({**MOCK_BY_TYPE, "limit_option": cited}),
+            recipe_inputs=STUB_RECIPE_INPUTS,
+            manual_inputs=STUB_MANUAL_INPUTS,
+        )
+    )
+    lim = next(r for r in reports if r.option_type == "limit_option")
+    assert lim.delta_sigma == 0.3
+    assert lim.delta_pct is None  # % 는 끝까지 null — 20% 같은 오해 값이 안 뜬다
+
+
+def test_limit_number_guard_fills_omitted_sigma_when_numbers_present() -> None:
+    """수치를 내면서 σ 만 빠뜨리면 변조로 보고 recalc 값으로 채운다 (상한 근거 누락 방지)."""
+    out = limit_tool.enforce_number_guard(_limit_report(delta_sigma=None), RECALC_OK)
+    assert out.delta_sigma == 0.3

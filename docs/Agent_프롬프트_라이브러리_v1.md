@@ -99,12 +99,15 @@
 
 [입력]
 - alert: fdc.alert 원문
-- recalc: B 실력치 엔진 산출 (method: sigma|quantile, center/ucl/lcl before·after, delta_pct, 섀도 평가 결과) ← 수치의 유일한 소스
+- recalc: B 실력치 엔진 산출 (method: sigma|quantile, center/ucl/lcl before·after, delta_sigma, 섀도 평가 결과) ← 수치의 유일한 소스
 - chamber_context: pm_count, 마지막 개방 후 wafer 수, provisional(가한계) 여부
 - cases: 유사 사례
 
 [작성 규칙]
-1. 재설정 수치·섀도 평가 결과는 recalc를 그대로 인용한다.
+1. 재설정 수치·섀도 평가 결과는 recalc를 그대로 인용한다. 재계산하거나 반올림해 바꾸지 않는다.
+   이동량은 delta_sigma(σ)가 정본이다 — recalc의 delta_sigma를 그대로 싣고, rationale에도
+   "1회 이동 N.NNσ (상한 0.5σ)" 형태로 명시한다. delta_pct(%)는 B가 산출하지 않으므로 null로 둔다
+   (%는 center를 분모로 써서 center≈0인 센서에서 왜곡됨 — σ가 센서 간 비교 가능한 유일한 단위).
 2. method="quantile"이면 서술에 반드시 다음 취지를 포함한다:
    "이 센서 그룹은 분포가 비정규(치우침)라 ±3σ 대신 분위수 기반 관리선을 사용한다(헌법 1-1 예외 2).
     승인 후에도 Scorecard 미탐 0건 가드가 유지되며, 미탐 발생 시 ±3σ로 자동 회귀한다."
@@ -126,9 +129,10 @@
   "method": "sigma",
   "center_before": -310.0, "center_after": -302.4,
   "ucl_after": -280.1, "lcl_after": -324.7,
-  "delta_pct": 2.5,
+  "delta_pct": null,
+  "delta_sigma": 0.31,
   "shadow_eval": {"false_alarm_reduction_pct": 41.0, "missed_detection": 0},
-  "rationale": "① 위반이 전부 추세 룰(N3)이고 급변·anomaly 부재 [SPC] ② PM 후 1,240장 경과 — 정상 상태 이동의 전형 시점 [SPC] ③ 섀도 평가: 오탐 41% 감소·미탐 0건 [SPC] ④ 유사 사례 3건 모두 재설정 후 재발 없음 [CASE-0077]",
+  "rationale": "① 위반이 전부 추세 룰(N3)이고 급변·anomaly 부재 [SPC] ② PM 후 1,240장 경과 — 정상 상태 이동의 전형 시점 [SPC] ③ 1회 이동 0.31σ (상한 0.5σ 이내) [SPC] ④ 섀도 평가: 오탐 41% 감소·미탐 0건 [SPC] ⑤ 유사 사례 3건 모두 재설정 후 재발 없음 [CASE-0077]",
   "feasibility": "HIGH — 다운타임 없음, 승인 즉시 반영",
   "evidence_cards": ["<§5 스키마>"],
   "confidence": 0.88,

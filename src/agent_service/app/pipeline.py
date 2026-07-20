@@ -70,14 +70,49 @@ def _search_recipe_evidence(alert: AlertModel) -> dict:
         return {"kb_hits": [], "cases": []}
 
 
-def _tool_kwargs(tool: AgentTool, recipe_inputs: dict | None) -> dict:
-    """tool 별 추가 재료 선택 — recipe 만 근거 재료(knob_map·kb_hits·cases)를 받는다.
+def _search_manual_evidence(alert: AlertModel) -> dict:
+    """정비 근거 재료(manual_hits)를 error_manual 컬렉션에서 조회한다 (C5-2).
+
+    검색어 구성은 maintenance.build_manual_query(순수 함수)가 단일 소스.
+    ⚠️ error_manual 은 증상→원인→조치 구조라 recipe 의 검색어 실측(2026-07-18)이 그대로
+    적용되지 않는다 — 초안 검색어이며 EC2 스모크에서 품질 실측 후 조정한다.
+    Qdrant 실패 시 빈 결과 + 경고 — 무중단(6-3). 빈 결과면 §6 KB 미커버 경로로 간다.
+
+    Returns: {"manual_hits": [...]} — payload 에 그대로 실릴 형.
+    """
+    from .tools.maintenance import build_manual_query
+
+    top_k = 3  # 근거 상위 K (recipe 근거 검색과 동일 — params 승격은 값 확정 후)
+    try:
+        from src.agent_service.vectordb import get_qdrant_client, search_kb
+
+        hits = search_kb(
+            get_qdrant_client(), "error_manual", build_manual_query(alert), limit=top_k
+        )
+        return {"manual_hits": [p.payload for p in hits]}
+    except Exception as exc:  # Qdrant 연결/검색 실패 — 무중단
+        logger.warning("정비 매뉴얼 검색 실패 — manual_hits 없이 진행 (%s)", exc)
+        return {"manual_hits": []}
+
+
+def _tool_kwargs(tool: AgentTool, recipe_inputs: dict | None, manual_inputs: dict | None) -> dict:
+    """tool 별 추가 재료 선택 — 각 tool 이 자기 재료만 받는다.
 
     재료가 특정 tool 에만 필요할 때 계약(run 시그니처)을 모든 tool 에 퍼뜨리지 않으려는 것.
-    recipe.run 은 이 재료들을 keyword-only 로 받으므로 안 넘기는 tool 은 영향 없다.
+    각 run 은 재료를 keyword-only 로 받으므로 안 넘기는 tool 은 영향 없다.
+
+    · recipe      : knob_map · kb_hits · cases  (§1)
+    · limit       : cases                        (§2 — recalc·chamber_context 는 tool 이 자체 조회)
+    · maintenance : manual_hits · cases          (§3)
     """
+    recipe_inputs = recipe_inputs or {}
     if tool.name == "recipe":
-        return recipe_inputs or {}
+        return recipe_inputs
+    if tool.name == "limit":
+        # 사례는 recipe 검색분을 재사용한다 — 같은 컬렉션·같은 검색어라 재조회는 낭비.
+        return {"cases": recipe_inputs.get("cases")}
+    if tool.name == "maintenance":
+        return {**(manual_inputs or {}), "cases": recipe_inputs.get("cases")}
     return {}
 
 
@@ -88,14 +123,18 @@ async def fan_out(
     tools: tuple[AgentTool, ...] = TOOLS,
     *,
     recipe_inputs: dict | None = None,
+    manual_inputs: dict | None = None,
 ) -> list[OptionReport]:
     """3조수를 asyncio 로 병렬 실행해 리포트 리스트를 모은다 (헌법 1-2 병렬).
 
     backend·settings 를 각 tool 에 주입한다(의존성 주입) — tool 은 어느 엔진인지 모른다.
-    recipe_inputs(knob_map·kb_hits·cases)는 recipe 만 소비 — _tool_kwargs 로 대상 tool 에만 전달.
+    재료 묶음(recipe_inputs·manual_inputs)은 _tool_kwargs 로 각 tool 에만 배분된다.
     """
     reports = await asyncio.gather(
-        *(tool.run(alert, backend, settings, **_tool_kwargs(tool, recipe_inputs)) for tool in tools)
+        *(
+            tool.run(alert, backend, settings, **_tool_kwargs(tool, recipe_inputs, manual_inputs))
+            for tool in tools
+        )
     )
     return list(reports)
 
@@ -106,6 +145,7 @@ async def handle_alert(
     tools: tuple[AgentTool, ...] = TOOLS,
     backend: LlmBackend | None = None,
     recipe_inputs: dict | None = None,
+    manual_inputs: dict | None = None,
 ) -> list[OptionReport]:
     """알람 1건 처리 — 게이트 통과 시에만 팬아웃. 미통과면 빈 리스트(기록만).
 
@@ -115,6 +155,7 @@ async def handle_alert(
         recipe_inputs: recipe 근거 재료 묶음 {knob_map, kb_hits, cases}. None 이면 게이트 통과
             후 Qdrant 에서 조회·검색한다(게이트 미통과 시엔 안 함 — backend 와 같은 지연 준비).
             테스트는 이 dict 를 주입해 Qdrant 를 타지 않는다.
+        manual_inputs: 정비 근거 재료 묶음 {manual_hits}. recipe_inputs 와 같은 지연 준비 규칙.
 
     Returns: 리포트 리스트. 게이트 미통과 → [] (LLM 미가동, B7).
     """
@@ -131,7 +172,11 @@ async def handle_alert(
     if recipe_inputs is None:
         # 게이트 통과분만 Qdrant 조회 — knob_map(1-2, 전수) + 근거 검색(1-3, alert별).
         recipe_inputs = {"knob_map": _load_knob_map(), **_search_recipe_evidence(alert)}
-    reports = await fan_out(alert, backend, settings, tools, recipe_inputs=recipe_inputs)
+    if manual_inputs is None:
+        manual_inputs = _search_manual_evidence(alert)
+    reports = await fan_out(
+        alert, backend, settings, tools, recipe_inputs=recipe_inputs, manual_inputs=manual_inputs
+    )
     logger.info(
         "fan-out done: alert=%s score=%d → %d reports (%s)",
         alert.alert_id,
