@@ -27,10 +27,8 @@ export default function SimulatorScreen() {
   const pollRef = useRef<number | null>(null);
 
   // ---- 목업 폴백 상태 (기존 연출 보존) ----
-  const [mockLog, setMockLog] = useState<{ t: string; id: string; name: string }[]>([
-    { t: "10:24", id: "drift_c11", name: "Drift — C11 계단 이동" },
-  ]);
-  const [mockRunning, setMockRunning] = useState<Set<string>>(new Set(["drift_c11"]));
+  const [mockLog, setMockLog] = useState<{ t: string; id: string; name: string }[]>([]);
+  const [mockRunning, setMockRunning] = useState<Set<string>>(new Set());
 
   const refresh = async () => {
     const [s, l] = await Promise.all([simStatus(), simLogs(60)]);
