@@ -125,3 +125,6 @@ frontend/tsconfig.tsbuildinfo
 frontend/trav-dashboard/
 zz_ox_test/
 �鳻��_Ŭ��.html
+
+# 평가 하네스 실행 결과 (실행마다 달라짐 — 리포트만 notes/ 에 남긴다)
+/src/agent_service/notes/eval/

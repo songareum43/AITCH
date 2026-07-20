@@ -1,0 +1,308 @@
+# -*- coding: utf-8 -*-
+"""Supervisor 판정 **평가 하네스** (C5-3 / C5-2 환각 튜닝).
+
+pytest 와 다른 도구다:
+    pytest        : 통과/실패 (이분법·결정적·빌드 차단)  — 내 코드가 맞나
+    평가 하네스   : 점수·분포 (LLM 이라 흔들림·차단 안 함) — LLM 판단 품질이 좋나
+
+**LLM 판정은 pass/fail 로 못 잰다.** "29건 중 23건 맞음, escalate 를 baseline_aging 으로
+3번 착각" 처럼 분포로 봐야 프롬프트를 어디 고칠지 알 수 있다.
+환각 제어 튜닝 = 프롬프트 수정 → 이 하네스로 점수 측정 → 다시 수정, 의 루프.
+
+정답지 = **fixture 파일명**. `01_baseline_aging_below_gate.json` → 기대 verdict = baseline_aging.
+4지선다 × 6단계 = 24건 + 엣지 5건(정답 없음 — 관찰만) + 파손 1건(스킵).
+
+사용:
+    python eval_supervisor.py                      # Mock 백엔드로 전체 (수초)
+    python eval_supervisor.py --sample-per-verdict 1  # 판정별 1건 = 4건 (튜닝 루프용)
+    python eval_supervisor.py --only equipment_fault  # 특정 판정만
+    python eval_supervisor.py --real                  # 실 LLM (EC2 필요)
+    python eval_supervisor.py --real --resume         # 중단분 이어서
+
+⚠️ 실 LLM 은 29건 × 4호출 = 116회, 7~10분. 안전장치:
+   ① 부분 실행  ② 증분 저장(--resume)  ③ 동시 제한  ④ Mock 먼저
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any, Optional
+
+SERVICE_ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(SERVICE_ROOT.parents[1]))
+sys.path.insert(0, str(SERVICE_ROOT / "tests"))
+
+from src.agent_service.app.config import load_settings  # noqa: E402
+from src.agent_service.app.llm.factory import make_backend  # noqa: E402
+from src.agent_service.app.pipeline import handle_alert_with_brief  # noqa: E402
+from src.agent_service.app.schemas.report import VERDICT_TO_OPTION  # noqa: E402
+from src.agent_service.app.source import iter_replay_alerts  # noqa: E402
+
+logger = logging.getLogger("eval_supervisor")
+
+FIXTURES = SERVICE_ROOT / "fixtures" / "alerts"
+RESULTS = SERVICE_ROOT / "notes" / "eval" / "supervisor_results.jsonl"
+
+VERDICTS = ("equipment_fault", "process_shift", "baseline_aging", "escalate")
+_FALLBACK_MARK = "LLM 분석 실패"
+
+
+# --- 정답지 ---------------------------------------------------------------------
+def expected_verdict(stem: str) -> Optional[str]:
+    """fixture 파일명에서 기대 verdict 를 뽑는다. 엣지 케이스는 None(정답 없음 — 관찰만)."""
+    for v in VERDICTS:
+        if v in stem:
+            return v
+    return None
+
+
+# --- 백엔드 ---------------------------------------------------------------------
+def build_backend(real: bool):
+    """Mock(기본) 또는 실 LLM. Mock 은 테스트 대본을 재사용해 **배관만** 검증한다."""
+    settings = load_settings()
+    if real:
+        logger.info("실 LLM 백엔드 (LLM_MODE=%s, url=%s)",
+                    settings.llm_mode.value, settings.llm_base_url)
+        return make_backend(settings), settings
+
+    from test_pipeline_fanout import MOCK_BY_TYPE, RoutingBackend
+    from test_supervisor import SUP_JSON
+
+    logger.info("MockBackend — 배관·채점 로직 검증용 (판정 품질 아님)")
+    return RoutingBackend(MOCK_BY_TYPE, responses=[SUP_JSON] * 3), settings
+
+
+# --- 1건 평가 --------------------------------------------------------------------
+async def evaluate_one(alert, settings, backend, *, real: bool) -> dict[str, Any]:
+    """alert 1건 → Brief → 채점 레코드. 실패해도 예외를 삼키고 기록만 남긴다(전체 중단 방지)."""
+    stem = alert.alert_id
+    expected = None  # 호출자가 채운다(파일명 기반)
+    rec: dict[str, Any] = {"alert_id": alert.alert_id, "chamber_id": alert.chamber_id,
+                           "context_score": alert.context_score}
+    try:
+        # Mock 은 매번 새 백엔드가 필요하다(대본 소진) — real 은 재사용
+        be = backend if real else build_backend(False)[0]
+        reports, brief = await handle_alert_with_brief(
+            alert, settings, backend=be,
+            incident_id=f"INC-EVAL-{alert.alert_id.rsplit('-', 1)[-1]}",
+        )
+    except Exception as exc:  # noqa: BLE001 — 한 건 실패로 전체를 멈추지 않는다
+        logger.warning("%s 평가 실패 — 기록만 (%s)", stem, exc)
+        return {**rec, "error": str(exc)}
+
+    if brief is None:
+        return {**rec, "gated": True}  # 게이트 미통과(B7) — 정상 경로
+
+    r = brief.supervisor_recommendation
+    return {
+        **rec,
+        "gated": False,
+        "verdict": r.verdict,
+        "selected": r.selected,
+        "confidence": r.confidence,
+        # 품질 지표
+        "evidence_n": len(r.evidence),
+        "no_evidence_marks": sum(1 for e in r.evidence if "없음" in e),
+        "masked_citations": sum(1 for e in r.evidence if "미확인 인용" in e),
+        "is_fallback": _FALLBACK_MARK in r.reason,
+        "verdict_option_ok": r.selected in (None, VERDICT_TO_OPTION.get(r.verdict)),
+        "rejected_filled": sum(
+            1 for t, o in brief.parallel_options.items()
+            if t != r.selected and o.rejected_because
+        ),
+        "reports_n": len(reports),
+    }
+
+
+# --- 채점 ------------------------------------------------------------------------
+def score(records: list[dict[str, Any]]) -> None:
+    """혼동행렬 + 지표 출력. 정답이 있는 건(24건)만 정확도에 포함."""
+    scored = [r for r in records if r.get("expected") and not r.get("gated") and "verdict" in r]
+    gated = [r for r in records if r.get("gated")]
+    edge = [r for r in records if not r.get("expected") and not r.get("gated") and "verdict" in r]
+    errors = [r for r in records if r.get("error")]
+
+    print("\n" + "=" * 72)
+    print(f"평가 대상 {len(records)}건 — 채점 {len(scored)} · 엣지 {len(edge)} · "
+          f"게이트차단 {len(gated)} · 오류 {len(errors)}")
+    print("=" * 72)
+
+    if scored:
+        hit = sum(1 for r in scored if r["verdict"] == r["expected"])
+        print(f"\n▶ 판정 정확도: {hit}/{len(scored)} = {hit / len(scored) * 100:.1f}%")
+
+        # 4×4 혼동행렬 — 무엇을 무엇으로 착각하는지가 프롬프트 수정 지점
+        matrix: dict[str, Counter] = defaultdict(Counter)
+        for r in scored:
+            matrix[r["expected"]][r["verdict"]] += 1
+        w = max(len(v) for v in VERDICTS) + 2
+        print(f"\n  혼동행렬 (행=기대, 열=실제)")
+        print("  " + " " * w + "".join(f"{v[:12]:>14}" for v in VERDICTS))
+        for exp in VERDICTS:
+            row = "".join(f"{matrix[exp][act] or '·':>14}" for act in VERDICTS)
+            print(f"  {exp:<{w}}{row}")
+
+        by_verdict = defaultdict(lambda: [0, 0])
+        for r in scored:
+            by_verdict[r["expected"]][1] += 1
+            if r["verdict"] == r["expected"]:
+                by_verdict[r["expected"]][0] += 1
+        print("\n  판정별 정확도")
+        for v in VERDICTS:
+            h, n = by_verdict[v]
+            if n:
+                print(f"    {v:<18} {h}/{n}  ({h / n * 100:.0f}%)")
+
+    live = [r for r in records if "verdict" in r]
+    if live:
+        fb = sum(1 for r in live if r["is_fallback"])
+        bad_n = sum(1 for r in live if r["evidence_n"] != 3)
+        masked = sum(r["masked_citations"] for r in live)
+        no_ev = sum(r["no_evidence_marks"] for r in live)
+        mismatch = sum(1 for r in live if not r["verdict_option_ok"])
+        conf = [r["confidence"] for r in live]
+
+        print(f"\n▶ 품질 지표 (Brief {len(live)}건)")
+        print(f"    스키마 통과      : {len(live) - fb}/{len(live)}  "
+              f"(fallback {fb}건 = {fb / len(live) * 100:.1f}%)  ← ADR-31 드랍률 >10% 면 완화 검토")
+        print(f"    evidence 3개 위반: {bad_n}건")
+        print(f"    '근거 없음' 표기 : {no_ev}건  (근거 부족을 정직히 표시한 횟수)")
+        print(f"    유령 인용 마스킹 : {masked}건")
+        print(f"    verdict↔selected : 불일치 {mismatch}건")
+        print(f"    confidence       : 평균 {sum(conf) / len(conf):.2f} · "
+              f"최소 {min(conf):.2f} · 최대 {max(conf):.2f}")
+
+    if errors:
+        print(f"\n▶ 오류 {len(errors)}건")
+        for r in errors[:5]:
+            print(f"    {r['alert_id']}: {r['error'][:70]}")
+    print()
+
+
+# --- 실행 ------------------------------------------------------------------------
+def load_done(path: Path) -> set[str]:
+    """--resume 용 — 이미 평가한 alert_id (증분 저장의 요점)."""
+    if not path.exists():
+        return set()
+    done = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            done.add(json.loads(line)["alert_id"])
+        except Exception:  # noqa: BLE001 — 깨진 줄은 무시
+            continue
+    return done
+
+
+def _gate_open(path: Path) -> bool:
+    """이 fixture 가 context_score 게이트(B7=31)를 통과하는지 — 샘플링 우선순위용.
+
+    fixture 는 판정별로 below_gate~critical 6단계인데, 앞에서부터 뽑으면 전부 below_gate 라
+    Supervisor 가 아예 안 돌아 채점이 0건이 된다(실측). 판정 품질을 보려면 게이트 통과분이어야.
+    """
+    try:
+        return json.loads(path.read_text(encoding="utf-8")).get("context_score", 0) >= 31
+    except Exception:  # noqa: BLE001 — 파손 fixture
+        return False
+
+
+def select_targets(args) -> list[tuple[Path, Optional[str]]]:
+    """평가 대상 fixture 선별 — 부분 실행 옵션 적용."""
+    pairs = [(p, expected_verdict(p.stem)) for p in sorted(FIXTURES.glob("*.json"))]
+    if args.only:
+        pairs = [(p, e) for p, e in pairs if e == args.only]
+    if args.gate_open_only:
+        pairs = [(p, e) for p, e in pairs if _gate_open(p)]
+    if args.sample_per_verdict:
+        # 게이트 통과분을 **먼저** 고른다 — 판정 품질을 보려면 Supervisor 가 돌아야 하므로.
+        picked, seen = [], Counter()
+        for p, e in sorted(pairs, key=lambda pe: not _gate_open(pe[0])):
+            key = e or "edge"
+            if seen[key] < args.sample_per_verdict:
+                picked.append((p, e))
+                seen[key] += 1
+        pairs = sorted(picked, key=lambda pe: pe[0].name)
+    if args.limit:
+        pairs = pairs[: args.limit]
+    return pairs
+
+
+async def main_async(args) -> int:
+    backend, settings = build_backend(args.real)
+    targets = select_targets(args)
+    RESULTS.parent.mkdir(parents=True, exist_ok=True)
+
+    done = load_done(RESULTS) if args.resume else set()
+    if not args.resume and RESULTS.exists():
+        RESULTS.unlink()  # 새 실행 — 이전 결과 초기화
+
+    alerts_by_file = {}
+    for alert in iter_replay_alerts(FIXTURES):  # 파손 1건은 여기서 스킵됨(6-2)
+        alerts_by_file[alert.alert_id] = alert
+
+    # 파일 ↔ alert 매칭 (파일명이 정답지라 파일 순서를 따른다)
+    work: list[tuple[Any, Optional[str]]] = []
+    for path, exp in targets:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:  # 파손 fixture
+            logger.info("%s 파싱 불가 — 스킵 (의도된 파손 케이스)", path.name)
+            continue
+        alert = alerts_by_file.get(data.get("alert_id"))
+        if alert is None:
+            continue
+        if alert.alert_id in done:
+            continue
+        work.append((alert, exp))
+
+    logger.info("평가 대상 %d건 (resume 스킵 %d건) · 백엔드=%s",
+                len(work), len(done), "real" if args.real else "mock")
+
+    sem = asyncio.Semaphore(args.concurrency)
+    records: list[dict[str, Any]] = []
+
+    async def one(alert, exp):
+        async with sem:  # 엔드포인트에 몰아치지 않게
+            rec = await evaluate_one(alert, settings, backend, real=args.real)
+            rec["expected"] = exp
+            records.append(rec)
+            # 증분 저장 — 중간에 죽어도 앞부분은 살아 있다
+            with RESULTS.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            mark = "·" if rec.get("gated") else ("✔" if rec.get("verdict") == exp else "✗")
+            logger.info("  %s %s → %s (기대 %s)", mark, alert.alert_id,
+                        rec.get("verdict", "gated"), exp or "—")
+
+    await asyncio.gather(*(one(a, e) for a, e in work))
+
+    if args.resume and done:  # 이전 결과도 합쳐서 채점
+        prev = [json.loads(l) for l in RESULTS.read_text(encoding="utf-8").splitlines()
+                if l.strip()]
+        records = prev
+    score(records)
+    return 0
+
+
+def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    ap = argparse.ArgumentParser(description="Supervisor 판정 평가 하네스")
+    ap.add_argument("--real", action="store_true", help="실 LLM 사용 (EC2 필요, 7~10분)")
+    ap.add_argument("--only", choices=VERDICTS, help="특정 판정만 평가")
+    ap.add_argument("--limit", type=int, help="앞에서 N건만")
+    ap.add_argument("--sample-per-verdict", type=int, metavar="N",
+                    help="판정별 N건만 (튜닝 루프용 — 1이면 4건)")
+    ap.add_argument("--gate-open-only", action="store_true",
+                    help="게이트 통과(score>=31) fixture 만 — 판정 품질 측정용")
+    ap.add_argument("--resume", action="store_true", help="이전 결과 이어서")
+    ap.add_argument("--concurrency", type=int, default=3, help="동시 실행 수 (기본 3)")
+    args = ap.parse_args()
+    return asyncio.run(main_async(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
