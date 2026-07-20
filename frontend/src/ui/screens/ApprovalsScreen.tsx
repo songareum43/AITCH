@@ -189,8 +189,12 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
                 <>
                   <textarea className="cinput" placeholder="반려 사유 (필수)" value={reason} onChange={(e) => setReason(e.target.value)} />
                   <div className="tgl">
-                    <button className={"fchip" + (reanalyze ? " on" : "")} onClick={() => setReanalyze(true)}>재분석 (analyzing)</button>
-                    <button className={"fchip" + (!reanalyze ? " on" : "")} onClick={() => setReanalyze(false)}>종료 (closed)</button>
+                    <button className={"fchip" + (reanalyze ? " on" : "")} onClick={() => setReanalyze(true)}>
+                      <span>재분석</span><span className="sub num">(analyzing)</span>
+                    </button>
+                    <button className={"fchip" + (!reanalyze ? " on" : "")} onClick={() => setReanalyze(false)}>
+                      <span>종료</span><span className="sub num">(closed)</span>
+                    </button>
                   </div>
                 </>
               ) : (
