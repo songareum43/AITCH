@@ -600,12 +600,19 @@ def test_limit_number_guard_corrects_tampered_value() -> None:
     assert out.rationale == "근거"  # 서술은 살린다
 
 
-def test_limit_reset_cap_guard_demotes_over_limit() -> None:
-    """1회 재설정 폭이 A2 상한(σ)을 넘으면 강등 — 헌법 1-1 ⓐ 자동 적용 조건 위반."""
+def test_limit_reset_cap_guard_keeps_values_and_flags_approval() -> None:
+    """A2 초과는 **승인 전환**이지 제안 금지가 아니다 — 수치를 유지한다.
+
+    합의안 A2(B4-4): "정기 리캘리브레이션의 자동 적용 한계도 겸함 (초과 시 승인 전환)".
+    헌법 1-1 ⓐ도 상한 초과를 "승인 필수"라 하지 금지라 하지 않는다. B 엔진도 값을 채운 채
+    decision='needs_approval' 로 반환한다. 수치를 지우면 승인 화면에 승인할 안이 사라진다.
+    (recipe D6 는 반대 — 설비 setpoint 라 제안 자체를 버린다. 복제 금물.)
+    """
     over = {**RECALC_OK, "delta_sigma": 0.9}  # A2 = 0.5σ
     out = limit_tool.enforce_reset_cap_guard(_limit_report(), over, 0.5)
-    assert out.center_after is None
-    assert "상한 초과" in out.escalate_reason
+    assert out.center_after == -302.4          # 수치 유지 — 승인 대상이 살아 있다
+    assert out.ucl_after == -280.1
+    assert "승인 전환" in out.escalate_reason   # 자동 적용만 막힌다
 
 
 def test_limit_reset_cap_guard_no_op_without_delta_sigma() -> None:

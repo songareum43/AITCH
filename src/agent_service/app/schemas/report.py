@@ -185,6 +185,114 @@ class ManualOption(OptionReportBase):
 OptionReport = RecipeOption | LimitOption | ManualOption
 
 
+# =============================================================================
+# ④ Supervisor Brief (C5-3) — 라이브러리 §4 / 계약 §6 `fdc.agent`
+# =============================================================================
+# 헌법 1-4: 리포트 3종은 **반드시 Supervisor 를 통해 통합**된다. 최종 추천은 Supervisor 가
+# 생성하며, 판단 프레임은 **4지선다**(v4.5). 승인 게이트(interrupt)는 이 뒤 한 곳뿐이다.
+# C 의 산출물은 여기까지 — 승인 상태 전이는 PM 의 LangGraph 소관.
+
+SUP_PREFIX = "SUP"  # supervisor brief (헌법 6-4 PREFIX 고정목록)
+
+#: 4지선다 판정 (라이브러리 §4 `verdict` enum)
+Verdict = Literal["equipment_fault", "process_shift", "baseline_aging", "escalate"]
+
+#: 옵션 종류 — parallel_options 키이자 selected 값
+OptionType = Literal["recipe_option", "limit_option", "manual_option"]
+
+#: verdict → 그 판정이 선택해야 하는 옵션 (정합 가드의 정답지, 라이브러리 §4 판정 프레임)
+#: escalate 는 "모두 아님"이므로 선택 옵션이 없다 → None.
+VERDICT_TO_OPTION: dict[str, Optional[str]] = {
+    "equipment_fault": "manual_option",   # ① 진짜 장비 이상 → 정비 + wafer 처분
+    "process_shift": "recipe_option",     # ② 공정 조건 이탈 → Recipe R2R 튜닝안
+    "baseline_aging": "limit_option",     # ③ 기준선 노후 → 실력치 재설정
+    "escalate": None,                     # ④ 모두 아님 → 공정 검토 에스컬레이션
+}
+
+
+class OptionSummary(BaseModel):
+    """parallel_options 의 옵션 1건 — 리포트 전문이 아니라 Brief 용 요약.
+
+    엔지니어가 30초 안에 읽는 화면(S4)이므로 원본 리포트를 그대로 싣지 않고 한 줄로 줄인다.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    report_id: str = Field(..., description="원본 리포트 ID (RCP/LIM/MNT-...)")
+    action: Optional[str] = Field(default=None, description="한 줄 조치 요약")
+    feasibility: Optional[str] = Field(default=None, description="실행 난이도 (예: 'HIGH — 다운타임 없음')")
+    confidence: float = Field(..., ge=0.0, le=1.0, description="원본 리포트의 confidence")
+    rejected_because: Optional[str] = Field(
+        default=None,
+        description="선택하지 않은 이유 — selected 가 아닌 옵션엔 필수(§4). 왜 아닌지가 신뢰를 만든다",
+    )
+
+
+class SupervisorRecommendation(BaseModel):
+    """4지선다 판정 + 근거 — Brief 의 핵심."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    decision_frame: Literal["4지선다"] = "4지선다"
+    selected: Optional[OptionType] = Field(
+        default=None, description="선택 옵션. verdict=escalate 면 None (고를 옵션이 없다)"
+    )
+    verdict: Verdict = Field(..., description="4지선다 판정 — 부록 치트시트 기준")
+    reason: str = Field(..., description="판정 사유 한 문단 (엔지니어가 30초에 읽는다)")
+    # 계약 v4.6 확장필드는 evidence[3]·counter_evidence[1] — 개수를 **스키마로 강제**한다.
+    # 느슨하게 두면 tool 마다 2개/4개가 섞여 S4 화면 레이아웃과 채점 기준이 흔들린다.
+    # (§5 EvidenceCard 가 min/max 로 강제하는 것과 같은 기준 — 일관성)
+    # ⚠️ 강제의 대가: LLM 이 개수를 어기면 Brief 전체가 §6 fallback 으로 죽는다.
+    #    ADR-31 방향("수정 없이 진행, 드랍률 >10% 면 조정")대로 **먼저 강제하고 실측**한다.
+    #    완화 순서(합의): 재시도 → 정규화 레이어 → 필수/선택 분리.
+    evidence: list[str] = Field(
+        ...,
+        min_length=3,
+        max_length=3,
+        description="근거 3층 (계약 v4.6 evidence[3]) — 출처 태그([SPC]/[MODEL]/[KB]/[CASE]) 병기",
+    )
+    counter_evidence: str = Field(
+        ..., min_length=1, description="반증 1건 — 계약 v4.6 counter_evidence[1]. 한계를 숨기지 않는다(§0)"
+    )
+    confidence: float = Field(..., ge=0.0, le=1.0)
+
+
+class WaferDisposition(BaseModel):
+    """wafer 처분 권고 — SCRAP 은 rework 불가라 단정 금지(§3 규칙3·헌법 1-1)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    held_wafers: list[str] = Field(default_factory=list, description="HOLD 중인 wafer_id")
+    recommendation: Optional[Literal["SCRAP", "RELEASE", "HOLD"]] = None
+    reason: Optional[str] = None
+
+
+class SupervisorBrief(BaseModel):
+    """Supervisor 통합 Brief — 승인 게이트로 넘어가는 최종 산출물 (라이브러리 §4·계약 §6).
+
+    ⚠️ `approval_status` 는 `Literal["PENDING"]` 으로 **타입에 못 박는다**. C 가 APPROVED 를
+    쓸 수 있으면 무승인 통과 경로가 열린다(헌법 1-1·1-4) — 승인 전이는 PM 게이트 소관.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    report_id: str = Field(..., description="SUP-<YYYYMMDD>-<CHAMBER>-<SEQ> (6-4)")
+    incident_id: str = Field(
+        ...,
+        description="PM 그루퍼가 채번(계약 §4). alert 는 자기 incident_id 를 모르므로 주입받는다",
+    )
+    context_score: int = Field(..., ge=0, le=100)
+    suspected_root_causes: list[str] = Field(
+        default_factory=list, description="원인 후보 서술 — 출처 태그 병기"
+    )
+    parallel_options: dict[OptionType, OptionSummary] = Field(
+        default_factory=dict, description="옵션 3종 요약 (S4 화면이 순위·비교로 렌더)"
+    )
+    supervisor_recommendation: SupervisorRecommendation
+    wafer_disposition: WaferDisposition = Field(default_factory=WaferDisposition)
+    approval_status: Literal["PENDING"] = "PENDING"
+
+
 # --- §6 fallback 리포트 -------------------------------------------------------
 # 리포트 클래스 → report_id PREFIX 매핑 (make_fallback_report 에서 사용).
 _PREFIX_BY_CLASS: dict[type, str] = {
@@ -209,4 +317,35 @@ def make_fallback_report(model_cls: type[OptionReport], alert: AlertModel) -> Op
         rationale=f"{_FALLBACK_MSG} (§6 fallback).",
         uncertainty="LLM 응답 2회 파싱 실패로 fallback 리포트 반환 (헌법 6-3 무중단).",
         escalate_reason=_FALLBACK_MSG,
+    )
+
+
+def make_fallback_brief(alert: AlertModel, incident_id: str) -> "SupervisorBrief":
+    """Supervisor 응답 파싱 실패 시 반환하는 고정 Brief (라이브러리 §6·헌법 6-3).
+
+    **판정을 창작하지 않는다** — verdict=escalate 로 사람에게 넘긴다. 4지선다 중 하나를
+    억지로 고르면 근거 없는 판정이 승인 큐에 뜨고, 엔지니어는 그게 실패 산출물인지 모른다.
+    escalate 는 "모두 아님 → 근거 패키지와 함께 공정 검토"라 실패 경로와 의미가 맞는다.
+
+    parallel_options 는 비운다(요약 실패). 원본 리포트 3종은 별도로 보존·전달된다.
+    """
+    return SupervisorBrief(
+        report_id=make_report_id(SUP_PREFIX, alert),
+        incident_id=incident_id,
+        context_score=alert.context_score,
+        suspected_root_causes=[],
+        parallel_options={},
+        supervisor_recommendation=SupervisorRecommendation(
+            selected=None,
+            verdict="escalate",
+            reason=f"{_FALLBACK_MSG} (§6 fallback) — 판정 창작 없이 에스컬레이션.",
+            evidence=[
+                "Supervisor 응답 파싱 2회 실패 [SPC]",
+                "옵션 리포트 3종은 원본 그대로 보존됨 [SPC]",
+                "자동 판정 근거 없음 — 사람 검토 필요 [SPC]",
+            ],
+            counter_evidence="리포트 3종 자체는 유효할 수 있음 — 통합 단계만 실패했다.",
+            confidence=0.0,
+        ),
+        wafer_disposition=WaferDisposition(recommendation="HOLD", reason=_FALLBACK_MSG),
     )
