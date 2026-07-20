@@ -306,3 +306,17 @@ C6_0  6824장  (2019-01-01 ~ 02-08)   생산 복귀
 - **테스트**: recalc_engine 24(config6+core18) · correction_history 11(순수4+실 DB 7) · recalc_writer 10(가드3+실 DB 7) · 통합 E2E 4. 회귀 191 passed.
 - **이월(B5-1)**: 라이브 값 수급 · 무이상 게이팅(호출 조건) · PROPOSED→승인/반려 전이 · fdc.correction 구독 · 섀도 평가.
 - **DB 주의**: 라이브 `limit_corrections`에 `delta_sigma` 컬럼 필요(init.sql 정본) — 미sync 시 `ALTER TABLE limit_corrections ADD COLUMN IF NOT EXISTS delta_sigma FLOAT`.
+
+---
+
+## B5-2 — Qual 2지표 (σ-갭 + Nelson N1) *(✅ 완료 2026-07-20)*
+
+정비 후 재인증(Qual)에서 B가 소유하는 2지표를 산출 → A5-3 4지표 취합에 공급. 순수 판정 코어
+(스냅샷 주입식, DB·Kafka 없음). 최종 조용/요란 종합은 A5-3, 스냅샷 리베이스는 B6-3. 스펙: `specs/B5-2_qual지표_스펙플랜.md`.
+
+- **`qual_engine.py`** — `evaluate_qual(qual_indicators, snapshot, cfg, *, chamber_id, qual_id, snapshot_id) -> QualBIndicators` + `QualConfig`(LimitConfig 합성). **σ-갭** = 정비 전 스냅샷 대비 계통 이동(2-track 집계: σ=mean/분위수=median A1′·M2, 분모 robust-σ, ≥threshold=FAIL). **N1** = 개별 점이 스냅샷 관리선 밖(Zones 2-track). σ-갭·Nelson이 `evaluable` 집합 공유(빈 pts·sref≤EPS 동일 skip — H2 대칭) · 유효 0건→UNKNOWN(거짓 PASS 금지 M4). **최종 verdict 없음**(A5-3 종합).
+- **`qual_snapshot_loader.py`** — `load_active_snapshot(conn, chamber)`: is_active 스냅샷 `sensor_stats` JSONB → `dict[gk]{center,sigma,ucl,lcl,method}`, 다중 활성 시 최신 1개. `normalize_group_key`(step=int 강제) 공유 헬퍼로 로더↔호출자 타입 divergence 구조적 차단.
+- **`seed_qual_snapshots.py`** — seg1 전체창 σ 부트스트랩(`compute_group_limits` 재사용·분위수 center=median). `shift_snapshot_row`(center·ucl·lcl 평행이동·밴드폭 보존)·`gk_str`·건강센서 8종(C11·C15·C16·C17·C31·C61·C62·C63, **C12 제외**). 챔버 전개 = chamber_offsets. 멱등(챔버별 is_active 1개).
+- **config·스키마 무변경**: 기존 `qual.pass_sigma_gap_max=3.0`·`pass_nelson_violations_max=0`·`limit_engine.control_limit_k_sigma` 소비. 신규 키 0.
+- **테스트**: qual_engine 19(σ-갭13+Nelson6) · qual_snapshot_loader 7(순수3+실 DB4) · seed 9(순수6+실 DB3, seed→load→evaluate e2e 포함). 회귀 236 passed.
+- **이월(B5-1/B6-3)**: 라이브 배선(is_qual 라우팅·fdc.agent 발행) · 스냅샷 리베이스(R5) · A5-3 취합 · `qual_min_fill` 강건화 · `qual_snapshots` is_active 부분 유니크 인덱스(PM). 라이브 시딩은 chamber_offsets 6→4(PM) 선행.
