@@ -74,7 +74,8 @@ def _brief(**rec_over) -> SupervisorBrief:
     )
     base.update(rec_over)
     return SupervisorBrief(
-        report_id="SUP-20260713-SIMCH5-0017", incident_id=INCIDENT, context_score=84,
+        report_id="SUP-20260713-SIMCH5-0017", incident_id=INCIDENT,
+        chamber_id="SIM_CH_5", context_score=84,
         parallel_options={
             "recipe_option": {"report_id": "RCP-20260713-SIMCH5-0017", "confidence": 0.4},
             "limit_option": {"report_id": "LIM-20260713-SIMCH5-0017", "confidence": 0.45},
@@ -207,6 +208,7 @@ SUP_JSON = json.dumps(
     {
         "report_id": "SUP-LLM이-지어낸-값",
         "incident_id": "INC-지어낸값",
+        "chamber_id": "SIM_CH_9",
         "context_score": 84,
         "suspected_root_causes": ["C32 단발 급변 [SPC]"],
         "parallel_options": {
@@ -264,6 +266,9 @@ def test_brief_report_id_is_stamped_not_llm_value() -> None:
     assert brief.report_id == "SUP-20260713-SIMCH5-0017"
     assert "지어낸" not in brief.report_id
     assert brief.incident_id == INCIDENT
+    # chamber_id 는 alert 에서 승계 — LLM 이 SIM_CH_9 라고 우겨도 무시한다.
+    # 틀린 챔버가 실리면 엔지니어가 엉뚱한 설비를 연다(헌법 1-4: Incident 는 챔버 1개).
+    assert brief.chamber_id == "SIM_CH_5"
 
 
 def test_gate_closed_yields_no_brief() -> None:

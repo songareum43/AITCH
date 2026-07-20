@@ -96,6 +96,7 @@ SYSTEM_PROMPT = """[역할] 당신은 세 명의 분석 보조(레시피·실력
 SCHEMA_EXAMPLE = """{
   "report_id": "SUP-20260713-SIMCH3-001",
   "incident_id": "INC-20260713-SIMCH3-001",
+  "chamber_id": "SIM_CH_3",
   "context_score": 72,
   "suspected_root_causes": ["PM 후 장기 경과 시점의 정상 상태 이동 — C11 추세 위반이 급변·anomaly 없이 진행 [SPC]"],
   "parallel_options": {
@@ -370,8 +371,14 @@ async def run(
     )
 
     # 신원 필드는 LLM 이 정할 값이 아니다 — 예시를 그대로 베끼는 것이 실측됨(tool 과 동일).
+    # chamber_id 는 **alert 에서 승계**한다: Incident 는 정의상 챔버 1개이고(헌법 1-4),
+    # LLM 이 다른 챔버를 적으면 엔지니어가 엉뚱한 설비를 열게 된다.
     brief = brief.model_copy(
-        update={"report_id": make_report_id(SUP_PREFIX, alert), "incident_id": incident_id}
+        update={
+            "report_id": make_report_id(SUP_PREFIX, alert),
+            "incident_id": incident_id,
+            "chamber_id": alert.chamber_id,
+        }
     )
 
     # 형식 가드 4종. 순서 = 실행가능 → 정합 → 인용 → 기각사유:

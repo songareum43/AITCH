@@ -236,6 +236,7 @@
 {
   "report_id": "SUP-<YYYYMMDD>-<SEQ>",
   "incident_id": "INC-...",
+  "chamber_id": "SIM_CH_3",
   "context_score": 72,
   "suspected_root_causes": ["PM 후 1,240장 경과 시점의 정상 상태 이동 — C11 추세 위반이 급변·anomaly 없이 진행 [SPC]"],
   "parallel_options": {
