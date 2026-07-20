@@ -14,7 +14,9 @@ import json
 import logging
 from pathlib import Path
 
-from src.agent_service.vectordb import RAG_KB_DIR, load_schema
+# 상대 임포트 — 절대 경로(src.*)는 repo 루트가 sys.path 에 있어야만 해석된다.
+# 런타임 경로(app/pipeline → vectordb → 여기)가 실행 위치에 따라 조용히 깨지는 걸 막는다.
+from .vectordb import RAG_KB_DIR, load_schema
 
 log = logging.getLogger("sensor-lookup")
 

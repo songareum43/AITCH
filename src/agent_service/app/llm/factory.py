@@ -50,9 +50,16 @@ def make_backend(settings: Settings) -> LlmBackend:
     is_vllm = settings.llm_mode is LlmMode.API
     extra = dict(_VLLM_DISABLE_THINKING) if is_vllm else {}
 
+    # 모델 식별자는 **엔진마다 체계가 다르다** (2026-07-20 실측):
+    #   · Ollama : 태그        `qwen3.6:35b-a3b`
+    #   · vLLM   : HF repo id  `QuantTrio/Qwen3.6-35B-A3B-AWQ`
+    # vLLM 에 Ollama 태그를 보내면 **404(모델 미등록)** 이고, 클라이언트는 이를 URL 오류처럼
+    # 보고해 원인이 가려진다. 그래서 config 키를 분리하고 여기서 갈라 준다.
+    model_id = str(settings.require("llm.vllm_model" if is_vllm else "llm.gen_model"))
+
     backend = VllmBackend(
         base_url=settings.llm_base_url,
-        model=str(settings.require("llm.gen_model")),
+        model=model_id,
         timeout=float(settings.require("llm.call_timeout_sec")),
         temperature=float(settings.require("llm.temperature")),
         seed=int(settings.require("llm.seed")),
@@ -69,7 +76,7 @@ def make_backend(settings: Settings) -> LlmBackend:
         "LLM 백엔드 생성: mode=%s url=%s model=%s guided_json=%s thinking_off=%s",
         settings.llm_mode.value,
         settings.llm_base_url,
-        settings.get("llm.gen_model"),
+        model_id,
         is_vllm,
         is_vllm,
     )

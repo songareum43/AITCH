@@ -132,11 +132,44 @@ OSW
   # 가중치 사전 다운로드 — vllm/both 공통.
   #   · both : Ollama pull 로 기다리는 부팅 창을 활용 → 전환이 즉시
   #   · vllm : use_vllm.sh 가 HF_HUB_OFFLINE 으로 뜨므로 **사전 다운로드가 필수**
-  echo "[bootstrap] vLLM 가중치 사전 다운로드 (${vllm_model})"
-  docker run --rm -v /opt/hf-cache:/root/.cache/huggingface $HF_ENV \
-    --entrypoint python3 vllm/vllm-openai:latest \
-    -c "from huggingface_hub import snapshot_download; snapshot_download('${vllm_model}')" \
-    || echo "[bootstrap] WARN: vLLM 가중치 사전 다운로드 실패 — 오프라인 기동이 실패할 수 있음"
+  #
+  # ★ S3 스테이징 (self-healing, 2026-07-20)
+  #   순서: ① 우리 S3 캐시 → ② 없으면 HF → ③ 받은 뒤 S3 에 업로드(다음 부팅부터 ①로)
+  #   이유: HF 는 20GB·~10분 + 외부 장애에 노출된다. 같은 리전 S3 는 전송 무료·훨씬 빠르고
+  #        발표 리허설(8/6·8/12)·E2E(8/3)에서 HF 지연이 그대로 사고가 되는 걸 막는다.
+  #   ⚠️ 캐시 키는 **모델 ID 별 디렉토리**다 — vllm_model 을 바꾸면 자동으로 새 경로가 되어
+  #      엉뚱한 가중치를 집어오지 않는다.
+  VLLM_MODEL="${vllm_model}"
+  # HF 캐시 디렉토리 규칙: models--<org>--<name>  (huggingface_hub 규약)
+  HF_MODEL_DIR="models--$(echo "$VLLM_MODEL" | sed 's#/#--#g')"
+  S3_LLM_CACHE="${llm_cache_s3_uri}$HF_MODEL_DIR/"
+
+  mkdir -p /opt/hf-cache/hub
+  echo "[bootstrap] ① S3 캐시 확인: $S3_LLM_CACHE"
+  if aws s3 ls "$S3_LLM_CACHE" >/dev/null 2>&1; then
+    echo "[bootstrap] S3 캐시 적중 — 복원 중 (HF 다운로드 생략)"
+    aws s3 sync "$S3_LLM_CACHE" "/opt/hf-cache/hub/$HF_MODEL_DIR/" --only-show-errors \
+      && LLM_FROM_S3=1 || LLM_FROM_S3=0
+  else
+    echo "[bootstrap] S3 캐시 없음 — HF 에서 받는다"
+    LLM_FROM_S3=0
+  fi
+
+  if [ "$${LLM_FROM_S3:-0}" != "1" ]; then
+    echo "[bootstrap] ② HF 다운로드 ($VLLM_MODEL) — 20GB, 수 분 소요"
+    docker run --rm -v /opt/hf-cache:/root/.cache/huggingface $HF_ENV \
+      --entrypoint python3 vllm/vllm-openai:latest \
+      -c "from huggingface_hub import snapshot_download; snapshot_download('$VLLM_MODEL')" \
+      && HF_OK=1 || { HF_OK=0; echo "[bootstrap] WARN: HF 다운로드 실패 — 오프라인 기동이 실패할 수 있음"; }
+
+    # ③ 다음 부팅을 위해 S3 에 올려둔다 (같은 리전이라 업로드 전송료 없음)
+    if [ "$${HF_OK:-0}" = "1" ] && [ -d "/opt/hf-cache/hub/$HF_MODEL_DIR" ]; then
+      echo "[bootstrap] ③ S3 스테이징 업로드 → $S3_LLM_CACHE"
+      aws s3 sync "/opt/hf-cache/hub/$HF_MODEL_DIR/" "$S3_LLM_CACHE" --only-show-errors \
+        && echo "[bootstrap] S3 스테이징 완료 — 다음 부팅부터 캐시 사용" \
+        || echo "[bootstrap] WARN: S3 업로드 실패 (IAM s3:PutObject 확인) — 동작에는 지장 없음"
+    fi
+  fi
 
   if [ "$SERVING_ENGINE" = "vllm" ]; then
     /usr/local/bin/use_vllm.sh

@@ -95,8 +95,8 @@ resource "aws_iam_role_policy" "s3_read" {
 data "aws_iam_policy_document" "s3_write_results" {
   count = var.enable_embedding ? 1 : 0
   statement {
-    sid       = "PutExperimentResults"
-    actions   = ["s3:PutObject"]
+    sid     = "PutExperimentResults"
+    actions = ["s3:PutObject"]
     resources = [
       "${local.model_bucket_arn}/${var.results_s3_prefix}*",
       "${local.model_bucket_arn}/hf_cache/*", # 임베딩 모델 HF 캐시 적재(다음 부팅 가속)
@@ -109,6 +109,37 @@ resource "aws_iam_role_policy" "s3_write_results" {
   name   = "${var.name}-s3-write-results"
   role   = aws_iam_role.instance.id
   policy = data.aws_iam_policy_document.s3_write_results[0].json
+}
+
+# LLM 가중치 S3 스테이징 read/write (2026-07-20)
+# enable_embedding 게이트와 **무관**하다 — 임베딩을 안 켜도 LLM 서빙은 하기 때문.
+# vLLM 경로(vllm|both)일 때만 부여해 최소 권한을 지킨다.
+data "aws_iam_policy_document" "s3_llm_cache" {
+  count = var.serving_engine == "ollama" ? 0 : 1
+  statement {
+    sid       = "ListLlmCache"
+    actions   = ["s3:ListBucket"]
+    resources = [local.model_bucket_arn]
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["${var.llm_cache_s3_prefix}*"]
+    }
+  }
+  statement {
+    sid = "ReadWriteLlmCache"
+    # Get/Put 둘 다 필요: 복원(①)과 스테이징 업로드(③).
+    # Delete 는 주지 않는다 — 부팅 스크립트가 캐시를 지울 이유가 없고, 실수로 지우면 20GB 재다운로드.
+    actions   = ["s3:GetObject", "s3:PutObject"]
+    resources = ["${local.model_bucket_arn}/${var.llm_cache_s3_prefix}*"]
+  }
+}
+
+resource "aws_iam_role_policy" "s3_llm_cache" {
+  count  = var.serving_engine == "ollama" ? 0 : 1
+  name   = "${var.name}-s3-llm-cache"
+  role   = aws_iam_role.instance.id
+  policy = data.aws_iam_policy_document.s3_llm_cache[0].json
 }
 
 # SSM 접속(키페어 없이도 접속·디버깅 가능)
@@ -191,7 +222,11 @@ locals {
     results_s3_uri   = "s3://${var.model_s3_bucket}/${var.results_s3_prefix}"
     embed_models     = var.embedding_models
     embed_qwen_id    = var.embedding_qwen_id
-    hf_cache_s3_uri  = "s3://${var.model_s3_bucket}/hf_cache/"  # 임베딩 모델 HF 캐시(bge-m3 등)
+    hf_cache_s3_uri  = "s3://${var.model_s3_bucket}/hf_cache/" # 임베딩 모델 HF 캐시(bge-m3 등)
+    # LLM 가중치 S3 스테이징 (2026-07-20) — 부팅 시 ①S3 → ②HF → ③S3 업로드(self-healing).
+    # 임베딩 캐시(hf_cache/)와 **프리픽스를 분리**한다: 임베딩은 bge-m3 고정이고 LLM 은 모델을
+    # 갈아끼우므로(3.0→3.6 등) 수명주기·정리 주기가 다르다.
+    llm_cache_s3_uri = "s3://${var.model_s3_bucket}/${var.llm_cache_s3_prefix}"
   })
 }
 

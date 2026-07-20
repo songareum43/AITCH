@@ -292,6 +292,8 @@ def search_kb(client, logical: str, query: str, limit: int = 5, query_filter=Non
     """
     points = hybrid_search(client, logical, query, limit=limit, query_filter=query_filter)
     if enrich:
-        from src.agent_service.sensor_lookup import enrich_points
+        # 상대 임포트 — 절대 경로(src.*)는 repo 루트가 sys.path 에 있어야만 해석되어
+        # 실행 위치에 따라 조용히 깨진다(2026-07-20 실측: KB 근거가 통째로 빠짐).
+        from .sensor_lookup import enrich_points
         points = enrich_points(logical, points)
     return points

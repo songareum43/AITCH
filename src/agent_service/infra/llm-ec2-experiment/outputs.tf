@@ -32,7 +32,7 @@ output "vllm_test_command" {
 
 output "engine_switch_hint" {
   description = "both 모드에서 엔진 전환 (VRAM 공유 → 순차 비교)"
-  value = var.serving_engine == "both" ? "SSM 접속 후: sudo use_vllm.sh  /  sudo use_ollama.sh" : "(단일 엔진 모드)"
+  value       = var.serving_engine == "both" ? "SSM 접속 후: sudo use_vllm.sh  /  sudo use_ollama.sh" : "(단일 엔진 모드)"
 }
 
 output "ssh_command" {

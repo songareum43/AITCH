@@ -101,6 +101,10 @@ llm:                                    # 운용 방침: 로컬 LLM + AWS GPU �
   kb_seed_target_chunks: 10000          # D8 KB 5타입 합산 목표 — ✅달성 (7/11 실측 13,481청크, W6 목표 3주 선행)
   gen_model: qwen3.6:35b-a3b            # D9 ✅확정 (C 3파전 재대결 2026-07-14 — 3.6 판정 11/12 최상, 3.0·3.5 각 9/12. 리포트·RAG도 3.6 견고). exaone3.5:32b = 리포트 폴백 보류
                                         #   ※ 3.0의 리포트 영어 CoT 누출은 3.5부터 해소(3.6 정상). 근거: notes/벤치마크_리포트/llm/llm_qwen_3way_요약.md
+  # ⚠️ gen_model 은 **Ollama 태그** 표기다. vLLM 은 HF repo id 를 요구하며, 모르는 이름을 보내면
+  #    404(모델 미등록)를 낸다 — 2026-07-20 실측. 엔진마다 식별자 체계가 달라 키를 분리한다.
+  #    infra/llm-ec2-experiment/variables.tf 의 `vllm_model` 기본값과 **반드시 일치**해야 한다.
+  vllm_model: QuantTrio/Qwen3.6-35B-A3B-AWQ  # D9-b (2026-07-20) — AWQ 4bit. FP8 은 단일 L40S 에서 KV캐시 OOM
   temperature: 0.15                     # D10 (0.1~0.2 — 벤치로 최종화)
   max_output_tokens: 2000               # D11 (리포트 템플릿 확정 후 재조정)
   seed: 42                              # D12 시연 재현성

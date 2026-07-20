@@ -24,6 +24,11 @@ from .tools import TOOLS, AgentTool
 
 logger = logging.getLogger(__name__)
 
+# vectordb 는 **상대 임포트**(`..vectordb`)로 가져온다. 절대 경로(`src.agent_service.vectordb`)는
+# repo 루트가 sys.path 에 있어야만 해석되어, 실행 위치가 바뀌면 조용히 ImportError 가 난다.
+# 무중단 설계(6-2)가 그 예외를 삼키므로 **KB 근거가 통째로 빠진 채 리포트가 나온다** —
+# 2026-07-20 EC2 스모크에서 '유사 사례 0건'으로 위장되어 실측 발견.
+
 
 def gate_open(alert: AlertModel, settings: Settings) -> bool:
     """context_score 게이트 — B7 미만은 Agent 미가동(기록만). 임계값은 config 정본."""
@@ -38,7 +43,7 @@ def _load_knob_map() -> list[dict] | None:
     knob_map 이 None 이면 LLM 은 손잡이를 확정하지 못하고 정직하게 그 부재를 반영한다.
     """
     try:
-        from src.agent_service.vectordb import fetch_knob_map, get_qdrant_client
+        from ..vectordb import fetch_knob_map, get_qdrant_client
 
         return fetch_knob_map(get_qdrant_client())
     except Exception as exc:  # Qdrant 연결/조회 실패 — 무중단
@@ -59,7 +64,7 @@ def _search_recipe_evidence(alert: AlertModel) -> dict:
 
     top_k = 3  # 근거 상위 K (프롬프트 rationale 3층에 충분 — params 승격은 값 확정 후)
     try:
-        from src.agent_service.vectordb import get_qdrant_client, search_kb
+        from ..vectordb import get_qdrant_client, search_kb
 
         client = get_qdrant_client()
         kb = [p.payload for p in search_kb(client, "process_knowledge", build_kb_query(alert), limit=top_k)]
@@ -84,7 +89,7 @@ def _search_manual_evidence(alert: AlertModel) -> dict:
 
     top_k = 3  # 근거 상위 K (recipe 근거 검색과 동일 — params 승격은 값 확정 후)
     try:
-        from src.agent_service.vectordb import get_qdrant_client, search_kb
+        from ..vectordb import get_qdrant_client, search_kb
 
         hits = search_kb(
             get_qdrant_client(), "error_manual", build_manual_query(alert), limit=top_k

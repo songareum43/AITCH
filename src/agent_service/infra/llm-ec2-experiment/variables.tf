@@ -172,3 +172,14 @@ variable "embedding_qwen_id" {
   type        = string
   default     = "Qwen/Qwen3-Embedding-8B"
 }
+
+variable "llm_cache_s3_prefix" {
+  description = <<-EOT
+    LLM 가중치 S3 스테이징 프리픽스 (2026-07-20).
+    부팅 시 ①이 프리픽스에서 복원 → 없으면 ②HF 다운로드 → ③여기에 업로드(self-healing).
+    HF 20GB 재다운로드(~10분)와 외부 장애 노출을 없앤다 — 발표 리허설·E2E 안정성 목적.
+    임베딩 캐시(hf_cache/)와 분리: LLM 은 모델을 교체하므로 정리 주기가 다르다.
+  EOT
+  type        = string
+  default     = "llm_cache/"
+}
