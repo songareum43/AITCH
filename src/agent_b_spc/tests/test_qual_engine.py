@@ -172,3 +172,57 @@ def test_return_contract_serializable_no_final_verdict(tmp_path):
                       "sigma_gap", "nelson"}
     assert "verdict" not in d                          # 최종 종합은 A5-3
     assert d["chamber_id"] == "SIM_CH_1"
+
+
+# ── Nelson N1 (Task 2) ───────────────────────────────────────────────
+
+def test_nelson_n1_violation_fails(tmp_path):
+    """H1: 한 점이 스냅샷 관리선 밖 → violation_count≥1, FAIL (rule_n1 list 계약)."""
+    snap = {GK1: _sigma_snap(center=0.0, sigma=1.0)}       # s3=±3
+    r = _eval(tmp_path, {GK1: [0.0, 0.0, 0.0, 0.0, 4.0]}, snap)   # 4.0 > 3
+    assert r.nelson["violation_count"] >= 1
+    assert r.nelson["verdict"] == "FAIL"
+    assert r.nelson["violations"][0]["rule"] == "N1"
+    assert r.nelson["violations"][0]["value"] == 4.0
+    assert r.nelson["violations"][0]["group"] == list(GK1)
+
+
+def test_nelson_n1_all_inside_passes(tmp_path):
+    """전 점 관리선 안 → 0 위반, PASS."""
+    snap = {GK1: _sigma_snap(center=0.0, sigma=1.0)}
+    r = _eval(tmp_path, {GK1: [0.5, -0.5, 1.0, -1.0, 2.0]}, snap)
+    assert r.nelson["violation_count"] == 0
+    assert r.nelson["verdict"] == "PASS"
+
+
+def test_nelson_complements_sigma_gap(tmp_path):
+    """상호보완: σ-갭은 평균 안쪽이라 PASS이나 N1이 단일 이상치를 잡는다."""
+    snap = {GK1: _sigma_snap(center=0.0, sigma=1.0)}
+    r = _eval(tmp_path, {GK1: [0.0, 0.0, 0.0, 0.0, 4.0]}, snap)   # mean=0.8(<3σ) / 점 4.0(>3σ)
+    assert r.sigma_gap["verdict"] == "PASS"
+    assert r.nelson["verdict"] == "FAIL"
+
+
+def test_nelson_n1_quantile_boundary(tmp_path):
+    """분위수 그룹은 from_quantile 경계(q밴드)로 N1 판정."""
+    snap = {GK1: _quantile_snap(center=0.0, q_lcl=-6.0, q_ucl=6.0)}
+    r = _eval(tmp_path, {GK1: [0.0, 0.0, 0.0, 0.0, 7.0]}, snap)   # 7 > q_ucl 6
+    assert r.nelson["violation_count"] >= 1
+    assert r.nelson["verdict"] == "FAIL"
+
+
+def test_nelson_degenerate_band_skipped_no_storm(tmp_path):
+    """H2: 붕괴 밴드 그룹은 σ-갭·Nelson 둘 다 skip (N1 폭풍 없음)."""
+    snap = {GK1: _quantile_snap(center=1.0, q_lcl=1.0, q_ucl=1.0)}   # robust-σ=0 붕괴
+    r = _eval(tmp_path, {GK1: [5.0] * 5}, snap)          # 밖으로 튀지만 skip
+    assert r.nelson["violation_count"] == 0
+    assert r.nelson["verdict"] == "UNKNOWN"
+    assert r.sigma_gap["verdict"] == "UNKNOWN"           # 대칭
+
+
+def test_nelson_unknown_when_no_evaluable(tmp_path):
+    """M4: 유효 평가 그룹 0건 → nelson UNKNOWN (거짓 PASS 아님, σ-갭과 대칭)."""
+    snap = {GK1: _sigma_snap(), GK2: _sigma_snap()}
+    r = _eval(tmp_path, {GK1: [], GK2: []}, snap)
+    assert r.nelson["verdict"] == "UNKNOWN"
+    assert r.nelson["violation_count"] == 0

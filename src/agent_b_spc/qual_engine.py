@@ -125,6 +125,27 @@ def _sigma_gap_verdict(per_group: list[dict], threshold: float) -> dict:
     }
 
 
+def _zones_of(snap: dict) -> Zones:
+    """스냅샷 → N1 판정용 Zones (2-track). 분위수는 q밴드(lcl/ucl)로 경계."""
+    if snap["method"] == "quantile":
+        return Zones.from_quantile(snap["center"], snap["lcl"], snap["ucl"])
+    return Zones.from_limit(snap["center"], snap["sigma"])
+
+
 def _nelson_verdict(evaluable, cfg: QualConfig) -> dict:
-    """Nelson N1 지표 — Task 2에서 구현. (자리표시자: 유효 0 → UNKNOWN)."""
-    return {"verdict": UNKNOWN, "violation_count": 0, "violations": []}
+    """Nelson N1 — 스냅샷 관리선 밖 개별 점 검출. 5장이라 N1만(N2~N8 발동불가/얄팍).
+
+    H2: evaluable은 σ-갭과 동일 skip 집합(빈 pts·sref≤EPS 제외) → 붕괴 밴드 N1 폭풍 차단.
+    M4: 유효 평가 그룹 0건이면 UNKNOWN(거짓 PASS 금지, σ-갭과 대칭). 임계=config(nelson_max).
+    """
+    violations: list[dict] = []
+    for gk, pts, snap in evaluable:
+        zones = _zones_of(snap)
+        for p in pts:
+            if rule_n1([p], zones):                       # H1: rule_n1은 list 인자(values[-1])
+                violations.append({"group": list(gk), "rule": "N1", "value": p})
+    if not evaluable:
+        verdict = UNKNOWN
+    else:
+        verdict = PASS if len(violations) <= cfg.nelson_max else FAIL
+    return {"verdict": verdict, "violation_count": len(violations), "violations": violations}
