@@ -123,9 +123,15 @@ def run(args) -> None:
         if stop["flag"] or (args.limit and sent_wafers >= args.limit):
             break
 
+        # 가상 PM(pm_reset 시나리오) 가산 — pm_count 증가가 QualPublisher를 자동 트리거 (P5-3)
+        if injector is not None:
+            pm_count += injector.pm_bumps(chamber_id, ch_wafer_idx)
+
         # 승인된 recipe 보정 수신 (비차단 — wafer 1장마다 1회 poll)
         if correction_consumer is not None:
             poll_corrections(correction_consumer, recipe_applier)
+        if recipe_applier is not None:
+            recipe_applier.on_wafer(chamber_id)   # BL8 target 서보 램프 전진
 
         # 개방 감지 시 Qual 5장 선발행 (생산 재개 전 — 사이클_정의 Qual 실행 스펙)
         for qmsg in qual_pub.on_wafer(chamber_id, wafer, ch_wafer_idx, pm_count):
@@ -158,6 +164,9 @@ def run(args) -> None:
         c65 = None
         if "C65" in wafer.columns and pd.notna(wafer["C65"].iloc[0]):
             c65 = float(wafer["C65"].iloc[0])
+            # pm_reset 요란 전환의 라벨 이동 — actual 경유만 (raw 미포함, 헌법 1-3)
+            if injector is not None:
+                c65 += injector.y_delta(chamber_id, ch_wafer_idx)
         actual_pub.on_wafer_complete(wafer_id, str(wafer["C20"].iloc[0]),
                                      chamber_id, c65, pm_count)
 
