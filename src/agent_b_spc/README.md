@@ -25,7 +25,7 @@
 | `control_limits_loader.py` | **B3-2**: `control_limits`(is_active) → `(limits, whitelist)` 로더 (Nelson·TTTM 공용 reference 소스) | ✅ |
 | `tttm_writer.py` | **③ writer**: 엔진 `chamber_rollup` dict → `tttm_comparisons` **append-only** INSERT(`rollups_to_rows`·`write_comparisons`). **commit은 호출자 소유**(테스트=rollback / 라이브=commit), 스키마 변경 0(DML only). | ✅ 단위 9 + 왕복 1 |
 
-> 설계·계획: `specs/2026-07-14-tttm-engine-design.md` · `plans/2026-07-14-tttm-engine-plan.md` · ③ writer `specs/2026-07-15-tttm-writer.md`.
+> 설계·계획: `specs/B4-2_TTTM엔진_설계.md` · `plans/B4-2_TTTM엔진_플랜.md` · ③ writer `specs/B4-2_TTTM_writer_스펙플랜.md`.
 > config 2키(`tttm_window_wafers`/`tttm_window_min_fill`) = `spc:`절 B 권한, **합의안 공식 등재는 PM sync 대기**.
 
 ## 초기 실력치 산출 방법 (B2-1)
@@ -296,7 +296,7 @@ C6_0  6824장  (2019-01-01 ~ 02-08)   생산 복귀
 ## B4-3 — 실력치 재산정 엔진 1차 *(✅ 완료 2026-07-18)*
 
 정기 리캘리 시점에 `(group_key, 최근 N장 값, 현행 관리선, 리셋 기준점, 분해능)` → 새 관리선 재산정
-+ **변화없음/자동적용/승인대기** 판정 → 자동만 DB 반영. 설계·결정: `specs/2026-07-16-baseline-engine-*.md`.
++ **변화없음/자동적용/승인대기** 판정 → 자동만 DB 반영. 설계·결정: `specs/B4-3_실력치재산정_*.md`.
 
 - **`recalc_engine.py`** — `RecalcConfig`(LimitConfig 합성) · `recompute_group`(순수 코어) · `sigma_ref_of`(H4 공유 헬퍼) · `RecalcProposal`. 3구간 판정 σ 단위 통일: dead_band `<`(2·SE / 분해능 하한) / cap `>`(1회 0.5σ·누적 1.0σ — 이내=자동·초과=승인). 누적은 telescoping(`|new−reset|/reset σ`, signed 순이동). 가드는 나눗셈·compute 前(H-A). 분위수 그룹 sigma_ref=(ucl−lcl)/2k·UCL/LCL=q 경계. `resolution_bound`(res_σ≥0.5σ 이산센서 9그룹 자동 제외).
 - **`correction_history.py`** — `reset_ref`(누적 telescoping 기준점): ⓐ control_limits initial v1 기저(is_active 배제) ⓑ limit_corrections {qual,incident,APPROVED_APPLIED} 최신((created_at,id) DESC) 덮어쓰기. 읽기 전용.

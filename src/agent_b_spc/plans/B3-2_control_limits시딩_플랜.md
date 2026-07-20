@@ -12,7 +12,7 @@
 
 **Architecture:** 순수 transform(`build_seed_rows`) → 멱등 DB 적재(`seed`, delete-then-insert 트랜잭션) → 로더(`load`, is_active→limits+whitelist) → 왕복 통합테스트. transform은 DB 없이 단위테스트, DB는 SQLAlchemy 2.0 엔진. 브레인스토밍 3결정(① 감시 그룹만 ② 시드+로더+왕복 ③ delete-then-insert)을 그대로 구현.
 
-**Tech Stack:** Python, pandas, PyYAML, SQLAlchemy≥2.0, psycopg2-binary, pytest (전부 requirements.txt 기존). 설계 근거: `src/agent_b_spc/specs/2026-07-13-control-limits-seed-design.md`.
+**Tech Stack:** Python, pandas, PyYAML, SQLAlchemy≥2.0, psycopg2-binary, pytest (전부 requirements.txt 기존). 설계 근거: `src/agent_b_spc/specs/B3-2_control_limits시딩_설계.md`.
 
 ## Global Constraints
 

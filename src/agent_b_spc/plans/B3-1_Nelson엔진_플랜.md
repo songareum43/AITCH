@@ -8,7 +8,7 @@
 
 **Architecture:** 두 계층 — `nelson_rules.py`(상태 없는 순수 룰 8개 + 레지스트리 + Zones), `nelson_engine.py`(그룹별 버퍼·리셋·edge/level trigger를 관리하는 `NelsonEngine`). 룰은 zones 경계값만 받아 결정 A(분위수)·B(룰 필터)와 분리, 엔진은 인스턴스당 단일 스레드.
 
-**Tech Stack:** Python 3.14, `dataclasses`·`collections.deque`·`datetime`(표준), pytest(신규), numpy(NaN 판정). 상세 설계: `src/agent_b_spc/specs/2026-07-09-nelson-engine-design.md`.
+**Tech Stack:** Python 3.14, `dataclasses`·`collections.deque`·`datetime`(표준), pytest(신규), numpy(NaN 판정). 상세 설계: `src/agent_b_spc/specs/B3-1_Nelson엔진_설계.md`.
 
 ## Global Constraints
 
@@ -100,7 +100,7 @@ Expected: FAIL — `ModuleNotFoundError` 또는 `ImportError: cannot import name
 
 각 rule_nX(values, zones)는 values(오래된→최신, 최신이 마지막)의 최신 점에서
 끝나는 패턴 존재 시 True를 반환한다. 점이 부족하면 False. 설계:
-src/agent_b_spc/specs/2026-07-09-nelson-engine-design.md
+src/agent_b_spc/specs/B3-1_Nelson엔진_설계.md
 """
 
 from __future__ import annotations
@@ -573,7 +573,7 @@ Expected: FAIL — `ModuleNotFoundError: No module named 'src.agent_b_spc.nelson
 """NelsonEngine — 그룹별 버퍼·리셋·trigger로 위반을 생성하는 상태 엔진 (B3-1).
 
 인스턴스당 단일 스레드. limits·whitelist는 주입받고, Kafka·DB·alert와 분리.
-설계: src/agent_b_spc/specs/2026-07-09-nelson-engine-design.md
+설계: src/agent_b_spc/specs/B3-1_Nelson엔진_설계.md
 """
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-"""③ tttm_comparisons writer 테스트 (spec: specs/2026-07-15-tttm-writer.md).
+"""③ tttm_comparisons writer 테스트 (spec: specs/B4-2_TTTM_writer_스펙플랜.md).
 
 Task1: transform(rollup→DDL row)·None 드롭·엔진 계약검사 (무DB, 순수).
 Task2: writer(INSERT·no-commit·[]→0) — spy conn(무DB).

@@ -2,7 +2,7 @@
 
 각 rule_nX(values, zones)는 values(오래된→최신, 최신이 마지막)의 최신 점에서
 끝나는 패턴 존재 시 True를 반환한다. 점이 부족하면 False. 설계:
-src/agent_b_spc/specs/2026-07-09-nelson-engine-design.md
+src/agent_b_spc/specs/B3-1_Nelson엔진_설계.md
 """
 
 from __future__ import annotations

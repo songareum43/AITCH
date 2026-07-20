@@ -1,6 +1,6 @@
 # TTTM DB Writer (③ `tttm_comparisons` 적재) — 경량 Spec+Plan
 
-> 상위 근거: `specs/2026-07-14-tttm-engine-design.md` §9(③ writer) · 인수인계 §3-1.
+> 상위 근거: `specs/B4-2_TTTM엔진_설계.md` §9(③ writer) · 인수인계 §3-1.
 > **경량 1종 근거**: 알고리즘 0 · 스키마 변경 0 · 기존 패턴(B3-2 `seed_control_limits`) 재사용 → 코드 ~100 / 테스트 ~100줄. 정식 spec+plan 2종은 이 규모에 과다(오버엔지니어링) → spec+plan 통합 1장.
 > **개정 (2026-07-15, 외부 리뷰 반영)**: Task 2 벌크 insert(`executemany`) 명시 · Task 3 `is_reference_suspect` bool 왕복 assert 명시 · fixture `with connect()`+`try/finally`(항상 rollback·close 보장). *리뷰의 "부분적재 누수"는 트랜잭션(결정 #5)이 이미 원자성 보장 → 벌크는 성능 사유로만 채택. "실패 시 teardown 미실행" 전제도 부정확(pytest는 테스트 실패해도 teardown 실행) → 실위험인 close 누수만 가드.*
 > **개정 (2026-07-15, 정밀·독립 교차리뷰)**: 🔴 무DB **skip 가드**(Task 3, 무DB서 error 방지) · `rollups_to_rows`로 **None-skip 소유**(글루 명시) · `chamber_id`=**alert 최상위(2-1) 정정**("유입 금지" 오기) · 6-1 **docstring·logging** 명시 · `rows=[]`→0 · 엣지 테스트데이터(bool·null) · 엔진 팩토리 출처 명시.

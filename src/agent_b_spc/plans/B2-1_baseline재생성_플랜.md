@@ -15,7 +15,7 @@
 > ±3σ, self-FA 0%)이 회의 결정·데이터와 정합. Task 8 DoD를 step4=KEEP으로 정정. "광폭 밴드 무력"은 W7 백로그
 > (스펙 §3-2). Task 1~6은 초안 그대로 유효.
 
-**Tech Stack:** Python 3.14, pandas, numpy, PyYAML, pytest. 설계 근거: `src/agent_b_spc/specs/2026-07-12-baseline-regen-design.md`.
+**Tech Stack:** Python 3.14, pandas, numpy, PyYAML, pytest. 설계 근거: `src/agent_b_spc/specs/B2-1_baseline재생성_설계.md`.
 
 ## Global Constraints
 

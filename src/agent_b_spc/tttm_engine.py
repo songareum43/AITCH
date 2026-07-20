@@ -7,7 +7,7 @@ D0 독립. 두 질문을 다른 기준으로 분리 판정한다:
 
 인스턴스당 단일 스레드. limits·whitelist·config는 주입받고 Kafka·DB·alert와 분리된다
 (발행은 B4-1, DB writer는 ③, 가한계 제외는 B6-3 — §9 이월).
-설계: src/agent_b_spc/specs/2026-07-14-tttm-engine-design.md (v5)
+설계: src/agent_b_spc/specs/B4-2_TTTM엔진_설계.md (v5)
 """
 
 from __future__ import annotations

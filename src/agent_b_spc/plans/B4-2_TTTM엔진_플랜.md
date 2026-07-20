@@ -1,6 +1,6 @@
 # TTTM 엔진 코어 (B4-2) Implementation Plan
 
-> 설계 근거: `src/agent_b_spc/specs/2026-07-14-tttm-engine-design.md` (v5).
+> 설계 근거: `src/agent_b_spc/specs/B4-2_TTTM엔진_설계.md` (v5).
 > **개정 v2 (2026-07-14, 플랜 리뷰)**: Φ⁻¹=stdlib NormalDist · EPS 정당화 · Task5 합성길이 가드.
 > **개정 v3 (2026-07-14, 독립 리뷰 11건 반영)**: 🔴 **#1 `reference_suspect` = worst_gk의 fleet_key ∈ suspect_sensors**(센서ID 문자열 아님 — 타입 불일치로 항상 False였음) · 🔴 **#2 flush None-가드**(`last_pm_count is not None` — 첫 wafer 크래시) · 🔴 **#3 생성자에 `k_sigma`**(주입점 부재) · **#4 rollup 가드**(warm∧σ_ref>EPS∧fk∈fleet_median) · **#5 `last_dt`+과거드롭+ts파싱**(§4-1 "Nelson 규약" 실구현) · **#6 DoD=6챔버 합성·flag는 *안정* 챔버**(4챔버만이면 median 마스킹) · #7 "순서무관"→내부 발동→해제 테스트 · **#8 params.yaml+합의안 *같은 PR*(4-3)** · #9 flush 재개 assert · #10 fleet<MIN시 discard · #11 `ALERT_FIELDS` 정의.
 > **For agentic workers:** task 단위 TDD. Step 체크박스. 코어는 DB·Kafka 불요(Point 주입) — 라이브는 B4-1.
