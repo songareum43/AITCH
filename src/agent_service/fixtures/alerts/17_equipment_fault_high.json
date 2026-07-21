@@ -1,7 +1,7 @@
 {
-  "alert_id": "ALERT-20260713-SIMCH5-0017",
+  "alert_id": "ALERT-20260713-SIMCH1-0017",
   "timestamp": "2026-07-13T10:16:00.000Z",
-  "chamber_id": "SIM_CH_5",
+  "chamber_id": "SIM_CH_1",
   "violations": [
     {
       "rule_id": "N1",

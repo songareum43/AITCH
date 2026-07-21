@@ -55,6 +55,7 @@ BANDS: list[tuple[str, int]] = [
 
 _anchors: dict[str, dict] = {}
 _k_sigma: float = 3.0
+_chamber_count: int = 4  # params.simulator.chamber_count 로 덮어씀
 
 
 def _iso(ts: datetime) -> str:
@@ -62,7 +63,8 @@ def _iso(ts: datetime) -> str:
 
 
 def _chamber(idx: int) -> str:
-    return f"SIM_CH_{idx % 6 + 1}"
+    """챔버 배분 — 개수는 params(simulator.chamber_count) 정본. 하드코딩 금지(6→4 전환 재발 방지)."""
+    return f"SIM_CH_{idx % _chamber_count + 1}"
 
 
 def _anchor(sensor: str) -> dict:
@@ -354,10 +356,11 @@ def build_edges(start_idx: int) -> list[tuple[dict, dict, str]]:
 
 
 def main() -> None:
-    global _anchors, _k_sigma
+    global _anchors, _k_sigma, _chamber_count
     _anchors = json.loads(ANCHOR_PATH.read_text(encoding="utf-8"))["sensors"]
     params = yaml.safe_load(PARAMS_PATH.read_text(encoding="utf-8"))
     _k_sigma = float(params["limit_engine"]["control_limit_k_sigma"])
+    _chamber_count = int(params["simulator"]["chamber_count"])
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     # 기존 fixtures 정리 (재실행 결정성 — stale 제거)

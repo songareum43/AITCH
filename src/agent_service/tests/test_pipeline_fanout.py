@@ -243,11 +243,11 @@ def test_gate_closed_does_not_call_llm() -> None:
 # --- report_id 포맷 -----------------------------------------------------------
 def test_report_id_format_and_prefixes() -> None:
     """report_id = <PREFIX>-<YYYYMMDD>-<CHAMBER>-<SEQ>. alert 의 날짜·챔버·SEQ 재사용."""
-    reports = _run(_alert("17_equipment_fault_high.json"))  # ALERT-20260713-SIMCH5-0017
+    reports = _run(_alert("17_equipment_fault_high.json"))  # ALERT-20260713-SIMCH1-0017
     by_type = {r.option_type: r.report_id for r in reports}
-    assert by_type["recipe_option"] == "RCP-20260713-SIMCH5-0017"
-    assert by_type["limit_option"] == "LIM-20260713-SIMCH5-0017"
-    assert by_type["manual_option"] == "MNT-20260713-SIMCH5-0017"
+    assert by_type["recipe_option"] == "RCP-20260713-SIMCH1-0017"
+    assert by_type["limit_option"] == "LIM-20260713-SIMCH1-0017"
+    assert by_type["manual_option"] == "MNT-20260713-SIMCH1-0017"
 
 
 def test_llm_report_id_is_overridden() -> None:
@@ -255,7 +255,7 @@ def test_llm_report_id_is_overridden() -> None:
     reports = _run(_alert("17_equipment_fault_high.json"))
     recipe = next(r for r in reports if r.option_type == "recipe_option")
     assert "지어낸" not in recipe.report_id
-    assert recipe.report_id == "RCP-20260713-SIMCH5-0017"
+    assert recipe.report_id == "RCP-20260713-SIMCH1-0017"
 
 
 # --- C5-1: recipe = LLM 경로 / limit·maintenance = 아직 스텁 --------------------
@@ -280,7 +280,7 @@ def test_recipe_prompt_carries_alert_tuning_and_knob_map() -> None:
     recipe_calls = _calls_for(backend, "recipe_option")
     assert len(recipe_calls) == 1
     user_msg = recipe_calls[0][-1]["content"]
-    assert "ALERT-20260713-SIMCH5-0017" in user_msg
+    assert "ALERT-20260713-SIMCH1-0017" in user_msg
     # 1-1: tuning 은 채워진다 — 위반 센서의 소폭 튜닝안(스텁 도장 _provisional 포함)
     assert '"tuning": null' not in user_msg
     assert '"_provisional": true' in user_msg  # ⚠️B5-4 합의 전 잠정 표지
@@ -523,7 +523,7 @@ def test_recipe_falls_back_when_llm_unparseable() -> None:
     assert len(reports) == 3
     recipe = next(r for r in reports if r.option_type == "recipe_option")
     assert recipe.confidence == 0.0
-    assert recipe.report_id == "RCP-20260713-SIMCH5-0017"
+    assert recipe.report_id == "RCP-20260713-SIMCH1-0017"
     assert recipe.escalate_reason is not None
 
 
@@ -555,7 +555,7 @@ from agent_service.app.schemas.report import LimitOption, ManualOption  # noqa: 
 def _limit_report(**over) -> LimitOption:
     """가드 입력용 최소 LimitOption — 재설정 수치가 실린 상태가 기본."""
     base = dict(
-        report_id="LIM-20260713-SIMCH5-0017",
+        report_id="LIM-20260713-SIMCH1-0017",
         sensor_id="C11",
         method="sigma",
         center_after=-302.4,
@@ -654,7 +654,7 @@ def test_limit_provisional_guard_no_op_when_unknown() -> None:
 # =============================================================================
 def _manual_report(**over) -> ManualOption:
     base = dict(
-        report_id="MNT-20260713-SIMCH5-0017",
+        report_id="MNT-20260713-SIMCH1-0017",
         action="Focus Ring 교체",
         target_component="focus_ring",
         estimated_downtime_h=8.0,
@@ -850,14 +850,14 @@ def test_correction_id_injected_from_recalc(monkeypatch) -> None:
     from src.agent_service.app.tools import limit as L
 
     monkeypatch.setattr(L, "fetch_recalc", lambda alert, settings: {
-        "correction_id": "LIM-20260713-SIMCH5-0042",
+        "correction_id": "LIM-20260713-SIMCH1-0042",
         "center_after": -302.4, "delta_sigma": 0.31, "method": "sigma",
     })
     bogus = json.loads(MOCK_LIMIT_JSON)
     bogus["correction_id"] = "LIM-LLM이-지어낸-값"
     out = asyncio.run(L.run(_alert("17_equipment_fault_high.json"),
                             MockBackend([json.dumps(bogus, ensure_ascii=False)]), SETTINGS))
-    assert out.correction_id == "LIM-20260713-SIMCH5-0042"  # B 값이 이김
+    assert out.correction_id == "LIM-20260713-SIMCH1-0042"  # B 값이 이김
 
 
 def test_correction_id_null_when_recalc_missing(monkeypatch) -> None:

@@ -112,7 +112,7 @@ def build_backend(real: bool):
 COLUMN_DOCS: dict[str, str] = {
     # ① 기본 (모든 행 — 입력)  ※ dict 순서 = 뷰어 컬럼 순서
     "alert_id": "[기본] 트리거 alert ID (ALERT-...)",
-    "chamber_id": "[기본] 챔버 (SIM_CH_1~6)",
+    "chamber_id": "[기본] 챔버 (SIM_CH_1~4)",
     "context_score": "[기본] B 게이트 점수 0~100 — <31 이면 gated(agent 미가동)",
     "is_gated": "[기본] 게이트 차단 여부. true=차단 → sup_/tool_ 필드가 아예 없음",
     "error": "[기본] 실행 오류 메시지 (있을 때만)",

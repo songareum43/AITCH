@@ -295,7 +295,7 @@ class SupervisorBrief(BaseModel):
     #   · 프론트 S3(결정 대기 큐)가 챔버를 컬럼으로 렌더
     #   · ID 파싱(SIMCH5 → SIM_CH_5)은 표기 규칙 의존이라 취약 — DB 에 컬럼이 따로 있는 이유가 그것
     # Incident 는 정의상 챔버 1개다(헌법 1-4: 같은 chamber_id + 겹치는 시간창).
-    chamber_id: str = Field(..., description="SIM_CH_1~6 — alert 에서 승계(6-4 C코드 표기 그대로)")
+    chamber_id: str = Field(..., description="SIM_CH_1~4 — alert 에서 승계(6-4 C코드 표기 그대로)")
     context_score: int = Field(..., ge=0, le=100)
     suspected_root_causes: list[str] = Field(
         default_factory=list, description="원인 후보 서술 — 출처 태그 병기"

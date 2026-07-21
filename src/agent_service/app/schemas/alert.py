@@ -12,7 +12,7 @@
   걸러낼 수 있어야 하기 때문. (역직렬화 실패 = 스킵+로그는 Consumer 계층에서 처리)
 
 함정 대응:
-- `chamber_id` 는 SIM_CH_1~6 만 허용 (Contract §3·db/init.sql·데이터 전부 SIM_CH).
+- `chamber_id` 는 SIM_CH_1~4 만 허용 (Contract §3·db/init.sql·데이터 전부 SIM_CH).
   옛 E14 표기는 deprecated — 패턴으로 원천 차단.
 - `trigger_signal` 은 Contract 본문에 없는 필드 → B 규격확인 전까지 **optional 파싱**
   (있으면 보존, 없으면 None). extra="ignore" 로 삼켜지지 않도록 명시 선언한다.
@@ -29,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 Severity = Literal["INFO", "WARNING", "CRITICAL"]
 Window = Literal["transient", "settled"]  # C42=1(과도) / 정착 — Window 축 (v4.4)
 
-CHAMBER_ID_PATTERN = r"^SIM_CH_[1-6]$"  # 가상 챔버 6개 (E1). E14 = deprecated
+CHAMBER_ID_PATTERN = r"^SIM_CH_[1-4]$"  # 가상 챔버 4개 (E1 — 2026-07-20 6→4, 장비 1대=4PM 멘토 확정). E14 = deprecated
 
 
 class Violation(BaseModel):
@@ -121,7 +121,7 @@ class AlertModel(BaseModel):
 
     alert_id: str = Field(..., description="ALERT-<YYYYMMDD>-<CHAMBER>-<SEQ> (6-4)")
     timestamp: datetime
-    chamber_id: str = Field(..., pattern=CHAMBER_ID_PATTERN, description="SIM_CH_1~6 (E14 deprecated)")
+    chamber_id: str = Field(..., pattern=CHAMBER_ID_PATTERN, description="SIM_CH_1~4 (E14 deprecated)")
     violations: list[Violation] = Field(..., min_length=1, description="위반 1건 이상")
     tttm: Tttm
     context_score: int = Field(
