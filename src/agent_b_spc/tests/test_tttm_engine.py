@@ -415,12 +415,12 @@ def _scenario_stream(sc, fk, *, total, sigma=1.0):
     return targets, stream
 
 
-@pytest.mark.skip(reason="챔버 6→4 축소 — PM 4챔버 시나리오(multi_chamber_common_c17.yaml) 재검증 대기 "
-                         "(Phase 3). 현 시나리오는 6챔버 target 가정이라 4챔버선 안정 챔버<2로 미성립.")
 def test_dod_multi_chamber_common_c17():
+    # PM 4챔버 시나리오(target 3개 [CH1,CH2,CH4]·역방향 ≥3/4)로 재검증 — 6→4 축소 반영.
+    # reverse_rule_min_chambers=3(params) + 4챔버 → 안정 챔버는 CH3 1개(과반이 이탈).
     sc = yaml.safe_load(SCENARIO.read_text(encoding="utf-8"))
     stable = [c for c in ALL_CHAMBERS if c not in set(sc["target_chambers"])]
-    assert len(stable) >= 2                            # #6 전제 (안정 챔버 CH_3·CH_5)
+    assert len(stable) >= 1                            # #6 전제 (4챔버: 안정 챔버 CH_3 1개)
 
     fk = ("C6_0", 4, "settled", sc["sensor"])
     limits = {(c,) + fk: _lim(center=0.0, sigma=1.0) for c in ALL_CHAMBERS}
@@ -437,7 +437,7 @@ def test_dod_multi_chamber_common_c17():
     # 2) post-shift 완충 후 → C17 fk suspect=true
     assert fk in eng._suspect_sensors
 
-    # 3) reference_suspect=true는 *안정* 2챔버에 (target 4대는 오염 median과 gap≈0)
+    # 3) reference_suspect=true는 *안정* 챔버(CH3)에 (target 3대는 오염 median과 gap≈0)
     for c in stable:
         r = eng.chamber_rollup(c)
         assert r["reference_suspect"] is True
