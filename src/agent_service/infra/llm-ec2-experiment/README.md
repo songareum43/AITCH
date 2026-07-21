@@ -71,6 +71,35 @@ aws ssm start-session --target $(terraform output -raw instance_id) --region ap-
 terraform output -raw test_command | bash
 ```
 
+## 스팟 / 온디맨드 전환 (`use_spot`)
+
+기본은 **스팟**이다. 스팟은 AWS가 노는 용량을 빌려주는 것이라, 정가(온디맨드) 수요가
+생기면 **이유 없이 2분 예고 후 회수**된다. 부팅이 stateless(가중치는 S3)라 평소엔 스팟이 맞다.
+
+**단, 평가 라운드(약 20분)를 돌릴 때는 온디맨드로 올린다.**
+
+```bash
+terraform apply -var use_spot=false     # 측정용 — 회수 없음
+terraform apply                          # 평소 — 스팟(기본)
+
+terraform output purchase_mode           # 지금 어느 모드인지 확인
+```
+
+| | 스팟 | 온디맨드 |
+|---|---|---|
+| g6e.xlarge 시간당 | 약 $0.68 | 약 $1.86 |
+| 20분 측정 1회 | 약 $0.23 | 약 $0.62 |
+| 회수 | **언제든** | 없음 |
+
+> **2026-07-21 실측** — 평가 라운드6 도중 `Server.SpotInstanceTermination` 으로 회수되어
+> 마지막 4건이 전부 tool fallback 으로 기록됐다. 당시 시세($0.678)는 상한($1.86 = 온디맨드가)의
+> 1/3 이었으므로 **가격 축출이 아니라 용량 회수**이고, 우리가 통제할 수 있는 변수가 아니다.
+> 회수 자체를 막는 방법은 온디맨드뿐이다 (`persistent` 스팟은 재기동만 해줄 뿐,
+> 새 IP + 부트스트랩 수 분이라 측정이 끊기는 건 동일).
+>
+> 러너 쪽 방어는 별도로 들어가 있다 — `eval_supervisor` 는 실측 시작 전 `/v1/models` 를
+> 확인하고 죽어 있으면 시작하지 않으며(`_preflight`), 중단된 라운드는 `--resume` 으로 잇는다.
+
 ## 임베딩 비교 실험 (같은 박스에서 LLM과 병행)
 
 LLM(Ollama)과 **별개 워크로드**다 — Python 하네스(`compare_embed_models.py`)로 bge-m3·KORPatent·Qwen3를 벡터 생성·채점(hit@K·MRR·속도). 같은 GPU 박스에 환경만 얹어두고 온디맨드로 돌린다.

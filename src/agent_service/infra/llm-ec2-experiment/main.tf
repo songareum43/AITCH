@@ -243,12 +243,22 @@ resource "aws_instance" "llm" {
   user_data                   = local.user_data
 
   # 스팟 요청: one-time(persistent 아님) → 종료 시 잔여 요청 없음 → 깔끔한 destroy
-  instance_market_options {
-    market_type = "spot"
-    spot_options {
-      spot_instance_type             = "one-time"
-      instance_interruption_behavior = "terminate"
-      max_price                      = var.spot_max_price
+  #
+  # use_spot=false 면 이 블록 자체가 사라져 온디맨드로 뜬다.
+  #   2026-07-21 실측: 평가 라운드(약 20분) 도중 Server.SpotInstanceTermination 으로
+  #   회수되어 마지막 4건이 통째로 날아갔다. 시세($0.678)는 상한($1.86, 온디맨드가)의
+  #   1/3 이었으므로 가격 축출이 아니라 **용량 회수**다 — 우리가 통제할 수 없다.
+  #   부팅은 stateless(가중치 S3)라 스팟이 기본으로 맞고, 끊기면 안 되는 **측정 창에서만**
+  #   온디맨드로 올린다: terraform apply -var use_spot=false
+  dynamic "instance_market_options" {
+    for_each = var.use_spot ? [1] : []
+    content {
+      market_type = "spot"
+      spot_options {
+        spot_instance_type             = "one-time"
+        instance_interruption_behavior = "terminate"
+        max_price                      = var.spot_max_price
+      }
     }
   }
 

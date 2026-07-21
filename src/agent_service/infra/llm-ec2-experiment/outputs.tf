@@ -8,6 +8,13 @@ output "public_ip" {
   value       = aws_instance.llm.public_ip
 }
 
+output "purchase_mode" {
+  description = "구매 모드 — 측정 라운드를 돌리기 전에 이 값이 on-demand 인지 확인한다"
+  value = var.use_spot ? (
+    "spot ⚠️ 언제든 2분 예고 후 회수됨 — 20분짜리 평가 라운드에는 -var use_spot=false 권장"
+  ) : "on-demand ✅ 회수 없음"
+}
+
 output "ollama_endpoint" {
   description = "Ollama API 엔드포인트"
   value       = var.expose_ollama_port ? "http://${aws_instance.llm.public_ip}:11434" : "(미개방) SSM/SSH 터널로 접근"

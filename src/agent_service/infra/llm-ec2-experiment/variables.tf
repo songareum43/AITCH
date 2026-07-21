@@ -85,8 +85,19 @@ variable "hf_token" {
   sensitive   = true
 }
 
+variable "use_spot" {
+  description = <<-EOT
+    true(기본) = 스팟, false = 온디맨드.
+    스팟은 AWS가 노는 용량을 빌려주는 것이라 정가 수요가 생기면 2분 예고 후 회수된다.
+    부팅이 stateless(가중치 S3)라 평소엔 스팟이 맞지만, 중간에 끊기면 결과가 버려지는
+    평가 라운드 동안에는 온디맨드로 올린다: terraform apply -var use_spot=false
+  EOT
+  type        = bool
+  default     = true
+}
+
 variable "spot_max_price" {
-  description = "스팟 시간당 최대 가격(USD). null이면 온디맨드 가격을 상한으로 사용."
+  description = "스팟 시간당 최대 가격(USD). null이면 온디맨드 가격을 상한으로 사용. use_spot=false면 무시."
   type        = string
   default     = null
 }
