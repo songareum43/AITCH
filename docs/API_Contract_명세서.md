@@ -2,7 +2,7 @@
 
 **버전**: v4.5 (Recipe R2R 부활 + Model R2R + Cycle 기반 CT — 2026-07-06 개정) / **v4.6 초안 (2026-07-10 확장)**: ① `fdc.actual`(실측 C65 지연 피드백) 신설 ② `QualVerdictConfirmed` 이벤트(§8-B — 레짐 스위치 단일 소스) ③ CorrectionApplied recipe형 예시(§6) ④ §0 C54·C56 Window 정정 — **소비자 A·B 리뷰 대기 (7/15, 헌법 2-2)** + §0은 C 확인 1건
 **목적**: 팀원 A, B, C가 서로의 코드 완성을 기다리지 않고, 이 문서의 JSON 포맷만 믿고 즉시 병렬 개발을 시작할 수 있도록 한다.
-**v4.2 → v4.4 주요 변경**: ① `fdc.r2r` → **`fdc.correction`** (Recipe 보정 폐기 → 실력치 재설정), ② `fdc.raw`에 **`is_qual`** 필드 추가, ③ prediction에 **`spc_flags`** 독립 채널 추가, ④ **`incident_id`** 도입 (승인은 Incident당 1건), ⑤ 컬럼 의미를 데이터 사전 v3 기준으로 정정 (C11=Vdc 등), ⑥ chamber_id는 **시뮬레이터가 부여하는 가상 챔버**(SIM_CH_1~6).
+**v4.2 → v4.4 주요 변경**: ① `fdc.r2r` → **`fdc.correction`** (Recipe 보정 폐기 → 실력치 재설정), ② `fdc.raw`에 **`is_qual`** 필드 추가, ③ prediction에 **`spc_flags`** 독립 채널 추가, ④ **`incident_id`** 도입 (승인은 Incident당 1건), ⑤ 컬럼 의미를 데이터 사전 v3 기준으로 정정 (C11=Vdc 등), ⑥ chamber_id는 **시뮬레이터가 부여하는 가상 챔버**(SIM_CH_1~4 — *2026-07-20 6→4 정정, 장비 1대=4PM 멘토 확정·시뮬 스펙 v1.3*).
 **v4.4 → v4.5 변경**: ⑦ `fdc.correction`에 **`correction_type`**(limit/recipe) 추가 — recipe면 **시뮬레이터가 구독해 setpoint 반영**, ⑧ Agent 리포트 옵션 3종(Recipe/실력치/정비) + Supervisor 4지선다, ⑨ CT① 트리거 = **PM Cycle 종료**, Model R2R(bias)은 ct_type='ct0_bias'로 기록, ⑩ C33 = **RF time**(리셋=PM).
 
 ---
@@ -103,7 +103,7 @@ PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드
 }
 ```
 
-> ⚠️ `chamber_id`는 시뮬레이터가 부여하는 **가상 챔버**(SIM_CH_1~6). `is_qual=true`는 QUAL 모드 wafer (시뮬레이터 스펙 3절). C65는 이 스트림에 없음 — 실측은 `fdc.actual`(1-B, label_delay 지연)로만 도착.
+> ⚠️ `chamber_id`는 시뮬레이터가 부여하는 **가상 챔버**(SIM_CH_1~4, v1.3). `is_qual=true`는 QUAL 모드 wafer (시뮬레이터 스펙 3절). C65는 이 스트림에 없음 — 실측은 `fdc.actual`(1-B, label_delay 지연)로만 도착.
 > **wafer_id 접미사 규칙 *(P3-1, 2026-07-07)***: 멀티챔버 복제 시 중복 방지를 위해 원본 wafer_id에 챔버 접미사가 붙는다 — 예: `C64_516_CH_3`. 원본 번호가 필요하면 `_CH_` 앞부분을 취할 것 (소비자 A·B 파싱 주의).
 > **변경 금지 필드**: wafer_id, chamber_id, step, timestamp (헌법 2-1)
 
