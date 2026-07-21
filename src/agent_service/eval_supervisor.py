@@ -33,6 +33,7 @@ import json
 import logging
 import sys
 from collections import Counter, defaultdict
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
@@ -53,6 +54,24 @@ RESULTS = SERVICE_ROOT / "notes" / "eval" / "supervisor_results.jsonl"
 # 컬럼 설명 사이드카 — 뷰어(notes/jsonl_viewer.html)가 읽어 헤더 툴팁으로 띄운다.
 # 단일 소스 = 아래 COLUMN_DOCS. 매 실행 write_column_docs() 로 자동 갱신되므로 stale 되지 않는다.
 COLUMNS_META = RESULTS.with_name("supervisor_results.columns.json")
+# 라운드별 요약 누적 — 프롬프트 튜닝 추이(정확도·판정별)를 한 파일에서 본다(뷰어로 열면 라운드=행).
+RUNS_LOG = RESULTS.with_name("runs_history.jsonl")
+
+
+def results_path(tag: Optional[str]) -> Path:
+    """--tag 지정 시 라운드별 결과 파일(supervisor_results_<tag>.jsonl) — 덮어쓰기 방지·추이 비교."""
+    name = f"supervisor_results_{tag}.jsonl" if tag else "supervisor_results.jsonl"
+    return SERVICE_ROOT / "notes" / "eval" / name
+
+
+def append_run_history(tag: Optional[str], summary: dict, *, real: bool) -> None:
+    """이번 실행 요약을 runs_history.jsonl 에 한 줄 누적 — 라운드 간 추이 비교용."""
+    row = {"ts": datetime.now().strftime("%Y-%m-%d %H:%M"),
+           "tag": tag or "(untagged)", "real": real, **summary}
+    RUNS_LOG.parent.mkdir(parents=True, exist_ok=True)
+    with RUNS_LOG.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    logger.info("추이 기록 → %s (tag=%s)", RUNS_LOG.name, tag or "-")
 
 VERDICTS = ("equipment_fault", "process_shift", "baseline_aging", "escalate")
 _FALLBACK_MARK = "LLM 분석 실패"
@@ -95,17 +114,18 @@ COLUMN_DOCS: dict[str, str] = {
     "is_gated": "[기본] 게이트 차단 여부. true=차단 → sup_/tool_ 필드가 아예 없음",
     "error": "[기본] 실행 오류 메시지 (있을 때만)",
     # ② 총괄(Supervisor) — sup_ (정답·판정 모두 sup단 평가라 여기 묶음)
-    "sup_verdict_true": "[총괄] 정답 verdict (fixture 파일명 유래·채점 기준지). edge 는 없음(null)",
+    "sup_verdict_answer": "[총괄] 정답 verdict (fixture 파일명 유래·채점 기준지). edge 는 없음(null)",
     "sup_verdict_predict": "[총괄] LLM 이 낸 4지선다 판정(진단) — equipment_fault/process_shift/baseline_aging/escalate",
     "sup_selected_option": "[총괄] 고른 옵션(recipe/limit/manual_option) 또는 None(실행할 안). escalate·가드강등이면 None",
-    "sup_selected_none_reason": "[총괄] selected=None 인 '이유' 분류 — escalate(정상)/fallback/guard①(실행불가)/guard②(정합)/llm_skip(의심). selected 있으면 null. ★ llm_skip(의심) = 골라야 하는데 건너뛴 진짜 문제",
-    "sup_is_predict_selected_match": "[총괄] predict↔selected 짝 정합(가드②) 여부(bool). true=맞음/None · false=어긋나 가드가 selected 무효화",
     "sup_confidence": "[총괄] 판정 확신도 0~1 (LLM 자기평가. fallback이면 0)",
     "sup_evidence_n": "[총괄] Brief 판정근거 '3줄'의 개수 — 계약상 반드시 3 (tool의 evidence_cards 와 다른 것)",
     "sup_evidence_empty_n": "[총괄] 근거 3줄 중 '근거 없음' 표지 수. 실질 근거 = 3 − 이 값",
     "sup_masked_citations": "[총괄] 유령 인용 마스킹 수(가드③) = 잡힌 유령 개수. 0 이 정상",
     "sup_is_fallback": "[총괄] Brief 가 §6 fallback 인가(bool). true면 predict=escalate·conf=0·selected=None 이 코드로 강제된 실패 기본값 (LLM 판단 아님)",
     "sup_rejected_filled": "[총괄] 안 고른 옵션 중 rejected_because 채워진 개수 (정상=2)",
+    # 파생 플래그(selected 부가 정보) — 핵심 outcome 뒤로 뺌
+    "sup_selected_none_reason": "[총괄·파생] selected=None 인 '이유' — escalate(정상)/fallback/guard①(실행불가)/guard②(정합)/llm_skip(의심). selected 있으면 null. ★ llm_skip(의심)=골라야 하는데 건너뜀",
+    "sup_is_predict_selected_match": "[총괄·파생] predict↔selected 짝 정합(가드②) 여부(bool). true=맞음/None · false=어긋나 가드가 selected 무효화",
     "sup_brief": "[총괄·중첩] reason·evidence(3줄)·counter_evidence·suspected_root_causes·wafer_disposition·rejected_because",
     # ③ tool(리포트 3종) — tool_
     "tool_reports_n": "[tool] 입력 리포트 수 (항상 3)",
@@ -173,7 +193,7 @@ async def evaluate_one(alert, settings, backend, *, real: bool) -> dict[str, Any
     return {
         **rec,
         "is_gated": False,
-        # --- 총괄(Supervisor Brief) 지표 — sup_ 접두 (정답은 caller 가 sup_verdict_true 로 주입) ---
+        # --- 총괄(Supervisor Brief) 지표 — sup_ 접두 (정답은 caller 가 sup_verdict_answer 로 주입) ---
         "sup_verdict_predict": r.verdict,
         "sup_selected_option": r.selected,
         "sup_selected_none_reason": classify_selected_none(r),
@@ -223,12 +243,18 @@ async def evaluate_one(alert, settings, backend, *, real: bool) -> dict[str, Any
 
 
 # --- 채점 ------------------------------------------------------------------------
-def score(records: list[dict[str, Any]]) -> None:
-    """혼동행렬 + 지표 출력. 정답이 있는 건(24건)만 정확도에 포함."""
-    scored = [r for r in records if r.get("sup_verdict_true") and not r.get("is_gated") and "sup_verdict_predict" in r]
+def score(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """혼동행렬 + 지표 출력 후 요약 dict 반환. 정답이 있는 건만 정확도에 포함."""
+    scored = [r for r in records if r.get("sup_verdict_answer") and not r.get("is_gated") and "sup_verdict_predict" in r]
     gated = [r for r in records if r.get("is_gated")]
-    edge = [r for r in records if not r.get("sup_verdict_true") and not r.get("is_gated") and "sup_verdict_predict" in r]
+    edge = [r for r in records if not r.get("sup_verdict_answer") and not r.get("is_gated") and "sup_verdict_predict" in r]
     errors = [r for r in records if r.get("error")]
+
+    # 요약(추이 기록)용 기본값 — scored/live 가 비어도 안전하게 반환하도록 미리 초기화
+    hit = 0
+    by_verdict: dict = defaultdict(lambda: [0, 0])
+    fb = tool_fb = cards = 0
+    conf: list = []
 
     print("\n" + "=" * 72)
     print(f"평가 대상 {len(records)}건 — 채점 {len(scored)} · 엣지 {len(edge)} · "
@@ -236,13 +262,13 @@ def score(records: list[dict[str, Any]]) -> None:
     print("=" * 72)
 
     if scored:
-        hit = sum(1 for r in scored if r["sup_verdict_predict"] == r["sup_verdict_true"])
+        hit = sum(1 for r in scored if r["sup_verdict_predict"] == r["sup_verdict_answer"])
         print(f"\n▶ 판정 정확도: {hit}/{len(scored)} = {hit / len(scored) * 100:.1f}%")
 
         # 4×4 혼동행렬 — 무엇을 무엇으로 착각하는지가 프롬프트 수정 지점
         matrix: dict[str, Counter] = defaultdict(Counter)
         for r in scored:
-            matrix[r["sup_verdict_true"]][r["sup_verdict_predict"]] += 1
+            matrix[r["sup_verdict_answer"]][r["sup_verdict_predict"]] += 1
         w = max(len(v) for v in VERDICTS) + 2
         print(f"\n  혼동행렬 (행=기대, 열=실제)")
         print("  " + " " * w + "".join(f"{v[:12]:>14}" for v in VERDICTS))
@@ -252,9 +278,9 @@ def score(records: list[dict[str, Any]]) -> None:
 
         by_verdict = defaultdict(lambda: [0, 0])
         for r in scored:
-            by_verdict[r["sup_verdict_true"]][1] += 1
-            if r["sup_verdict_predict"] == r["sup_verdict_true"]:
-                by_verdict[r["sup_verdict_true"]][0] += 1
+            by_verdict[r["sup_verdict_answer"]][1] += 1
+            if r["sup_verdict_predict"] == r["sup_verdict_answer"]:
+                by_verdict[r["sup_verdict_answer"]][0] += 1
         print("\n  판정별 정확도")
         for v in VERDICTS:
             h, n = by_verdict[v]
@@ -291,6 +317,21 @@ def score(records: list[dict[str, Any]]) -> None:
             print(f"    {r['alert_id']}: {r['error'][:70]}")
     print()
 
+    # 추이 기록용 요약 (main_async 가 runs_history 에 누적)
+    summary: dict[str, Any] = {
+        "accuracy_pct": round(hit / len(scored) * 100, 1) if scored else None,
+        "n_scored": len(scored),
+    }
+    for v in VERDICTS:
+        h, n = by_verdict[v]
+        summary[f"acc_{v}"] = f"{h}/{n}" if n else "-"
+    summary["fallback"] = fb
+    summary["tool_fallbacks"] = tool_fb
+    summary["cards_n"] = cards
+    summary["conf_mean"] = round(sum(conf) / len(conf), 2) if conf else None
+    summary["n_gated"] = len(gated)
+    return summary
+
 
 # --- 읽기용 덤프 --------------------------------------------------------------------
 # 지표(숫자)만으로는 "근거가 설득력 있나"를 판단할 수 없다. 프롬프트를 고치려면
@@ -299,17 +340,17 @@ def dump_readable(records: list[dict[str, Any]], only_wrong: bool = False) -> No
     """저장된 결과를 사람이 읽는 형태로 출력한다 (--read)."""
     live = [r for r in records if r.get("sup_brief")]
     if only_wrong:
-        live = [r for r in live if r.get("sup_verdict_true") and r["sup_verdict_predict"] != r["sup_verdict_true"]]
+        live = [r for r in live if r.get("sup_verdict_answer") and r["sup_verdict_predict"] != r["sup_verdict_answer"]]
         print(f"\n\n※ 오판정 {len(live)}건만 표시\n")
     if not live:
         print("표시할 결과가 없다 — 이전 실행이 서술을 저장하지 않았거나(구버전) 대상이 없다.")
         return
     for r in live:
         b = r["sup_brief"]
-        hit = "OK " if r.get("sup_verdict_predict") == r.get("sup_verdict_true") else "XX "
+        hit = "OK " if r.get("sup_verdict_predict") == r.get("sup_verdict_answer") else "XX "
         print("=" * 78)
         print(f"{hit}{r['alert_id']}  ({r['chamber_id']}, score {r['context_score']})")
-        print(f"   기대={r.get('sup_verdict_true') or '-'}  실제={r['sup_verdict_predict']}  "
+        print(f"   기대={r.get('sup_verdict_answer') or '-'}  실제={r['sup_verdict_predict']}  "
               f"selected={r['sup_selected_option']}  conf={r['sup_confidence']}")
         print(f"\n[판정 사유]\n  {b['reason']}")
         print("\n[근거 3]")
@@ -384,23 +425,24 @@ def select_targets(args) -> list[tuple[Path, Optional[str]]]:
 
 
 async def main_async(args) -> int:
+    run_results = results_path(args.tag)  # --tag 지정 시 라운드별 파일
     if args.read:  # 저장본 읽기 — LLM 을 부르지 않는다
-        if not RESULTS.exists():
-            logger.error("결과 파일 없음: %s (먼저 평가를 돌릴 것)", RESULTS)
+        if not run_results.exists():
+            logger.error("결과 파일 없음: %s (먼저 평가를 돌릴 것)", run_results)
             return 1
         write_column_docs()  # 뷰어 툴팁 사이드카 갱신
-        recs = [json.loads(l) for l in RESULTS.read_text(encoding="utf-8").splitlines() if l.strip()]
+        recs = [json.loads(l) for l in run_results.read_text(encoding="utf-8").splitlines() if l.strip()]
         dump_readable(recs, only_wrong=args.only_wrong)
         return 0
 
     backend, settings = build_backend(args.real)
     targets = select_targets(args)
-    RESULTS.parent.mkdir(parents=True, exist_ok=True)
+    run_results.parent.mkdir(parents=True, exist_ok=True)
     write_column_docs()  # 뷰어 툴팁 사이드카 (컬럼 설명 단일 소스 → 자동 전달)
 
-    done = load_done(RESULTS) if args.resume else set()
-    if not args.resume and RESULTS.exists():
-        RESULTS.unlink()  # 새 실행 — 이전 결과 초기화
+    done = load_done(run_results) if args.resume else set()
+    if not args.resume and run_results.exists():
+        run_results.unlink()  # 새 실행 — 이전 결과 초기화
 
     alerts_by_file = {}
     for alert in iter_replay_alerts(FIXTURES):  # 파손 1건은 여기서 스킵됨(6-2)
@@ -430,10 +472,10 @@ async def main_async(args) -> int:
     async def one(alert, exp):
         async with sem:  # 엔드포인트에 몰아치지 않게
             rec = await evaluate_one(alert, settings, backend, real=args.real)
-            rec["sup_verdict_true"] = exp
+            rec["sup_verdict_answer"] = exp
             records.append(rec)
             # 증분 저장 — 중간에 죽어도 앞부분은 살아 있다
-            with RESULTS.open("a", encoding="utf-8") as fh:
+            with run_results.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
             mark = "·" if rec.get("is_gated") else ("✔" if rec.get("sup_verdict_predict") == exp else "✗")
             logger.info("  %s %s → %s (기대 %s)", mark, alert.alert_id,
@@ -442,10 +484,12 @@ async def main_async(args) -> int:
     await asyncio.gather(*(one(a, e) for a, e in work))
 
     if args.resume and done:  # 이전 결과도 합쳐서 채점
-        prev = [json.loads(l) for l in RESULTS.read_text(encoding="utf-8").splitlines()
+        prev = [json.loads(l) for l in run_results.read_text(encoding="utf-8").splitlines()
                 if l.strip()]
         records = prev
-    score(records)
+    summary = score(records)
+    if args.real:  # 실측만 추이에 기록(mock 은 판정 품질 아님)
+        append_run_history(args.tag, summary, real=args.real)
     return 0
 
 
@@ -464,6 +508,8 @@ def main() -> int:
     ap.add_argument("--only-wrong", action="store_true",
                     help="--read 와 함께: 오판정 건만 표시 (프롬프트 튜닝용)")
     ap.add_argument("--resume", action="store_true", help="이전 결과 이어서")
+    ap.add_argument("--tag", type=str, default=None,
+                    help="라운드 라벨 — 결과를 supervisor_results_<tag>.jsonl 로 저장 + runs_history 추이 기록 (예: round3)")
     ap.add_argument("--concurrency", type=int, default=3, help="동시 실행 수 (기본 3)")
     args = ap.parse_args()
     return asyncio.run(main_async(args))

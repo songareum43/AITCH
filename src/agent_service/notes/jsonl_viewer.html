@@ -69,7 +69,7 @@
     <input type="file" id="file" accept=".json,.jsonl,.ndjson,.txt" hidden multiple>
   </label>
   <input type="text" id="q" placeholder="필터 (모든 컬럼 검색, 여러 단어=AND)">
-  <input type="text" id="hi" placeholder="강조할 두 컬럼 비교 (예: sup_verdict_true,sup_verdict_predict)" style="min-width:320px">
+  <input type="text" id="hi" placeholder="강조할 두 컬럼 비교 (예: sup_verdict_answer,sup_verdict_predict)" style="min-width:320px">
   <span class="stat" id="stat">파일을 열어보세요</span>
   <button id="btnLegend" hidden title="컬럼 설명 보기">설명 ⓘ</button>
   <button id="btnCsv" hidden>CSV 저장</button>
@@ -104,17 +104,17 @@ let DOCS = {
   "context_score":"[기본] B 게이트 점수 0~100 — <31 이면 gated",
   "is_gated":"[기본] 게이트 차단 여부. true=차단 → sup_/tool_ 필드 없음",
   "error":"[기본] 실행 오류 메시지 (있을 때만)",
-  "sup_verdict_true":"[총괄] 정답 verdict (fixture 파일명·채점 기준지). edge 는 없음",
+  "sup_verdict_answer":"[총괄] 정답 verdict (fixture 파일명·채점 기준지). edge 는 없음",
   "sup_verdict_predict":"[총괄] LLM 이 낸 4지선다 판정(진단) — equipment_fault/process_shift/baseline_aging/escalate",
   "sup_selected_option":"[총괄] 고른 옵션(recipe/limit/manual_option) 또는 None(실행할 안)",
-  "sup_selected_none_reason":"[총괄] selected=None 인 '이유' — escalate(정상)/fallback/guard①(실행불가)/guard②(정합)/llm_skip(의심). selected 있으면 null. ★ llm_skip(의심)=골라야 하는데 건너뜀",
-  "sup_is_predict_selected_match":"[총괄] predict↔selected 짝 정합(가드②) 여부(bool). true=맞음/None · false=어긋나 가드가 selected 무효화",
   "sup_confidence":"[총괄] 판정 확신도 0~1 (LLM 자기평가, fallback이면 0)",
   "sup_evidence_n":"[총괄] Brief 판정근거 '3줄' 개수 — 반드시 3 (tool 카드와 다름)",
   "sup_evidence_empty_n":"[총괄] 근거 3줄 중 '근거 없음' 표지 수. 실질근거 = 3 − 이 값",
   "sup_masked_citations":"[총괄] 유령인용 마스킹 수(가드③) = 잡힌 유령 개수. 0 정상",
   "sup_is_fallback":"[총괄] Brief §6 fallback 여부. true면 predict=escalate·conf=0·selected=None 강제(LLM 판단 아님)",
   "sup_rejected_filled":"[총괄] 안 고른 옵션 중 기각사유 채워진 개수 (정상=2)",
+  "sup_selected_none_reason":"[총괄·파생] selected=None 인 '이유' — escalate(정상)/fallback/guard①(실행불가)/guard②(정합)/llm_skip(의심). selected 있으면 null. ★ llm_skip(의심)=골라야 하는데 건너뜀",
+  "sup_is_predict_selected_match":"[총괄·파생] predict↔selected 짝 정합(가드②) 여부(bool). true=맞음/None · false=어긋나 가드가 selected 무효화",
   "sup_brief":"[총괄·중첩] reason·evidence(3줄)·counter_evidence·suspected_root_causes·wafer_disposition·rejected_because",
   "tool_reports_n":"[tool] 입력 리포트 수 (항상 3)",
   "tool_cards_n":"[tool] 근거카드 총 개수(3리포트 합). 0이면 카드 죽음 (sup_evidence_n과 다름)",
