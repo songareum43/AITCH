@@ -98,6 +98,7 @@ COLUMN_DOCS: dict[str, str] = {
     "sup_verdict_true": "[총괄] 정답 verdict (fixture 파일명 유래·채점 기준지). edge 는 없음(null)",
     "sup_verdict_predict": "[총괄] LLM 이 낸 4지선다 판정(진단) — equipment_fault/process_shift/baseline_aging/escalate",
     "sup_selected_option": "[총괄] 고른 옵션(recipe/limit/manual_option) 또는 None(실행할 안). escalate·가드강등이면 None",
+    "sup_selected_none_reason": "[총괄] selected=None 인 '이유' 분류 — escalate(정상)/fallback/guard①(실행불가)/guard②(정합)/llm_skip(의심). selected 있으면 null. ★ llm_skip(의심) = 골라야 하는데 건너뛴 진짜 문제",
     "sup_is_predict_selected_match": "[총괄] predict↔selected 짝 정합(가드②) 여부(bool). true=맞음/None · false=어긋나 가드가 selected 무효화",
     "sup_confidence": "[총괄] 판정 확신도 0~1 (LLM 자기평가. fallback이면 0)",
     "sup_evidence_n": "[총괄] Brief 판정근거 '3줄'의 개수 — 계약상 반드시 3 (tool의 evidence_cards 와 다른 것)",
@@ -124,6 +125,27 @@ def write_column_docs() -> None:
     COLUMNS_META.write_text(
         json.dumps(COLUMN_DOCS, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+
+
+def classify_selected_none(r) -> Optional[str]:
+    """sup_selected_option 이 None 인 '이유'를 분류한다 (계측용 파생 컬럼).
+
+    flat 컬럼 `sup_selected_option=null` 만으로는 정상(escalate)인지·가드가 치운 건지·
+    LLM 이 그냥 건너뛴 건지 구분이 안 된다. 여기서 미리 갈라 표에서 바로 읽히게 한다.
+    ※ 가드①/②는 reason 에 남기는 문구('강등'/'무효화')로 판별 — 계측용 휴리스틱이다.
+    selected 가 None 이 아니면 None(해당 없음) 반환.
+    """
+    if r.selected is not None:
+        return None
+    if _FALLBACK_MARK in r.reason:
+        return "fallback"                 # 실패 기본값 (is_fallback=true)
+    if r.verdict == "escalate":
+        return "escalate(정상)"           # 원래 고를 옵션 없음
+    if "강등" in r.reason:
+        return "guard①(실행불가)"         # 고른 옵션에 실행 수치가 없어 치움
+    if "무효화" in r.reason:
+        return "guard②(정합)"             # verdict 와 안 맞는 옵션 골라 치움
+    return "llm_skip(의심)"               # 매핑 옵션 있는데 가드 흔적 없이 None → LLM 이 건너뜀
 
 
 # --- 1건 평가 --------------------------------------------------------------------
@@ -154,6 +176,7 @@ async def evaluate_one(alert, settings, backend, *, real: bool) -> dict[str, Any
         # --- 총괄(Supervisor Brief) 지표 — sup_ 접두 (정답은 caller 가 sup_verdict_true 로 주입) ---
         "sup_verdict_predict": r.verdict,
         "sup_selected_option": r.selected,
+        "sup_selected_none_reason": classify_selected_none(r),
         "sup_confidence": r.confidence,
         "sup_evidence_n": len(r.evidence),
         "sup_evidence_empty_n": sum(1 for e in r.evidence if "없음" in e),

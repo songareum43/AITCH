@@ -107,6 +107,7 @@ let DOCS = {
   "sup_verdict_true":"[총괄] 정답 verdict (fixture 파일명·채점 기준지). edge 는 없음",
   "sup_verdict_predict":"[총괄] LLM 이 낸 4지선다 판정(진단) — equipment_fault/process_shift/baseline_aging/escalate",
   "sup_selected_option":"[총괄] 고른 옵션(recipe/limit/manual_option) 또는 None(실행할 안)",
+  "sup_selected_none_reason":"[총괄] selected=None 인 '이유' — escalate(정상)/fallback/guard①(실행불가)/guard②(정합)/llm_skip(의심). selected 있으면 null. ★ llm_skip(의심)=골라야 하는데 건너뜀",
   "sup_is_predict_selected_match":"[총괄] predict↔selected 짝 정합(가드②) 여부(bool). true=맞음/None · false=어긋나 가드가 selected 무효화",
   "sup_confidence":"[총괄] 판정 확신도 0~1 (LLM 자기평가, fallback이면 0)",
   "sup_evidence_n":"[총괄] Brief 판정근거 '3줄' 개수 — 반드시 3 (tool 카드와 다름)",
