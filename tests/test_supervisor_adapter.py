@@ -20,12 +20,15 @@ def _brief(**over):
     b = {
         "report_id": "SUP-20260722-001",
         "incident_id": "INC-20260722-SIMCH3-001",
+        "chamber_id": "SIM_CH_3",                     # C-② (2026-07-21) — agent_reports NOT NULL
         "context_score": 72,
         "suspected_root_causes": ["PM 후 정상 상태 이동"],
         "parallel_options": {
             "recipe_option": {"report_id": "RCP-20260722-SIMCH3-001", "action": "-",
+                              "recipe_correction_id": "RCP-20260722-SIMCH3-002",
                               "confidence": 0.55, "rejected_because": "레짐 신호 우세"},
             "limit_option": {"report_id": "LIM-20260722-SIMCH3-001",
+                             "correction_id": "LIM-20260722-SIMCH3-002",   # B 채번 승계 (B-② 2026-07-21)
                              "action": "C11 실력치 +2.5% 재설정", "confidence": 0.88,
                              "sensor": "C11", "limit_version_current": "v3",
                              "center_proposed": -64.2,
@@ -64,6 +67,8 @@ def test_validate_required_violations():
     assert any("incident_id" in p for p in validate_brief(_brief(incident_id="")))
     b = _brief(); del b["parallel_options"]["manual_option"]
     assert any("manual_option" in p for p in validate_brief(b))  # 병렬 3종 — 헌법 1-4
+    b = _brief(); del b["chamber_id"]
+    assert any("chamber_id" in p for p in validate_brief(b))     # C-② — agent_reports NOT NULL
     b = _brief(); b["supervisor_recommendation"]["selected"] = "yolo_option"
     assert any("selected" in p for p in validate_brief(b))
     b = _brief(); b["supervisor_recommendation"]["verdict"] = "aliens"
@@ -79,8 +84,10 @@ def test_to_gate_report_mapping():
                        b["parallel_options"]["recipe_option"])
     assert g["selected_option"] == "limit_option"
     assert g["verdict"] == "baseline_aging"
+    assert g["chamber_id"] == "SIM_CH_3"                   # C-② 승계
     assert g["limit_analysis"] == {"sensor": "C11", "limit_version_current": "v3",
-                                   "center_proposed": -64.2}
+                                   "center_proposed": -64.2,
+                                   "correction_id": "LIM-20260722-SIMCH3-002"}
     assert g["brief"]["report_id"] == "SUP-20260722-001"   # 원문 보존 (감사·S4 렌더)
 
 
@@ -91,6 +98,7 @@ def test_gate_to_correction_payload():
     p = build_correction_payload(b["incident_id"], g["selected_option"], g)
     assert p["correction_type"] == "limit" and p["sensor"] == "C11"
     assert p["value_proposed"] == -64.2 and p["limit_version"] == "v3"
+    assert p["correction_id"] == "LIM-20260722-SIMCH3-002"  # B apply_approved 참조 키 (B-②)
 
 
 def test_merge_reports_path2_brief():

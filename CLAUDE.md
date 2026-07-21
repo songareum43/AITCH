@@ -56,7 +56,7 @@
 | 토픽 | 발행자 | 구독자 | 변경 금지 필드 |
 |---|---|---|---|
 | `fdc.raw` | 시뮬레이터 | A, B | `wafer_id`, `chamber_id`, `step`, `timestamp` |
-| `fdc.prediction` | 팀원 A | Dashboard | `wafer_id`, `c65_predicted`, `drift_score`, `shap_top3` |
+| `fdc.prediction` | 팀원 A | Dashboard | `wafer_id`, `predicted_c65`, `drift_score`, `shap_top3` |
 | `fdc.alert` | 팀원 B | C, D (병렬) | `wafer_id`, `chamber_id`, `rule_id`, `severity`, `context_score` |
 | `fdc.correction` | C(권고) / 승인워크플로(적용) | **B(limit 한계 갱신)**, **시뮬레이터(recipe 적용)**, Dashboard | `incident_id`, `correction_type`(limit/recipe), `sensor`, `limit_version`, `effective_from` |
 
@@ -197,6 +197,7 @@ test: SPC 단위 테스트 추가
 **JSON (API/이벤트 페이로드)**
 - 필드: `snake_case` (API Contract 준수 — camelCase 금지)
 - 업무 ID 포맷: `<PREFIX>-<YYYYMMDD>-<CHAMBER>-<SEQ>` — PREFIX 고정: `ALERT` `INC` `LIM` `MNT` `SUP` `QUAL` `CT` `CASE` `MAN` `RCP` *(RCP = Recipe Tuning 리포트 — 계약 §5 기사용 정합화, 2026-07-11 추가)*
+  - 리포트 report_id와 correction ID는 같은 PREFIX를 공유한다 (`LIM` = 실력치 리포트 report_id · `limit_corrections.correction_id` / `RCP` = Recipe 리포트 report_id · `recipe_corrections.recipe_correction_id`). 두 ID 공간은 **필드명으로 구분**한다. correction ID의 **채번 주체는 B 엔진**이며, C 리포트·승인 워크플로는 그 값을 승계만 한다 (LLM 생성·재채번 금지). *(2026-07-21 명문화)*
 - 버전 표기: `v1`, `v2` ... (limit_version, 모델, Qdrant 컬렉션 공통)
 
 **센서 명칭 원칙 (중요)**

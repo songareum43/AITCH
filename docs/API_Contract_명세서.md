@@ -83,7 +83,7 @@ PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드
 
 ## 1. 🏭 [시뮬레이터 → A, B] 원천 센서 데이터 — `fdc.raw`
 
-- 전송 단위: Row(3초 샘플) 1건 / 키: `wafer_id`
+- 전송 단위: Row(3초 샘플) 1건 / 키: `chamber_id` *(2026-07-21 변경 — 구 wafer_id. 챔버=파티션=순서 보장: backlog 소비 시 파티션 인터리빙으로 순서 역전 → Nelson 정상 wafer 65% 드롭 실측(B). Incident 그룹핑 축과 일치, 소비자 A·B 리뷰)*
 
 ```json
 {
@@ -150,7 +150,7 @@ PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드
 }
 ```
 
-> **`spc_flags`는 SHAP과 독립 채널** — SHAP 순위에 룰 개입 금지 (헌법 3-3). 변경 금지 필드: wafer_id, c65_predicted(=predicted_c65), drift_score, shap_top3
+> **`spc_flags`는 SHAP과 독립 채널** — SHAP 순위에 룰 개입 금지 (헌법 3-3). 변경 금지 필드: wafer_id, predicted_c65, drift_score, shap_top3
 
 ## 3. 🚨 [B → C, PM] SPC 경보 — `fdc.alert` (단일 경보 채널)
 
@@ -241,6 +241,7 @@ PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드
 - 승인 액션: `POST /incidents/{id}/decision` `{action: approve|modify|reject|escalate, option, modified_value?(modify), reason(reject 필수), reanalyze?(reject 전용: true→analyzing 재분석 / false→closed 종료 — 엔지니어 선택, 자동 루프가드 없음)}` → LangGraph `Command(resume)`
 - 승인 시 → **`fdc.correction`에 CorrectionApplied 발행** (`correction_type` 포함): limit이면 **B가 한계 즉시 갱신**, recipe면 **시뮬레이터가 setpoint 반영 후 효과 검증 개시** (v4.5)
 - **변경 금지 필드** (`fdc.correction`): incident_id, correction_type, sensor, limit_version, effective_from (헌법 2-1)
+- **추가 필드 (2026-07-21 — B 요청·소비자 B 리뷰, 헌법 2-2 추가만)**: limit형 `correction_id` (= `limit_corrections` PK — B `apply_approved`가 적용 행을 집는 참조 키) · recipe형 `recipe_correction_id` (대칭, `recipe_corrections` PK). **채번 주체 = B 엔진(RecalcProposal)** — C 리포트·승인 워크플로는 값 승계만 (LLM 생성·재채번 금지, 헌법 6-4). 포맷 = `LIM-`/`RCP-<YYYYMMDD>-<CHAMBER>-<SEQ>`
 
 **Brief·리포트 확장 필드 *(v4.6 추가 2026-07-11 — 프롬프트 라이브러리 v1과 동시 정의, P4-6 리뷰 일괄)***: 리포트 3종(§5)에 `report_id`(recipe는 `RCP-` — 6-4 정합)·`rationale`·`escalate_reason`·`evidence_cards`·`uncertainty`, Brief(§6)에 `supervisor_recommendation.verdict`(enum: equipment_fault/process_shift/baseline_aging/escalate)·`evidence[]`(정확히 3)·`counter_evidence`(정확히 1)·`parallel_options.*.rejected_because` — **전부 추가만(기존 필드 불변, 하위 호환)**. 스키마 단일 소스 = `docs/Agent_프롬프트_라이브러리_v1.md` §1~§5 (소유 C). 소비자 = Dashboard(S4 렌더).
 
@@ -250,6 +251,7 @@ PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드
 {
   "incident_id": "INC-20260713-SIMCH3-001",
   "correction_type": "recipe",
+  "recipe_correction_id": "RCP-20260713-SIMCH3-001",
   "chamber_id": "SIM_CH_3",
   "recipe_id": "C6_0",
   "step": 4,
