@@ -1109,3 +1109,35 @@ def test_persist_tttm_e2e_writes_row():
         with engine.begin() as conn:                  # DELETE-after (성공·실패 무관)
             conn.execute(text("DELETE FROM tttm_comparisons WHERE chamber_id=:ch"), {"ch": ch})
         engine.dispose()
+
+
+@pytest.mark.skipif(not _db_available(), reason="DATABASE_URL 미접속/미sync — 통합테스트 skip")
+def test_persist_tttm_appends_across_calls():
+    """L5 append-only — 웨이퍼마다 rollup 1개(chamber_rollup=최악 1건)라 호출당 1행이지만,
+    여러 웨이퍼(여러 호출)에 걸쳐 누적된다(덮어쓰기 아님).
+    """
+    from sqlalchemy import text
+
+    from src.agent_b_spc.seed_control_limits import make_engine
+
+    engine = make_engine()
+    ch = _TTTM_TEST_CH
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM tttm_comparisons WHERE chamber_id=:ch"), {"ch": ch})
+
+        c = sc.SpcConsumer(consumer=FakeConsumer([]), engine=engine)
+        for score in (3.4, 4.1, 2.9):                 # 웨이퍼 3장 상당 (호출 3회)
+            c._persist_tttm({"reference": "fleet_median", "chamber_id": ch,
+                             "reference_id": "v1", "score": score, "top_gap_sensor": "C11",
+                             "gap_pct": 10.0, "reference_suspect": False})
+
+        with engine.connect() as conn:
+            scores = [r[0] for r in conn.execute(text(
+                "SELECT tttm_score FROM tttm_comparisons WHERE chamber_id=:ch ORDER BY id"),
+                {"ch": ch}).all()]
+        assert scores == [3.4, 4.1, 2.9]              # 3행 누적 (append-only, 순서 보존)
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM tttm_comparisons WHERE chamber_id=:ch"), {"ch": ch})
+        engine.dispose()

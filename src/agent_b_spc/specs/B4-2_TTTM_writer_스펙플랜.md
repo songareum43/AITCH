@@ -179,18 +179,18 @@
 **Files:** Modify `spc_consumer.py`, `tests/test_spc_consumer.py`
 **Interfaces:** `_persist_tttm(self, tttm_obj) -> None` — engine None·tttm_obj None → skip · write 예외 삼킴(best-effort). docstring 필수.
 
-- [ ] **Step 1 실패 테스트 (순수 — spy engine/writer)**:
+- [x] **Step 1 실패 테스트 (순수 — spy engine/writer)**:
   - 정상 rollup → `rollups_to_rows`→`write_comparisons` 호출 · `engine.begin` 트랜잭션 진입
   - **engine None → skip**(write 미호출) · **tttm_obj None → skip**(트랜잭션 안 엶)
   - **write 예외 → 삼킴**(예외 전파 X)·로그 · collector·다음 처리 무영향
   - **순서(L4)** — collector 호출이 persist보다 **먼저**
   - **L1 오프셋 독립(중심 결정 회귀 가드)** — `_persist_tttm` 예외 후에도 `_flush`가 오프셋 `_commit`에 도달(persist가 raise 안 하니 구조적 보장이나, "로그 실패가 SPC 소비를 안 막는다"가 L1 헤드라인이라 명시 고정)
-- [ ] **Step 1 실 DB (skipif) — ⚠️ 이 테스트만 commit**: 정적 rollup 주입 → `_persist_tttm` → `tttm_comparisons` SELECT 1행 값 일치.
+- [x] **Step 1 실 DB (skipif) — ⚠️ 이 테스트만 commit**: 정적 rollup 주입 → `_persist_tttm` → `tttm_comparisons` SELECT 1행 값 일치.
   - **청소(필수)** — `_persist_tttm`이 `engine.begin()`으로 **커밋**한다(Task 3의 rollback 트릭 불가). **패턴 = 기존 `test_correction_e2e`(`test_spc_consumer.py:865-893`)와 동일**: per-test `@skipif(not _db_available())`(**Task 3 원칙 — per-test 데코레이터·모듈 pytestmark 금지, 무가드 autouse도 동일 위반**. 순수 테스트가 DB 접속하면 무DB 무회귀 파손 ← 서브에이전트 High) + 함수 내 **전용 test `chamber_id`(예: `SIM_CH_TEST`, 실챔버 격리)** 로 **DELETE-before(직전 크래시 잔여 청소) + `try/finally` DELETE-after**(성공·실패 무관). `tttm_comparisons`는 **FK 없는 leaf**(`init.sql:82-92`)라 삭제 제약 없음.
     - *autouse fixture를 굳이 쓸 거면 본문 첫 줄 `if not _db_available(): return` 가드 필수. SAVEPOINT 롤백은 `engine.begin()`(풀 신규 커넥션)이라 커넥션-바인드 엔진 주입 필요 → 이 설계엔 DELETE가 실용적.*
   - `control_limits` 무변경 확인.
-- [ ] **Step 2 구현**: `_persist_tttm` 헬퍼 + `_process_wafer` 호출 1줄(collector 뒤).
-- [ ] **Step 3 검증**: 그린 + **기존 `_process_wafer` 테스트 무회귀**(engine None이라 skip돼 그대로 통과 — L2 핵심).
+- [x] **Step 2 구현**: `_persist_tttm` 헬퍼 + `_process_wafer` 호출 1줄(collector 뒤).
+- [x] **Step 3 검증**: 그린 + **기존 `_process_wafer` 테스트 무회귀**(engine None이라 skip돼 그대로 통과 — L2 핵심).
 
 ## L-4. 불변식 (헌법 정합)
 
