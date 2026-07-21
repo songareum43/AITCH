@@ -80,6 +80,16 @@ class MockBackend:
         return item
 
 
+# --- 예외 서술 ----------------------------------------------------------------
+# 2026-07-21 실측: 스팟 인스턴스 회수로 엔드포인트가 사라졌을 때 로그가 `last_error=` 로만
+#   찍혔다. httpx 의 연결/타임아웃 예외는 str(exc) 가 빈 문자열이라 %s 가 아무것도 못 남긴 것.
+#   원인 판별에 30분이 든 원인이므로 **예외 종류를 항상 남긴다**.
+def _describe(exc: BaseException) -> str:
+    """예외를 '종류: 메시지' 로 서술한다. 메시지가 비어도 종류는 반드시 남는다."""
+    detail = str(exc).strip()
+    return f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+
+
 # --- JSON 추출 ----------------------------------------------------------------
 def _extract_json(raw: str) -> Any:
     """응답 문자열에서 JSON 파싱. 방어적으로 마크다운 코드펜스(```json)를 제거한다.
@@ -137,7 +147,7 @@ async def generate_structured(
     guided = model_cls.model_json_schema()
     call_fails = 0
     parse_fails = 0
-    last_error: Optional[Exception] = None
+    last_error: Optional[str] = None
 
     while True:
         # 직전 '응답'이 있었을 때(=파싱 실패)만 재시도 지시를 붙인다. 호출 실패엔 붙이지 않는다.
@@ -154,11 +164,11 @@ async def generate_structured(
                 max_output_tokens=max_output_tokens,
             )
         except Exception as exc:  # 호출 자체 실패(타임아웃·연결 등) — call 예산
-            last_error = exc
+            last_error = _describe(exc)
             call_fails += 1
             logger.warning(
                 "LLM 호출 실패 (call %d/%d, %s): %s",
-                call_fails, call_retries, model_cls.__name__, exc,
+                call_fails, call_retries, model_cls.__name__, last_error,
             )
             if call_fails > call_retries:
                 break
@@ -166,11 +176,11 @@ async def generate_structured(
         try:
             return model_cls.model_validate(_extract_json(raw))
         except (json.JSONDecodeError, ValidationError) as exc:  # 파싱/검증 실패 — parse 예산
-            last_error = exc
+            last_error = _describe(exc)
             parse_fails += 1
             logger.warning(
                 "JSON 파싱/검증 실패 (parse %d/%d, %s): %s",
-                parse_fails, parse_retries, model_cls.__name__, exc,
+                parse_fails, parse_retries, model_cls.__name__, last_error,
             )
             if parse_fails > parse_retries:
                 break

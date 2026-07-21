@@ -37,6 +37,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
+import httpx
+
 SERVICE_ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(SERVICE_ROOT.parents[1]))
 sys.path.insert(0, str(SERVICE_ROOT / "tests"))
@@ -90,12 +92,39 @@ def expected_verdict(stem: str) -> Optional[str]:
 
 
 # --- 백엔드 ---------------------------------------------------------------------
+# 2026-07-21 실측: 라운드6 도중 스팟 인스턴스가 회수돼 마지막 4건이 전부 fallback 으로
+#   기록됐다. 엔드포인트가 없는데도 러너가 끝까지 돌아 '실패한 측정'이 '나쁜 성적'처럼
+#   남는 게 문제다. 시작 전에 한 번 찔러 보고, 없으면 아예 시작하지 않는다.
+PREFLIGHT_TIMEOUT_S = 10
+# base_url 은 호스트까지만("http://host:8000") — 경로는 백엔드가 붙인다(vllm.py 규약).
+PREFLIGHT_PATH = "/v1/models"
+
+
+def _preflight(base_url: str | None) -> None:
+    """실측 시작 전 LLM 엔드포인트 생존 확인. 죽어 있으면 측정을 시작하지 않는다."""
+    if not base_url:
+        raise SystemExit("AGENT_LLM_BASE_URL 미설정 — 실측을 시작할 수 없다.")
+    url = base_url.rstrip("/") + PREFLIGHT_PATH
+    try:
+        with httpx.Client(timeout=PREFLIGHT_TIMEOUT_S) as client:
+            client.get(url).raise_for_status()
+    except Exception as exc:  # 연결·타임아웃·4xx/5xx 모두 '측정 불가'로 같다
+        raise SystemExit(
+            f"LLM 엔드포인트 응답 없음 ({type(exc).__name__}) — {url}\n"
+            "  인스턴스가 살아 있는지 확인해라 (스팟이면 회수됐을 수 있다):\n"
+            "  aws ec2 describe-instances --instance-ids <id> "
+            '--query "Reservations[].Instances[].{state:State.Name,reason:StateReason.Code}"'
+        ) from exc
+    logger.info("preflight OK — %s", url)
+
+
 def build_backend(real: bool):
     """Mock(기본) 또는 실 LLM. Mock 은 테스트 대본을 재사용해 **배관만** 검증한다."""
     settings = load_settings()
     if real:
         logger.info("실 LLM 백엔드 (LLM_MODE=%s, url=%s)",
                     settings.llm_mode.value, settings.llm_base_url)
+        _preflight(settings.llm_base_url)
         return make_backend(settings), settings
 
     from test_pipeline_fanout import MOCK_BY_TYPE, RoutingBackend
