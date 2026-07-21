@@ -50,6 +50,9 @@ logger = logging.getLogger("eval_supervisor")
 
 FIXTURES = SERVICE_ROOT / "fixtures" / "alerts"
 RESULTS = SERVICE_ROOT / "notes" / "eval" / "supervisor_results.jsonl"
+# 컬럼 설명 사이드카 — 뷰어(notes/jsonl_viewer.html)가 읽어 헤더 툴팁으로 띄운다.
+# 단일 소스 = 아래 COLUMN_DOCS. 매 실행 write_column_docs() 로 자동 갱신되므로 stale 되지 않는다.
+COLUMNS_META = RESULTS.with_name("supervisor_results.columns.json")
 
 VERDICTS = ("equipment_fault", "process_shift", "baseline_aging", "escalate")
 _FALLBACK_MARK = "LLM 분석 실패"
@@ -80,6 +83,50 @@ def build_backend(real: bool):
     return RoutingBackend(MOCK_BY_TYPE, responses=[SUP_JSON] * 3), settings
 
 
+# --- 컬럼 사전 (단일 소스) -------------------------------------------------------
+# ⚠️ 이 dict 의 키 = 아래 evaluate_one 이 만드는 채점 레코드의 컬럼이다.
+#    **컬럼을 추가/삭제하면 여기 설명도 같은 커밋에서 고칠 것** (그래야 뷰어 툴팁이 안 어긋난다).
+#    이건 계약 스키마가 아니라 실험 계측용이라 자유롭게 바뀐다 — 대신 설명을 코드 옆에 붙여 자동 전달한다.
+COLUMN_DOCS: dict[str, str] = {
+    # ① 기본 (모든 행 — 입력·정답)
+    "alert_id": "[기본] 트리거 alert ID (ALERT-...)",
+    "chamber_id": "[기본] 챔버 (SIM_CH_1~6)",
+    "context_score": "[기본] B 게이트 점수 0~100 — <31 이면 gated(agent 미가동)",
+    "verdict_answer": "[기본] 정답 verdict (fixture 파일명 유래·채점 기준). edge fixture 는 없음(null)",
+    "gated": "[기본] 게이트 차단 여부. true=차단 → sup_/tool_ 필드가 아예 없음",
+    "error": "[기본] 실행 오류 메시지 (있을 때만)",
+    # ② 총괄(Supervisor Brief) — sup_ (게이트 통과 시만)
+    "sup_verdict": "[총괄] 4지선다 판정 — equipment_fault/process_shift/baseline_aging/escalate 중 하나 (진단)",
+    "sup_selected": "[총괄] 고른 옵션(recipe/limit/manual_option) 또는 None (실행할 안). escalate·가드강등이면 None",
+    "sup_confidence": "[총괄] 판정 확신도 0~1 (LLM 자기평가. fallback이면 0)",
+    "sup_evidence_n": "[총괄] Brief 판정근거 '3줄'의 개수 — 계약상 반드시 3 (tool의 evidence_cards 와 다른 것)",
+    "sup_evidence_empty_n": "[총괄] 근거 3줄 중 '근거 없음' 표지 수. 실질 근거 = 3 − 이 값",
+    "sup_masked_citations": "[총괄] 유령 인용 마스킹 수(가드③) = 잡힌 유령 개수. 0 이 정상",
+    "sup_is_fallback": "[총괄] Brief 가 §6 fallback 인가(bool). true면 verdict=escalate·conf=0·selected=None 이 코드로 강제된 실패 기본값 (LLM 판단 아님)",
+    "sup_verdict_selected_ok": "[총괄] verdict↔selected 정합(가드②) 통과 여부(bool)",
+    "sup_rejected_filled": "[총괄] 안 고른 옵션 중 rejected_because 채워진 개수 (정상=2)",
+    # ③ tool(리포트 3종) — tool_
+    "tool_reports_n": "[tool] 입력 리포트 수 (항상 3)",
+    "tool_card_shapes": "[tool] 각 근거카드(evidence_cards)의 키 목록 (§5 형식 검증용)",
+    "tool_cards_n": "[tool] 근거카드 총 개수(3리포트 합). 0이면 카드 다 죽음 (sup_evidence_n 과 다른 것)",
+    "tool_fallbacks": "[tool] 3리포트 중 fallback(§6) 수. 0이 정상, >0 = tool LLM 파싱 실패",
+    # ④ 중첩 (행 클릭하면 보임)
+    "sup_brief": "[총괄·중첩] reason·evidence(3줄)·counter_evidence·suspected_root_causes·wafer_disposition·rejected_because",
+    "tool_reports": "[tool·중첩] 리포트 3종 요약 (option_type·confidence·rationale·uncertainty·escalate_reason·evidence_cards)",
+}
+
+
+def write_column_docs() -> None:
+    """COLUMN_DOCS 를 사이드카 JSON 으로 출력한다 — 뷰어가 읽어 헤더 툴팁을 띄운다.
+
+    매 실행 호출하므로 컬럼을 바꾸면(위 COLUMN_DOCS 수정) 다음 실행에서 자동 반영된다.
+    """
+    COLUMNS_META.parent.mkdir(parents=True, exist_ok=True)
+    COLUMNS_META.write_text(
+        json.dumps(COLUMN_DOCS, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+
 # --- 1건 평가 --------------------------------------------------------------------
 async def evaluate_one(alert, settings, backend, *, real: bool) -> dict[str, Any]:
     """alert 1건 → Brief → 채점 레코드. 실패해도 예외를 삼키고 기록만 남긴다(전체 중단 방지)."""
@@ -105,30 +152,31 @@ async def evaluate_one(alert, settings, backend, *, real: bool) -> dict[str, Any
     return {
         **rec,
         "gated": False,
-        "verdict": r.verdict,
-        "selected": r.selected,
-        "confidence": r.confidence,
-        # 품질 지표
-        "evidence_n": len(r.evidence),
-        "no_evidence_marks": sum(1 for e in r.evidence if "없음" in e),
-        "masked_citations": sum(1 for e in r.evidence if "미확인 인용" in e),
-        "is_fallback": _FALLBACK_MARK in r.reason,
-        "verdict_option_ok": r.selected in (None, VERDICT_TO_OPTION.get(r.verdict)),
-        "rejected_filled": sum(
+        # --- 총괄(Supervisor Brief) 지표 — sup_ 접두 ---
+        "sup_verdict": r.verdict,
+        "sup_selected": r.selected,
+        "sup_confidence": r.confidence,
+        "sup_evidence_n": len(r.evidence),
+        "sup_evidence_empty_n": sum(1 for e in r.evidence if "없음" in e),
+        "sup_masked_citations": sum(1 for e in r.evidence if "미확인 인용" in e),
+        "sup_is_fallback": _FALLBACK_MARK in r.reason,
+        "sup_verdict_selected_ok": r.selected in (None, VERDICT_TO_OPTION.get(r.verdict)),
+        "sup_rejected_filled": sum(
             1 for t, o in brief.parallel_options.items()
             if t != r.selected and o.rejected_because
         ),
-        "reports_n": len(reports),
+        # --- tool(리포트 3종) 지표 — tool_ 접두 ---
+        "tool_reports_n": len(reports),
         # evidence_cards 실패 형태 수집 (ADR-31 완화 설계용) — 리포트가 낸 카드의 **키 목록**만 남긴다.
         # 본문은 길고 개인차가 없으므로 형태만 보면 충분하다.
-        "card_shapes": [sorted(c.keys()) for r in reports
-                        for c in (r.model_dump(mode="json").get("evidence_cards") or [])],
-        "cards_n": sum(len(r.model_dump(mode="json").get("evidence_cards") or []) for r in reports),
-        "report_fallbacks": sum(1 for r in reports if _FALLBACK_MARK in r.rationale),
+        "tool_card_shapes": [sorted(c.keys()) for r in reports
+                             for c in (r.model_dump(mode="json").get("evidence_cards") or [])],
+        "tool_cards_n": sum(len(r.model_dump(mode="json").get("evidence_cards") or []) for r in reports),
+        "tool_fallbacks": sum(1 for r in reports if _FALLBACK_MARK in r.rationale),
         # ⚠️ **실제 서술을 남긴다.** 지표만 저장했다가 "근거가 설득력 있나"를 눈으로 볼 수
         # 없었다(2026-07-20). 판정 품질은 숫자로만 못 재고, 프롬프트를 고치려면 LLM 이
         # 무슨 문장을 썼는지 읽어야 한다. 재현이 비싸므로(EC2 재기동 + 7~10분) 반드시 보존.
-        "brief": {
+        "sup_brief": {
             "reason": r.reason,
             "evidence": list(r.evidence),
             "counter_evidence": r.counter_evidence,
@@ -138,7 +186,7 @@ async def evaluate_one(alert, settings, backend, *, real: bool) -> dict[str, Any
                 t: o.rejected_because for t, o in brief.parallel_options.items()
             },
         },
-        "reports": [
+        "tool_reports": [
             {
                 "option_type": rp.option_type,
                 "confidence": rp.confidence,
@@ -155,9 +203,9 @@ async def evaluate_one(alert, settings, backend, *, real: bool) -> dict[str, Any
 # --- 채점 ------------------------------------------------------------------------
 def score(records: list[dict[str, Any]]) -> None:
     """혼동행렬 + 지표 출력. 정답이 있는 건(24건)만 정확도에 포함."""
-    scored = [r for r in records if r.get("expected") and not r.get("gated") and "verdict" in r]
+    scored = [r for r in records if r.get("verdict_answer") and not r.get("gated") and "sup_verdict" in r]
     gated = [r for r in records if r.get("gated")]
-    edge = [r for r in records if not r.get("expected") and not r.get("gated") and "verdict" in r]
+    edge = [r for r in records if not r.get("verdict_answer") and not r.get("gated") and "sup_verdict" in r]
     errors = [r for r in records if r.get("error")]
 
     print("\n" + "=" * 72)
@@ -166,13 +214,13 @@ def score(records: list[dict[str, Any]]) -> None:
     print("=" * 72)
 
     if scored:
-        hit = sum(1 for r in scored if r["verdict"] == r["expected"])
+        hit = sum(1 for r in scored if r["sup_verdict"] == r["verdict_answer"])
         print(f"\n▶ 판정 정확도: {hit}/{len(scored)} = {hit / len(scored) * 100:.1f}%")
 
         # 4×4 혼동행렬 — 무엇을 무엇으로 착각하는지가 프롬프트 수정 지점
         matrix: dict[str, Counter] = defaultdict(Counter)
         for r in scored:
-            matrix[r["expected"]][r["verdict"]] += 1
+            matrix[r["verdict_answer"]][r["sup_verdict"]] += 1
         w = max(len(v) for v in VERDICTS) + 2
         print(f"\n  혼동행렬 (행=기대, 열=실제)")
         print("  " + " " * w + "".join(f"{v[:12]:>14}" for v in VERDICTS))
@@ -182,25 +230,27 @@ def score(records: list[dict[str, Any]]) -> None:
 
         by_verdict = defaultdict(lambda: [0, 0])
         for r in scored:
-            by_verdict[r["expected"]][1] += 1
-            if r["verdict"] == r["expected"]:
-                by_verdict[r["expected"]][0] += 1
+            by_verdict[r["verdict_answer"]][1] += 1
+            if r["sup_verdict"] == r["verdict_answer"]:
+                by_verdict[r["verdict_answer"]][0] += 1
         print("\n  판정별 정확도")
         for v in VERDICTS:
             h, n = by_verdict[v]
             if n:
                 print(f"    {v:<18} {h}/{n}  ({h / n * 100:.0f}%)")
 
-    live = [r for r in records if "verdict" in r]
+    live = [r for r in records if "sup_verdict" in r]
     if live:
-        fb = sum(1 for r in live if r["is_fallback"])
-        bad_n = sum(1 for r in live if r["evidence_n"] != 3)
-        masked = sum(r["masked_citations"] for r in live)
-        no_ev = sum(r["no_evidence_marks"] for r in live)
-        mismatch = sum(1 for r in live if not r["verdict_option_ok"])
-        conf = [r["confidence"] for r in live]
+        fb = sum(1 for r in live if r["sup_is_fallback"])
+        bad_n = sum(1 for r in live if r["sup_evidence_n"] != 3)
+        masked = sum(r["sup_masked_citations"] for r in live)
+        no_ev = sum(r["sup_evidence_empty_n"] for r in live)
+        mismatch = sum(1 for r in live if not r["sup_verdict_selected_ok"])
+        conf = [r["sup_confidence"] for r in live]
+        tool_fb = sum(r.get("tool_fallbacks", 0) for r in live)   # 형식 회귀 사각지대 메움
+        cards = sum(r.get("tool_cards_n", 0) for r in live)
 
-        print(f"\n▶ 품질 지표 (Brief {len(live)}건)")
+        print(f"\n▶ 총괄(Brief) 품질 지표 ({len(live)}건)")
         print(f"    스키마 통과      : {len(live) - fb}/{len(live)}  "
               f"(fallback {fb}건 = {fb / len(live) * 100:.1f}%)  ← ADR-31 드랍률 >10% 면 완화 검토")
         print(f"    evidence 3개 위반: {bad_n}건")
@@ -209,6 +259,9 @@ def score(records: list[dict[str, Any]]) -> None:
         print(f"    verdict↔selected : 불일치 {mismatch}건")
         print(f"    confidence       : 평균 {sum(conf) / len(conf):.2f} · "
               f"최소 {min(conf):.2f} · 최대 {max(conf):.2f}")
+        print(f"\n▶ tool(리포트 3종) 품질 지표  ← 형식 회귀 감시")
+        print(f"    tool fallback    : {tool_fb}건  (0이 정상 · >0 = tool LLM 죽음)")
+        print(f"    근거카드 생성    : {cards}장  (0이면 카드 다 죽음)")
 
     if errors:
         print(f"\n▶ 오류 {len(errors)}건")
@@ -222,20 +275,20 @@ def score(records: list[dict[str, Any]]) -> None:
 # LLM 이 실제로 쓴 문장을 읽어야 한다 — 그 용도의 출력.
 def dump_readable(records: list[dict[str, Any]], only_wrong: bool = False) -> None:
     """저장된 결과를 사람이 읽는 형태로 출력한다 (--read)."""
-    live = [r for r in records if r.get("brief")]
+    live = [r for r in records if r.get("sup_brief")]
     if only_wrong:
-        live = [r for r in live if r.get("expected") and r["verdict"] != r["expected"]]
+        live = [r for r in live if r.get("verdict_answer") and r["sup_verdict"] != r["verdict_answer"]]
         print(f"\n\n※ 오판정 {len(live)}건만 표시\n")
     if not live:
         print("표시할 결과가 없다 — 이전 실행이 서술을 저장하지 않았거나(구버전) 대상이 없다.")
         return
     for r in live:
-        b = r["brief"]
-        hit = "OK " if r.get("verdict") == r.get("expected") else "XX "
+        b = r["sup_brief"]
+        hit = "OK " if r.get("sup_verdict") == r.get("verdict_answer") else "XX "
         print("=" * 78)
         print(f"{hit}{r['alert_id']}  ({r['chamber_id']}, score {r['context_score']})")
-        print(f"   기대={r.get('expected') or '-'}  실제={r['verdict']}  "
-              f"selected={r['selected']}  conf={r['confidence']}")
+        print(f"   기대={r.get('verdict_answer') or '-'}  실제={r['sup_verdict']}  "
+              f"selected={r['sup_selected']}  conf={r['sup_confidence']}")
         print(f"\n[판정 사유]\n  {b['reason']}")
         print("\n[근거 3]")
         for e in b["evidence"]:
@@ -247,12 +300,12 @@ def dump_readable(records: list[dict[str, Any]], only_wrong: bool = False) -> No
                 print(f"  - {c}")
         print("\n[기각 사유]")
         for t, why in (b.get("rejected_because") or {}).items():
-            if t != r["selected"]:
+            if t != r["sup_selected"]:
                 print(f"  {t}: {why}")
         wd = b.get("wafer_disposition") or {}
         print(f"\n[wafer 처분] {wd.get('recommendation')} - {wd.get('reason')}")
         print("\n[tool 리포트]")
-        for rp in r.get("reports", []):
+        for rp in r.get("tool_reports", []):
             cards = len(rp.get("evidence_cards") or [])
             print(f"  - {rp['option_type']} (conf {rp['confidence']}, 카드 {cards}장)")
             print(f"      {rp['rationale'][:150]}")
@@ -313,6 +366,7 @@ async def main_async(args) -> int:
         if not RESULTS.exists():
             logger.error("결과 파일 없음: %s (먼저 평가를 돌릴 것)", RESULTS)
             return 1
+        write_column_docs()  # 뷰어 툴팁 사이드카 갱신
         recs = [json.loads(l) for l in RESULTS.read_text(encoding="utf-8").splitlines() if l.strip()]
         dump_readable(recs, only_wrong=args.only_wrong)
         return 0
@@ -320,6 +374,7 @@ async def main_async(args) -> int:
     backend, settings = build_backend(args.real)
     targets = select_targets(args)
     RESULTS.parent.mkdir(parents=True, exist_ok=True)
+    write_column_docs()  # 뷰어 툴팁 사이드카 (컬럼 설명 단일 소스 → 자동 전달)
 
     done = load_done(RESULTS) if args.resume else set()
     if not args.resume and RESULTS.exists():
@@ -353,14 +408,14 @@ async def main_async(args) -> int:
     async def one(alert, exp):
         async with sem:  # 엔드포인트에 몰아치지 않게
             rec = await evaluate_one(alert, settings, backend, real=args.real)
-            rec["expected"] = exp
+            rec["verdict_answer"] = exp
             records.append(rec)
             # 증분 저장 — 중간에 죽어도 앞부분은 살아 있다
             with RESULTS.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
-            mark = "·" if rec.get("gated") else ("✔" if rec.get("verdict") == exp else "✗")
+            mark = "·" if rec.get("gated") else ("✔" if rec.get("sup_verdict") == exp else "✗")
             logger.info("  %s %s → %s (기대 %s)", mark, alert.alert_id,
-                        rec.get("verdict", "gated"), exp or "—")
+                        rec.get("sup_verdict", "gated"), exp or "—")
 
     await asyncio.gather(*(one(a, e) for a, e in work))
 

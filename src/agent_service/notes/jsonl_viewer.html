@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JSONL 뷰어 — agent_service</title>
+<style>
+  :root{
+    --bg:#ffffff; --fg:#1f2328; --mut:#6b7280; --line:#e5e7eb; --hd:#2f5597;
+    --hdfg:#fff; --row:#f8fafc; --hover:#eef4ff; --chip:#eef2ff; --code:#f5f6f8;
+    --warn:#fce4d6; --ok:#e2efda; --accent:#0563c1;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{ --bg:#0f1115; --fg:#e6e6e6; --mut:#9aa0a8; --line:#2a2f37; --hd:#1f3864;
+      --hdfg:#fff; --row:#161a20; --hover:#1c2530; --chip:#20283a; --code:#161a20;
+      --warn:#4a2f22; --ok:#22371f; --accent:#6aa9ff; }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:"Segoe UI",system-ui,-apple-system,"Malgun Gothic",sans-serif;
+    background:var(--bg);color:var(--fg);font-size:13px}
+  header{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line);
+    padding:10px 14px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+  h1{font-size:15px;margin:0 10px 0 0;font-weight:700}
+  .drop{border:2px dashed var(--line);border-radius:10px;padding:6px 14px;color:var(--mut);cursor:pointer}
+  .drop.hot{border-color:var(--accent);color:var(--accent);background:var(--hover)}
+  input[type=text]{background:var(--code);border:1px solid var(--line);color:var(--fg);
+    border-radius:7px;padding:6px 10px;font-size:13px;min-width:220px}
+  button{background:var(--chip);border:1px solid var(--line);color:var(--fg);border-radius:7px;
+    padding:6px 10px;cursor:pointer;font-size:12px}
+  button:hover{border-color:var(--accent)}
+  .stat{color:var(--mut);font-size:12px}
+  .wrap{overflow:auto;height:calc(100vh - 54px)}
+  table{border-collapse:collapse;width:max-content;min-width:100%}
+  th,td{border:1px solid var(--line);padding:5px 9px;text-align:left;vertical-align:top;
+    max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  th{background:var(--hd);color:var(--hdfg);position:sticky;top:0;cursor:pointer;font-weight:600;
+    white-space:nowrap}
+  th .ar{opacity:.6;font-size:10px;margin-left:4px}
+  tbody tr:nth-child(even){background:var(--row)}
+  tbody tr:hover{background:var(--hover)}
+  tbody tr{cursor:pointer}
+  td.num{text-align:right;font-variant-numeric:tabular-nums}
+  td .nest{font-family:ui-monospace,Consolas,monospace;color:var(--mut);font-size:12px}
+  .idx{color:var(--mut);text-align:right;font-variant-numeric:tabular-nums;background:var(--bg)!important}
+  .cols{display:flex;flex-wrap:wrap;gap:4px;padding:8px 14px;border-bottom:1px solid var(--line);
+    max-height:96px;overflow:auto}
+  .cols label{font-size:11px;color:var(--mut);background:var(--chip);border:1px solid var(--line);
+    border-radius:20px;padding:2px 8px;cursor:pointer;user-select:none}
+  .cols label.off{opacity:.4;text-decoration:line-through}
+  .empty{padding:60px;text-align:center;color:var(--mut)}
+  .empty b{color:var(--fg)}
+  /* 상세 패널 */
+  #panel{position:fixed;top:0;right:0;height:100vh;width:min(560px,92vw);background:var(--bg);
+    border-left:1px solid var(--line);box-shadow:-8px 0 24px rgba(0,0,0,.18);transform:translateX(100%);
+    transition:transform .18s;z-index:10;display:flex;flex-direction:column}
+  #panel.open{transform:translateX(0)}
+  #panel .ph{padding:10px 14px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center}
+  #panel pre{margin:0;padding:14px;overflow:auto;flex:1;font-family:ui-monospace,Consolas,monospace;
+    font-size:12.5px;line-height:1.5;white-space:pre-wrap;word-break:break-word}
+  .k{color:var(--accent)} .s{color:#22863a} .n{color:#b5690f} .b{color:#9333ea}
+  @media (prefers-color-scheme: dark){ .s{color:#7ee787} .n{color:#ffab70} .b{color:#d2a8ff} }
+  mark{background:#ffe08a;color:#000;border-radius:2px}
+</style>
+</head>
+<body>
+<header>
+  <h1>📄 JSONL 뷰어</h1>
+  <label class="drop" id="drop">파일 드래그 / 클릭
+    <input type="file" id="file" accept=".json,.jsonl,.ndjson,.txt" hidden multiple>
+  </label>
+  <input type="text" id="q" placeholder="필터 (모든 컬럼 검색, 여러 단어=AND)">
+  <input type="text" id="hi" placeholder="강조할 두 컬럼 비교 (예: verdict_answer,sup_verdict)" style="min-width:300px">
+  <span class="stat" id="stat">파일을 열어보세요</span>
+  <button id="btnLegend" hidden title="컬럼 설명 보기">설명 ⓘ</button>
+  <button id="btnCsv" hidden>CSV 저장</button>
+</header>
+<div class="cols" id="cols" hidden></div>
+<div class="wrap" id="wrap">
+  <div class="empty" id="empty">
+    <p><b>eval 결과·fixture 를 표로.</b></p>
+    <p>.jsonl / .json 파일을 위로 드래그하거나 "파일 드래그/클릭" 을 눌러 열어요.</p>
+    <p style="font-size:12px">행 클릭 → 오른쪽에 전체 JSON · 헤더 클릭 → 정렬 · 위 필터로 좁히기</p>
+    <p style="font-size:12px">💡 헤더에 마우스를 올리면 컬럼 설명이 뜹니다 (eval 결과 기준 내장). <br>
+       <code>supervisor_results.columns.json</code> 을 같이 드래그하면 최신 설명으로 자동 갱신됩니다.</p>
+  </div>
+</div>
+
+<div id="panel">
+  <div class="ph"><b id="ptitle">행 상세</b>
+    <span><button id="pcopy">복사</button> <button id="pclose">닫기 ✕</button></span></div>
+  <pre id="pbody"></pre>
+</div>
+
+<script>
+let ROWS=[], COLS=[], hidden=new Set(), sortKey=null, sortDir=1;
+const $=s=>document.querySelector(s);
+
+// 컬럼 설명 — eval 결과 기준 내장 기본값. supervisor_results.columns.json 을 드래그하면 덮어씀(자동 갱신).
+// (단일 소스는 eval_supervisor.py 의 COLUMN_DOCS — 이건 오프라인용 사본)
+let DOCS = {
+  "alert_id":"[기본] 트리거 alert ID (ALERT-...)",
+  "chamber_id":"[기본] 챔버 (SIM_CH_1~6)",
+  "context_score":"[기본] B 게이트 점수 0~100 — <31 이면 gated",
+  "verdict_answer":"[기본] 정답 verdict (fixture 파일명·채점 기준). edge 는 없음",
+  "gated":"[기본] 게이트 차단 여부. true=차단 → sup_/tool_ 필드 없음",
+  "error":"[기본] 실행 오류 메시지 (있을 때만)",
+  "sup_verdict":"[총괄] 4지선다 판정(진단) — equipment_fault/process_shift/baseline_aging/escalate",
+  "sup_selected":"[총괄] 고른 옵션(recipe/limit/manual_option) 또는 None(실행할 안)",
+  "sup_confidence":"[총괄] 판정 확신도 0~1 (LLM 자기평가, fallback이면 0)",
+  "sup_evidence_n":"[총괄] Brief 판정근거 '3줄' 개수 — 반드시 3 (tool 카드와 다름)",
+  "sup_evidence_empty_n":"[총괄] 근거 3줄 중 '근거 없음' 표지 수. 실질근거 = 3 − 이 값",
+  "sup_masked_citations":"[총괄] 유령인용 마스킹 수(가드③) = 잡힌 유령 개수. 0 정상",
+  "sup_is_fallback":"[총괄] Brief §6 fallback 여부. true면 verdict=escalate·conf=0·selected=None 강제(LLM 판단 아님)",
+  "sup_verdict_selected_ok":"[총괄] verdict↔selected 정합(가드②) 여부(bool)",
+  "sup_rejected_filled":"[총괄] 안 고른 옵션 중 기각사유 채워진 개수 (정상=2)",
+  "tool_reports_n":"[tool] 입력 리포트 수 (항상 3)",
+  "tool_card_shapes":"[tool] 각 근거카드의 키 목록 (§5 형식 검증)",
+  "tool_cards_n":"[tool] 근거카드 총 개수(3리포트 합). 0이면 카드 죽음 (sup_evidence_n과 다름)",
+  "tool_fallbacks":"[tool] 3리포트 중 fallback(§6) 수. 0 정상, >0=tool 죽음",
+  "sup_brief":"[총괄·중첩] reason·evidence(3줄)·counter_evidence·suspected_root_causes·wafer_disposition·rejected_because",
+  "tool_reports":"[tool·중첩] 리포트 3종 요약 (rationale·uncertainty·escalate_reason·evidence_cards)",
+};
+
+function isScalar(v){return v===null||["string","number","boolean"].includes(typeof v)}
+function cellText(v){
+  if(v===undefined) return "";
+  if(v===null) return "null";
+  if(isScalar(v)) return String(v);
+  return JSON.stringify(v);
+}
+function parse(text){
+  text=text.replace(/^﻿/,"").trim();
+  if(!text) return [];
+  // JSON array?
+  if(text[0]==="["){ try{ const a=JSON.parse(text); return Array.isArray(a)?a:[a]; }catch(e){} }
+  // single object?
+  if(text[0]==="{" && !text.includes("\n")){ try{ return [JSON.parse(text)]; }catch(e){} }
+  // JSONL
+  const out=[];
+  text.split(/\r?\n/).forEach(line=>{ line=line.trim(); if(!line) return;
+    try{ out.push(JSON.parse(line)); }catch(e){ out.push({"_parse_error":line}); } });
+  return out;
+}
+function loadRows(rows){
+  ROWS=rows.map((r,i)=> (r&&typeof r==="object"&&!Array.isArray(r))? r : {_value:r});
+  const keys=[]; const seen=new Set();
+  ROWS.forEach(r=>Object.keys(r).forEach(k=>{ if(!seen.has(k)){seen.add(k);keys.push(k);} }));
+  COLS=keys; hidden=new Set(); sortKey=null;
+  renderCols(); render();
+  $("#empty").hidden=true; $("#btnCsv").hidden=false; $("#btnLegend").hidden=false;
+}
+function renderCols(){
+  const c=$("#cols"); c.hidden=false; c.innerHTML="";
+  COLS.forEach(k=>{ const l=document.createElement("label"); l.textContent=k;
+    l.className=hidden.has(k)?"off":""; l.onclick=()=>{ hidden.has(k)?hidden.delete(k):hidden.add(k); renderCols(); render(); };
+    c.appendChild(l); });
+}
+function activeCols(){ return COLS.filter(k=>!hidden.has(k)); }
+function filtered(){
+  const q=$("#q").value.trim().toLowerCase();
+  let rows=ROWS.map((r,i)=>({r,i}));
+  if(q){ const terms=q.split(/\s+/);
+    rows=rows.filter(({r})=>{ const blob=activeCols().map(k=>cellText(r[k])).join(" ").toLowerCase();
+      return terms.every(t=>blob.includes(t)); }); }
+  if(sortKey!==null){ rows.sort((a,b)=>{ let x=a.r[sortKey],y=b.r[sortKey];
+      const nx=parseFloat(x),ny=parseFloat(y); const bothNum=!isNaN(nx)&&!isNaN(ny)&&isScalar(x)&&isScalar(y);
+      if(bothNum){x=nx;y=ny;} else {x=cellText(x);y=cellText(y);}
+      return (x<y?-1:x>y?1:0)*sortDir; }); }
+  return rows;
+}
+function hiPair(){ const v=$("#hi").value.trim(); if(!v.includes(",")) return null;
+  const [a,b]=v.split(",").map(s=>s.trim()); return (a&&b)?[a,b]:null; }
+function esc(s){return s.replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));}
+function mark(s,q){ if(!q) return esc(s); const terms=q.split(/\s+/).filter(Boolean);
+  let out=esc(s); terms.forEach(t=>{ if(!t)return; const re=new RegExp("("+t.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+")","ig");
+    out=out.replace(re,"<mark>$1</mark>"); }); return out; }
+function render(){
+  const rows=filtered(); const cols=activeCols(); const q=$("#q").value.trim().toLowerCase();
+  const hp=hiPair();
+  let h="<table><thead><tr><th class='idx'>#</th>";
+  cols.forEach(k=>{ const ar=sortKey===k?(sortDir>0?"▲":"▼"):"↕";
+    const doc=DOCS[k]||"(설명 없음 — COLUMN_DOCS 에 추가 필요)";
+    h+=`<th data-k="${esc(k)}" title="${esc(k+" — "+doc)}">${esc(k)}<span class="ar">${ar}</span></th>`; });
+  h+="</tr></thead><tbody>";
+  rows.forEach(({r,i})=>{
+    let rowHi="";
+    if(hp){ const [a,b]=hp; if(r[a]!==undefined&&r[b]!==undefined){ rowHi=(cellText(r[a])===cellText(r[b]))?"":" style='background:var(--warn)'"; } }
+    h+=`<tr data-i="${i}"${rowHi}><td class='idx'>${i}</td>`;
+    cols.forEach(k=>{ const v=r[k]; const num=(typeof v==="number");
+      const nest=!isScalar(v)&&v!==undefined;
+      const txt=cellText(v); const cls=(num?"num":"")+(nest?" ":"");
+      const inner=nest?`<span class="nest">${mark(txt,q)}</span>`:mark(txt,q);
+      h+=`<td class="${cls}" title="${esc(txt)}">${inner}</td>`; });
+    h+="</tr>";
+  });
+  h+="</tbody></table>";
+  $("#wrap").innerHTML= rows.length? h : "<div class='empty'>일치하는 행이 없어요.</div>";
+  $("#stat").textContent=`${rows.length} / ${ROWS.length} 행 · ${cols.length}/${COLS.length} 컬럼`;
+  // events
+  $("#wrap").querySelectorAll("th[data-k]").forEach(th=>th.onclick=()=>{
+    const k=th.dataset.k; if(sortKey===k) sortDir*=-1; else {sortKey=k;sortDir=1;} render(); });
+  $("#wrap").querySelectorAll("tr[data-i]").forEach(tr=>tr.onclick=()=>openPanel(+tr.dataset.i));
+}
+function colorJson(obj){
+  const j=JSON.stringify(obj,null,2);
+  return esc(j)
+    .replace(/&quot;(\w[\w -]*)&quot;:/g,'<span class="k">&quot;$1&quot;</span>:')
+    .replace(/: &quot;([^&]*)&quot;/g,': <span class="s">&quot;$1&quot;</span>')
+    .replace(/: (-?\d+\.?\d*)/g,': <span class="n">$1</span>')
+    .replace(/: (true|false|null)/g,': <span class="b">$1</span>');
+}
+function openPanel(i){ const r=ROWS[i]; $("#ptitle").textContent=`행 #${i}`;
+  $("#pbody").innerHTML=colorJson(r); $("#pbody").dataset.raw=JSON.stringify(r,null,2);
+  $("#panel").classList.add("open"); }
+$("#pclose").onclick=()=>$("#panel").classList.remove("open");
+$("#pcopy").onclick=()=>navigator.clipboard.writeText($("#pbody").dataset.raw||"");
+// 컬럼 설명 패널 — 현재 표에 뜬 컬럼 기준, DOCS 에서 설명을 붙여 나열
+$("#btnLegend").onclick=()=>{ $("#ptitle").textContent="컬럼 설명";
+  const keys=COLS.length?COLS:Object.keys(DOCS);
+  const rows=keys.map(k=>{ const d=DOCS[k]||"<span style='color:#c00'>(설명 없음)</span>";
+    return `<div style="margin:0 0 10px"><span class="k">${esc(k)}</span><br><span style="color:var(--mut)">${d.startsWith("<")?d:esc(d)}</span></div>`; }).join("");
+  $("#pbody").innerHTML=rows; $("#pbody").dataset.raw="";
+  $("#panel").classList.add("open"); };
+document.addEventListener("keydown",e=>{if(e.key==="Escape")$("#panel").classList.remove("open");});
+
+// 파일 로딩 — 파일명에 columns/meta 가 있으면 '컬럼 설명'으로, 아니면 데이터로.
+function readFiles(files){ const data=[]; let left=files.length; let gotDocs=false;
+  [...files].forEach(f=>{ const rd=new FileReader();
+    rd.onload=()=>{
+      if(/columns|\.meta/i.test(f.name)){
+        try{ Object.assign(DOCS, JSON.parse(rd.result)); gotDocs=true; }catch(e){}
+      } else { data.push(...parse(rd.result)); }
+      if(--left===0){
+        if(data.length){ loadRows(data); }
+        else if(gotDocs){ render(); $("#btnLegend").hidden=false;
+          $("#stat").textContent="설명 로드됨 — 이제 결과 .jsonl 을 드래그하세요"; }
+      }
+    };
+    rd.readAsText(f,"utf-8"); }); }
+$("#file").onchange=e=>readFiles(e.target.files);
+$("#drop").onclick=()=>$("#file").click();
+const dz=document.body;
+["dragenter","dragover"].forEach(ev=>dz.addEventListener(ev,e=>{e.preventDefault();$("#drop").classList.add("hot");}));
+["dragleave","drop"].forEach(ev=>dz.addEventListener(ev,e=>{e.preventDefault();$("#drop").classList.remove("hot");}));
+dz.addEventListener("drop",e=>{ if(e.dataTransfer.files.length) readFiles(e.dataTransfer.files); });
+$("#q").oninput=render; $("#hi").oninput=render;
+$("#btnCsv").onclick=()=>{ const cols=activeCols(); const rows=filtered();
+  const csv=[cols.join(",")].concat(rows.map(({r})=>cols.map(k=>{
+    let s=cellText(r[k]).replace(/"/g,'""'); return /[",\n]/.test(s)?`"${s}"`:s; }).join(","))).join("\n");
+  const a=document.createElement("a"); a.href=URL.createObjectURL(new Blob(["﻿"+csv],{type:"text/csv"}));
+  a.download="export.csv"; a.click(); };
+</script>
+</body>
+</html>
