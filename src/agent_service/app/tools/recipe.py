@@ -34,7 +34,7 @@ SYSTEM_PROMPT = (
 [입력]
 - alert: fdc.alert 원문 (violations, tttm, context_score, prediction_context)
 - tuning: B 정량 엔진 산출 (parameter_id, value_current, value_proposed, delta_pct, 감도 통계) ← 수치의 유일한 소스
-- knob_map: 손잡이 매핑 테이블 (SHAP 축 → 조정 가능 파라미터, 근거 문헌 포함)
+- knob_map: 손잡이 매핑 테이블 (축별: axis, knob_param=조정 setpoint, related_sensors=그 축 센서(측정 포함), cause_effect=측정→setpoint 연결, doc_id)
 - kb_hits: Process Knowledge 검색 결과 (문서 스니펫 + doc_id)
 - cases: 유사 사례 검색 결과 (case_id, similarity, 조치, is_success) — 서사
 - recipe_logs: 그 사례들의 실제 튜닝 조치 기록 (parameter_id·value_before/after·delta_pct·검증 결과).
@@ -46,7 +46,14 @@ SYSTEM_PROMPT = (
 3. 근거(rationale)는 3층으로 쓴다: ① 어떤 위반 패턴이(SPC) ② 어떤 물리 축을 가리키고(SHAP+KB) ③ 과거에 무엇이 통했나(CASE).
    ③은 recipe_logs가 있으면 정밀 수치로 쓴다 — "과거 동일 축 튜닝 N건, delta -2.1%로 개선 [RCP-...]".
    단 그 수치는 **과거 기록의 인용**이지 이번 튜닝안의 근거가 아니다(이번 수치는 tuning이 유일 소스).
-4. SHAP 상위 센서가 knob_map에 없으면(예: C12·C17) 그 센서로는 튜닝안을 만들지 않는다 — 레짐 신호로 명시하고 hypothesis를 regime_signal로 준다.
+4. 손잡이 판정은 **2단계**로 한다 — SHAP은 보통 "측정 센서"를 지목하고, 조정은 그 축의 "setpoint"로 하기 때문이다.
+   ① SHAP 상위 센서가 어느 축인지 찾는다 — knob_map의 `related_sensors`(측정 센서 포함)와 `cause_effect`를 본다.
+      예: SHAP이 C15·C16(가스 측정)이면 가스 축 → 손잡이는 그 축의 knob_param(C4·C5·C48).
+          SHAP이 C31(RF 측정)이면 플라즈마 축 → 손잡이는 C1(RF_Power_Set).
+   ② 그 축의 knob_param에서 조정할 파라미터를 고르고, parameter_id에는 **setpoint C코드**를 쓴다(측정 C코드 아님).
+   ※ 어느 축의 related_sensors에도 없거나 그 축 knob_param이 '미확정'이면(예: C12·C17 레짐, 압력 축)
+     튜닝안을 만들지 않는다 — 레짐 신호로 명시하고 hypothesis를 regime_signal로 준다.
+     "knob_param 목록에 SHAP 센서가 없다"는 것만으로 레짐이라 단정하지 말 것 — 측정 센서는 원래 거기 없다.
 5. 이 레시피 튜닝은 "크기를 한 번에 맞추는 시스템"이 아니라 보수 스텝→검증→재조정 루프다(F16). expected_effect에 "1스텝 기대 효과"로 서술하고 단정하지 않는다.
 6. tuning 이 null 이면 튜닝 수치를 창작하지 말고 hypothesis=insufficient_evidence + escalate_reason 에 사유를 쓴다.
 """

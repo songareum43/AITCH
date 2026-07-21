@@ -257,8 +257,13 @@ def fetch_knob_map(client) -> list:
     신호")는 목록 전체를 봐야 '없음'을 확정할 수 있기 때문(부분 검색이면 누락과 구분 불가).
     C6-3 "SHAP 축→손잡이 변환의 단일 소스"이므로 Qdrant(적재 KB)를 유일 소스로 읽는다.
 
-    반환: 축별 요약 dict 리스트 — LLM 규칙4 판정에 필요한 최소 필드만 추린다(전체 26필드 X).
-      [{axis, knob_param, confidence, doc_id, note}, ...]
+    반환: 축별 요약 dict 리스트 — LLM 규칙4 판정에 필요한 필드만 추린다(전체 26필드 X).
+      [{axis, knob_param, related_sensors, cause_effect, confidence, doc_id, note}, ...]
+
+    ⚠️ **related_sensors·cause_effect 는 빼면 안 된다** (2026-07-21 실측):
+       SHAP 은 **측정 센서**(C15/C16/C31…)를 지목하는데 knob_param 에는 **setpoint 만** 있다.
+       둘을 잇는 정보를 빼고 보내면 LLM 이 "SHAP 상위가 knob_map 에 없음 → 레짐 신호"로
+       오판한다 — Round4 에서 process_shift 0/5 의 직접 원인이었다(카드엔 있는데 안 실어 보냄).
     """
     from qdrant_client import models
     name = physical_name("process_knowledge")
@@ -275,6 +280,9 @@ def fetch_knob_map(client) -> list:
         cards.append({
             "axis": pl.get("shap_axis"),          # 온도/가스/압력/플라즈마·이온에너지/식각 시간
             "knob_param": pl.get("knob_param"),   # 실제 손잡이 C코드(list/str) 또는 '미확정'
+            # ↓ SHAP(측정) ↔ 손잡이(setpoint) 를 잇는 두 필드 — 빼면 규칙4 오판(위 docstring)
+            "related_sensors": pl.get("related_sensors"),  # 그 축에 속한 센서(측정 포함: C15·C16·C31…)
+            "cause_effect": pl.get("cause_effect"),        # "SHAP 측정 기여 → setpoint 조정" 한 줄
             "confidence": pl.get("confidence_grade"),  # ✅/🔶 — 미확정 축 판단 보조
             "doc_id": pl.get("doc_id"),           # 근거 인용용 [KB:PK-TUNE-…]
             "note": (pl.get("basis_note") or pl.get("text") or "")[:200],  # 물리 근거 요약

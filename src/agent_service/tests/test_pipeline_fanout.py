@@ -870,3 +870,30 @@ def test_correction_id_null_when_recalc_missing(monkeypatch) -> None:
     out = asyncio.run(L.run(_alert("17_equipment_fault_high.json"),
                             MockBackend([json.dumps(bogus, ensure_ascii=False)]), SETTINGS))
     assert out.correction_id is None
+
+
+# --- knob_map 브리징 필드 (2026-07-21 process_shift 0/5 원인) --------------------
+def test_knob_map_carries_measurement_bridge_fields() -> None:
+    """knob_map 은 related_sensors·cause_effect 를 실어야 한다.
+
+    SHAP 은 측정 센서(C15/C16/C31)를 지목하는데 knob_param 에는 setpoint 만 있다.
+    둘을 잇는 필드를 빼고 보내면 LLM 이 "knob_map 에 없음 → 레짐 신호"로 오판한다
+    (Round4 실측: process_shift 0/5 의 직접 원인).
+    """
+    from src.agent_service.app.tools import recipe as R
+
+    knob_map = [{"axis": "가스", "knob_param": ["C4", "C5", "C48"],
+                 "related_sensors": ["C4", "C5", "C48", "C15", "C16"],
+                 "cause_effect": "SHAP 가스 유량(C15/C16) 기여 → gas setpoint 조정",
+                 "doc_id": "PK-TUNE-GAS"}]
+    payload = R.build_payload(_alert("17_equipment_fault_high.json"), knob_map=knob_map)
+    assert "related_sensors" in payload and "C16" in payload      # 측정 센서가 LLM 에 도달
+    assert "cause_effect" in payload                              # 측정→setpoint 연결도
+
+
+def test_recipe_prompt_explains_measurement_to_setpoint() -> None:
+    """프롬프트 규칙4 가 '측정 센서는 knob_param 에 원래 없다'를 명시해야 한다."""
+    from src.agent_service.app.tools import recipe as R
+
+    assert "related_sensors" in R.SYSTEM_PROMPT
+    assert "측정 센서는 원래 거기 없다" in R.SYSTEM_PROMPT
