@@ -15,7 +15,8 @@ export default function LivePulse({ items }: { items: Items }) {
 
   return (
     <div className="card pulse">
-      <div className="plabel"><span className="live" /><span className="t">Live Wafer · C65</span></div>
+      {/* 라이브 링크 점 — 전역 점멸 문법(syncdot): 사이드바·Copilot과 같은 위상 */}
+      <div className="plabel"><span className="syncdot" style={{ width: 7, height: 7, borderWidth: 2 }} /><span className="t">Live Wafer · C65</span></div>
       <div className="pviewport">
         <div className={"prow" + (mounted.current ? " slide" : "")} key={headId}>
           {items.slice(0, 7).map((p) => (

@@ -32,7 +32,7 @@ spc:
   tttm_warning: 2.0                     # B1
   tttm_critical: 3.0                    # B1
   tttm_reference: fleet_median          # B2 [멘토확정] + 자기 Qual 스냅샷 절대 비교
-  reverse_rule_min_chambers: 4          # B3 동시 이탈 ≥ 4/6 (오탐↑→5, 미탐↑→3 튜닝)
+  reverse_rule_min_chambers: 3          # B3 동시 이탈 ≥ 3/4 과반 (챔버 6→4 축소, 멘토 2026-07-19). 구 4/6→4챔버선 4=만장일치라 3/4로 과반 재정의 (오탐↑→4, 미탐↑→2 튜닝)
   tttm_window_wafers: 20                # B4-2 챔버별 rolling median window 길이 (Incident 병합창 20 정합)
   tttm_window_min_fill: 10              # B4-2 fleet median·판정 warmup 최소 충전 (⌈W/2⌉). 미충전 챔버는 판정 유예
   drift_score_threshold: 0.7            # B4 초기값 — ROC 재산출 예정. (C6 AE와 별개 신호)
@@ -123,7 +123,7 @@ retrieval:
 
 # --- E. 시뮬레이터 / 운영 (PM 윤준호) --------------------------------------------
 simulator:
-  chamber_count: 6                      # E1
+  chamber_count: 4                      # E1 — 6→4 (2026-07-20, 멘토 확정: 장비 1대=4PM, 시뮬 스펙 v1.3)
   demo_speedup: 30                      # E2 (3초 → 0.1초)
   chamber_offset_sigma: 0.5             # E3 실데이터 센서 std 대비 랜덤 오프셋 폭
   chamber_noise_sigma: 0.05             # E3-보조 행 단위 노이즈 폭 (센서 std 비율) — 코드 매직넘버 이관 (헌법 6-1)

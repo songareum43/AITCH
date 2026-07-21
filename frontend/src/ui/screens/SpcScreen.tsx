@@ -86,7 +86,7 @@ export default function SpcScreen({
                 );
               })}
             </svg>
-            <div className="scrfoot num" style={{ padding: "0 16px 12px" }}>가한계 챔버 = median 제외·판정 유예 (B6-3) · 역방향 룰 ≥4/6 (B3)</div>
+            <div className="scrfoot num" style={{ padding: "0 16px 12px" }}>가한계 챔버 = median 제외·판정 유예 (B6-3) · 역방향 룰 ≥3/4 (B3)</div>
           </div>
 
           <div className="card">
@@ -94,7 +94,7 @@ export default function SpcScreen({
             <div className="krow"><b>SETTLED</b><span>판정 기본 윈도우 — C42 기반 2윈도우 분리</span></div>
             <div className="krow"><b>TRANSIENT</b><span>과도 구간 — 판정 제외 (A8·F12)</span></div>
             <div className="krow"><b>KEEP*</b><span>분위수 관리선 6그룹 (헌법 1-1 예외 2) — σ-존 룰 제외</span></div>
-            <div className="krow"><b>PROV</b><span>가한계 Phase 1 — 광폭 4~5σ · 추세 룰만 (CH5)</span></div>
+            <div className="krow"><b>PROV</b><span>가한계 Phase 1 — 광폭 4~5σ · 추세 룰만 (CH4)</span></div>
           </div>
         </div>
       </div>

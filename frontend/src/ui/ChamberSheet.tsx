@@ -10,11 +10,11 @@ export default function ChamberSheet({ v, onQual }: { v: LiveChamberView; onQual
         <span className="dwg">DWG · CH{chNum} ETCH CHAMBER · REV.{ch.rev}</span>
         <span
           className={"runchip " + ch.runState.toLowerCase()}
-          onClick={ch.runState === "PM" && onQual ? onQual : undefined}
-          style={ch.runState === "PM" && onQual ? { cursor: "pointer" } : undefined}
-          title={ch.runState === "PM" ? "Qual 판정 보기 (S7)" : undefined}
+          onClick={(ch.runState === "PM" || ch.tagOverride === "PROV") && onQual ? onQual : undefined}
+          style={(ch.runState === "PM" || ch.tagOverride === "PROV") && onQual ? { cursor: "pointer" } : undefined}
+          title={ch.runState === "PM" ? "Qual 판정 보기 (S7)" : ch.tagOverride === "PROV" ? "가한계 — Qual 판정·레짐 진행 (S7)" : undefined}
         >
-          {ch.runState}{ch.runState === "PM" ? " · QUAL →" : ""}
+          {ch.runState}{ch.runState === "PM" || ch.tagOverride === "PROV" ? " · QUAL →" : ""}
         </span>
         {ch.alarmText
           ? <span className="alarm" style={{ marginLeft: "auto" }}>{ch.alarmText}</span>

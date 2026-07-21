@@ -61,15 +61,9 @@ export default function SideNav({
       <div className="balance">
         <div className="cap">{site.org}</div>
         <div className="amt">{site.fab}</div>
-        <div className="chg" style={{ color: "var(--label)", display: "flex", alignItems: "center", gap: 6 }}>
-          <span style={{
-            width: 20, height: 20, background: "#e2f6ee", borderRadius: 6,
-            display: "inline-grid", placeItems: "center", color: "#22c9a0", flex: "none",
-          }}>
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round">
-              <path d="M12 2l8 4.5v9L12 20l-8-4.5v-9z" /><path d="M12 2v18M4 6.5l8 4.5 8-4.5" />
-            </svg>
-          </span>
+        <div className="chg" style={{ color: "var(--label)", display: "flex", alignItems: "center", gap: 8 }}>
+          {/* 라이브 링크 표시 — 속 빈 원 점멸, 전역 시계(--blinkO) 구독 = nav adot·센서 점과 위상 동기 */}
+          <span className="syncdot" />
           <span className="num">{site.cycle} · LAG {lag}</span>
         </div>
         <div className="chg num" style={{ color: "var(--faint)", marginTop: 2 }}>{site.versions}</div>

@@ -277,6 +277,7 @@ C6_0  6824장  (2019-01-01 ~ 02-08)   생산 복귀
 **3단계 — 챔버 매핑 (PM 협의, 담당 B + PM)** — *방식 확인됨 (2026-07-08)*
 - [x] 가상 챔버 생성 방식 확인 — 시뮬레이터 `chamber_replicator.py`: 각 SIM_CH = 실데이터 + 센서별 고정 오프셋(std × ±offset_sigma, 시드 고정) + 행 노이즈.
 - [x] 현재 단일 챔버 `C24_0` 기준 baseline → 가상 챔버 `SIM_CH_1~6` 반영 방식 **확정: 챔버별 복제(offset shift)** — B3-2 `seed_control_limits.build_seed_rows`가 `chamber_offsets.json`으로 밴드 전체를 평행이동해 6챔버 전개(구현·리뷰 완료 2026-07-14).
+  - ⚠️ **챔버 6→4 축소 (멘토 2026-07-19)**: 코드 무변경(offsets가 결정) — `chamber_offsets.json` 4챔버 → 재시딩 시 자동 **감시45×4=180행**. 값 변경 아닌 챔버 수만 축소. `reverse_rule_min_chambers 4→3`(TTTM 과반 재정의). **라이브 chamber_offsets 4챔버 재생성은 PM 시뮬(dump_offsets) 선행 → Phase 2에서 반영·재시딩** (개발용 임시 4챔버는 offsets CH5·6 제거로 로컬 구성 가능).
 - [ ] 시뮬레이터 리플레이 범위(C6_1 실험 블록 포함 여부)와 정합
 
 **4단계 — DB 시딩 (담당 B)** — *✅ 완료 (2026-07-14, 라이브 Postgres 적재·검증)*

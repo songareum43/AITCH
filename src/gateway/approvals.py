@@ -8,7 +8,7 @@ fastapi 무의존(라우트는 main.py). langgraph는 resume에서 지연 import
       → approval_gate의 interrupt가 그 자리에서 이어짐 → apply/reject/escalate 노드.
 """
 
-from orchestrator.approval_graph import VALID_ACTIONS   # 4액션 단일 소스(approve/modify/reject/escalate)
+from ..orchestrator.approval_graph import VALID_ACTIONS   # 4액션 단일 소스(approve/modify/reject/escalate)
 
 
 def validate_decision(body: dict) -> dict:

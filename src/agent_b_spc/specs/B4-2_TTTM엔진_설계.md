@@ -104,7 +104,7 @@ def reverse_rule(fk, members):        # members = warm·비제외·σ_ref>EPS �
 
 - **앵커 = 각 챔버 자기 `center_ref`**(라이브 median 아님 — 결정 2). 자(尺) = `σ_ref`. **σ_ref≤EPS 챔버는 up/down·active 분모에서 제외**(#2, score와 대칭).
 - **이탈 임계 = warning(B1) 재사용**(2-C). ※ score는 fleet median 대비, 역방향은 baseline 대비 — 같은 2.0이어도 **재는 대상이 다름**(의도).
-- **분모 = active(비제외·σ_ref>EPS) 챔버**(2-B). 코어는 전원 6 → ≥4/6. B6-3가 provisional 제외로 active를 줄이면 "4 고정 vs active 과반" + **min-active floor**(예: active<3이면 역방향 skip — 소수 챔버 '과반' 헛발동 방지; 리뷰 ①)를 **함께** 확정. **코어는 threshold=4 고정이라 무해**(active 2~3에선 이미 4 미달로 자연 미발동).
+- **분모 = active(비제외·σ_ref>EPS) 챔버**(2-B). ⚠️ **챔버 6→4 축소(멘토 2026-07-19)**: `reverse_rule_min_chambers 4→3`(4/6 과반이 4챔버선 만장일치라 3/4 과반 재정의). 코어는 전원 4 → ≥3/4. B6-3가 provisional 제외로 active를 줄이면 "3 고정 vs active 과반" + **min-active floor**(예: active<3이면 역방향 skip — 소수 챔버 '과반' 헛발동 방지; 리뷰 ①)를 **함께** 확정. **코어는 threshold=3 고정이라 무해**(active 2에선 이미 3 미달로 자연 미발동).
 - **🔴 #1 래칭 금지**: `suspect_sensors`는 fk별 **현재 상태**(매 wafer set/discard). add-only면 드리프트 해소 후에도 영구 suspect로 남아 B4-1이 영구 에스컬 → 2-D 디바운스·"on/off" 전제가 무의미해짐. 반드시 조건 거짓 시 `discard`.
 - **#3 억제는 플래그만(코어)**: 코어의 `score`/`top_gap_sensor`는 **전(全) 센서 max로 그대로 산출**(suspect 센서 포함 — 안 그러면 suspect 센서가 top이 될 수 없어 `reference_suspect`가 영영 false, 도달 불가). "오염 센서를 6챔버 전부 억제"는 **B4-1의 라우팅 행위**(§9 ③)지 코어의 score 변형이 아님. 챔버 레벨 `reference_suspect`=true = **`worst_gk[1:](=fleet_key) ∈ suspect_sensors`**(🔴 #1 — **튜플 비교**. `top_gap_sensor`는 센서ID 문자열이라 `"C17" ∈ {(...,"C17")}`은 **항상 False**; rollup이 든 worst_gk의 `gk[1:]`로 판정, `top_gap_sensor=worst_gk[-1]`은 표시용). (구조상 드리프트 4챔버는 오염 median과 gap≈0이라 그 센서가 top이 아니고, **끌려간 무고한 2챔버**에서 top=그 센서 → suspect=true로 뜸 — 의도된 동작, 시나리오 target_chambers가 아니라 **나머지 2챔버가 플래그됨**.)
 - **플래핑(2-D)**: 경계 진동 시 set/discard 반복 → 코어는 순간 판정, 잦은 전이 억제는 B4-1 디바운스(§9 ⑦). W7 Scorecard 떨림 관측 시 K-wafer 지속 조건 추가.
@@ -253,7 +253,7 @@ feed(point):
 | warmup(3-B) | window < min_fill 챔버는 fleet median 표본·score 0건 |
 | window median(3-A) | window에 crazy 1장 → center_live 불변 |
 | **spike 흡수(#10)** | 단일-wafer 스파이크 → score 낮게 유지(median robust, 미발동) |
-| 역방향 발동 | 4/6 챔버 C17 동일방향 >warning → fk suspect=true |
+| 역방향 발동 | 3/4 챔버 C17 동일방향 >warning → fk suspect=true *(챔버 6→4, reverse_min 4→3, 2026-07-19)* |
 | **역방향 해제(#1)** | 발동 후 드리프트 해소 → suspect=**false**(discard 확인, 래칭 없음) |
 | 역방향 전챔버 억제(2-A) | suspect 센서에서 무고한 2챔버가 그 센서 top → reference_suspect=true |
 | 방향 분리 | 2 up + 2 down(각 <4) → suspect=false |
@@ -280,7 +280,7 @@ feed(point):
 
 - **reference 없음**(gk not in limits) → warn + skip. seed(B3-2)가 감시집합=is_active라 정상 경로선 미발생.
 - **σ_ref ≤ EPS**(zero_sigma·분위수 밴드 붕괴 ucl=lcl·글리치) → **score·역방향 양쪽 skip + 로그**(#2, ZeroDivisionError·spurious critical 방지, floor 아닌 skip).
-- **fleet median 표본 부족**: warm·비제외·σ_ref>EPS 챔버 < `MIN_FLEET_CHAMBERS`(2) → 판정 보류(로그). 역방향은 active<min_chambers면 자연 미발동. ⚠️ **min-active floor(#①)**: 2-B 'active 과반' 채택 시 active 소수(2~3) 헛발동 하한 — B6-3 확정(코어 threshold=4라 무해).
+- **fleet median 표본 부족**: warm·비제외·σ_ref>EPS 챔버 < `MIN_FLEET_CHAMBERS`(2) → 판정 보류(로그). 역방향은 active<min_chambers면 자연 미발동. ⚠️ **min-active floor(#①)**: 2-B 'active 과반' 채택 시 active 소수(2) 헛발동 하한 — B6-3 확정(코어 threshold=3라 무해, 챔버 6→4).
 - **fleet_median ≤ EPS** → gap_pct NULL, score(σ-등가)는 정상.
 - **crazy wafer(B9)** → window median 흡수(3-A) — 스팟에 안 흔들림(HOLD는 B9 별도).
 - **레짐 전환(pm_count↑/limit_version)** → window flush(3-C). post-PM 챔버는 window 비어 warmup 미충전 → 자동 제외(3-B). ⚠️ **#9**: reference(center_ref/σ_ref)는 v1 고정 → flush는 v1 코어에서 no-op, 리로드는 B4-3.

@@ -43,6 +43,15 @@ CONSUMER_GROUP = "consumer-group-simulator"  # 계약 Consumer Group 규칙
 REQUIRED_FIELDS = {"incident_id", "correction_type", "chamber_id", "parameter_id",
                    "effective_from"}
 
+# ---- BL8: temp 목표 지정형 (2026-07-11 채택, P5-3 본대 구현 2026-07-20) ----------
+# temp 축은 setpoint 컬럼이 수집 채널 밖(데이터 사전 🎛맵 — 미대응 2축)이라 delta 기준점이 없음.
+# → 튜닝안이 목표 운전점(value_proposed)을 직접 지정하면 시뮬이 그 레벨로 "수렴"시킨다 (칠러 서보 근사).
+# 손잡이명 = temp_target (KB 카드 101). C17 손잡이 매핑 금지 원칙과 비충돌 —
+# C17은 결과가 찍히는 모니터 채널이고, 조작 대상은 temp_target이라는 별도 물리 목표다.
+TEMP_TARGET_PARAM = "temp_target"
+TEMP_MONITOR_CHANNEL = "C17"      # 수렴이 반영되는 모니터 채널 (프로파일 보존 평행이동)
+TEMP_SERVO_TAU_WAFERS = 30        # 서보 수렴 길이 (챔버 wafer) — 즉시 계단이 아니라 선형 접근
+
 
 class RecipeApplier:
     """수신한 recipe 보정을 setpoint 이동으로 유지·적용하는 상태 머신."""
@@ -79,28 +88,40 @@ class RecipeApplier:
             log.error(f"delta 지정 없음 (value쌍 또는 delta_pct) — 스킵: {msg.get('incident_id')}")
             return False
 
-        if abs(pct) > self.delta_max_pct:  # D6 이중 방어
+        if abs(pct) > self.delta_max_pct:  # D6 이중 방어 (temp 목표 지정형도 준용)
             log.error(f"⛔ D6 상한 초과 거부: |{pct:.2f}%| > ±{self.delta_max_pct}% "
                       f"({msg.get('incident_id')}) — 승인 게이트 우회 의심")
             return False
 
-        key = (msg["chamber_id"], msg.get("recipe_id"), msg.get("step"),
-               msg["parameter_id"])
+        # BL8 — 목표 지정형: parameter_id=temp_target (또는 adjust_mode=target)
+        mode = ("target" if (msg.get("adjust_mode") == "target"
+                             or msg["parameter_id"] == TEMP_TARGET_PARAM) else "delta")
+        if mode == "target":
+            if absolute is None:
+                log.error("target 모드는 value_current(현 정착 레벨)·value_proposed(목표) 필수 — 스킵")
+                return False
+            param = TEMP_MONITOR_CHANNEL   # 목표 → 모니터 채널 평행이동으로 반영
+        else:
+            param = msg["parameter_id"]
+
+        key = (msg["chamber_id"], msg.get("recipe_id"), msg.get("step"), param)
         self._active[key] = {"absolute": absolute, "pct": pct,
-                             "incident_id": msg["incident_id"]}
-        self._record_event(msg, pct)
-        log.info(f"🔧 recipe 적용: {msg['parameter_id']} {pct:+.2f}% "
+                             "incident_id": msg["incident_id"],
+                             "mode": mode, "ramp_n": 0}
+        self._record_event(msg, pct, mode)
+        log.info(f"🔧 recipe 적용: {msg['parameter_id']}→{param} {pct:+.2f}% [{mode}] "
                  f"@{msg['chamber_id']}/{msg.get('recipe_id') or '*'}/step "
                  f"{msg.get('step') or '*'} (incident {msg['incident_id']})")
         return True
 
-    def _record_event(self, msg: dict, pct: float):
+    def _record_event(self, msg: dict, pct: float, mode: str = "delta"):
         """sim_events(JSONL) 적용 이력 기록 — Scorecard 채점 재료."""
         if self.events_path is None:
             return
         event = {
             "event_id": f"SIMEV-RECIPE-{msg['incident_id']}",
             "type": "recipe_applied",
+            "adjust_mode": mode,                       # BL8: delta | target
             "chamber_id": msg["chamber_id"],
             "recipe_id": msg.get("recipe_id"),
             "step": msg.get("step"),
@@ -113,8 +134,17 @@ class RecipeApplier:
             f.write(json.dumps(event, ensure_ascii=False) + "\n")
 
     # ---- 적용 -----------------------------------------------------------------
+    def on_wafer(self, chamber_id: str) -> None:
+        """챔버 wafer 1장 경과 훅 — target 모드 서보 램프 전진 (producer 루프에서 호출, BL8)."""
+        for (ch, _rid, _st, _param), d in self._active.items():
+            if ch == chamber_id and d.get("mode") == "target":
+                d["ramp_n"] = d.get("ramp_n", 0) + 1
+
     def apply(self, chamber_id: str, recipe_id, step, sensor: str, value: float) -> float:
-        """발행 직전 센서 값에 활성 보정을 적용 (스코프: 챔버×레시피×스텝×파라미터)."""
+        """발행 직전 센서 값에 활성 보정을 적용 (스코프: 챔버×레시피×스텝×파라미터).
+
+        target 모드(BL8)는 즉시 계단이 아니라 TAU에 걸친 선형 수렴 — 칠러 서보 근사.
+        """
         for (ch, rid, st, param), d in self._active.items():
             if ch != chamber_id or param != sensor:
                 continue
@@ -122,8 +152,10 @@ class RecipeApplier:
                 continue
             if st is not None and st != step:
                 continue
-            value = value + d["absolute"] if d["absolute"] is not None \
-                else value * (1.0 + d["pct"] / 100.0)
+            ramp = (min(1.0, d.get("ramp_n", 0) / TEMP_SERVO_TAU_WAFERS)
+                    if d.get("mode") == "target" else 1.0)
+            value = value + d["absolute"] * ramp if d["absolute"] is not None \
+                else value * (1.0 + d["pct"] * ramp / 100.0)
         return value
 
 
@@ -220,8 +252,8 @@ def run_dry(args) -> int:
     results.append(("R4 setpoint 반영 (C1, 절대 delta −1.5)", ok,
                     f"이동 {shift:+.4f} (기대 −1.5000)"))
 
-    # R5: 스코프 격리 — 타 챔버·타 step 무영향
-    other_ch = emit(tgt, "SIM_CH_5", applier) - emit(tgt, "SIM_CH_5", None)
+    # R5: 스코프 격리 — 타 챔버·타 step 무영향 (SIM_CH_5→SIM_CH_1: 4챔버 전환, 시뮬 스펙 v1.3)
+    other_ch = emit(tgt, "SIM_CH_1", applier) - emit(tgt, "SIM_CH_1", None)
     other_st = emit(other_step, "SIM_CH_3", applier) - emit(other_step, "SIM_CH_3", None)
     ok = abs(other_ch) < 1e-9 and abs(other_st) < 1e-9
     results.append(("R5 스코프 격리 (챔버×레시피×스텝×파라미터)", ok,
@@ -234,6 +266,42 @@ def run_dry(args) -> int:
             n = sum(1 for line in f if '"recipe_applied"' in line)
     results.append(("R6 적용 이력 sim_events 기록 (Scorecard 재료)", n >= 1,
                     f"recipe_applied {n}건"))
+
+    # ---- BL8: temp 목표 지정형 (T1~T3) ----------------------------------------
+    def emit17(row, chamber, ap):
+        m = build_message(chamber, row, 1, 0, replicator, None, 1,
+                          f"C64_X_{chamber.replace('SIM_', '')}", recipe_applier=ap)
+        return m["sensors"]["C17"]
+
+    ap_t = RecipeApplier(params, events_path=events_path)
+    base17 = emit17(tgt, "SIM_CH_2", None)
+    applied = ap_t.handle_message(_sample_correction(
+        chamber_id="SIM_CH_2", parameter_id="temp_target", adjust_mode="target",
+        recipe_id=None, step=None, value_current=250.0, value_proposed=252.0,
+        delta_pct=None))
+    # T1: 램프 0 — 수신 직후엔 이동 없음 (즉시 계단 아님)
+    ok = applied and abs(emit17(tgt, "SIM_CH_2", ap_t) - base17) < 1e-9
+    results.append(("T1 [BL8] target 수신 직후 이동 0 (서보 — 즉시 계단 금지)", ok,
+                    f"Δ={emit17(tgt, 'SIM_CH_2', ap_t) - base17:+.4f} (기대 0)"))
+    # T2: 램프 절반 → +1.0, 완주 → +2.0 (선형 수렴)
+    for _ in range(TEMP_SERVO_TAU_WAFERS // 2):
+        ap_t.on_wafer("SIM_CH_2")
+    half = emit17(tgt, "SIM_CH_2", ap_t) - base17
+    for _ in range(TEMP_SERVO_TAU_WAFERS):
+        ap_t.on_wafer("SIM_CH_2")
+    full = emit17(tgt, "SIM_CH_2", ap_t) - base17
+    ok = abs(half - 1.0) < 1e-6 and abs(full - 2.0) < 1e-6
+    results.append(("T2 [BL8] 서보 수렴 (절반 +1.0 → 완주 +2.0)", ok,
+                    f"절반 {half:+.4f} / 완주 {full:+.4f}"))
+    # T3: target도 D6 준용 + value쌍 누락 스킵
+    ok1 = not ap_t.handle_message(_sample_correction(
+        parameter_id="temp_target", adjust_mode="target",
+        value_current=250.0, value_proposed=280.0, delta_pct=None))   # +12% > D6
+    ok2 = not ap_t.handle_message(_sample_correction(
+        parameter_id="temp_target", adjust_mode="target",
+        value_current=None, value_proposed=None, delta_pct=-1.0))     # 목표 미지정
+    results.append(("T3 [BL8] D6 준용 + value쌍 필수", ok1 and ok2,
+                    "+12% 거부 / 목표 미지정 스킵"))
 
     fails = sum(1 for _, ok, _ in results if not ok)
     print("\n" + "=" * 78)

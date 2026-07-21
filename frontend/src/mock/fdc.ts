@@ -1,6 +1,8 @@
 // AITCH S1 목업 데이터 (베이스) — 계약/DB 문법(INC-ID·C코드·lifecycle) 준수.
 // 라이브 흐름은 src/live/useLiveFdc.ts 가 이 베이스 위에 노이즈/스트림을 얹는다.
 // 실배선 시: useLiveFdc 내부를 WebSocket/API 구독으로 교체.
+// 세계관: Etch 클러스터 장비 1대 = 챔버(PM) 4개 (시뮬 스펙 v1.3, 멘토 확인 2026-07-20).
+//   CH1 정상 / CH2 드리프트 warning (Recipe 시나리오) / CH3 critical 주인공 / CH4 PM→Qual 요란→가한계 (레짐)
 
 export type Severity = "normal" | "warning" | "critical" | "provisional" | "pm";
 export type QueueStatus = "reopen" | "analyzing" | "pending" | "verifying" | "closed";
@@ -14,7 +16,8 @@ export interface ShapItem {
 
 export interface Chamber {
   id: string;
-  bay: string;
+  /** 소속 장비 (세계관: Etch 클러스터 1대 = 4PM — 시뮬 스펙 v1.3) */
+  tool: string;
   sev: Severity;
   recipe: string;
   rev: number;
@@ -60,7 +63,7 @@ export interface Incident {
 
 export const chambers: Chamber[] = [
   {
-    id: "CH1", bay: "BAY 3", sev: "normal", recipe: "OX-ETCH-114", rev: 4, alarmText: null,
+    id: "CH1", tool: "ETCH-01", sev: "normal", recipe: "OX-ETCH-114", rev: 4, alarmText: null,
     sensors: { c11: -63.8, c32: 2, c17: 60.9, c4: 421.0 }, c4Alarm: false,
     drift: 0.41, c65: 941,
     shap: [
@@ -72,19 +75,19 @@ export const chambers: Chamber[] = [
     runState: "RUN", spcLabel: "C11 · STEP 4 · SETTLED", limitVer: "v2 · 07/01", predConf: 0.92,
   },
   {
-    id: "CH2", bay: "BAY 3", sev: "normal", recipe: "OX-ETCH-114", rev: 4, alarmText: null,
-    sensors: { c11: -64.2, c32: 3, c17: 61.7, c4: 419.4 }, c4Alarm: false,
-    drift: 0.72, c65: 963,
+    id: "CH2", tool: "ETCH-01", sev: "warning", recipe: "OX-ETCH-114", rev: 4, alarmText: null,
+    sensors: { c11: -65.6, c32: 4, c17: 62.8, c4: 417.1 }, c4Alarm: false,
+    drift: 2.13, c65: 1152,
     shap: [
-      { name: "Chamber temp", code: "C17", val: 0.21, pct: 42 },
-      { name: "DC bias", code: "C11", val: 0.14, pct: 28 },
+      { name: "DC bias", code: "C11", val: 0.31, pct: 62 },
+      { name: "RF reflect", code: "C32", val: 0.19, pct: 38 },
     ],
     nelson: null,
-    ucl: 58, deltaLabel: "+0.1σ TODAY · C17 TEMP",
-    runState: "RUN", spcLabel: "C17 · STEP 2 · SETTLED", limitVer: "v2 · 07/01", predConf: 0.9,
+    ucl: 58, deltaLabel: "+0.3σ TODAY · C11 DC BIAS",
+    runState: "RUN", spcLabel: "C11 · STEP 4 · SETTLED", limitVer: "v2 · 07/05", predConf: 0.86,
   },
   {
-    id: "CH3", bay: "BAY 3", sev: "critical", recipe: "OX-ETCH-114", rev: 4,
+    id: "CH3", tool: "ETCH-01", sev: "critical", recipe: "OX-ETCH-114", rev: 4,
     alarmText: "⚠ ALARM · C4 GAS FLOW",
     sensors: { c11: -64.9, c32: 8, c17: 61.4, c4: 418.2 }, c4Alarm: true,
     drift: 3.42, c65: 1284,
@@ -98,19 +101,7 @@ export const chambers: Chamber[] = [
     runState: "RUN", spcLabel: "C4 · STEP 4 · SETTLED", limitVer: "v3 · 07/12", predConf: 0.78,
   },
   {
-    id: "CH4", bay: "BAY 3", sev: "warning", recipe: "OX-ETCH-114", rev: 4, alarmText: null,
-    sensors: { c11: -65.6, c32: 4, c17: 62.8, c4: 417.1 }, c4Alarm: false,
-    drift: 2.13, c65: 1152,
-    shap: [
-      { name: "DC bias", code: "C11", val: 0.31, pct: 62 },
-      { name: "RF reflect", code: "C32", val: 0.19, pct: 38 },
-    ],
-    nelson: null,
-    ucl: 58, deltaLabel: "+0.3σ TODAY · C11 DC BIAS",
-    runState: "RUN", spcLabel: "C11 · STEP 4 · SETTLED", limitVer: "v2 · 07/05", predConf: 0.86,
-  },
-  {
-    id: "CH5", bay: "BAY 3", sev: "provisional", recipe: "OX-ETCH-114", rev: 4, alarmText: null,
+    id: "CH4", tool: "ETCH-01", sev: "provisional", recipe: "OX-ETCH-114", rev: 4, alarmText: null,
     sensors: { c11: -64.4, c32: 3, c17: 61.2, c4: 420.3 }, c4Alarm: false,
     drift: 1.8, c65: 1021,
     shap: [
@@ -121,15 +112,6 @@ export const chambers: Chamber[] = [
     ucl: 58, deltaLabel: "가한계 Phase 1 · 광폭 관리선",
     tagOverride: "PROV",
     runState: "RUN", spcLabel: "C4 · STEP 3 · SETTLED", limitVer: "PROV P1", predConf: 0.81,
-  },
-  {
-    id: "CH6", bay: "BAY 3", sev: "pm", recipe: "OX-ETCH-114", rev: 4, alarmText: null,
-    sensors: null, c4Alarm: false,
-    drift: null, c65: null,
-    shap: [], nelson: null,
-    ucl: 58, deltaLabel: "PM 진행 중 · 데이터 없음",
-    tagOverride: "PM",
-    runState: "PM", spcLabel: "C11 · STEP 4 · —", limitVer: "v1", predConf: null,
   },
 ];
 
@@ -145,13 +127,13 @@ export const incidents: Incident[] = [
     status: "analyzing", owner: null, score: 58,
   },
   {
-    id: "INC-20260714-CH4-001", chamber: "CH4", sev: "warning",
+    id: "INC-20260714-CH2-001", chamber: "CH2", sev: "warning",
     title: "드리프트 2.1σ — 다음 로트 전 시뮬 권고", alarms: 1, ageMin: 41,
     status: "pending", owner: { name: "이", color: "#2fc9a7" }, score: 44,
   },
   {
-    id: "INC-20260714-CH5-001", chamber: "CH5", sev: "warning",
-    title: "가한계 운영 중 — Phase 2 재산정 대기", alarms: 3, ageMin: 72,
+    id: "INC-20260714-CH4-001", chamber: "CH4", sev: "warning",
+    title: "Qual 요란 — 가한계 진입 · Phase 2 재산정 대기", alarms: 3, ageMin: 6,
     status: "pending", owner: null, score: 38, regime: true,
   },
   {
@@ -233,7 +215,7 @@ export const briefs: Record<string, Brief> = {
     ],
     dispo: { held: 6, rec: "SCRAP", reason: "급등 구간 2 wafer — C65 예측 P99 초과" },
   },
-  "INC-20260714-CH4-001": {
+  "INC-20260714-CH2-001": {
     verdict: "process_shift", verdictKo: "공정 조건 이탈",
     reason: "C4 가스 유량이 설정 대비 −1.8% 지속 편차 — SHAP 1위 손잡이 축",
     confidence: 0.72,
@@ -253,6 +235,38 @@ export const briefs: Record<string, Brief> = {
   },
 };
 
+/** S4 시스템 제안 — 프라이어 자기 개선 루프 (마커 개정, 모델 갱신 원칙 4호 준용)
+ *  전이 원장(BL2)이 임계(N건 + 오차 개선률) 충족 시 자동 생성 — 승인 경유(자동 개정 금지).
+ *  시뮬 세계 시연: 전이 전부 주입 생성 → "메커니즘 검증" 지위 (주입 공개 원칙, counter에 명시) */
+export interface MarkerProposal {
+  id: string;
+  kind: "prior_marker";
+  title: string;
+  ledgerN: number;                 // 전이 원장 축적 건수
+  current: string;
+  proposed: string;
+  candidates: { marker: string; errPct: number; note?: string }[];
+  /** 프라이어 오차 |추정−실측|/실측 (%) — 회차별 추이 (수렴 곡선) */
+  errTrend: number[];
+  counter: string;
+  guard: string;
+}
+export const markerProposal: MarkerProposal = {
+  id: "PRI-20260720-SIM-001", kind: "prior_marker",
+  title: "프라이어 마커 개정 — C17 단독 → C17+C11(wf_min) 조합",
+  ledgerN: 12,
+  current: "v1 · C17 델타 × 앵커 기울기 (실측 전이 1건 기반 — '추정' 플래그)",
+  proposed: "v2 후보 · C17 + C11 wf_min 2축 회귀 (원장 12건)",
+  candidates: [
+    { marker: "C17 단독 (현행 v1)", errPct: 18.2 },
+    { marker: "C11 wf_min 단독", errPct: 12.4 },
+    { marker: "C17 + C11 조합 (제안 v2)", errPct: 9.1, note: "원장 12건 회귀 — 오차 절반" },
+  ],
+  errTrend: [31, 24, 19, 15, 12, 9],
+  counter: "원장 12건 전부 시뮬 주입 전이 — 실운전 전이 재검증 전까지 '메커니즘 검증' 지위 (주입 공개 원칙)",
+  guard: "개정 시 prior_marker v1→v2 · models/CHANGELOG 기록 · 롤백 = v1 재지정 (물리 미개입 — correction 미발행)",
+};
+
 /** S6 Disposition — HOLD wafer */
 export interface DispoRow {
   wafer: string; lot: string; chamber: string;
@@ -270,19 +284,19 @@ export const dispositions: DispoRow[] = [
   { wafer: "W26-0714-1169", lot: "L229", chamber: "CH3", pred: 1033, conf: 0.75, incident: "INC-20260713-CH3-001", rec: "RELEASE", reason: "기준선 노후 판정" },
   { wafer: "W26-0714-1170", lot: "L229", chamber: "CH3", pred: 1021, conf: 0.77, incident: "INC-20260713-CH3-001", rec: "RELEASE", reason: "기준선 노후 판정" },
   { wafer: "W26-0714-1171", lot: "L229", chamber: "CH3", pred: 1008, conf: 0.79, incident: "INC-20260713-CH3-001", rec: "RELEASE", reason: "기준선 노후 판정" },
-  { wafer: "W26-0714-1201", lot: "L231", chamber: "CH4", pred: 1149, conf: 0.86, incident: "INC-20260714-CH4-001", rec: "RELEASE", reason: "warning 대역 · 튜닝 후 검증" },
-  { wafer: "W26-0714-1202", lot: "L231", chamber: "CH4", pred: 1153, conf: 0.86, incident: "INC-20260714-CH4-001", rec: "RELEASE", reason: "warning 대역" },
+  { wafer: "W26-0714-1201", lot: "L231", chamber: "CH2", pred: 1149, conf: 0.86, incident: "INC-20260714-CH2-001", rec: "RELEASE", reason: "warning 대역 · 튜닝 후 검증" },
+  { wafer: "W26-0714-1202", lot: "L231", chamber: "CH2", pred: 1153, conf: 0.86, incident: "INC-20260714-CH2-001", rec: "RELEASE", reason: "warning 대역" },
 ];
 
 /** S7 Qual — PM 후 판정 */
 export const qualData = {
-  chamber: "CH6", pm: "대PM · Focus Ring 교체", openedAt: "09:40", phase: 0 as 0 | 1 | 2,
+  chamber: "CH4", pm: "대PM · Focus Ring 교체", openedAt: "09:40", phase: 1 as 0 | 1 | 2,
   wafers: [
     { id: "QUAL-01", c65: 2911, done: true },
     { id: "QUAL-02", c65: 2874, done: true },
     { id: "QUAL-03", c65: 2842, done: true },
     { id: "QUAL-04", c65: 2799, done: true },
-    { id: "QUAL-05", c65: null as number | null, done: false },
+    { id: "QUAL-05", c65: 2781 as number | null, done: true },
   ],
   metrics: [
     { k: "AE 재구성 오차", v: "0.074", limit: "< 0.050", pass: false },
@@ -299,7 +313,7 @@ export const kpiExt = {
     { k: "C4 GAS", n: 9 }, { k: "C11 BIAS", n: 6 }, { k: "C17 TEMP", n: 4 }, { k: "C32 REFL", n: 2 },
   ],
   chambers: [
-    { id: "CH3", n: 11 }, { id: "CH5", n: 4 }, { id: "CH4", n: 3 }, { id: "CH1", n: 2 }, { id: "CH2", n: 1 }, { id: "CH6", n: 0 },
+    { id: "CH3", n: 11 }, { id: "CH4", n: 4 }, { id: "CH2", n: 3 }, { id: "CH1", n: 2 },
   ],
   score: [
     { id: "M2", label: "미탐 (심각 놓침)", v: "0건", pass: true },
@@ -317,28 +331,29 @@ export interface Scenario {
 }
 export const scenarios: Scenario[] = [
   { id: "drift_c11", name: "Drift — C11 계단 이동", desc: "+2.5σ drift, 정착 구간 주입 → 시나리오 1 (실력치 루프)", target: "CH3", tag: "시나리오 1" },
-  { id: "qual_loud", name: "Qual 요란 — 대PM 후 레짐 전환", desc: "PM → Qual 5장 → 4지표 판정 → 가한계 → 재학습", target: "CH6", tag: "시나리오 2" },
-  { id: "recipe_c4", name: "Recipe 이탈 — C4 유량", desc: "C4 −1.8% 이탈 → 튜닝안 → 승인 → setpoint 복원 검증", target: "CH4", tag: "시나리오 3" },
-  { id: "multi_chamber_common_c17", name: "다챔버 동시 이탈 — C17", desc: "4/6 챔버 +3.0σ — TTTM 역방향(참조 의심) 검증", target: "CH1·2·4·6", tag: "엣지" },
-  { id: "spike_c32", name: "Spike — C32 단발 피크", desc: "단일 wafer 스파이크 — N1 즉발 검증", target: "CH2", tag: "엣지" },
+  { id: "qual_loud", name: "Qual 요란 — 대PM 후 레짐 전환", desc: "PM → Qual 5장 → 4지표 판정 → 가한계 → 재학습", target: "CH4", tag: "시나리오 2" },
+  { id: "recipe_c4", name: "Recipe 이탈 — C4 유량", desc: "C4 −1.8% 이탈 → 튜닝안 → 승인 → setpoint 복원 검증", target: "CH2", tag: "시나리오 3" },
+  { id: "multi_chamber_common_c17", name: "다챔버 동시 이탈 — C17", desc: "3/4 챔버 +3.0σ — TTTM 역방향(참조 의심) 검증", target: "CH1·2·4", tag: "엣지" },
+  { id: "spike_c32", name: "Spike — C32 단발 피크", desc: "단일 wafer 스파이크 — N1 즉발 검증", target: "CH1", tag: "엣지" },
   { id: "storm", name: "Alert Storm", desc: "다센서 동시 알람 — Incident 병합·중복 승인 0 검증", target: "CH3", tag: "엣지" },
 ];
 
 /** 알림 벨 — 이벤트 피드 (푸시: 상태 전이만. 결정 대기 스냅샷은 Decision Queue 몫) */
 export interface NotifItem {
   at: string;
-  kind: "incident" | "reopen" | "verifying" | "qual" | "sla";
+  kind: "incident" | "reopen" | "verifying" | "qual" | "sla" | "system";
   text: string;
   sub: string;
   ref: string | null; // incident_id — 있으면 S4로
 }
 export const notifications: NotifItem[] = [
-  { at: "방금", kind: "qual", text: "CH6 Qual 판정 — 요란 (4지표 FAIL)", sub: "레짐 전환 Incident 개설 · 가한계 진입", ref: null },
+  { at: "방금", kind: "qual", text: "CH4 Qual 판정 — 요란 (4지표 FAIL)", sub: "레짐 전환 Incident 개설 · 가한계 진입", ref: "INC-20260714-CH4-001" },
+  { at: "12m", kind: "system", text: "SYSTEM 제안 — 프라이어 마커 개정 (v1→v2 후보)", sub: "전이 원장 12건 · 오차 18.2→9.1% · 승인 대기", ref: "PRI-20260720-SIM-001" },
   { at: "3m", kind: "sla", text: "CRITICAL SLA 초과 — C11 기준선 노후", sub: "REOPEN 후 30분 경과 · 재승인 대기", ref: "INC-20260713-CH3-001" },
   { at: "8m", kind: "incident", text: "신규 Incident — RF 반사파 급등 (CH3)", sub: "critical 즉시 게이트 · 리포트 수합 중", ref: "INC-20260714-CH3-002" },
   { at: "23m", kind: "reopen", text: "REOPEN — 실력치 재설정 권고", sub: "반려 → 재분석 완료", ref: "INC-20260713-CH3-001" },
   { at: "1h", kind: "verifying", text: "섀도 검증 진행 — C11 +4.1% 재설정", sub: "23/30 wafer · 가성알람 −62% · 미탐 0", ref: null },
-  { at: "2h", kind: "incident", text: "신규 Incident — 가한계 Phase 2 대기 (CH5)", sub: "score 38 · 자동 게이트", ref: "INC-20260714-CH5-001" },
+  { at: "6m", kind: "incident", text: "신규 Incident — Qual 요란·가한계 진입 (CH4)", sub: "score 38 · 자동 게이트 · REGIME", ref: "INC-20260714-CH4-001" },
 ];
 
 /** Settings — 파라미터 스냅샷 (정본: config/params.yaml · 합의안 v1) */
@@ -346,7 +361,7 @@ export const paramsView = [
   { k: "A1 관리한계 폭", v: "±3.0σ" }, { k: "A2 1회 재설정 상한", v: "0.5σ" },
   { k: "A3 누적 상한(사이클)", v: "1.0σ" }, { k: "A4 rolling window", v: "N=500" },
   { k: "A9 정기 리캘리 주기", v: "500 wafer" }, { k: "A10 dead band", v: "2×SE" },
-  { k: "B1 TTTM 경고/심각", v: "2.0σ / 3.0σ" }, { k: "B3 역방향 룰", v: "≥ 4/6" },
+  { k: "B1 TTTM 경고/심각", v: "2.0σ / 3.0σ" }, { k: "B3 역방향 룰", v: "≥ 3/4" },
   { k: "B5 Incident 병합창", v: "20 wafer" }, { k: "B7 Agent 가동 임계", v: "score ≥ 31" },
   { k: "TTTM window / min_fill", v: "20 / 10" }, { k: "D6 recipe delta 상한", v: "±3%" },
 ];
@@ -381,20 +396,20 @@ export const actions: ActionItem[] = [
     metric: "C65 예측 -9%", progress: [30, 30],
   },
   {
-    id: "MNT-20260712-CH6-001", type: "MNT", title: "Focus Ring 교체 + PM",
-    chamber: "CH6", at: "어제 09:40", status: "applied",
-    metric: "Qual 5장 대기 · 판정 후 복귀",
+    id: "MNT-20260712-CH4-001", type: "MNT", title: "Focus Ring 교체 + PM",
+    chamber: "CH4", at: "09:40", status: "applied",
+    metric: "Qual 요란 판정 — 가한계 Phase 1 진입",
   },
 ];
 
 /** 플릿 전체 웨이퍼 스트림 1건 — ch = 해당 wafer를 처리한 챔버 (시뮬레이터 라운드로빈), lot = 소속 LOT */
 export interface PulseItem { wafer: string; c65: number; warn: boolean; ch: string; lot: string }
 export const initialPulse: PulseItem[] = [
-  { wafer: "W26-0714-1201", c65: 958, warn: false, ch: "CH2", lot: "L231" },
+  { wafer: "W26-0714-1201", c65: 1148, warn: false, ch: "CH2", lot: "L231" },
   { wafer: "W26-0714-1200", c65: 947, warn: false, ch: "CH1", lot: "L231" },
   { wafer: "W26-0714-1199", c65: 1421, warn: true, ch: "CH3", lot: "L230" },
-  { wafer: "W26-0714-1198", c65: 1017, warn: false, ch: "CH5", lot: "L230" },
-  { wafer: "W26-0714-1197", c65: 1148, warn: false, ch: "CH4", lot: "L230" },
+  { wafer: "W26-0714-1198", c65: 1017, warn: false, ch: "CH4", lot: "L230" },
+  { wafer: "W26-0714-1197", c65: 938, warn: false, ch: "CH1", lot: "L230" },
 ];
 export const pulseNextNo = 1202;
 
@@ -411,7 +426,7 @@ export const copilot = {
 };
 
 export const site = {
-  fab: "FAB A", org: "SK HYNIX", cycle: "CYCLE 424", bay: "BAY 3",
+  fab: "FAB A", org: "SK HYNIX", cycle: "CYCLE 424", tool: "ETCH-01",
   versions: "LGBM v1 · AE v1",
 };
 

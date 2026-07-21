@@ -105,8 +105,8 @@ def _wire_approval_gate() -> None:
         import psycopg2
         from psycopg2.pool import ThreadedConnectionPool
         from langgraph.checkpoint.postgres import PostgresSaver
-        from orchestrator.approval_graph import ApprovalStore, build_graph, emit_event
-        from orchestrator.events import build_producer, make_kafka_emit
+        from ..orchestrator.approval_graph import ApprovalStore, build_graph, emit_event
+        from ..orchestrator.events import build_producer, make_kafka_emit
         dsn = os.environ["DATABASE_URL"]
         pool = ThreadedConnectionPool(1, 8, dsn)     # A6: 동시 resume 대비 (op당 acquire/release)
         conn = psycopg2.connect(dsn)                 # /approvals/pending 읽기 전용
@@ -161,7 +161,7 @@ def approvals_pending() -> dict:
     """승인 대기 목록 (S3 큐) — approval_records PENDING."""
     if _gate["conn"] is None:
         raise HTTPException(status_code=503, detail="approval gate not wired (DATABASE_URL/langgraph 필요)")
-    from gateway.approvals import fetch_pending
+    from .approvals import fetch_pending
     return {"pending": fetch_pending(_gate["conn"])}
 
 
@@ -170,10 +170,57 @@ def approvals_decide(incident_id: str, body: dict = Body(...)) -> dict:
     """엔지니어 결정(approve/modify/reject/escalate) → 그래프 resume (헌법 1-1 HITL)."""
     if _gate["app"] is None:
         raise HTTPException(status_code=503, detail="approval gate not wired")
-    from gateway.approvals import resume_decision, validate_decision
+    from .approvals import resume_decision, validate_decision
     try:
         payload = validate_decision(body)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     resume_decision(_gate["app"], incident_id, payload)
     return {"incident_id": incident_id, "action": payload["action"], "status": "resumed"}
+
+
+# ---------------------------------------------------------------------------
+# P6-3 — S11 시뮬레이터 실배선 (RUN 버튼 = CLI와 동일 효과)
+# 코어는 gateway/simulator_runner.py (fastapi 무의존) — 여기는 라우트만.
+# ---------------------------------------------------------------------------
+from .simulator_runner import (RunnerBusy, SimulatorRunner,  # noqa: E402
+                                      UnknownScenario)
+
+_runner = SimulatorRunner()
+
+
+@app.get("/simulator/scenarios")
+def simulator_scenarios() -> dict:
+    """시나리오 라이브러리 (src/simulator/scenarios/*.yaml) — S11 목록 소스."""
+    return {"scenarios": _runner.list_scenarios()}
+
+
+@app.get("/simulator/status")
+def simulator_status() -> dict:
+    """실행 상태 (running·scenario·pid·returncode·last_line)."""
+    return _runner.status()
+
+
+@app.get("/simulator/logs")
+def simulator_logs(n: int = 120) -> dict:
+    """producer stdout 링버퍼 tail — S11 주입 로그 패널."""
+    return {"lines": _runner.logs(n)}
+
+
+@app.post("/simulator/scenarios/{sid}/run")
+def simulator_run(sid: str, body: dict = Body(default={})) -> dict:
+    """시나리오 기동 — 동시 1개 가드(409). body: {delay?: float, limit?: int}."""
+    try:
+        return _runner.start(sid,
+                             delay=float(body.get("delay", 0.01)),
+                             limit=int(body.get("limit", 900)))
+    except UnknownScenario as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except RunnerBusy as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+@app.post("/simulator/stop")
+def simulator_stop() -> dict:
+    """실행 중지 (terminate — 데모 허용 범위, 헌법 6-2 주석 참조)."""
+    return _runner.stop()

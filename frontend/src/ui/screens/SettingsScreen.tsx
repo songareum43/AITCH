@@ -1,9 +1,10 @@
 import { paramsView, site } from "../../mock/fdc";
+import ThemeSeg, { type ThemeMode } from "../ThemeSeg";
 
 /** Settings — 테마·버전·파라미터 스냅샷 (정본: config/params.yaml — 하드코딩 금지 원칙) */
 export default function SettingsScreen({
-  dark, onToggleDark,
-}: { dark: boolean; onToggleDark: () => void }) {
+  theme, onTheme, dark,
+}: { theme: ThemeMode; onTheme: (t: ThemeMode) => void; dark: boolean }) {
   return (
     <div className="scr">
       <div className="scrh">
@@ -18,16 +19,16 @@ export default function SettingsScreen({
           <div className="card">
             <div className="chead"><span className="t">테마</span></div>
             <div className="krow">
-              <b>블루프린트 {dark ? "다크" : "라이트"}</b>
-              <button className={"switch" + (dark ? " on" : "")} onClick={onToggleDark} aria-label="테마 전환"><i /></button>
+              <b>블루프린트 {theme === "system" ? `시스템 (현재 ${dark ? "다크" : "라이트"})` : dark ? "다크" : "라이트"}</b>
+              <span style={{ marginLeft: "auto" }}><ThemeSeg theme={theme} onTheme={onTheme} /></span>
             </div>
-            <div className="scrfoot num" style={{ padding: "0 16px 12px" }}>라이트 = 기본·시연 테마 (정의서 v1.5) · 다크 = #0a1626 심해 네이비 변주</div>
+            <div className="scrfoot num" style={{ padding: "0 16px 12px" }}>시스템 = OS 설정 추종 (기본) · 라이트 = 시연 테마 (정의서 v1.5) · 다크 = #0a1626 심해 네이비</div>
           </div>
           <div className="card">
             <div className="chead"><span className="t">버전</span></div>
             {[
-              ["예측 모델", "core10 + 정기 재학습 (v2 후보 — 시간축 98.4 / R² 0.86)"],
-              ["AE", "v1 (생성 완료 — 연동 중)"],
+              ["예측 모델", "FDC+시간 99피처 · RMSE 76.5 (80:19 시간 컷) · 정기 재학습 운영 (멘토 확정 7/19)"],
+              ["AE", "v1 — MLP·50장 배치 감지 (피처 99 통일 검증 중)"],
               ["관리선", "v1~v3 (control_limits is_active)"],
               ["API Contract", "v4.6"],
               ["임베딩·생성", site.versions + " · bge-m3 · qwen3:30b"],
