@@ -75,6 +75,9 @@ def append_run_history(tag: Optional[str], summary: dict, *, real: bool) -> None
 
 VERDICTS = ("equipment_fault", "process_shift", "baseline_aging", "escalate")
 _FALLBACK_MARK = "LLM 분석 실패"
+# §4 규칙8이 지시하는 '빈 근거 표지' 원문. ⚠️ "없음" 부분문자열로 세면 안 된다 —
+# 정상 근거에도 "급변·anomaly 없음", "손잡이 없음" 처럼 자연스럽게 들어간다(2026-07-21 오카운트 13건 실측).
+_NO_EVIDENCE_MARK = "해당 근거 없음"
 
 
 # --- 정답지 ---------------------------------------------------------------------
@@ -119,7 +122,7 @@ COLUMN_DOCS: dict[str, str] = {
     "sup_selected_option": "[총괄] 고른 옵션(recipe/limit/manual_option) 또는 None(실행할 안). escalate·가드강등이면 None",
     "sup_confidence": "[총괄] 판정 확신도 0~1 (LLM 자기평가. fallback이면 0)",
     "sup_evidence_n": "[총괄] Brief 판정근거 '3줄'의 개수 — 계약상 반드시 3 (tool의 evidence_cards 와 다른 것)",
-    "sup_evidence_empty_n": "[총괄] 근거 3줄 중 '근거 없음' 표지 수. 실질 근거 = 3 − 이 값",
+    "sup_evidence_empty_n": "[총괄] 근거 3줄 중 '해당 근거 없음' **표지**를 쓴 수(빈 근거). 실질 근거 = 3 − 이 값. ※ 정상 근거의 '급변 없음' 같은 표현은 세지 않음",
     "sup_masked_citations": "[총괄] 유령 인용 마스킹 수(가드③) = 잡힌 유령 개수. 0 이 정상",
     "sup_is_fallback": "[총괄] Brief 가 §6 fallback 인가(bool). true면 predict=escalate·conf=0·selected=None 이 코드로 강제된 실패 기본값 (LLM 판단 아님)",
     "sup_rejected_filled": "[총괄] 안 고른 옵션 중 rejected_because 채워진 개수 (정상=2)",
@@ -199,7 +202,7 @@ async def evaluate_one(alert, settings, backend, *, real: bool) -> dict[str, Any
         "sup_selected_none_reason": classify_selected_none(r),
         "sup_confidence": r.confidence,
         "sup_evidence_n": len(r.evidence),
-        "sup_evidence_empty_n": sum(1 for e in r.evidence if "없음" in e),
+        "sup_evidence_empty_n": sum(1 for e in r.evidence if _NO_EVIDENCE_MARK in e),
         "sup_masked_citations": sum(1 for e in r.evidence if "미확인 인용" in e),
         "sup_is_fallback": _FALLBACK_MARK in r.reason,
         "sup_is_predict_selected_match": r.selected in (None, VERDICT_TO_OPTION.get(r.verdict)),

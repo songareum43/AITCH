@@ -27,6 +27,7 @@ from agent_service.app.schemas.report import (  # noqa: E402
     ManualOption,
     RecipeOption,
     SupervisorBrief,
+    WaferDisposition,
     make_fallback_brief,
 )
 from test_pipeline_fanout import (  # noqa: E402
@@ -193,6 +194,50 @@ def test_rejection_reason_guard_fills_missing() -> None:
 
 
 # --- fallback (§6) ---------------------------------------------------------------
+# --- 가드 ⑤: 근거 없는 SCRAP 강등 (되돌릴 수 없는 조치 — fail-safe) -------------
+def _brief_scrap(reason: str = "예측 초과 + anomaly 동반 [MODEL]") -> SupervisorBrief:
+    """SCRAP 을 권고한 Brief (가드 ⑤ 입력)."""
+    return _brief(verdict="equipment_fault", selected="manual_option").model_copy(
+        update={"wafer_disposition": WaferDisposition(
+            recommendation="SCRAP", reason=reason, held_wafers=["C64_1019"])}
+    )
+
+
+def test_scrap_guard_downgrades_when_prediction_below_threshold() -> None:
+    """예측이 B9 임계(1572) 미만인데 SCRAP → HOLD 강등.
+
+    2026-07-21 Round4 실측 재현: predicted_c65 1210 인데 LLM 이 '임계 초과 추정'이라며 SCRAP.
+    """
+    alert = _alert("14_equipment_fault_gate_edge.json")  # predicted_c65 = 1210
+    out = sup.enforce_scrap_guard(_brief_scrap(), alert, SETTINGS)
+    assert out.wafer_disposition.recommendation == "HOLD"
+    assert "SCRAP 조건 미충족" in (out.wafer_disposition.reason or "")
+    assert "B9 임계" in (out.wafer_disposition.reason or "")
+
+
+def test_scrap_guard_flags_missing_anomaly() -> None:
+    """alert 계약(PredictionContext)에 anomaly_score 가 없으므로 '미확인'으로 강등된다(B 미결)."""
+    out = sup.enforce_scrap_guard(_brief_scrap(), _alert(), SETTINGS)
+    assert out.wafer_disposition.recommendation == "HOLD"
+    assert "anomaly 미확인" in (out.wafer_disposition.reason or "")
+
+
+def test_scrap_guard_keeps_original_reason_text() -> None:
+    """원래 사유를 지우지 않고 가드 사유를 덧붙인다(감사 추적)."""
+    out = sup.enforce_scrap_guard(_brief_scrap("원래 사유"), _alert(), SETTINGS)
+    assert "원래 사유" in (out.wafer_disposition.reason or "")
+
+
+def test_scrap_guard_leaves_non_scrap_untouched() -> None:
+    """HOLD·RELEASE 권고는 건드리지 않는다 (가드는 SCRAP 만 본다)."""
+    b = _brief().model_copy(
+        update={"wafer_disposition": WaferDisposition(recommendation="HOLD", reason="원문")}
+    )
+    out = sup.enforce_scrap_guard(b, _alert(), SETTINGS)
+    assert out.wafer_disposition.recommendation == "HOLD"
+    assert out.wafer_disposition.reason == "원문"
+
+
 def test_fallback_brief_escalates_without_inventing_verdict() -> None:
     """파싱 실패 시 판정을 창작하지 않고 escalate — 근거 없는 판정이 승인 큐에 뜨면 안 된다."""
     b = make_fallback_brief(_alert(), INCIDENT)
