@@ -216,9 +216,43 @@ class ApprovalStore:
 # 모든 이벤트는 DB 커밋 이후 발행.
 # ===========================================================================
 def merge_reports(state: ApprovalState, store) -> dict:
-    """Supervisor 통합 (C stub) — 3리포트 → Brief. 여기선 state.report 통과 + lifecycle=analyzing."""
+    """Supervisor 통합 — C Brief 수합·검증·변환 (P5-1 어댑터 시임, 2026-07-20).
+
+    경로 ①: state.report가 이미 게이트 형(또는 빈 값)이면 통과 — 기존 stub 동작 보존.
+    경로 ②: state.report가 Brief 원문(supervisor_recommendation 보유)이면 검증→변환.
+    경로 ③: report 부재 + DB 연결 시 agent_reports에서 SUP 행 수합 (C5-3 적재 후 자동 활성).
+    검증 실패(필수 위반)는 드랍하지 않고 validation_problems로 게이트에 표기 —
+    반려/에스컬 결정은 엔지니어 몫 (헌법 1-1, ADR-31 드랍 정책).
+    """
+    from . import supervisor_adapter as sup  # 지연 import — 단위 테스트 격리 유지
     store.set_lifecycle(state["incident_id"], "analyzing")
-    return {"report": state.get("report", {})}
+    report = state.get("report") or {}
+
+    if "supervisor_recommendation" in report:            # 경로 ② — Brief 원문
+        problems = sup.validate_brief(report)
+        gate = sup.to_gate_report(report,
+                                  (report.get("parallel_options") or {}).get("limit_option"),
+                                  (report.get("parallel_options") or {}).get("recipe_option"))
+        if problems:
+            log.warning(f"Brief 검증 위반 {len(problems)}건 — 게이트에 표기 후 진행: {problems}")
+            gate["validation_problems"] = problems
+        return {"report": gate}
+
+    if not report and getattr(store, "conn", None) is not None:   # 경로 ③ — DB 수합
+        try:
+            bundle = sup.fetch_bundle(store.conn, state["incident_id"])
+        except Exception as e:                                    # 수합 실패 = stub 통과 (M2 알파 보호)
+            log.warning(f"agent_reports 수합 실패 — stub 경로 유지: {e}")
+            bundle = None
+        if bundle:
+            brief, lim, rcp = bundle
+            problems = sup.validate_brief(brief)
+            gate = sup.to_gate_report(brief, lim, rcp)
+            if problems:
+                gate["validation_problems"] = problems
+            return {"report": gate}
+
+    return {"report": report}                                     # 경로 ① — stub 통과
 
 
 def gate_ensure(state: ApprovalState, store, emit) -> bool:

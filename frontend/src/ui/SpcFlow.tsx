@@ -51,7 +51,8 @@ export default function SpcFlow({ v, onExpand }: { v: LiveChamberView; onExpand?
   }, [data.points]);
 
   // LIVE 툴팁 = 2줄 가운데 정렬 — σ(주) 위, 실측값(번역) 아래 (UCL 라벨 순서와 통일)
-  const peak = ch.liveMarker && data.headSig != null
+  // 전 챔버 공통 (2026-07-20) — 활성 챔버(headSig 有)는 모두 헤드 대화상자 표시
+  const peak = data.headSig != null
     ? {
         x: head[0], y: head[1],
         sig: `${data.headSig >= 0 ? "+" : ""}${data.headSig.toFixed(1)}σ`,

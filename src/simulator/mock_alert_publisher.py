@@ -13,7 +13,7 @@ C(통합 Agent Service, C4-1)와 PM(Incident 그룹핑 백엔드, P4-3)이
 
 모드:
   drift : N3 추세 위반 WARNING (SIM_CH_3/C11 — SC0·SC1 시나리오와 동일 상황)
-  spike : N1 급변 CRITICAL (SIM_CH_5/C31, predicted_c65 > B9 임계 — crazy wafer 상황)
+  spike : N1 급변 CRITICAL (SIM_CH_1/C31, predicted_c65 > B9 임계 — crazy wafer 상황)
   storm : 같은 챔버(SIM_CH_2) 다중 센서 연속 6건 — P4-3 Incident 그룹핑(M13) 테스트
   multi : B3(≥4)개 챔버 동일 센서(C17) + reference_suspect=true — 역방향 룰 상황
   quiet : context_score < B7(31) — Agent 미가동·기록만 경로 테스트
@@ -169,7 +169,7 @@ class MockAlertFactory:
             return [self._base("SIM_CH_3", "drift", v, self._score("drift"), 2.3)]
         if kind == "spike":
             v = [self._violation("C31", "N1", "CRITICAL", "transient")]
-            return [self._base("SIM_CH_5", "spike", v, self._score("spike"), 3.4)]
+            return [self._base("SIM_CH_1", "spike", v, self._score("spike"), 3.4)]
         if kind == "quiet":
             v = [self._violation("C62", "N5", "WARNING", "settled")]
             return [self._base("SIM_CH_4", "quiet", v,
@@ -183,7 +183,8 @@ class MockAlertFactory:
                                         self._score("storm"), 3.1))
             return burst
         if kind == "multi":
-            chambers = [f"SIM_CH_{i}" for i in (1, 2, 4, 6)][: max(self.reverse_min, 4)]
+            # 4챔버 세계관 (v1.3) — 역방향 룰 ≥3/4: CH3(주인공) 제외 3챔버 동시 이탈
+            chambers = [f"SIM_CH_{i}" for i in (1, 2, 4)][: max(self.reverse_min, 3)]
             burst = []
             for ch in chambers:
                 v = [self._violation(MULTI_SENSOR, "N5", "WARNING", "settled")]

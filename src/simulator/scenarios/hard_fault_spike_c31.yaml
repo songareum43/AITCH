@@ -3,8 +3,8 @@
 # 주: c65_effect=none — 진성 라벨(C65 상승) 결합은 합성 Y 생성기 도입 시(BL4).
 #     현 리플레이 엔진에서는 센서 급변만 재현하고 라우팅(정비+SCRAP 권고)을 채점한다.
 scenario_id: SC2-SPIKE-C31
-description: SIM_CH_5의 C31(파워 계열)이 wafer 1장에서 +6σ 급변 — 하드 폴트 재현
-target_chamber: SIM_CH_5
+description: SIM_CH_1의 C31(파워 계열)이 wafer 1장에서 +6σ 급변 — 하드 폴트 재현 (4챔버 정합 CH5→CH1, v1.3)
+target_chamber: SIM_CH_1
 pattern: spike
 sensor: C31
 start_after_wafers: 120
