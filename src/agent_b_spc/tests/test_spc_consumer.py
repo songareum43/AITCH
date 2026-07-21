@@ -144,11 +144,11 @@ def test_invalid_row_is_skipped_not_handled():
     assert c.stats["skipped_invalid"] == 1 and c.stats["handled"] == 0
 
 
-def test_subscribes_only_fdc_raw():
-    """결정 1 — D0-2는 fdc.raw 핸들러만 (타 토픽은 후속 태스크 이월)."""
+def test_subscribes_raw_topic():
+    """구독 목록에 fdc.raw 포함 (B5-1a에서 fdc.correction 추가 — 아래 별도 테스트)."""
     c, fake = _make([])
     c.run()
-    assert fake.subscribed == ["fdc.raw"]
+    assert "fdc.raw" in fake.subscribed
 
 
 def test_unknown_topic_is_ignored():
@@ -636,3 +636,258 @@ def test_live_kafka_end_to_end_nelson_fires():
     flags = [f for _, sf, _ in collected for f in sf]
     assert {"sensor": "C11", "rule": "N1"} in flags, f"수집 결과: {collected}"
     assert c.stats["flushed"] >= 2               # W1 경계 flush + W2 tail/shutdown flush
+
+
+# ── B5-1a-L1: 토픽 인지형 라우팅(C1) · fdc.correction 구독 · engine 주입(M2) ──
+
+def _corr(correction_type="limit", **over):
+    """fdc.correction 메시지 payload — wafer_id 없음(raw _valid에 걸리면 안 됨)."""
+    row = {"incident_id": "INC-20260721-SIM_CH_3-01", "correction_type": correction_type,
+           "sensor": "C11", "limit_version": "v5", "correction_id": "LIM-20260721-SIM_CH_3-01"}
+    row.update(over)
+    return row
+
+
+class FakeEngine:
+    """sqlalchemy Engine 미러 — begin() 컨텍스트매니저만 (apply_approved는 mock)."""
+
+    def __init__(self):
+        self.begins = 0
+
+    def begin(self):
+        self.begins += 1
+        return _FakeTxn()
+
+
+class _FakeTxn:
+    def __enter__(self):
+        return "CONN"
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_subscribes_both_raw_and_correction():
+    """§12-3 — 구독 확장: fdc.raw + fdc.correction 둘 다."""
+    c, fake = _make([])
+    c.run()
+    assert fake.subscribed == [sc.TOPIC_RAW, sc.TOPIC_CORRECTION]
+
+
+def test_engine_is_stored_for_apply():
+    """M2 — apply_approved·loader가 쓸 engine을 __init__에서 보유."""
+    eng = FakeEngine()
+    c, _ = _make([], engine=eng)
+    assert c.engine is eng
+
+
+def test_engine_defaults_none_when_not_injected():
+    """engine 미주입(순수 raw 경로) 시 None — 기존 D0-2 테스트 무영향."""
+    c, _ = _make([])
+    assert c.engine is None
+
+
+def test_correction_bypasses_valid_and_reaches_handler():
+    """C1 — correction은 raw _valid(wafer_id 요구)를 우회하고 _handle_correction 도달.
+
+    과거엔 run()이 전건 _valid를 강제해 correction(=wafer_id 없음)을 전부 폐기했다.
+    """
+    called = []
+    c, _ = _make([FakeMsg(_corr(), topic=sc.TOPIC_CORRECTION)])
+    c._handle_correction = lambda row: called.append(row) or True
+    c.run()
+    assert len(called) == 1                       # 핸들러 도달
+    assert c.stats["skipped_invalid"] == 0        # _valid에 폐기 안 됨
+
+
+def test_correction_commits_when_handler_returns_true():
+    """①(b) — 핸들러 True(성공·skip) → 오프셋 커밋."""
+    c, fake = _make([FakeMsg(_corr(), topic=sc.TOPIC_CORRECTION, offset=7)],
+                    offset_factory=lambda t, p, o: [(t, p, o + 1)])
+    c._handle_correction = lambda row: True
+    c.run()
+    assert fake.committed == [[(sc.TOPIC_CORRECTION, 0, 8)]]
+
+
+def test_correction_not_committed_when_handler_returns_false():
+    """①(b) — 핸들러 False(apply 예외) → 커밋 보류(재전달 재시도)."""
+    c, fake = _make([FakeMsg(_corr(), topic=sc.TOPIC_CORRECTION)])
+    c._handle_correction = lambda row: False
+    c.run()
+    assert fake.committed == []
+
+
+def test_raw_path_still_validated_after_split():
+    """C1 — raw 경로는 불변: _valid 통과 후 _dispatch (correction 분기가 raw를 안 건드림)."""
+    bad = _row()
+    del bad["recipe_id"]                           # raw _valid 실패 유도
+    c, _ = _make([FakeMsg(bad, topic=sc.TOPIC_RAW)])
+    c.run()
+    assert c.stats["skipped_invalid"] == 1 and c.stats["handled"] == 0
+
+
+def test_raw_message_does_not_reach_correction_handler():
+    """라우팅 격리 — raw 메시지는 _handle_correction으로 새지 않는다."""
+    called = []
+    c, _ = _make([FakeMsg(_row(), topic=sc.TOPIC_RAW)])
+    c._handle_correction = lambda row: called.append(row) or True
+    c.run()
+    assert called == []
+
+
+# ── B5-1a-L2: _handle_correction (correction_id gate·apply·reload·(b)커밋) ──
+
+def _corr_consumer(monkeypatch, *, apply_side_effect=None, new_limits=None):
+    """_handle_correction 검증용 — apply_approved·loader를 mock한 SpcConsumer."""
+    apply_calls, load_calls = [], []
+
+    def fake_apply(conn, cid):
+        apply_calls.append((conn, cid))
+        if apply_side_effect:
+            apply_side_effect()
+
+    def fake_load(engine):
+        load_calls.append(engine)
+        return (new_limits if new_limits is not None else {"GK": 1}, {"WL"})
+
+    monkeypatch.setattr(sc, "apply_approved", fake_apply)
+    monkeypatch.setattr(sc.control_limits_loader, "load", fake_load)
+    c, _ = _make([], engine=FakeEngine())
+    return c, apply_calls, load_calls
+
+
+def test_correction_limit_applies_and_reloads(monkeypatch):
+    """정상 경로 — limit correction → apply_approved(cid) → 전체 리로드 → True."""
+    new_limits = {("SIM_CH_3", "C6_0", 4, "settled", "C11"): {"limit_version": "v7"}}
+    c, apply_calls, load_calls = _corr_consumer(monkeypatch, new_limits=new_limits)
+    ok = c._handle_correction(_corr(correction_id="LIM-X-1"))
+    assert ok is True
+    assert apply_calls == [("CONN", "LIM-X-1")]   # engine.begin() conn으로 apply
+    assert load_calls == [c.engine]               # apply 커밋 후 전체 리로드
+    assert c.limits == new_limits                 # reload_limits 반영
+
+
+def test_correction_recipe_is_skipped(monkeypatch):
+    """correction_type='recipe' → 시뮬레이터 몫, skip + 커밋(True), apply 미호출."""
+    c, apply_calls, _ = _corr_consumer(monkeypatch)
+    ok = c._handle_correction(_corr(correction_type="recipe"))
+    assert ok is True and apply_calls == []
+
+
+def test_correction_missing_id_skips_with_commit(monkeypatch):
+    """② correction_id 부재(과도기) → skip+로그, apply 미호출, 커밋(True — 재시도 X)."""
+    c, apply_calls, _ = _corr_consumer(monkeypatch)
+    row = _corr()
+    del row["correction_id"]
+    ok = c._handle_correction(row)
+    assert ok is True and apply_calls == []
+
+
+def test_correction_apply_failure_holds_commit(monkeypatch):
+    """①(b) — apply 예외 → False(커밋 보류=재전달), 루프 생존(예외 삼킴)."""
+    def boom():
+        raise RuntimeError("DB 충돌")
+
+    c, apply_calls, _ = _corr_consumer(monkeypatch, apply_side_effect=boom)
+    ok = c._handle_correction(_corr())
+    assert ok is False and len(apply_calls) == 1   # 시도는 함, 실패로 미커밋
+
+
+def test_correction_reload_only_after_apply(monkeypatch):
+    """③ — apply가 예외면 reload 안 함(옛 관리선 유지)."""
+    def boom():
+        raise RuntimeError("apply 실패")
+
+    c, _, load_calls = _corr_consumer(monkeypatch, apply_side_effect=boom)
+    c._handle_correction(_corr())
+    assert load_calls == []                         # apply 실패 → 리로드 미실행
+
+
+def test_correction_uses_transaction(monkeypatch):
+    """원자성 — apply_approved는 engine.begin() 트랜잭션 안에서 호출(commit=호출자)."""
+    c, apply_calls, _ = _corr_consumer(monkeypatch)
+    c._handle_correction(_corr())
+    assert c.engine.begins == 1                     # begin() 한 번 (한 트랜잭션)
+
+
+# ── B5-1a-L3: 실 DB commit→reload 왕복 (skipif) ─────────────────────
+# ⚠️ 이 테스트만 commit 함 — reload_limits가 loader.load(engine)로 새 커넥션 재로드라
+#    apply가 commit돼야 새 버전이 가시(READ COMMITTED). teardown으로 시드 행 삭제.
+
+def _db_available() -> bool:
+    import os
+
+    from dotenv import load_dotenv
+    from sqlalchemy import create_engine, text
+    try:
+        load_dotenv()
+        url = os.environ.get("DATABASE_URL")
+        if not url:
+            return False
+        probe = create_engine(url, connect_args={"connect_timeout": 3})
+        try:
+            with probe.connect() as c:
+                return c.execute(text(
+                    "SELECT count(*) FROM information_schema.columns WHERE "
+                    "table_name='limit_corrections' AND column_name='delta_sigma'")).scalar() == 1
+        finally:
+            probe.dispose()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+_L3_CH = "TEST_CH_CORR_L3"
+_L3_GK = (_L3_CH, "C6_0", 4, "settled", "C11")
+_L3_CID = "LIM-TESTL3-0001"
+
+
+@pytest.mark.skipif(not _db_available(), reason="DATABASE_URL 미접속/미sync — 통합테스트 skip")
+def test_correction_e2e_applies_and_reloads():
+    """관통: fdc.correction → apply_approved(실 DB) → control_limits 새 버전 → reload 반영.
+
+    스펙 §12-7 — commit→reload 왕복. 롤백하면 reload가 옛 값을 읽어 검증이 헛돎.
+    """
+    from sqlalchemy import text
+
+    from src.agent_b_spc.seed_control_limits import make_engine
+
+    engine = make_engine()
+    ins_cl = text(
+        "INSERT INTO control_limits (chamber_id, recipe_id, step, sensor_window, sensor_id, "
+        "limit_version, method, center, sigma, ucl, lcl, k_sigma, q_low, q_high, trigger_type, "
+        "is_active) VALUES (:ch,'C6_0',4,'settled','C11','v1','sigma',100.0,10.0,130.0,70.0,"
+        "3.0,NULL,NULL,'initial',true)")
+    ins_lc = text(
+        "INSERT INTO limit_corrections (correction_id, chamber_id, recipe_id, step, sensor_window, "
+        "sensor_id, limit_version_before, center_before, center_after, ucl_after, lcl_after, "
+        "delta_sigma, trigger_type, calc_window_n, status) VALUES (:cid,:ch,'C6_0',4,'settled',"
+        "'C11','v1',100.0,106.0,136.0,76.0,0.6,'periodic',500,'PROPOSED')")
+    try:
+        with engine.begin() as conn:                # 시드 커밋 (가시성 필요)
+            conn.execute(ins_cl, {"ch": _L3_CH})
+            conn.execute(ins_lc, {"cid": _L3_CID, "ch": _L3_CH})
+
+        c = sc.SpcConsumer(consumer=FakeConsumer([]), engine=engine,
+                           limits={_L3_GK: {"center": 100.0, "sigma": 10.0, "ucl": 130.0,
+                                            "lcl": 70.0, "method": "sigma", "limit_version": "v1"}},
+                           whitelist={_L3_GK})
+        ok = c._handle_correction({"correction_type": "limit", "correction_id": _L3_CID})
+        assert ok is True
+
+        with engine.connect() as conn:
+            active = conn.execute(text(
+                "SELECT limit_version FROM control_limits WHERE chamber_id=:ch AND is_active"),
+                {"ch": _L3_CH}).scalar_one()
+            assert active == "v2"                    # 새 버전 적용 (v1 → v2)
+            status = conn.execute(text(
+                "SELECT status FROM limit_corrections WHERE correction_id=:cid"),
+                {"cid": _L3_CID}).scalar_one()
+            assert status == "APPROVED_APPLIED"      # 상태 전이
+
+        assert c.limits[_L3_GK]["limit_version"] == "v2"   # reload가 새 버전 반영
+        assert c.limits[_L3_GK]["center"] == 106.0
+    finally:
+        with engine.begin() as conn:                # teardown — 시드·적용 행 제거
+            conn.execute(text("DELETE FROM control_limits WHERE chamber_id=:ch"), {"ch": _L3_CH})
+            conn.execute(text("DELETE FROM limit_corrections WHERE chamber_id=:ch"), {"ch": _L3_CH})
+        engine.dispose()

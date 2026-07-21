@@ -24,6 +24,8 @@ from pathlib import Path
 import yaml
 from dotenv import load_dotenv
 
+from src.agent_b_spc import control_limits_loader
+from src.agent_b_spc.approval_apply import apply_approved
 from src.agent_b_spc.config_util import _key, _section
 from src.agent_b_spc.nelson_engine import NelsonEngine, Point
 from src.agent_b_spc.tttm_engine import TTTMEngine
@@ -32,6 +34,7 @@ logger = logging.getLogger(__name__)
 
 CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "params.yaml"
 TOPIC_RAW = "fdc.raw"
+TOPIC_CORRECTION = "fdc.correction"            # B5-1a 라이브 — 승인된 limit 재설정 유입
 CONSUMER_GROUP = "consumer-group-spc"          # 헌법 6-4
 POLL_TIMEOUT_SEC = 1.0
 
@@ -162,9 +165,10 @@ def _aggregate_to_points(rows: list, limits: dict) -> list:
 class SpcConsumer:
     """fdc.raw 구독 → 집계 → 팬아웃 서비스. consumer는 주입(테스트는 FakeConsumer)."""
 
-    def __init__(self, *, consumer, limits: dict | None = None, whitelist=None,
+    def __init__(self, *, consumer, engine=None, limits: dict | None = None, whitelist=None,
                  nelson=None, tttm=None, collector=None,
                  idle_flush_sec: float | None = None, topic_raw: str = TOPIC_RAW,
+                 topic_correction: str = TOPIC_CORRECTION,
                  clock=time.monotonic, offset_factory=_default_offset_factory) -> None:
         """Kafka consumer를 주입받는다. 실제 구동은 `make_consumer()` 산출물을 넘긴다.
 
@@ -176,7 +180,9 @@ class SpcConsumer:
         `offset_factory`는 테스트가 시간·Kafka 타입 없이 돌게 하는 주입점(Nelson 패턴).
         """
         self.consumer = consumer
+        self.engine = engine                    # M2 — apply_approved·loader용 (correction 경로)
         self.topic_raw = topic_raw
+        self.topic_correction = topic_correction
         self.limits = limits or {}
         self.whitelist = set(whitelist) if whitelist is not None else set(self.limits)
         self.nelson = nelson if nelson is not None else NelsonEngine(self.limits, self.whitelist)
@@ -208,7 +214,7 @@ class SpcConsumer:
         """메인 루프 — poll → 역직렬화 → 검증 → 토픽 디스패치. 종료 시 close."""
         self._install_signals()
         self._running = True
-        self.consumer.subscribe([self.topic_raw])   # 결정 1 — 뼈대, 토픽 추가는 후속 태스크
+        self.consumer.subscribe([self.topic_raw, self.topic_correction])   # B5-1a — 2토픽
         try:
             while self._running:
                 msg = self.consumer.poll(POLL_TIMEOUT_SEC)
@@ -221,7 +227,11 @@ class SpcConsumer:
                 row = self._deserialize(msg)
                 if row is None:
                     continue
-                if not _valid(row):
+                if msg.topic() == self.topic_correction:   # C1 — correction은 raw _valid 우회
+                    if self._handle_correction(row):       # ①(b) True=커밋(성공·skip)
+                        self._commit_msg(msg)              #        False=보류(재전달 재시도)
+                    continue
+                if not _valid(row):                        # raw만 raw 스키마 검증 (H2)
                     self.stats["skipped_invalid"] += 1
                     continue
                 self._dispatch(msg, row)
@@ -340,6 +350,39 @@ class SpcConsumer:
         if self.collector is not None:           # → B4-1 (context_score·alert 발행)
             self.collector((wafer_id, spc_flags, tttm_obj))
 
+    # ── B5-1a 라이브: fdc.correction → 승인 적용 → 리로드 ──────────────
+    def _handle_correction(self, row: dict) -> bool:
+        """승인된 limit correction을 control_limits에 적용 + 엔진 리로드.
+
+        반환 = 오프셋 커밋 여부. 성공·의도적 skip(recipe/correction_id 부재) → True(커밋),
+        apply 예외 → False(커밋 보류 → 재전달 재적용; `apply_approved` 멱등이라 안전) — ①(b).
+        """
+        if row.get("correction_type") != "limit":  # recipe = 시뮬레이터 몫 → skip
+            return True
+        cid = row.get("correction_id")              # ② gate (PM 페이로드 요청1 — §12-4)
+        if cid is None:                             # 과도기: PM 배선 전 = 아직 적용 불가
+            logger.warning("correction_id 부재 — skip (PM 페이로드 대기)")
+            return True                             # skip: 커밋(재시도 X — 무한루프 방지)
+        try:
+            with self.engine.begin() as conn:       # 한 트랜잭션 (commit=begin, apply "commit=호출자")
+                apply_approved(conn, cid)           # 관리선 갱신 + PROPOSED→APPROVED_APPLIED (멱등)
+            limits, _ = control_limits_loader.load(self.engine)   # ③ 커밋 후 전체 리로드
+            self.reload_limits(limits)              # whitelist는 startup-only (운영 중 불변)
+            return True
+        except Exception:                           # noqa: BLE001 — 루프 생존 (헌법 6-2)
+            logger.exception("correction 적용 실패 — 커밋 보류(재전달 재시도): %s", cid)
+            return False
+
+    def _commit_msg(self, msg) -> None:
+        """correction용 직접 오프셋 커밋 (M1).
+
+        버퍼용 `_commit(buf)`과 별개다 — correction은 버퍼링 없이 즉시 처리하고, fdc.raw와
+        다른 토픽/파티션이라 `offset_factory`로 토픽별 `TopicPartition`을 만들어 커밋한다.
+        """
+        self.consumer.commit(
+            offsets=self.offset_factory(msg.topic(), msg.partition(), msg.offset()),
+            asynchronous=False)
+
     def reload_limits(self, limits: dict) -> None:
         """관리선 리로드 seam — B4-3 재산정·B5-1a 승인으로 운영 중 바뀐다.
 
@@ -384,12 +427,12 @@ def main() -> None:
     """서비스 진입점 — 관리선 로드 1회 → 엔진 2종 → fdc.raw 구독 루프 (§4 startup)."""
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    from src.agent_b_spc import control_limits_loader
     from src.agent_b_spc.seed_control_limits import make_engine
 
     load_dotenv()
-    limits, whitelist = control_limits_loader.load(make_engine())
-    SpcConsumer(consumer=make_consumer(_bootstrap()),
+    engine = make_engine()                          # M2 — load()·SpcConsumer 양쪽에 공유
+    limits, whitelist = control_limits_loader.load(engine)
+    SpcConsumer(consumer=make_consumer(_bootstrap()), engine=engine,
                 limits=limits, whitelist=whitelist).run()
 
 
