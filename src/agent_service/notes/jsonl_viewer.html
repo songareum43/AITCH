@@ -60,6 +60,22 @@
   .k{color:var(--accent)} .s{color:#22863a} .n{color:#b5690f} .b{color:#9333ea}
   @media (prefers-color-scheme: dark){ .s{color:#7ee787} .n{color:#ffab70} .b{color:#d2a8ff} }
   mark{background:#ffe08a;color:#000;border-radius:2px}
+  /* 읽기 모드 (brief/report 사람이 읽는 형태) */
+  .rd{padding:14px 16px;overflow:auto;flex:1;line-height:1.65}
+  .rd h3{margin:18px 0 6px;font-size:12px;letter-spacing:.04em;color:var(--accent);
+    text-transform:uppercase;border-bottom:1px solid var(--line);padding-bottom:4px}
+  .rd h3:first-child{margin-top:0}
+  .rd ul{margin:4px 0;padding-left:18px}
+  .rd li{margin:3px 0}
+  .rd .hd{background:var(--chip);border:1px solid var(--line);border-radius:8px;padding:8px 10px;
+    font-size:12.5px;margin-bottom:4px}
+  .rd .ok{color:#1a7f37;font-weight:700} .rd .no{color:#c00;font-weight:700}
+  @media (prefers-color-scheme: dark){ .rd .ok{color:#3fb950} .rd .no{color:#ff7b72} }
+  .rd .tool{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:6px 0;
+    background:var(--row)}
+  .rd .tool b{color:var(--fg)}
+  .rd .muted{color:var(--mut);font-size:12px}
+  .rd .esc{color:#b5690f}
 </style>
 </head>
 <body>
@@ -87,7 +103,8 @@
 
 <div id="panel">
   <div class="ph"><b id="ptitle">행 상세</b>
-    <span><button id="pcopy">복사</button> <button id="pclose">닫기 ✕</button></span></div>
+    <span><button id="pmode" hidden>원본 JSON</button> <button id="pcopy">복사</button> <button id="pclose">닫기 ✕</button></span></div>
+  <div id="prd" class="rd" hidden></div>
   <pre id="pbody"></pre>
 </div>
 
@@ -216,9 +233,60 @@ function colorJson(obj){
     .replace(/: (-?\d+\.?\d*)/g,': <span class="n">$1</span>')
     .replace(/: (true|false|null)/g,': <span class="b">$1</span>');
 }
-function openPanel(i){ const r=ROWS[i]; $("#ptitle").textContent=`행 #${i}`;
-  $("#pbody").innerHTML=colorJson(r); $("#pbody").dataset.raw=JSON.stringify(r,null,2);
-  $("#panel").classList.add("open"); }
+// --- 읽기 모드: brief/report 를 JSON 이 아니라 사람이 읽는 형태로 ---
+function e2(s){ return esc(String(s==null?"":s)); }
+function readableHtml(r){
+  const b=r.sup_brief||{}, reps=r.tool_reports||[];
+  const ans=r.sup_verdict_answer, pred=r.sup_verdict_predict;
+  const hit = (ans==null) ? "" : (ans===pred ? '<span class="ok">✔ 정답</span>' : '<span class="no">✗ 오답</span>');
+  let h=`<div class="hd"><b>${e2(r.alert_id)}</b> · ${e2(r.chamber_id)} · score ${e2(r.context_score)}<br>
+    기대 <b>${e2(ans??"—")}</b> → 판정 <b>${e2(pred??"—")}</b> ${hit}<br>
+    selected=<b>${e2(r.sup_selected_option)}</b> · conf ${e2(r.sup_confidence)}</div>`;
+  if(r.sup_selected_none_reason) h+=`<div class="muted">selected=null 이유: ${e2(r.sup_selected_none_reason)}</div>`;
+  if(b.reason) h+=`<h3>판정 사유</h3><div>${e2(b.reason)}</div>`;
+  if(b.evidence&&b.evidence.length) h+=`<h3>근거 ${b.evidence.length}</h3><ul>`+b.evidence.map(x=>`<li>${e2(x)}</li>`).join("")+`</ul>`;
+  if(b.counter_evidence) h+=`<h3>반증</h3><div>${e2(b.counter_evidence)}</div>`;
+  if(b.suspected_root_causes&&b.suspected_root_causes.length)
+    h+=`<h3>원인 후보</h3><ul>`+b.suspected_root_causes.map(x=>`<li>${e2(x)}</li>`).join("")+`</ul>`;
+  const rb=b.rejected_because||{}; const rbk=Object.keys(rb).filter(k=>rb[k]);
+  if(rbk.length) h+=`<h3>기각 사유</h3><ul>`+rbk.map(k=>`<li><b>${e2(k)}</b> — ${e2(rb[k])}</li>`).join("")+`</ul>`;
+  const wd=b.wafer_disposition||{};
+  if(wd.recommendation) h+=`<h3>wafer 처분</h3><div><b>${e2(wd.recommendation)}</b> — ${e2(wd.reason)}</div>`;
+  if(reps.length){
+    h+=`<h3>tool 리포트 ${reps.length}</h3>`;
+    reps.forEach(rp=>{
+      const cards=(rp.evidence_cards||[]).length;
+      h+=`<div class="tool"><b>${e2(rp.option_type)}</b> <span class="muted">conf ${e2(rp.confidence)} · 카드 ${cards}장</span>`;
+      if(rp.rationale) h+=`<div>${e2(rp.rationale)}</div>`;
+      if(rp.uncertainty) h+=`<div class="muted">불확실성: ${e2(rp.uncertainty)}</div>`;
+      if(rp.escalate_reason) h+=`<div class="esc">⚠ ${e2(rp.escalate_reason)}</div>`;
+      h+=`</div>`;
+    });
+  }
+  return h;
+}
+let panelRaw="";
+function openPanel(i){
+  const r=ROWS[i]; $("#ptitle").textContent=`행 #${i}`;
+  panelRaw=JSON.stringify(r,null,2); $("#pbody").dataset.raw=panelRaw;
+  const readable=(r && (r.sup_brief||r.tool_reports)) ? readableHtml(r) : "";
+  if(readable){
+    $("#prd").innerHTML=readable; $("#prd").hidden=false;
+    $("#pbody").hidden=true; $("#pmode").hidden=false; $("#pmode").textContent="원본 JSON";
+  }else{
+    $("#pbody").innerHTML=colorJson(r); $("#pbody").hidden=false;
+    $("#prd").hidden=true; $("#pmode").hidden=true;
+  }
+  $("#panel").classList.add("open");
+}
+$("#pmode").onclick=()=>{
+  if($("#pbody").hidden){
+    $("#pbody").innerHTML=colorJson(JSON.parse(panelRaw));
+    $("#pbody").hidden=false; $("#prd").hidden=true; $("#pmode").textContent="읽기 모드";
+  }else{
+    $("#pbody").hidden=true; $("#prd").hidden=false; $("#pmode").textContent="원본 JSON";
+  }
+};
 $("#pclose").onclick=()=>$("#panel").classList.remove("open");
 $("#pcopy").onclick=()=>navigator.clipboard.writeText($("#pbody").dataset.raw||"");
 // 컬럼 설명 패널 — 현재 표에 뜬 컬럼 기준, DOCS 에서 설명을 붙여 나열
@@ -227,6 +295,7 @@ $("#btnLegend").onclick=()=>{ $("#ptitle").textContent="컬럼 설명";
   const rows=keys.map(k=>{ const d=DOCS[k]||"<span style='color:#c00'>(설명 없음)</span>";
     return `<div style="margin:0 0 10px"><span class="k">${esc(k)}</span><br><span style="color:var(--mut)">${d.startsWith("<")?d:esc(d)}</span></div>`; }).join("");
   $("#pbody").innerHTML=rows; $("#pbody").dataset.raw="";
+  $("#pbody").hidden=false; $("#prd").hidden=true; $("#pmode").hidden=true;
   $("#panel").classList.add("open"); };
 document.addEventListener("keydown",e=>{if(e.key==="Escape")$("#panel").classList.remove("open");});
 
@@ -235,7 +304,13 @@ function readFiles(files){ const data=[]; let left=files.length; let gotDocs=fal
   [...files].forEach(f=>{ const rd=new FileReader();
     rd.onload=()=>{
       if(/columns|\.meta/i.test(f.name)){
-        try{ Object.assign(DOCS, JSON.parse(rd.result)); gotDocs=true; }catch(e){}
+        // ⚠️ Object.assign 은 새 키를 '뒤에' 붙여서 컬럼 순서가 망가진다.
+        //    사이드카(코드 원천)의 키 순서가 이기도록 재구성한다.
+        try{
+          const inc=JSON.parse(rd.result);
+          const rest=Object.fromEntries(Object.entries(DOCS).filter(([k])=>!(k in inc)));
+          DOCS={...inc, ...rest}; gotDocs=true;
+        }catch(e){}
       } else { data.push(...parse(rd.result)); }
       if(--left===0){
         if(data.length){ loadRows(data); }
