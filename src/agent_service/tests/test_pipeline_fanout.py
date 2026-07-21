@@ -838,3 +838,35 @@ def test_tool_kwargs_routes_logs_to_right_tool() -> None:
     assert "recipe_logs" in by_name["recipe"] and "limit_logs" not in by_name["recipe"]
     assert "limit_logs" in by_name["limit"] and "recipe_logs" not in by_name["limit"]
     assert "limit_logs" not in by_name["maintenance"]
+
+
+# --- correction_id 주입 (B 요청 2026-07-21) -------------------------------------
+def test_correction_id_injected_from_recalc(monkeypatch) -> None:
+    """correction_id 는 B(recalc) 채번 — LLM 이 지어내도 recalc 값으로 덮어쓴다.
+
+    db `limit_corrections.correction_id` 가 NOT NULL·UNIQUE 라, LLM 이 만든 ID 가 실리면
+    승인 결과가 엉뚱한 이력 행에 붙는다(chamber_id 와 같은 이유).
+    """
+    from src.agent_service.app.tools import limit as L
+
+    monkeypatch.setattr(L, "fetch_recalc", lambda alert, settings: {
+        "correction_id": "LIM-20260713-SIMCH5-0042",
+        "center_after": -302.4, "delta_sigma": 0.31, "method": "sigma",
+    })
+    bogus = json.loads(MOCK_LIMIT_JSON)
+    bogus["correction_id"] = "LIM-LLM이-지어낸-값"
+    out = asyncio.run(L.run(_alert("17_equipment_fault_high.json"),
+                            MockBackend([json.dumps(bogus, ensure_ascii=False)]), SETTINGS))
+    assert out.correction_id == "LIM-20260713-SIMCH5-0042"  # B 값이 이김
+
+
+def test_correction_id_null_when_recalc_missing(monkeypatch) -> None:
+    """B 미연결(recalc 에 correction_id 없음)이면 창작하지 말고 null — §0 정직성."""
+    from src.agent_service.app.tools import limit as L
+
+    monkeypatch.setattr(L, "fetch_recalc", lambda alert, settings: {"center_after": -302.4})
+    bogus = json.loads(MOCK_LIMIT_JSON)
+    bogus["correction_id"] = "LIM-LLM이-지어낸-값"
+    out = asyncio.run(L.run(_alert("17_equipment_fault_high.json"),
+                            MockBackend([json.dumps(bogus, ensure_ascii=False)]), SETTINGS))
+    assert out.correction_id is None

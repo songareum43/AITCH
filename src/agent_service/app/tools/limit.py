@@ -38,7 +38,8 @@ SYSTEM_PROMPT = (
 
 [입력]
 - alert: fdc.alert 원문
-- recalc: B 실력치 엔진 산출 (method: sigma|quantile, center/ucl/lcl before·after, delta_sigma, 섀도 평가 결과) ← 수치의 유일한 소스
+- recalc: B 실력치 엔진 산출 (correction_id, method: sigma|quantile, center/ucl/lcl before·after, delta_sigma, 섀도 평가 결과) ← 수치의 유일한 소스
+  ※ correction_id 는 B 가 채번한 재설정 건 ID다. 지어내지 말 것 — 코드가 recalc 값으로 덮어쓴다.
 - cases: 유사 사례 (서사 — 무슨 일이 있었나)
 - limit_logs: 그 사례들의 실제 재설정 조치 기록 (정밀 수치 — 얼마나 바꿨고 섀도가 어땠나).
   cases와 incident_id로 짝지어져 있다.
@@ -68,6 +69,7 @@ SYSTEM_PROMPT = (
 SCHEMA_EXAMPLE = """{
   "report_id": "LIM-20260713-SIMCH3-001",
   "option_type": "limit_option",
+  "correction_id": "LIM-20260713-SIMCH3-0042",
   "sensor_id": "C11",
   "sensor_window": "settled",
   "method": "sigma",
@@ -339,8 +341,15 @@ async def run(
         call_retries=int(settings.require("llm.call_retry")),
     )
 
-    # report_id 는 LLM 이 정할 값이 아니다 — 예시를 그대로 베끼는 것이 실측됨(recipe.py 참조).
-    report = report.model_copy(update={"report_id": make_report_id(LIM_PREFIX, alert)})
+    # 신원 필드는 LLM 이 정할 값이 아니다 — 예시를 그대로 베끼는 것이 실측됨(recipe.py 참조).
+    #   · report_id     : C 채번
+    #   · correction_id : **B(recalc) 채번** — db limit_corrections 가 NOT NULL·UNIQUE 라
+    #     이게 없으면 승인 결과를 그 행에 못 붙인다. LLM 이 지어내면 엉뚱한 이력에 붙으므로 덮어쓴다.
+    #     B 미연결(스텁) 구간에는 recalc 에 없어 null 로 남는다 — 창작보다 null 이 정직하다(§0).
+    report = report.model_copy(update={
+        "report_id": make_report_id(LIM_PREFIX, alert),
+        "correction_id": (recalc or {}).get("correction_id"),
+    })
 
     # 코드 강제 가드 3종 (LLM 이 규칙을 어겨도 위험한 재설정안은 승인 큐로 못 간다, 헌법 1-1).
     # 순서 = 숫자 → 상한 → 가한계:

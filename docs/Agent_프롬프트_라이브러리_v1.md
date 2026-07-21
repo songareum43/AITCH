@@ -99,7 +99,8 @@
 
 [입력]
 - alert: fdc.alert 원문
-- recalc: B 실력치 엔진 산출 (method: sigma|quantile, center/ucl/lcl before·after, delta_sigma, 섀도 평가 결과) ← 수치의 유일한 소스
+- recalc: B 실력치 엔진 산출 (correction_id, method: sigma|quantile, center/ucl/lcl before·after, delta_sigma, 섀도 평가 결과) ← 수치의 유일한 소스
+  ※ correction_id 는 B 가 채번한 재설정 건 ID다. 지어내지 말 것 — 코드가 recalc 값으로 덮어쓴다.
 - cases: 유사 사례
 
 [작성 규칙]
@@ -124,6 +125,7 @@
 {
   "report_id": "LIM-<YYYYMMDD>-<CHAMBER>-<SEQ>",
   "option_type": "limit_option",
+  "correction_id": "LIM-20260713-SIMCH3-0042",
   "sensor_id": "C11",
   "sensor_window": "settled",
   "method": "sigma",
