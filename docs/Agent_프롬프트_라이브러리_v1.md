@@ -107,7 +107,8 @@
 [입력]
 - alert: fdc.alert 원문
 - recalc: B 실력치 엔진 산출 (correction_id, method: sigma|quantile, center/ucl/lcl before·after, delta_sigma, 섀도 평가 결과) ← 수치의 유일한 소스
-  ※ correction_id 는 B 가 채번한 재설정 건 ID다. 지어내지 말 것 — 코드가 recalc 값으로 덮어쓴다.
+  ※ correction_id 는 B 가 채번한 값이다. 지어내지 말 것 — 코드가 recalc 값 그대로 덮어쓴다.
+    (포맷 LIM-<YYYYMMDD>-<CHAMBER>-<SEQ> — B 확인 2026-07-21. 단 C 는 검증·가공하지 않고 받은 값 그대로 싣는다)
 - cases: 유사 사례
 
 [작성 규칙]
