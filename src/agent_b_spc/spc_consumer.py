@@ -29,6 +29,7 @@ from src.agent_b_spc.approval_apply import apply_approved
 from src.agent_b_spc.config_util import _key, _section
 from src.agent_b_spc.nelson_engine import NelsonEngine, Point
 from src.agent_b_spc.tttm_engine import TTTMEngine
+from src.agent_b_spc.tttm_writer import rollups_to_rows, write_comparisons
 
 logger = logging.getLogger(__name__)
 
@@ -231,7 +232,7 @@ class SpcConsumer:
                     if self._handle_correction(row):       # ①(b) True=커밋(성공·skip)
                         self._commit_msg(msg)              #        False=보류(재전달 재시도)
                     continue
-                if not _valid(row):                        # raw만 raw 스키마 검증 (H2)
+                if not _valid(row):                        # raw만 raw 스키마 검증 (C1)
                     self.stats["skipped_invalid"] += 1
                     continue
                 self._dispatch(msg, row)
@@ -347,8 +348,32 @@ class SpcConsumer:
             return
         wafer_id = rows[-1]["wafer_id"]
         logger.info("판정 %s: nelson=%s tttm=%s", wafer_id, spc_flags, tttm_obj)
-        if self.collector is not None:           # → B4-1 (context_score·alert 발행)
+        if self.collector is not None:           # ① 실시간 alert 먼저 (L4) → B4-1
             self.collector((wafer_id, spc_flags, tttm_obj))
+        self._persist_tttm(tttm_obj)             # ② 이력 적재 마지막 (L4 — 내부 가드라 무조건 호출)
+
+    def _persist_tttm(self, tttm_obj: dict | None) -> None:
+        """TTTM rollup을 tttm_comparisons에 라이브 적재 (best-effort — B4-2 라이브 배선).
+
+        writer(`write_comparisons`)의 "commit은 호출자" 설계에서 라이브 commit 호출자가
+        바로 여기다(`engine.begin()`). persist는 **DB만** 쓰고 엔진 in-memory 상태는 안
+        건드리므로(feed와 별개 트랙), 적재 실패·중복 행이 판정을 오염시키지 않는다.
+
+        L1 best-effort — write 실패는 자체 삼킴(로그만), 오프셋·collector·feed 무영향.
+        L2 — engine 미주입(순수 테스트)이면 skip(운영 `main`선 항상 주입). L5 append-only,
+        dedup은 B7-1 이월.
+        """
+        if not tttm_obj:                          # 평가불가(None/{}) → 적재할 것 없음
+            return
+        if self.engine is None:                   # L2 — 운영선 안 일어남(main 주입)
+            logger.debug("engine 미주입 — tttm 적재 skip")
+            return
+        try:                                      # L1 best-effort
+            rows = rollups_to_rows([tttm_obj])    # None 드롭(이중 안전) + 7컬럼 row화
+            with self.engine.begin() as conn:     # 호출자=commit (writer는 no-commit)
+                write_comparisons(conn, rows)     # append-only INSERT
+        except Exception:                         # noqa: BLE001 — 삼킴 → 파이프라인·alert 무영향
+            logger.exception("tttm 적재 실패 — skip(파이프라인·alert 무영향)")
 
     # ── B5-1a 라이브: fdc.correction → 승인 적용 → 리로드 ──────────────
     def _handle_correction(self, row: dict) -> bool:

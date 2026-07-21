@@ -992,3 +992,120 @@ def test_live_kafka_correction_e2e():
             admin.delete_topics([corr_topic, raw_topic])
         except Exception:  # noqa: BLE001
             pass
+
+
+# ── B4-2 라이브 배선: _persist_tttm (tttm_comparisons 적재) ──────────
+
+def _rollup(**over):
+    """엔진 chamber_rollup 산출 dict (7키 — rollups_to_rows가 요구)."""
+    r = {"reference": "fleet_median", "chamber_id": "SIM_CH_1", "reference_id": "v1",
+         "score": 3.4, "top_gap_sensor": "C11", "gap_pct": 12.5, "reference_suspect": False}
+    r.update(over)
+    return r
+
+
+def test_persist_calls_writer_in_transaction(monkeypatch):
+    """정상 rollup → rollups_to_rows → write_comparisons를 engine.begin() 트랜잭션에서."""
+    calls = []
+    monkeypatch.setattr(sc, "write_comparisons", lambda conn, rows: calls.append((conn, rows)))
+    c, _ = _make([], engine=FakeEngine())
+    c._persist_tttm(_rollup())
+    assert c.engine.begins == 1                       # 호출자=commit 트랜잭션
+    assert len(calls) == 1
+    conn, rows = calls[0]
+    assert conn == "CONN" and len(rows) == 1
+    assert rows[0]["chamber_id"] == "SIM_CH_1" and rows[0]["tttm_score"] == 3.4
+
+
+def test_persist_skips_when_engine_none(monkeypatch):
+    """L2 — engine 미주입(순수 테스트) → skip, write 미호출(DB 없이 기존 테스트 통과)."""
+    calls = []
+    monkeypatch.setattr(sc, "write_comparisons", lambda conn, rows: calls.append(1))
+    c, _ = _make([])                                  # engine=None 기본
+    c._persist_tttm(_rollup())
+    assert calls == []
+
+
+def test_persist_skips_when_tttm_obj_none():
+    """평가불가(None) → 적재할 것 없음, 트랜잭션 안 엶."""
+    c, _ = _make([], engine=FakeEngine())
+    c._persist_tttm(None)
+    assert c.engine.begins == 0
+
+
+def test_persist_swallows_write_exception(monkeypatch):
+    """L1 best-effort — write 실패 삼킴(예외 전파 X). 적재 실패 ≠ 판정 실패."""
+    def boom(conn, rows):
+        raise RuntimeError("DB down")
+
+    monkeypatch.setattr(sc, "write_comparisons", boom)
+    c, _ = _make([], engine=FakeEngine())
+    c._persist_tttm(_rollup())                        # raise 안 하면 통과
+
+
+def test_collector_runs_before_persist(monkeypatch):
+    """L4 — 실시간 alert(collector) 먼저, 이력 적재(persist) 마지막."""
+    order = []
+    c, _ = _fan(nelson=FakeNelson([]), tttm=FakeTTTM(rollup=_rollup()))
+    c.collector = lambda x: order.append("collector")
+    c._persist_tttm = lambda obj: order.append("persist")
+    c._process_wafer(_wafer_rows(3))
+    assert order == ["collector", "persist"]
+
+
+def test_persist_failure_still_commits_offset(monkeypatch):
+    """L1 헤드라인 — persist 실패해도 _flush가 오프셋 커밋에 도달(로그가 SPC 소비 안 막음)."""
+    def boom(conn, rows):
+        raise RuntimeError("DB down")
+
+    monkeypatch.setattr(sc, "write_comparisons", boom)
+    fake = FakeConsumer()
+    c = sc.SpcConsumer(consumer=fake, engine=FakeEngine(), nelson=FakeNelson([]),
+                       tttm=FakeTTTM(rollup=_rollup()), idle_flush_sec=30.0,
+                       clock=FakeClock(), offset_factory=lambda t, p, o: [(t, p, o + 1)])
+    c._handle_raw(_row(wafer_id="W1"), FakeMsg(_row(), offset=5))
+    c._flush("SIM_CH_1")
+    assert fake.committed == [[("fdc.raw", 0, 6)]]    # persist 실패해도 커밋
+
+
+# ── 실 DB (skipif) — ⚠️ commit + teardown (Task 3 롤백 트릭 불가) ────
+
+_TTTM_TEST_CH = "TEST_CH_TTTM_PERSIST"
+
+
+@pytest.mark.skipif(not _db_available(), reason="DATABASE_URL 미접속/미sync — 통합테스트 skip")
+def test_persist_tttm_e2e_writes_row():
+    """관통: _persist_tttm → tttm_comparisons 실제 1행 적재(값·bool 왕복). commit → DELETE 청소."""
+    from sqlalchemy import text
+
+    from src.agent_b_spc.seed_control_limits import make_engine
+
+    engine = make_engine()
+    ch = _TTTM_TEST_CH
+    rollup = {"reference": "fleet_median", "chamber_id": ch, "reference_id": "v3",
+              "score": 4.1, "top_gap_sensor": "C17", "gap_pct": None, "reference_suspect": True}
+    try:
+        with engine.begin() as conn:                  # DELETE-before (직전 크래시 잔여 청소)
+            conn.execute(text("DELETE FROM tttm_comparisons WHERE chamber_id=:ch"), {"ch": ch})
+            cl_before = conn.execute(text("SELECT count(*) FROM control_limits")).scalar()
+
+        c = sc.SpcConsumer(consumer=FakeConsumer([]), engine=engine)
+        c._persist_tttm(rollup)
+
+        with engine.connect() as conn:
+            rows = conn.execute(text(
+                "SELECT chamber_id, reference_type, reference_id, tttm_score, top_gap_sensor, "
+                "gap_pct, is_reference_suspect FROM tttm_comparisons WHERE chamber_id=:ch"),
+                {"ch": ch}).mappings().all()
+            assert len(rows) == 1
+            r = rows[0]
+            assert r["reference_type"] == "fleet_median" and r["reference_id"] == "v3"
+            assert r["tttm_score"] == 4.1 and r["top_gap_sensor"] == "C17"
+            assert r["gap_pct"] is None                # None → NULL → None 왕복
+            assert r["is_reference_suspect"] is True    # bool 왕복
+            cl_after = conn.execute(text("SELECT count(*) FROM control_limits")).scalar()
+            assert cl_after == cl_before                # control_limits 무변경
+    finally:
+        with engine.begin() as conn:                  # DELETE-after (성공·실패 무관)
+            conn.execute(text("DELETE FROM tttm_comparisons WHERE chamber_id=:ch"), {"ch": ch})
+        engine.dispose()
