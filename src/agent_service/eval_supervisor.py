@@ -92,18 +92,18 @@ COLUMN_DOCS: dict[str, str] = {
     "alert_id": "[기본] 트리거 alert ID (ALERT-...)",
     "chamber_id": "[기본] 챔버 (SIM_CH_1~6)",
     "context_score": "[기본] B 게이트 점수 0~100 — <31 이면 gated(agent 미가동)",
-    "gated": "[기본] 게이트 차단 여부. true=차단 → sup_/tool_ 필드가 아예 없음",
+    "is_gated": "[기본] 게이트 차단 여부. true=차단 → sup_/tool_ 필드가 아예 없음",
     "error": "[기본] 실행 오류 메시지 (있을 때만)",
     # ② 총괄(Supervisor) — sup_ (정답·판정 모두 sup단 평가라 여기 묶음)
     "sup_verdict_true": "[총괄] 정답 verdict (fixture 파일명 유래·채점 기준지). edge 는 없음(null)",
     "sup_verdict_predict": "[총괄] LLM 이 낸 4지선다 판정(진단) — equipment_fault/process_shift/baseline_aging/escalate",
     "sup_selected_option": "[총괄] 고른 옵션(recipe/limit/manual_option) 또는 None(실행할 안). escalate·가드강등이면 None",
+    "sup_is_predict_selected_match": "[총괄] predict↔selected 짝 정합(가드②) 여부(bool). true=맞음/None · false=어긋나 가드가 selected 무효화",
     "sup_confidence": "[총괄] 판정 확신도 0~1 (LLM 자기평가. fallback이면 0)",
     "sup_evidence_n": "[총괄] Brief 판정근거 '3줄'의 개수 — 계약상 반드시 3 (tool의 evidence_cards 와 다른 것)",
     "sup_evidence_empty_n": "[총괄] 근거 3줄 중 '근거 없음' 표지 수. 실질 근거 = 3 − 이 값",
     "sup_masked_citations": "[총괄] 유령 인용 마스킹 수(가드③) = 잡힌 유령 개수. 0 이 정상",
     "sup_is_fallback": "[총괄] Brief 가 §6 fallback 인가(bool). true면 predict=escalate·conf=0·selected=None 이 코드로 강제된 실패 기본값 (LLM 판단 아님)",
-    "sup_verdict_selected_ok": "[총괄] predict↔selected 정합(가드②) 통과 여부(bool)",
     "sup_rejected_filled": "[총괄] 안 고른 옵션 중 rejected_because 채워진 개수 (정상=2)",
     "sup_brief": "[총괄·중첩] reason·evidence(3줄)·counter_evidence·suspected_root_causes·wafer_disposition·rejected_because",
     # ③ tool(리포트 3종) — tool_
@@ -145,12 +145,12 @@ async def evaluate_one(alert, settings, backend, *, real: bool) -> dict[str, Any
         return {**rec, "error": str(exc)}
 
     if brief is None:
-        return {**rec, "gated": True}  # 게이트 미통과(B7) — 정상 경로
+        return {**rec, "is_gated": True}  # 게이트 미통과(B7) — 정상 경로
 
     r = brief.supervisor_recommendation
     return {
         **rec,
-        "gated": False,
+        "is_gated": False,
         # --- 총괄(Supervisor Brief) 지표 — sup_ 접두 (정답은 caller 가 sup_verdict_true 로 주입) ---
         "sup_verdict_predict": r.verdict,
         "sup_selected_option": r.selected,
@@ -159,7 +159,7 @@ async def evaluate_one(alert, settings, backend, *, real: bool) -> dict[str, Any
         "sup_evidence_empty_n": sum(1 for e in r.evidence if "없음" in e),
         "sup_masked_citations": sum(1 for e in r.evidence if "미확인 인용" in e),
         "sup_is_fallback": _FALLBACK_MARK in r.reason,
-        "sup_verdict_selected_ok": r.selected in (None, VERDICT_TO_OPTION.get(r.verdict)),
+        "sup_is_predict_selected_match": r.selected in (None, VERDICT_TO_OPTION.get(r.verdict)),
         "sup_rejected_filled": sum(
             1 for t, o in brief.parallel_options.items()
             if t != r.selected and o.rejected_because
@@ -202,9 +202,9 @@ async def evaluate_one(alert, settings, backend, *, real: bool) -> dict[str, Any
 # --- 채점 ------------------------------------------------------------------------
 def score(records: list[dict[str, Any]]) -> None:
     """혼동행렬 + 지표 출력. 정답이 있는 건(24건)만 정확도에 포함."""
-    scored = [r for r in records if r.get("sup_verdict_true") and not r.get("gated") and "sup_verdict_predict" in r]
-    gated = [r for r in records if r.get("gated")]
-    edge = [r for r in records if not r.get("sup_verdict_true") and not r.get("gated") and "sup_verdict_predict" in r]
+    scored = [r for r in records if r.get("sup_verdict_true") and not r.get("is_gated") and "sup_verdict_predict" in r]
+    gated = [r for r in records if r.get("is_gated")]
+    edge = [r for r in records if not r.get("sup_verdict_true") and not r.get("is_gated") and "sup_verdict_predict" in r]
     errors = [r for r in records if r.get("error")]
 
     print("\n" + "=" * 72)
@@ -244,7 +244,7 @@ def score(records: list[dict[str, Any]]) -> None:
         bad_n = sum(1 for r in live if r["sup_evidence_n"] != 3)
         masked = sum(r["sup_masked_citations"] for r in live)
         no_ev = sum(r["sup_evidence_empty_n"] for r in live)
-        mismatch = sum(1 for r in live if not r["sup_verdict_selected_ok"])
+        mismatch = sum(1 for r in live if not r["sup_is_predict_selected_match"])
         conf = [r["sup_confidence"] for r in live]
         tool_fb = sum(r.get("tool_fallbacks", 0) for r in live)   # 형식 회귀 사각지대 메움
         cards = sum(r.get("tool_cards_n", 0) for r in live)
@@ -412,7 +412,7 @@ async def main_async(args) -> int:
             # 증분 저장 — 중간에 죽어도 앞부분은 살아 있다
             with RESULTS.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
-            mark = "·" if rec.get("gated") else ("✔" if rec.get("sup_verdict_predict") == exp else "✗")
+            mark = "·" if rec.get("is_gated") else ("✔" if rec.get("sup_verdict_predict") == exp else "✗")
             logger.info("  %s %s → %s (기대 %s)", mark, alert.alert_id,
                         rec.get("sup_verdict_predict", "gated"), exp or "—")
 
