@@ -370,5 +370,5 @@ CREATE TABLE IF NOT EXISTS sim_events (
 
 DO $$
 BEGIN
-    RAISE NOTICE '✅ FDC Platform DB v4.6 초기화 완료: 16개 테이블 + langgraph 스키마';
+    RAISE NOTICE '✅ FDC Platform DB v4.6 초기화 완료: 17개 테이블 + langgraph 스키마';
 END $$;
