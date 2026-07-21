@@ -16,15 +16,16 @@ cd "$REPO_ROOT"
 
 TAR="$(mktemp -t embed_bundle.XXXXXX.tar.gz)"
 
-# python -m src.agent_service.compare_embed_models 가 돌 최소 파일 + KB jsonl.
+# python -m src.agent_service.benchmarks.compare_embed_models 가 돌 최소 파일 + KB jsonl.
 # (mineru 원본·ocr 캐시·sample/stats json 은 제외 — 하네스에 불필요)
 tar -czf "$TAR" \
   src/__init__.py \
   src/agent_service/__init__.py \
   src/agent_service/vectordb.py \
-  src/agent_service/eval_golden_set.py \
-  src/agent_service/compare_embed_models.py \
-  src/agent_service/compare_llm_models.py \
+  src/agent_service/benchmarks/__init__.py \
+  src/agent_service/benchmarks/eval_golden_set.py \
+  src/agent_service/benchmarks/compare_embed_models.py \
+  src/agent_service/benchmarks/compare_llm_models.py \
   src/agent_service/qdrant_init.py \
   src/agent_service/qdrant_ingest.py \
   src/agent_service/config/kb_schema.yaml \

@@ -32,7 +32,7 @@ sudo use_vllm.sh     # Ollama 중지 → vLLM 기동 (가중치는 부팅 때 �
 sudo use_ollama.sh   # vLLM 중지 → Ollama 기동
 
 # 비교 측정 (노트북에서 두 엔드포인트로)
-python src/agent_service/compare_serving_engines.py \
+python -m src.agent_service.benchmarks.compare_serving_engines \
   --vllm-url http://<ip>:8000 --storm-size 8 --report bench.md
 ```
 

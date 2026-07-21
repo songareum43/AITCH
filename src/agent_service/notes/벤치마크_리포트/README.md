@@ -24,12 +24,12 @@ agent_service 의 모델·설정 선택을 위한 **비교 실험 결과·리포
 
 ## 하네스 실행 (참고)
 
-하네스 코드(`compare_embed_models.py`·`compare_llm_models.py`·`eval_golden_set.py`)는 `python -m src.agent_service.<name>` 모듈 실행 + make_bundle/user_data 참조 때문에 **패키지 최상위(`src/agent_service/`)에 유지**한다. 실행은 EC2에서:
+하네스 코드(`compare_embed_models.py`·`compare_llm_models.py`·`eval_golden_set.py`)는 `python -m src.agent_service.benchmarks.<name>` 모듈로 실행한다. 2026-07-21 상위 정리로 **`benchmarks/` 폴더로 이동**(절대임포트 `src.agent_service.*`라 위치 무관). 실행은 EC2에서:
 
 ```bash
 # 임베딩 (EC2 run_embedding.sh 가 래핑)
-python -m src.agent_service.compare_embed_models --models bge_m3_hybrid,bge_m3_dense,korpatent,qwen3
+python -m src.agent_service.benchmarks.compare_embed_models --models bge_m3_hybrid,bge_m3_dense,korpatent,qwen3
 
 # LLM (Ollama 후보 pull 후)
-python -m src.agent_service.compare_llm_models --models qwen3:30b-a3b,gemma2:27b,exaone3.5:32b
+python -m src.agent_service.benchmarks.compare_llm_models --models qwen3:30b-a3b,gemma2:27b,exaone3.5:32b
 ```

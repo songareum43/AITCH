@@ -214,7 +214,7 @@ MODELS="$${1:-$EMBED_MODELS_DEFAULT}"
 QWEN="$${2:-$EMBED_QWEN_DEFAULT}"
 cd /opt/agent_service
 echo "[run_embedding] models=$MODELS qwen=$QWEN"
-"$VENV/bin/python" -m src.agent_service.compare_embed_models \
+"$VENV/bin/python" -m src.agent_service.benchmarks.compare_embed_models \
   --models "$MODELS" --qwen-id "$QWEN" \
   --report /opt/agent_service/model_compare_report.md \
   --dump   /opt/agent_service/model_compare_results.json
