@@ -891,3 +891,104 @@ def test_correction_e2e_applies_and_reloads():
             conn.execute(text("DELETE FROM control_limits WHERE chamber_id=:ch"), {"ch": _L3_CH})
             conn.execute(text("DELETE FROM limit_corrections WHERE chamber_id=:ch"), {"ch": _L3_CH})
         engine.dispose()
+
+
+@pytest.mark.skipif(not (_kafka_available() and _db_available()),
+                    reason="Kafka 브로커/DB 미접속 — 관통 통합테스트 skip")
+def test_live_kafka_correction_e2e():
+    """관통(실 브로커+실 DB): Producer가 fdc.correction 발행 → 실 Consumer가 받아
+    apply_approved → reload까지 정말 도는지 확인. correction_id는 이 테스트가 생성.
+
+    FakeConsumer가 못 잡는 것을 잡는다: 실 Consumer 2토픽 구독·correction 라우팅·
+    수동 커밋·실제 메시지 왕복. PM 페이로드 미배선 상태를 우회해 라이브 경로만 검증.
+    """
+    import threading
+    import time as _time
+
+    from confluent_kafka import Producer
+    from confluent_kafka.admin import AdminClient, NewTopic
+    from sqlalchemy import text
+
+    from src.agent_b_spc.seed_control_limits import make_engine
+
+    bootstrap = sc._bootstrap()
+    ns = _time.time_ns()
+    corr_topic = f"test.fdc.correction.{ns}"
+    raw_topic = f"test.fdc.raw.{ns}"                 # 빈 토픽 (구독만, 메시지 없음)
+    ch, cid = f"TEST_CH_KFK_{ns}", f"LIM-KFK-{ns}"
+    gk = (ch, "C6_0", 4, "settled", "C11")
+
+    admin = AdminClient({"bootstrap.servers": bootstrap})
+    for _t, f in admin.create_topics([NewTopic(corr_topic, 1, 1),
+                                      NewTopic(raw_topic, 1, 1)]).items():
+        try:
+            f.result()
+        except Exception:  # noqa: BLE001 — 이미 존재 등
+            pass
+    _time.sleep(2)
+
+    engine = make_engine()
+    ins_cl = text(
+        "INSERT INTO control_limits (chamber_id, recipe_id, step, sensor_window, sensor_id, "
+        "limit_version, method, center, sigma, ucl, lcl, k_sigma, q_low, q_high, trigger_type, "
+        "is_active) VALUES (:ch,'C6_0',4,'settled','C11','v1','sigma',100.0,10.0,130.0,70.0,"
+        "3.0,NULL,NULL,'initial',true)")
+    ins_lc = text(
+        "INSERT INTO limit_corrections (correction_id, chamber_id, recipe_id, step, sensor_window, "
+        "sensor_id, limit_version_before, center_before, center_after, ucl_after, lcl_after, "
+        "delta_sigma, trigger_type, calc_window_n, status) VALUES (:cid,:ch,'C6_0',4,'settled',"
+        "'C11','v1',100.0,106.0,136.0,76.0,0.6,'periodic',500,'PROPOSED')")
+    c = None
+    t = None
+    try:
+        with engine.begin() as conn:
+            conn.execute(ins_cl, {"ch": ch})
+            conn.execute(ins_lc, {"cid": cid, "ch": ch})
+
+        # 실 Consumer (2토픽 구독) 기동
+        c = sc.SpcConsumer(
+            consumer=sc.make_consumer(bootstrap, group=f"corr-e2e-{ns}",
+                                      auto_offset_reset="earliest"),
+            engine=engine, topic_raw=raw_topic, topic_correction=corr_topic,
+            limits={gk: {"center": 100.0, "sigma": 10.0, "ucl": 130.0, "lcl": 70.0,
+                         "method": "sigma", "limit_version": "v1"}}, whitelist={gk})
+        t = threading.Thread(target=c.run, daemon=True)
+        t.start()
+        _time.sleep(5)                              # 구독·파티션 배정 대기
+
+        # 실 Producer로 fdc.correction 발행 (correction_id 포함)
+        p = Producer({"bootstrap.servers": bootstrap})
+        p.produce(corr_topic, value=json.dumps(
+            {"correction_type": "limit", "correction_id": cid}).encode())
+        p.flush(10)
+
+        # reload가 v2를 반영할 때까지 대기
+        deadline = _time.time() + 45
+        while _time.time() < deadline and c.limits.get(gk, {}).get("limit_version") != "v2":
+            _time.sleep(0.3)
+        c.request_stop()
+        t.join(timeout=15)
+
+        # 검증: 실제 관통
+        assert c.limits[gk]["limit_version"] == "v2", "reload가 새 버전 반영 실패"
+        assert c.limits[gk]["center"] == 106.0
+        with engine.connect() as conn:
+            assert conn.execute(text(
+                "SELECT limit_version FROM control_limits WHERE chamber_id=:ch AND is_active"),
+                {"ch": ch}).scalar_one() == "v2"
+            assert conn.execute(text(
+                "SELECT status FROM limit_corrections WHERE correction_id=:cid"),
+                {"cid": cid}).scalar_one() == "APPROVED_APPLIED"
+    finally:
+        if c is not None:
+            c.request_stop()
+        if t is not None:
+            t.join(timeout=10)
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM control_limits WHERE chamber_id=:ch"), {"ch": ch})
+            conn.execute(text("DELETE FROM limit_corrections WHERE chamber_id=:ch"), {"ch": ch})
+        engine.dispose()
+        try:
+            admin.delete_topics([corr_topic, raw_topic])
+        except Exception:  # noqa: BLE001
+            pass
