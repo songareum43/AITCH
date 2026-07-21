@@ -285,7 +285,9 @@ def fetch_knob_map(client) -> list:
             "cause_effect": pl.get("cause_effect"),        # "SHAP 측정 기여 → setpoint 조정" 한 줄
             "confidence": pl.get("confidence_grade"),  # ✅/🔶 — 미확정 축 판단 보조
             "doc_id": pl.get("doc_id"),           # 근거 인용용 [KB:PK-TUNE-…]
-            "note": (pl.get("basis_note") or pl.get("text") or "")[:200],  # 물리 근거 요약
+            # ⚠️ basis_note(≈750자)는 cause_effect 와 내용이 겹쳐 제외한다.
+            #    recipe 는 재료가 가장 많은 tool 이라(knob_map+kb_hits+cases+recipe_logs)
+            #    vLLM max_model_len(8192) 을 넘겨 400 이 났다(2026-07-21 실측: recipe 18/25 fallback).
         })
     cards.sort(key=lambda c: c.get("doc_id") or "")  # 결정적 순서(프롬프트 재현성)
     return cards
