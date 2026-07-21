@@ -215,7 +215,7 @@ def _run(
 # --- 완료선: 1 alert → 3 리포트 -----------------------------------------------
 def test_gate_open_yields_exactly_three_reports() -> None:
     """게이트 통과 alert(17: score 84)는 정확히 3종 리포트를 낸다."""
-    reports = _run(_alert("17_equipment_fault_high.json"))
+    reports = _run(_alert("28_equipment_fault_high.json"))
     assert len(reports) == 3
     assert {r.option_type for r in reports} == EXPECTED_OPTION_TYPES
 
@@ -243,25 +243,25 @@ def test_gate_closed_does_not_call_llm() -> None:
 # --- report_id 포맷 -----------------------------------------------------------
 def test_report_id_format_and_prefixes() -> None:
     """report_id = <PREFIX>-<YYYYMMDD>-<CHAMBER>-<SEQ>. alert 의 날짜·챔버·SEQ 재사용."""
-    reports = _run(_alert("17_equipment_fault_high.json"))  # ALERT-20260713-SIMCH1-0017
+    reports = _run(_alert("28_equipment_fault_high.json"))  # ALERT-20260713-SIMCH4-0028
     by_type = {r.option_type: r.report_id for r in reports}
-    assert by_type["recipe_option"] == "RCP-20260713-SIMCH1-0017"
-    assert by_type["limit_option"] == "LIM-20260713-SIMCH1-0017"
-    assert by_type["manual_option"] == "MNT-20260713-SIMCH1-0017"
+    assert by_type["recipe_option"] == "RCP-20260713-SIMCH4-0028"
+    assert by_type["limit_option"] == "LIM-20260713-SIMCH4-0028"
+    assert by_type["manual_option"] == "MNT-20260713-SIMCH4-0028"
 
 
 def test_llm_report_id_is_overridden() -> None:
     """LLM 이 지어낸 report_id 는 버리고 우리가 스탬프한다 (네이밍 6-4·결정성은 우리 소관)."""
-    reports = _run(_alert("17_equipment_fault_high.json"))
+    reports = _run(_alert("28_equipment_fault_high.json"))
     recipe = next(r for r in reports if r.option_type == "recipe_option")
     assert "지어낸" not in recipe.report_id
-    assert recipe.report_id == "RCP-20260713-SIMCH1-0017"
+    assert recipe.report_id == "RCP-20260713-SIMCH4-0028"
 
 
 # --- C5-1: recipe = LLM 경로 / limit·maintenance = 아직 스텁 --------------------
 def test_recipe_uses_llm_response() -> None:
     """recipe 는 LLM 응답을 반영한다 — 대본의 confidence·hypothesis 가 리포트에 실린다."""
-    reports = _run(_alert("17_equipment_fault_high.json"))
+    reports = _run(_alert("28_equipment_fault_high.json"))
     recipe = next(r for r in reports if r.option_type == "recipe_option")
     assert recipe.confidence == 0.4
     assert recipe.hypothesis == "insufficient_evidence"
@@ -273,14 +273,14 @@ def test_recipe_prompt_carries_alert_tuning_and_knob_map() -> None:
     재료(kb_hits/cases)는 '없음'으로 정직히 전달된다(§0)."""
     backend = RoutingBackend(MOCK_BY_TYPE)
     asyncio.run(
-        handle_alert(_alert("17_equipment_fault_high.json"), SETTINGS, backend=backend,
+        handle_alert(_alert("28_equipment_fault_high.json"), SETTINGS, backend=backend,
                      recipe_inputs=STUB_RECIPE_INPUTS, manual_inputs=STUB_MANUAL_INPUTS)
     )
     # C5-2: 3조수가 모두 LLM 을 부르므로 recipe 호출만 골라 본다(순서 의존 제거).
     recipe_calls = _calls_for(backend, "recipe_option")
     assert len(recipe_calls) == 1
     user_msg = recipe_calls[0][-1]["content"]
-    assert "ALERT-20260713-SIMCH1-0017" in user_msg
+    assert "ALERT-20260713-SIMCH4-0028" in user_msg
     # 1-1: tuning 은 채워진다 — 위반 센서의 소폭 튜닝안(스텁 도장 _provisional 포함)
     assert '"tuning": null' not in user_msg
     assert '"_provisional": true' in user_msg  # ⚠️B5-4 합의 전 잠정 표지
@@ -296,7 +296,7 @@ def test_stub_tuning_api_within_d6_and_none_when_no_violation() -> None:
     위반이 없으면 None(→ 프롬프트 규칙6 insufficient_evidence)."""
     from src.agent_service.app.tools import recipe as R
 
-    alert = _alert("17_equipment_fault_high.json")
+    alert = _alert("28_equipment_fault_high.json")
     t = R._stub_tuning_api(alert)
     assert t is not None
     assert t["parameter_id"] == alert.violations[0].sensor  # 위반 센서를 손잡이 후보로
@@ -326,7 +326,7 @@ def test_recipe_build_payload_carries_knob_map() -> None:
     (knob_map 은 recipe 만 소비 — limit/maintenance 는 LLM 을 안 부르므로 payload 자체가 없다.)"""
     from src.agent_service.app.tools import recipe as R
 
-    alert = _alert("17_equipment_fault_high.json")
+    alert = _alert("28_equipment_fault_high.json")
     payload = json.loads(R.build_payload(alert, tuning=None, knob_map=STUB_KNOB_MAP))
     assert payload["knob_map"] == STUB_KNOB_MAP
 
@@ -335,7 +335,7 @@ def test_build_queries_are_collection_specific() -> None:
     """[1-3] 검색어는 컬렉션별로 다르다 — 지식은 센서 중심 짧게, 사례는 룰+서술 포함(실측 근거)."""
     from src.agent_service.app.tools import recipe as R
 
-    alert = _alert("24_escalate_critical.json")  # C17 Chamber_Temp N3
+    alert = _alert("40_escalate_critical.json")  # C17 Chamber_Temp N3
     kb_q = R.build_kb_query(alert)
     case_q = R.build_case_query(alert)
     assert "C17" in kb_q and "Chamber_Temp" in kb_q
@@ -354,7 +354,7 @@ def test_search_recipe_evidence_empty_on_qdrant_failure(monkeypatch) -> None:
     import src.agent_service.vectordb as V
 
     monkeypatch.setattr(V, "get_qdrant_client", lambda: (_ for _ in ()).throw(ConnectionError("down")))
-    out = P._search_recipe_evidence(_alert("24_escalate_critical.json"))
+    out = P._search_recipe_evidence(_alert("40_escalate_critical.json"))
     assert out == {"kb_hits": [], "cases": []}
 
 
@@ -362,7 +362,7 @@ def test_recipe_payload_carries_kb_hits_and_cases() -> None:
     """[1-3] recipe.build_payload 는 주입된 kb_hits·cases 를 그대로 payload 에 싣는다."""
     from src.agent_service.app.tools import recipe as R
 
-    alert = _alert("24_escalate_critical.json")
+    alert = _alert("40_escalate_critical.json")
     kb = [{"doc_id": "PK-TUNE-TEMP", "text": "온도 축"}]
     cases = [{"doc_id": "CASE-SYN-02147", "text": "C17 드리프트 N3"}]
     payload = json.loads(R.build_payload(alert, kb_hits=kb, cases=cases))
@@ -490,7 +490,7 @@ def test_all_three_tools_call_llm() -> None:
     backend = RoutingBackend(MOCK_BY_TYPE)
     asyncio.run(
         handle_alert(
-            _alert("17_equipment_fault_high.json"),
+            _alert("28_equipment_fault_high.json"),
             SETTINGS,
             backend=backend,
             recipe_inputs=STUB_RECIPE_INPUTS,
@@ -504,7 +504,7 @@ def test_all_three_tools_call_llm() -> None:
 
 def test_tools_reflect_their_own_llm_response() -> None:
     """각 tool 이 **자기 대본**을 받는다 — 병렬 호출에서 응답이 뒤섞이지 않는다."""
-    reports = _run(_alert("17_equipment_fault_high.json"))
+    reports = _run(_alert("28_equipment_fault_high.json"))
     by_type = {r.option_type: r for r in reports}
     assert by_type["recipe_option"].confidence == 0.4
     assert by_type["limit_option"].confidence == 0.45
@@ -519,23 +519,23 @@ def test_recipe_falls_back_when_llm_unparseable() -> None:
     파싱 재시도(D3=2) 소진 → fallback 리포트. 그래도 리포트 3건은 유지되고 report_id 는 정상.
     """
     # 3조수 × (최초 1 + 파싱 재시도 D3=2) = 9회 — 전부 깨진 JSON 이어도 3건은 나온다.
-    reports = _run(_alert("17_equipment_fault_high.json"), responses=["깨진 JSON"] * 9)
+    reports = _run(_alert("28_equipment_fault_high.json"), responses=["깨진 JSON"] * 9)
     assert len(reports) == 3
     recipe = next(r for r in reports if r.option_type == "recipe_option")
     assert recipe.confidence == 0.0
-    assert recipe.report_id == "RCP-20260713-SIMCH1-0017"
+    assert recipe.report_id == "RCP-20260713-SIMCH4-0028"
     assert recipe.escalate_reason is not None
 
 
 # --- replay 소스 무중단 (헌법 6-2) --------------------------------------------
-def test_replay_skips_broken_and_parses_29() -> None:
-    """fixtures 30건 중 파손 1건은 스킵되고 29건만 방출된다 (파이프라인 무중단)."""
+def test_replay_skips_broken_and_parses_all() -> None:
+    """파손 1건(BROKEN)은 스킵되고 나머지만 방출된다 (파이프라인 무중단)."""
     alerts = list(iter_replay_alerts(FIXTURES))
-    assert len(alerts) == 29
+    assert len(alerts) == 45  # 46건 중 파손 1건 제외 (BANDS 6→10 확장, 2026-07-21)
 
 
 def test_replay_end_to_end_report_count() -> None:
-    """관통: 29건 재생 시 게이트 통과 건마다 3건 — 총 리포트 = 통과건수 × 3."""
+    """관통: 전체 재생 시 게이트 통과 건마다 3건 — 총 리포트 = 통과건수 × 3."""
     alerts = list(iter_replay_alerts(FIXTURES))
     gate_open = [a for a in alerts if a.context_score >= 31]
     total = 0
@@ -555,7 +555,7 @@ from agent_service.app.schemas.report import LimitOption, ManualOption  # noqa: 
 def _limit_report(**over) -> LimitOption:
     """가드 입력용 최소 LimitOption — 재설정 수치가 실린 상태가 기본."""
     base = dict(
-        report_id="LIM-20260713-SIMCH1-0017",
+        report_id="LIM-20260713-SIMCH4-0028",
         sensor_id="C11",
         method="sigma",
         center_after=-302.4,
@@ -579,7 +579,7 @@ RECALC_OK = {
 
 def test_limit_stub_recalc_stays_within_reset_cap() -> None:
     """B4-3 대역 스텁은 A2 상한(0.5σ) 이내 값만 낸다 — 스텁이 헌법 상한을 넘으면 안 된다."""
-    recalc = limit_tool._stub_recalc_api(_alert("17_equipment_fault_high.json"))
+    recalc = limit_tool._stub_recalc_api(_alert("28_equipment_fault_high.json"))
     cap = float(SETTINGS.require("limit_engine.reset_delta_max_sigma"))
     assert recalc is not None
     assert abs(recalc["delta_sigma"]) <= cap
@@ -654,7 +654,7 @@ def test_limit_provisional_guard_no_op_when_unknown() -> None:
 # =============================================================================
 def _manual_report(**over) -> ManualOption:
     base = dict(
-        report_id="MNT-20260713-SIMCH1-0017",
+        report_id="MNT-20260713-SIMCH4-0028",
         action="Focus Ring 교체",
         target_component="focus_ring",
         estimated_downtime_h=8.0,
@@ -696,7 +696,7 @@ def test_manual_downtime_guard_keeps_sourced_value() -> None:
 
 def test_manual_query_differs_from_case_query() -> None:
     """error_manual 은 증상 중심(severity 포함), historical_case 는 룰 중심 — 검색어가 다르다."""
-    a = _alert("17_equipment_fault_high.json")
+    a = _alert("28_equipment_fault_high.json")
     assert mnt_tool.build_manual_query(a) != mnt_tool.build_case_query(a)
 
 
@@ -706,7 +706,7 @@ def test_recalc_stub_leaves_delta_pct_null() -> None:
 
     (%는 center 를 분모로 써서 center≈0 센서에서 왜곡됨: 실측 C32 는 0.3σ 가 20% 로 표시됐다.)
     """
-    recalc = limit_tool._stub_recalc_api(_alert("17_equipment_fault_high.json"))
+    recalc = limit_tool._stub_recalc_api(_alert("28_equipment_fault_high.json"))
     assert recalc["delta_pct"] is None
     assert recalc["delta_sigma"] == 0.3
 
@@ -723,7 +723,7 @@ def test_limit_report_carries_sigma_not_pct() -> None:
     가드는 '검문'이지 '채우기'가 아니다 — 값을 싣는 건 LLM 의 몫(규칙1 인용)이고,
     가드는 그 값이 recalc 와 다를 때만 교정한다. 그래서 여기선 값을 실은 대본을 쓴다.
     """
-    alert = _alert("17_equipment_fault_high.json")
+    alert = _alert("28_equipment_fault_high.json")
     recalc = limit_tool._stub_recalc_api(alert)
     cited = json.dumps(
         {
@@ -810,7 +810,7 @@ def test_pairing_logs_survive_db_failure_fast(monkeypatch) -> None:
 
 def test_limit_payload_carries_pairing_logs() -> None:
     """limit payload 에 limit_logs 가 실린다 — '얼마나 바꿨고 섀도가 어땠나'."""
-    alert = _alert("17_equipment_fault_high.json")
+    alert = _alert("28_equipment_fault_high.json")
     logs = [{"correction_id": "LIM-0001", "shadow_false_alarm_reduction_pct": 51.2,
              "shadow_missed_detection": 0}]
     payload = json.loads(limit_tool.build_payload(alert, limit_logs=logs))
@@ -821,7 +821,7 @@ def test_recipe_payload_carries_pairing_logs() -> None:
     """recipe payload 에 recipe_logs 가 실린다 — '무엇을 얼마나 바꿔서 통했나'."""
     from agent_service.app.tools import recipe as recipe_tool
 
-    alert = _alert("17_equipment_fault_high.json")
+    alert = _alert("28_equipment_fault_high.json")
     logs = [{"recipe_correction_id": "RCP-0001", "parameter_id": "C4", "delta_pct": -2.1}]
     payload = json.loads(recipe_tool.build_payload(alert, recipe_logs=logs))
     assert payload["recipe_logs"][0]["parameter_id"] == "C4"
@@ -855,7 +855,7 @@ def test_correction_id_injected_from_recalc(monkeypatch) -> None:
     })
     bogus = json.loads(MOCK_LIMIT_JSON)
     bogus["correction_id"] = "LIM-LLM이-지어낸-값"
-    out = asyncio.run(L.run(_alert("17_equipment_fault_high.json"),
+    out = asyncio.run(L.run(_alert("28_equipment_fault_high.json"),
                             MockBackend([json.dumps(bogus, ensure_ascii=False)]), SETTINGS))
     assert out.correction_id == "LIM-20260713-SIMCH1-0042"  # B 값이 이김
 
@@ -867,7 +867,7 @@ def test_correction_id_null_when_recalc_missing(monkeypatch) -> None:
     monkeypatch.setattr(L, "fetch_recalc", lambda alert, settings: {"center_after": -302.4})
     bogus = json.loads(MOCK_LIMIT_JSON)
     bogus["correction_id"] = "LIM-LLM이-지어낸-값"
-    out = asyncio.run(L.run(_alert("17_equipment_fault_high.json"),
+    out = asyncio.run(L.run(_alert("28_equipment_fault_high.json"),
                             MockBackend([json.dumps(bogus, ensure_ascii=False)]), SETTINGS))
     assert out.correction_id is None
 
@@ -886,7 +886,7 @@ def test_knob_map_carries_measurement_bridge_fields() -> None:
                  "related_sensors": ["C4", "C5", "C48", "C15", "C16"],
                  "cause_effect": "SHAP 가스 유량(C15/C16) 기여 → gas setpoint 조정",
                  "doc_id": "PK-TUNE-GAS"}]
-    payload = R.build_payload(_alert("17_equipment_fault_high.json"), knob_map=knob_map)
+    payload = R.build_payload(_alert("28_equipment_fault_high.json"), knob_map=knob_map)
     assert "related_sensors" in payload and "C16" in payload      # 측정 센서가 LLM 에 도달
     assert "cause_effect" in payload                              # 측정→setpoint 연결도
 

@@ -44,12 +44,20 @@ OUT_DIR = SERVICE_ROOT / "fixtures" / "alerts"
 BASE_TS = datetime(2026, 7, 13, 10, 0, 0, tzinfo=timezone.utc)
 
 # context_score 구간 (B7 게이트 경계 커버)
+# 2026-07-21 6 → 10 확장: 채점 표본이 판정별 5건이라 오답 1건이 20%(전체 5%)를 흔들어
+# 55%~70% 를 구분할 수 없었다(실측 R3~R5b). 판정별 9건(채점 36건)으로 측정 노이즈를 줄인다.
+# ※ 판정은 context_score 와 무관해야 하므로(게이트 역할만), 같은 신호를 여러 번 시행하는
+#   효과 = 측정 반복 → 노이즈 감소. 센서도 idx%3 순환이라 함께 다양해진다.
 BANDS: list[tuple[str, int]] = [
-    ("below_gate", 22),   # < 31 → Agent 미가동(기록만)
+    ("below_gate", 22),   # < 31 → Agent 미가동(기록만). 유일한 게이트 차단 구간
     ("gate_edge", 31),    # 정확히 임계
+    ("low", 38),
     ("warning", 48),
+    ("mid", 55),
     ("elevated", 66),
+    ("upper", 73),
     ("high", 84),
+    ("severe", 90),
     ("critical", 95),
 ]
 

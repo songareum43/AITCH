@@ -46,9 +46,9 @@ def test_exactly_one_broken_and_it_fails() -> None:
         AlertModel.model_validate(json.loads(broken[0].read_text(encoding="utf-8")))
 
 
-def test_thirty_fixtures_total() -> None:
+def test_fixture_total_count() -> None:
     """fixtures는 30건이어야 한다 (DoD)."""
-    assert len(ALL) == 30
+    assert len(ALL) == 46  # BANDS 6→10 확장 (2026-07-21) — 코어 40 + 엣지 6
 
 
 # --- 게이트(B7=31) 분기 --------------------------------------------------------
@@ -67,7 +67,7 @@ def test_gate_at_31_is_open() -> None:
 # --- 파생 헬퍼 ----------------------------------------------------------------
 def test_max_severity_picks_critical() -> None:
     """복수 위반(N1 CRITICAL + N3 WARNING)에서 최고 심각도는 CRITICAL."""
-    a = AlertModel.model_validate(_load("27_edge_multi_violation.json"))
+    a = AlertModel.model_validate(_load("43_edge_multi_violation.json"))
     assert a.max_severity == "CRITICAL"
 
 
@@ -91,7 +91,7 @@ def test_chamber_id_rejects_deprecated_e14() -> None:
 
 def test_trigger_signal_optional_field_preserved() -> None:
     """계약 미정의 optional 필드(trigger_signal)는 있으면 보존된다."""
-    a = AlertModel.model_validate(_load("25_edge_trigger_signal.json"))
+    a = AlertModel.model_validate(_load("41_edge_trigger_signal.json"))
     assert a.trigger_signal is not None
 
 

@@ -50,7 +50,10 @@ EVIDENCE_CARD_RULES = """
 3. evidence 는 2~4개, **서로 다른 source_type 최소 2종**(spc/model/kb/case).
    각 항목은 {source_type, ref, snippet} 세 칸을 모두 채운다.
 4. ref 는 **실존 ID만** (ALERT-… / CASE-… / MAN-… / doc_id). 창작 금지.
-5. counter_evidence 가 없으면 "반증 탐색 실패 — 확신 주의"라고 쓴다.
+5. counter_evidence 는 **claim 을 흔드는 사실**이다. 눈에 띄는 반증이 없더라도
+   "반증 없음"류의 상투구로 채우지 말고, **이 claim 이 틀리려면 무엇이 사실이어야 하는지**를
+   구체적으로 쓴다 (반증 조건). 예: "직전 PM 이 이 창에 포함됐다면 추세는 노후가 아니라 회복이다."
+   불확실성 서술은 counter_evidence 가 아니라 uncertainty 칸에 쓴다.
 6. 근거가 부족해 출처 2종을 못 채우면 **카드를 억지로 만들지 말고 evidence_cards 를 []로 둔다.**
    부실한 카드보다 없는 편이 낫다 — 근거 서술은 rationale 에 이미 실려 있다.
 

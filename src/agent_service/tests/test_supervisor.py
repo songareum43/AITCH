@@ -39,10 +39,10 @@ from test_pipeline_fanout import (  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "alerts"
 SETTINGS = load_settings()
-INCIDENT = "INC-20260713-SIMCH1-0017"
+INCIDENT = "INC-20260713-SIMCH4-0028"
 
 
-def _alert(name: str = "17_equipment_fault_high.json") -> AlertModel:
+def _alert(name: str = "28_equipment_fault_high.json") -> AlertModel:
     return AlertModel.model_validate(json.loads((FIXTURES / name).read_text(encoding="utf-8")))
 
 
@@ -51,15 +51,15 @@ def _reports(*, manual_action=None, limit_center=-302.4) -> list:
     action = "Focus Ring 교체" if manual_action is None else manual_action
     return [
         RecipeOption(
-            report_id="RCP-20260713-SIMCH1-0017", confidence=0.4, rationale="r",
+            report_id="RCP-20260713-SIMCH4-0028", confidence=0.4, rationale="r",
             uncertainty="u", value_proposed=None, escalate_reason="손잡이 아님",
         ),
         LimitOption(
-            report_id="LIM-20260713-SIMCH1-0017", confidence=0.45, rationale="r",
+            report_id="LIM-20260713-SIMCH4-0028", confidence=0.45, rationale="r",
             uncertainty="u", center_after=limit_center,
         ),
         ManualOption(
-            report_id="MNT-20260713-SIMCH1-0017", confidence=0.79, rationale="r",
+            report_id="MNT-20260713-SIMCH4-0028", confidence=0.79, rationale="r",
             uncertainty="u", action=action,
             escalate_reason=None if action else "KB 미커버",
         ),
@@ -75,12 +75,12 @@ def _brief(**rec_over) -> SupervisorBrief:
     )
     base.update(rec_over)
     return SupervisorBrief(
-        report_id="SUP-20260713-SIMCH1-0017", incident_id=INCIDENT,
-        chamber_id="SIM_CH_1", context_score=84,
+        report_id="SUP-20260713-SIMCH4-0028", incident_id=INCIDENT,
+        chamber_id="SIM_CH_4", context_score=84,
         parallel_options={
-            "recipe_option": {"report_id": "RCP-20260713-SIMCH1-0017", "confidence": 0.4},
-            "limit_option": {"report_id": "LIM-20260713-SIMCH1-0017", "confidence": 0.45},
-            "manual_option": {"report_id": "MNT-20260713-SIMCH1-0017", "confidence": 0.79},
+            "recipe_option": {"report_id": "RCP-20260713-SIMCH4-0028", "confidence": 0.4},
+            "limit_option": {"report_id": "LIM-20260713-SIMCH4-0028", "confidence": 0.45},
+            "manual_option": {"report_id": "MNT-20260713-SIMCH4-0028", "confidence": 0.79},
         },
         supervisor_recommendation=base,
     )
@@ -208,7 +208,7 @@ def test_scrap_guard_downgrades_when_prediction_below_threshold() -> None:
 
     2026-07-21 Round4 실측 재현: predicted_c65 1210 인데 LLM 이 '임계 초과 추정'이라며 SCRAP.
     """
-    alert = _alert("14_equipment_fault_gate_edge.json")  # predicted_c65 = 1210
+    alert = _alert("22_equipment_fault_gate_edge.json")  # predicted_c65 = 1210
     out = sup.enforce_scrap_guard(_brief_scrap(), alert, SETTINGS)
     assert out.wafer_disposition.recommendation == "HOLD"
     assert "SCRAP 조건 미충족" in (out.wafer_disposition.reason or "")
@@ -258,15 +258,15 @@ SUP_JSON = json.dumps(
         "suspected_root_causes": ["C32 단발 급변 [SPC]"],
         "parallel_options": {
             "recipe_option": {
-                "report_id": "RCP-20260713-SIMCH1-0017", "action": "없음",
+                "report_id": "RCP-20260713-SIMCH4-0028", "action": "없음",
                 "feasibility": "N/A", "confidence": 0.4, "rejected_because": "손잡이 축 아님",
             },
             "limit_option": {
-                "report_id": "LIM-20260713-SIMCH1-0017", "action": "재설정",
+                "report_id": "LIM-20260713-SIMCH4-0028", "action": "재설정",
                 "feasibility": "HIGH", "confidence": 0.45, "rejected_because": "추세 근거 약함",
             },
             "manual_option": {
-                "report_id": "MNT-20260713-SIMCH1-0017", "action": "Focus Ring 교체",
+                "report_id": "MNT-20260713-SIMCH4-0028", "action": "Focus Ring 교체",
                 "feasibility": "LOW", "confidence": 0.79,
             },
         },
@@ -308,12 +308,12 @@ def test_pipeline_yields_three_reports_and_one_brief() -> None:
 def test_brief_report_id_is_stamped_not_llm_value() -> None:
     """LLM 이 지어낸 report_id·incident_id 는 버리고 우리가 스탬프한다 (6-4·결정성)."""
     _, brief = _run_brief(_alert())
-    assert brief.report_id == "SUP-20260713-SIMCH1-0017"
+    assert brief.report_id == "SUP-20260713-SIMCH4-0028"
     assert "지어낸" not in brief.report_id
     assert brief.incident_id == INCIDENT
     # chamber_id 는 alert 에서 승계 — LLM 이 SIM_CH_9 라고 우겨도 무시한다.
     # 틀린 챔버가 실리면 엔지니어가 엉뚱한 설비를 연다(헌법 1-4: Incident 는 챔버 1개).
-    assert brief.chamber_id == "SIM_CH_1"
+    assert brief.chamber_id == "SIM_CH_4"
 
 
 def test_gate_closed_yields_no_brief() -> None:
@@ -339,14 +339,14 @@ def test_brief_falls_back_when_llm_unparseable() -> None:
         )
     )
     assert brief.supervisor_recommendation.verdict == "escalate"
-    assert brief.report_id == "SUP-20260713-SIMCH1-0017"
+    assert brief.report_id == "SUP-20260713-SIMCH4-0028"
 
 
 def test_summarize_report_drops_evidence_cards() -> None:
     """Brief 입력은 요약 — evidence_cards 등 무거운 필드는 싣지 않는다(payload 크기)."""
     s = sup.summarize_report(_reports()[1])
     assert "evidence_cards" not in s
-    assert s["report_id"] == "LIM-20260713-SIMCH1-0017"
+    assert s["report_id"] == "LIM-20260713-SIMCH4-0028"
     assert s["center_after"] == -302.4
 
 
