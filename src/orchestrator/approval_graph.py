@@ -90,18 +90,22 @@ def build_correction_payload(incident_id: str, option: Optional[str],
     ctype = t["correction_type"]
     payload = {"incident_id": incident_id, "correction_type": ctype, "effective_from": None,
                "sensor": None, "limit_version": None,          # limit형 (계약 §6)
+               "correction_id": None,                           # limit형 — limit_corrections PK (B apply_approved 참조, 2026-07-21)
                "parameter_id": None, "delta_pct": None,         # recipe형
+               "recipe_correction_id": None,                    # recipe형 — recipe_corrections PK (대칭)
                "value_proposed": modified_value}                # 수정 승인 시 엔지니어 값 우선
     if ctype == "limit":
         la = report.get("limit_analysis") or {}
         payload["sensor"] = la.get("sensor")
         payload["limit_version"] = la.get("limit_version_current")
+        payload["correction_id"] = la.get("correction_id")      # B 채번 승계 — 재채번 금지 (헌법 6-4)
         if payload["value_proposed"] is None:
             payload["value_proposed"] = la.get("center_proposed")
     else:  # recipe
         rt = report.get("recipe_tuning") or {}
         payload["parameter_id"] = rt.get("parameter_id")
         payload["delta_pct"] = rt.get("delta_pct")
+        payload["recipe_correction_id"] = rt.get("recipe_correction_id")
         if payload["value_proposed"] is None:
             payload["value_proposed"] = rt.get("value_proposed")
     return payload

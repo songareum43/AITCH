@@ -2,7 +2,7 @@
 능동형 제조 AI 플랫폼 v4 — 고속 실무형 모델 추출 스크립트 (export_realistic_model.py)
 
 experiment_results.md 에 기록된 Realistic Advanced Pipeline (RMSE 76.12)의
-최적 피처 리스트 및 하이퍼파라미터를 사용하여 단 1회 학습 후 models/ 폴더에 저장합니다.
+최적 피처 리스트 및 하이퍼파라미터를 사용하여 단 1회 학습 후 models/v1/ 폴더에 저장합니다 (헌법 4-1).
 
 Optuna 탐색 및 Feature Ablation을 생략하므로 약 1~2분 내에 추출이 완료됩니다.
 """
@@ -42,8 +42,8 @@ warnings.filterwarnings('ignore')
 # ---------------------------------------------------------------------------
 BASE_DIR = Path(__file__).resolve().parent
 DATA_PATH = BASE_DIR / "Data" / "문제1(하)" / "train_data.csv"
-MODELS_DIR = BASE_DIR / "models"
-MODELS_DIR.mkdir(exist_ok=True)
+MODELS_DIR = BASE_DIR / "models" / "v1"   # 헌법 4-1: 버전 디렉토리 (v1 = 초기 모델, 덮어쓰기 금지)
+MODELS_DIR.mkdir(parents=True, exist_ok=True)
 
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 print(f"[Start] 실무형 모델 고속 추출 시작 (Device: {device})")
