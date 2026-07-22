@@ -308,10 +308,11 @@ class SpcConsumer:
     def _commit(self, buf: dict) -> None:
         """flush된 웨이퍼의 마지막 offset까지 커밋 (at-least-once).
 
-        `fdc.raw`는 wafer_id 키 파티셔닝이라 한 웨이퍼의 row는 한 파티션에 모인다 —
-        따라서 이 커밋은 파티션 정합적이다. 다만 **같은 파티션에 더 낮은 offset의 다른
-        웨이퍼가 in-flight면 그 구간이 건너뛰어질 수 있다**. per-partition min un-flushed
-        offset 관리와 재전달 중복 feed 멱등은 B7-1 범위.
+        `fdc.raw`는 **chamber_id 키 파티셔닝**(B 요청·PM 반영 2026-07-22)이라 한 챔버의 모든
+        웨이퍼가 **한 파티션에 시간순으로** 모인다. 컨슈머가 챔버 웨이퍼를 순서대로 처리하므로
+        이 커밋(마지막 flush 웨이퍼 offset까지)은 정합적이다 — 과거 `wafer_id` 키에서 걱정하던
+        "같은 파티션 저-offset 웨이퍼 건너뜀"은 **chamber 키로 해소**(챔버=파티션=순서 보장).
+        재전달 중복 feed 멱등만 B7-1 범위로 남는다.
         """
         if buf["last_msg"] is None:
             return

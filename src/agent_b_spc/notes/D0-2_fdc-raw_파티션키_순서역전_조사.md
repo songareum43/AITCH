@@ -7,7 +7,7 @@
 | **발견자** | 송아름(B) |
 | **성격** | 발견 + **PM 소유 코드(`src/simulator/`) 변경 요청** — B 코드로는 해결 불가 |
 | **영향 범위** | B(Nelson 판정), A(`agent_a_mlops`도 `fdc.raw` 구독 — 순서 가정 점검 필요) |
-| **상태** | B 영역 조사 기록. PM 공유(카톡) → 방향 확정 시 `docs/adr/TSR-` 승격은 PM 재량 |
+| **상태** | ✅ **해결됨 (2026-07-22)** — PM이 `key=chamber_id`로 반영(upstream/dev PR #32). 제안(§5)이 그대로 실현. |
 
 > ⚠️ 이 노트는 B 소유 영역(`src/agent_b_spc/notes/`) 기록이다. 정식 팀 TSR(`docs/adr/`)
 > 승격 여부·자리는 PM이 정한다 (헌법 3-1 `docs/` PM 소유 vs 8장 TSR 1인 머지 예외의

@@ -810,6 +810,22 @@ def test_correction_uses_transaction(monkeypatch):
     assert c.engine.begins == 1                     # begin() 한 번 (한 트랜잭션)
 
 
+def test_correction_handles_full_orchestrator_payload(monkeypatch):
+    """실 orchestrator 페이로드(build_correction_payload limit형) 관통 — PM correction_id 반영(2026-07-22).
+
+    correction_type·correction_id만 쓰고 나머지(sensor·limit_version·effective_from·delta_pct)는
+    .get()으로 무시 → 실제 페이로드 형태에 견고. gate 점등 실증.
+    """
+    c, apply_calls, _ = _corr_consumer(monkeypatch)
+    payload = {"incident_id": "INC-20260722-SIM_CH_3-01", "correction_type": "limit",
+               "effective_from": None, "sensor": "C11", "limit_version": "v5",
+               "correction_id": "LIM-20260722-SIM_CH_3-01",
+               "parameter_id": None, "delta_pct": None}   # 계약 §6 limit형 전체 형태
+    ok = c._handle_correction(payload)
+    assert ok is True
+    assert apply_calls == [("CONN", "LIM-20260722-SIM_CH_3-01")]   # correction_id 정확 추출
+
+
 # ── B5-1a-L3: 실 DB commit→reload 왕복 (skipif) ─────────────────────
 # ⚠️ 이 테스트만 commit 함 — reload_limits가 loader.load(engine)로 새 커넥션 재로드라
 #    apply가 commit돼야 새 버전이 가시(READ COMMITTED). teardown으로 시드 행 삭제.
