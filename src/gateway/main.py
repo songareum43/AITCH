@@ -41,6 +41,9 @@ SSE_INTERVAL_SEC = PARAMS["operations"]["dashboard_poll_sec"]  # E5
 
 app = FastAPI(title="AITCH Gateway", version="0.1.0")
 
+from .predictions_router import router as predictions_router
+app.include_router(predictions_router)
+
 # 개발 편의: Vite dev 서버 허용 (배포 시 도메인 고정)
 app.add_middleware(
     CORSMiddleware,
