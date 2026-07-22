@@ -124,6 +124,32 @@ services:
       timeout: 5s
       retries: 5
 
+  # ---------------------------------------------------------------------------
+  # 5. 예측 DB sink (팀원 A — fdc.prediction·fdc.actual → wafer_predictions)  [2026-07-23 추가]
+  # ---------------------------------------------------------------------------
+  # ⚠ docker-compose 는 PM/인프라 소유(헌법 3-1) — 본 서비스 등재는 PM 리뷰 대상.
+  #   Dockerfile 부재로 python:3.12-slim + 소스 볼륨(ro) + 최소 의존 설치(데모).
+  #   sink 는 stdlib + confluent-kafka + psycopg2 만 필요(lean85_pipeline 미import).
+  #   운영 전환 시 Dockerfile 빌드 이미지 권장(매 기동 pip 회피).
+  prediction-sink:
+    image: python:3.12-slim
+    container_name: fdc-prediction-sink
+    working_dir: /app
+    volumes:
+      - ./:/app:ro
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9093       # 내부 리스너 (호스트 실행 시는 localhost:9092)
+      DATABASE_URL: postgresql://fdc_admin:fdc_pass_2026@postgres:5432/fdc_platform
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    command: >
+      sh -c "pip install --no-cache-dir confluent-kafka psycopg2-binary &&
+             python src/agent_a_mlops/prediction_sink.py"
+    restart: unless-stopped
+
 volumes:
   # kafka_data:
   pg_data:
