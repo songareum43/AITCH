@@ -56,8 +56,27 @@ M2 관통에서 Brief 3건 중 1건이 게이트 앞에서 사라집니다.
 SELECTABLE = set(OPTION_KEYS) | {None}     # escalate 는 verdict 로 판별
 ```
 
-그리고 **소비자는 `selected` 가 아니라 `verdict` 로 분기**해 주시면 안전합니다 —
-`verdict` 는 null 인 경우에도 항상 채워지고, 4지선다 enum이 정본입니다.
+그리고 라우팅은 **`selected` 단독이 아니라 `verdict` 와 함께** 봐 주세요.
+`selected` 만 보면 아래 ①과 ②가 구분되지 않는데, **엔지니어가 할 일이 다릅니다.**
+
+| # | `verdict` | `selected` | 뜻 | 엔지니어가 할 일 |
+|---|---|---|---|---|
+| ① | `escalate` | `null` | 원인을 앞 3개로 못 좁힘 (헌법 1-4 "모두 아닌가") | **원인 조사부터** — 근거 패키지 |
+| ② | `escalate` 외 | `null` | **원인은 확정**, 조치안만 실행 불가 | 수치 보완·수동 조치. 원인 조사 불필요 |
+| ③ | 무엇이든 | 옵션 1종 | 실행 가능 | 정상 승인 요청 |
+
+②를 ①로 뭉치면 **시스템이 이미 해낸 판정이 버려집니다.** 실측에서 가드② 6건 중
+5건이 `baseline_aging`, 1건이 `process_shift` 였습니다 — 정비팀이 아니라 SPC 담당이
+볼 건이고, 원인 조사를 다시 시킬 이유가 없는 건들입니다.
+
+```python
+# 참고 구현 — selected 로 드랍 판정하지 않기
+if verdict not in VERDICTS: drop()          # verdict 는 항상 채워짐 (필수 검증은 여기서)
+sel = rec.get("selected")                   # None 가능 — 위반 아님
+route = "승인요청" if sel else ("원인미상" if verdict == "escalate" else "실행불가")
+```
+
+> 상세는 라이브러리 **§4-1** (2026-07-22 신설)에 표·예시 JSON과 함께 넣어두었습니다.
 
 ## 참고 — 같이 확인하면 좋을 것 2건
 

@@ -318,7 +318,33 @@ null 이 되는 경우는 **세 가지이며 전부 정상 동작**이다 (오�
 > ⚠️ **소비자는 `selected = null` 을 스키마 위반으로 드랍하면 안 된다.**
 > 2026-07-22 실측(라운드7c, Brief 41건): null **15건 = 37%** (escalate 8 · 가드② 6 · fallback 1).
 > ADR-31 드랍 기준(>10%)을 크게 넘으므로, null 을 위반으로 처리하면 Brief 3건 중 1건이 사라진다.
-> `verdict` 는 null 인 경우에도 **항상 채워진다** — 소비자는 `selected` 가 아니라 `verdict` 로 분기하라.
+> `verdict` 는 null 인 경우에도 **항상 채워진다**.
+
+#### 소비자 라우팅 — `selected` 단독이 아니라 `verdict` 와 **함께** 본다
+
+`selected` 하나만 보면 아래 ②와 ①이 구분되지 않는다. 둘은 **엔지니어가 할 일이 다르다.**
+
+| # | `verdict` | `selected` | 이 Brief 가 말하는 것 | 보내야 할 곳 / 엔지니어가 할 일 |
+|---|---|---|---|---|
+| ① | `escalate` | `null` | **원인을 앞 3개로 좁히지 못했다** (헌법 1-4 "모두 아닌가") | 공정 검토 — 근거 패키지 전달. **원인 조사부터** |
+| ② | `escalate` **외** | `null` | **원인은 확정**했으나 그 조치안이 실행 불가 (가드 ①/② 강등) | 수치 보완·수동 조치. **원인 조사는 이미 끝났다** |
+| ③ | 무엇이든 | 옵션 3종 중 하나 | 실행 가능한 안이 있다 | 정상 승인 요청 |
+
+**②를 ①로 뭉치면 시스템이 이미 해낸 판정을 버리게 된다.** 예: `verdict=baseline_aging` +
+`selected=null` 은 *"기준선 노후로 판단했고, 다만 재설정 수치가 성립하지 않는다"* 는 뜻이다 —
+정비팀이 아니라 SPC 담당이 볼 건이고, 원인 조사를 다시 시킬 이유가 없다.
+(2026-07-22 실측: 가드② 6건 중 5건이 `baseline_aging`, 1건이 `process_shift`)
+
+```python
+# 소비자 참고 구현 — selected 로 드랍 판정하지 말 것
+if brief["supervisor_recommendation"]["verdict"] not in VERDICTS:
+    drop()                                   # verdict 는 항상 있어야 한다 (필수)
+sel = brief["supervisor_recommendation"]["selected"]      # None 가능 — 위반 아님
+if sel is None:
+    route = "원인미상" if verdict == "escalate" else "실행불가"
+else:
+    route = "승인요청"
+```
 
 ```jsonc
 // escalate 예시 — 실행안 없이 근거 패키지만 넘긴다
