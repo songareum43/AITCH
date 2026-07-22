@@ -27,7 +27,7 @@
 |---|---------|-----------|------|
 | B1 | TTTM Warning / Critical | **2.0 / 3.0** | 기획서 기존값 유지 |
 | B2 | TTTM 참조 | **동일 공정 챔버 분포 비교(Box Plot, fleet median 정량화)** + 자기 Qual 스냅샷 절대 비교 (지정 golden 챔버 없음) | **멘토 확인 완료** — 현업 방식 |
-| B3 | 역방향 룰 발동 | **동시 이탈 챔버 ≥ 4/6 (과반)** 🔧 | "N-1대 이탈 → 참조 의심"의 실용 근사. 오탐 많으면 5/6 상향, 미탐이면 3/6 하향 (멀티챔버 시나리오로 튜닝 — B) |
+| B3 | 역방향 룰 발동 | **동시 이탈 챔버 ≥ 3/4 (과반)** 🔧 | "N-1대 이탈 → 참조 의심"의 실용 근사. 오탐 많으면 4 상향, 미탐이면 2 하향 (멀티챔버 시나리오로 튜닝 — B). *(2026-07-21 4챔버 전환 반영 — 구 4/6·5/6·3/6. 4/4는 만장일치라 과반 재정의, 출처: B)* |
 | B4 | Drift Score threshold | **0.7 (초기)** → ROC 기반 재산출 🔧 | R2 완화 전략 (기획서). ⚠️ **AE anomaly score(C6, A 권한)와 별개 신호** (Drift = 장기 분포 이동용) — 신호 주체·용도 A와 정렬 필요 |
 | B5 | Incident 병합 시간창 | **같은 chamber, 최근 20 wafer 내** | 시간(30분) 기준은 배속과 충돌 — wafer 수 기준 |
 | B6 | Incident reopen 판정(verifying) | **조치 후 30 wafer 내 동일 센서·룰 재발** | 섀도 표본과 정렬 |
@@ -130,6 +130,7 @@
 | C2 | ✅ **σ-갭으로 교체 확정 (2026-07-11 회의)** | params.yaml `pass_sigma_gap_max: 3.0` 반영 완료 |
 | B 신규 9종 (trim~time_gap + pred_weight) | ✅ **등재 (2026-07-10 PM 승인)** | 출처: B 목록 — spc 섹션. ~~q_low/q_high는 결정 A 구현 착수 시 B 추가~~ → **✅ 등재 (2026-07-12 B)**: q_low 0.00135 / q_high 0.99865 (±3σ 등가 — KEEP\* 분위수 조합②) |
 | TTTM 신규 2종 (B4-2) | ✅ **등재 (2026-07-14 PM, 출처: B)** | `tttm_window_wafers: 20` — fleet median rolling window (Incident 병합창 20 정합) / `tttm_window_min_fill: 10` — warmup 최소 충전(⌈W/2⌉), 미충전 챔버 판정 유예. params.yaml·코드는 B 직접 반영 |
+| wafer flush 안전망 (D0-2) | ✅ **등재 (2026-07-21 PM, 출처: B)** | `wafer_idle_flush_sec: 30` **[잠정]** — 웨이퍼 완성 tail flush 임계(초). 종료 마커 부재로 "다음 웨이퍼 시작(경계 감지)"이 1차 신호이고, 이 키는 마지막 웨이퍼·유휴 구간용 안전망. dry-run 실측(행間 0.05s·웨이퍼間 1.75s) 대비 안전하나 **실장비 사이클 기준 확정값 재확인 필요**. params.yaml·코드는 B 직접 반영 |
 | incident 신규 2종 (P4-3, PM 권한) | ✅ **등재 (2026-07-13 PM)** | `merge_gap_sec: 300` — 그루퍼 병합축(시간): mock timestamp=wall-clock이라 wafer 창(B5) literal 불가 → dev 시간축, 실물 정합식 ≈ merge_window_wafers×86400/231 (mock 캐던스 실측 후 튜닝). `initial_lifecycle: open` — 신규 incident 초기 상태 (open→analyzing→pending→actioned→verifying→closed) |
 | D1~D6 | ✅ **확정 (C 신은비, 2026-07-06)** | |
 | D7·D8 | ✅ **확정 (C 벤치 2026-07-09~11)** | **D7 = bge-m3 hybrid**(골든셋 47문항 MRR 0.901 1위, Qwen3-4B 0.887·KORPatent 0.808 탈락) / **D8 = 13,481청크 시딩 완료** (목표 1만 3주 선행). params.yaml 반영 완료 |
