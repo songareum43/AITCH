@@ -1,0 +1,381 @@
+"""provisional_mode 테스트 (B6-3-a — 가한계 진입 순수 상태머신).
+
+전부 순수(DB·Kafka 없이): 부작용(writer·reload·tttm·persist)은 주입 mock.
+스펙: specs/B6-3-a_가한계진입_스펙플랜.md · 공유모델 specs/B6-3_가한계_overview.md.
+"""
+from __future__ import annotations
+
+import pytest
+
+from src.agent_b_spc import provisional_mode as pm
+from src.agent_b_spc.provisional_mode import Phase, ProvisionalConfig, ProvisionalMode
+
+
+def _cfg(provisional_k=5.0, seasoning_quiet=10, seasoning_loud=1000, k_sigma=3.0):
+    return ProvisionalConfig(provisional_k=provisional_k, seasoning_quiet=seasoning_quiet,
+                             seasoning_loud=seasoning_loud, k_sigma=k_sigma)
+
+
+# ── Pass 1: config · Phase enum · 골격 ──────────────────────────────
+
+def test_config_loads_from_params():
+    """A7·provisional_k 로드 (limit_engine 절, B 소유)."""
+    cfg = ProvisionalConfig.load()
+    assert cfg.provisional_k == 5.0                  # B6-3 광폭 배수 (실측 대기)
+    assert cfg.seasoning_quiet == 10                 # A7 조용
+    assert cfg.seasoning_loud == 1000                # A7 v2 요란 = Phase 1 기간
+    assert cfg.k_sigma == 3.0                        # σ_ref 역산용
+
+
+def test_phase_enum_has_four_states():
+    """3단계 + 신호/정상 = PHASE_0·PHASE_1·AWAITING_PHASE2·NORMAL."""
+    assert {Phase.PHASE_0, Phase.PHASE_1, Phase.AWAITING_PHASE2, Phase.NORMAL}
+    assert Phase.PHASE_0 != Phase.NORMAL             # 구분됨
+
+
+def test_unknown_chamber_is_normal():
+    """PM 전(미지 챔버) → NORMAL (억제 아님)."""
+    p = ProvisionalMode(_cfg())
+    assert p.get_phase("SIM_CH_1") == Phase.NORMAL
+
+
+def test_get_phase_reflects_state():
+    """상태 세팅 시 get_phase 반영 (골격 — 내부 상태 노출)."""
+    p = ProvisionalMode(_cfg())
+    p._state["SIM_CH_1"] = {"phase": Phase.PHASE_0}
+    assert p.get_phase("SIM_CH_1") == Phase.PHASE_0
+
+
+# ── Pass 2: on_pm(Phase 0·멱등) · on_qual_verdict(quiet→NORMAL) ──────
+
+def _persisted():
+    """persist 주입 mock — 호출된 (chamber, state 스냅샷) 기록."""
+    calls = []
+    return calls, lambda ch, st: calls.append((ch, dict(st)))
+
+
+def test_on_pm_enters_phase_0():
+    """pm_count↑ → Phase 0 억제 + 카운터/버퍼 초기화 + persist."""
+    calls, persist = _persisted()
+    p = ProvisionalMode(_cfg(), persist=persist)
+    p.on_pm("SIM_CH_1", 5)
+    assert p.get_phase("SIM_CH_1") == Phase.PHASE_0
+    st = p._state["SIM_CH_1"]
+    assert st["post_pm_count"] == 0 and st["last_pm_count"] == 5
+    assert calls[-1][0] == "SIM_CH_1"                # persist 호출
+
+
+def test_on_pm_idempotent_on_duplicate_or_past():
+    """멱등(Review1) — 같은/과거 pm_count 재전달 → 무시(카운터 리셋 방지)."""
+    p = ProvisionalMode(_cfg())
+    p.on_pm("SIM_CH_1", 5)
+    p._state["SIM_CH_1"]["post_pm_count"] = 300       # 진행 중이라 가정
+    p.on_pm("SIM_CH_1", 5)                            # 중복(같은 pm_count)
+    p.on_pm("SIM_CH_1", 4)                            # 과거
+    assert p._state["SIM_CH_1"]["post_pm_count"] == 300   # 리셋 안 됨
+
+
+def test_on_pm_new_cycle_resets():
+    """새 PM(pm_count 증가) → 카운터 리셋 + Phase 0 재진입."""
+    p = ProvisionalMode(_cfg())
+    p.on_pm("SIM_CH_1", 5)
+    p._state["SIM_CH_1"]["post_pm_count"] = 300
+    p.on_pm("SIM_CH_1", 6)                            # 새 PM
+    assert p._state["SIM_CH_1"]["post_pm_count"] == 0 and p.get_phase("SIM_CH_1") == Phase.PHASE_0
+
+
+def test_on_qual_quiet_returns_to_normal():
+    """조용 verdict → provisional 미진입, NORMAL 복귀 + 경계=10(정보)."""
+    calls, persist = _persisted()
+    p = ProvisionalMode(_cfg(), persist=persist)
+    p.on_pm("SIM_CH_1", 5)
+    p.on_qual_verdict("SIM_CH_1", "quiet")
+    assert p.get_phase("SIM_CH_1") == Phase.NORMAL
+    assert p._state["SIM_CH_1"]["boundary"] == 10    # A7 조용
+
+
+def test_on_qual_verdict_phase_guard():
+    """멱등·phase 가드(Review F) — PHASE_0 아니면 verdict 무시."""
+    p = ProvisionalMode(_cfg())
+    p.on_pm("SIM_CH_1", 5)
+    p.on_qual_verdict("SIM_CH_1", "quiet")           # → NORMAL
+    p.on_qual_verdict("SIM_CH_1", "loud")            # PHASE_0 아니라 무시
+    assert p.get_phase("SIM_CH_1") == Phase.NORMAL   # loud 무시됨
+
+
+def test_on_qual_verdict_unknown_chamber_noop():
+    """PM 없이 verdict만 → phase 가드로 no-op (크래시 X)."""
+    p = ProvisionalMode(_cfg())
+    p.on_qual_verdict("SIM_CH_9", "loud")            # 상태 없음
+    assert p.get_phase("SIM_CH_9") == Phase.NORMAL
+
+
+# ── Pass 3: loud → 광폭 provisional (인코딩·seam·중심 자체산출) ──────
+
+_GK_S = ("SIM_CH_1", "C6_0", 4, "settled", "C11")     # sigma 그룹
+_GK_Q = ("SIM_CH_1", "C6_0", 5, "settled", "C31")     # quantile 그룹
+_GK_OTHER = ("SIM_CH_2", "C6_0", 4, "settled", "C11")  # 다른 챔버
+
+
+def _limits():
+    return {
+        _GK_S: {"center": 100.0, "sigma": 10.0, "ucl": 130.0, "lcl": 70.0,
+                "method": "sigma", "limit_version": "v1"},
+        _GK_Q: {"center": 0.0, "sigma": 1.0, "ucl": 3.0, "lcl": -3.0,
+                "method": "quantile", "limit_version": "v1"},
+        _GK_OTHER: {"center": 50.0, "sigma": 5.0, "ucl": 65.0, "lcl": 35.0,
+                    "method": "sigma", "limit_version": "v1"},
+    }
+
+
+class _FakeWriter:
+    def __init__(self):
+        self.rows = None
+        self.calls = 0
+
+    def write_provisional(self, rows):
+        self.rows = rows
+        self.calls += 1
+
+
+class _FakeTTTM:
+    def __init__(self):
+        self.excluded = None
+
+    def set_excluded(self, s):
+        self.excluded = set(s)
+
+
+def _pmode(**over):
+    reloads = []
+    w, t = _FakeWriter(), _FakeTTTM()
+    kw = dict(limits=_limits(), writer=w, tttm=t, reload_fn=lambda: reloads.append(1))
+    kw.update(over)
+    p = ProvisionalMode(_cfg(), **kw)
+    return p, w, t, reloads
+
+
+def _enter_loud(p, chamber="SIM_CH_1", pm=5):
+    p.on_pm(chamber, pm)
+    p.on_qual_verdict(chamber, "loud")
+
+
+def test_loud_enters_phase_1_with_boundary():
+    """요란 → Phase 1 + 경계=1000(A7 v2)."""
+    p, w, t, _ = _pmode()
+    _enter_loud(p)
+    assert p.get_phase("SIM_CH_1") == Phase.PHASE_1
+    assert p._state["SIM_CH_1"]["boundary"] == 1000
+
+
+def test_loud_calls_seams_in_order():
+    """광폭 write → reload → set_excluded(union) 호출."""
+    p, w, t, reloads = _pmode()
+    _enter_loud(p)
+    assert w.calls == 1 and len(reloads) == 1
+    assert t.excluded == {"SIM_CH_1"}                # union (첫 챔버)
+
+
+def test_provisional_sigma_encoding():
+    """★σ그룹: 광폭을 sigma 컬럼에 인코딩 (Nelson from_limit이 sigma로 판정)."""
+    p, w, t, _ = _pmode()
+    _enter_loud(p)
+    row = next(r for r in w.rows if r["group_key"] == _GK_S)
+    # σ_ref=10, provisional_k=5 → half=50 · sigma_prov=5/3·10
+    assert row["method"] == "sigma"
+    assert row["sigma"] == pytest.approx(5 / 3 * 10)          # provisional_k/3·σ_ref
+    assert row["ucl"] == pytest.approx(150.0) and row["lcl"] == pytest.approx(50.0)  # center±half
+    assert row["center"] == 100.0                            # 버퍼 없음 → old_center
+    # Nelson from_limit(center, sigma_prov): 3σ = center + 3·sigma_prov = center+half
+    assert row["center"] + 3 * row["sigma"] == pytest.approx(row["ucl"])
+
+
+def test_provisional_quantile_encoding():
+    """분위수그룹: 광폭을 ucl·lcl에 인코딩 (Nelson from_quantile) · sigma 승계."""
+    p, w, t, _ = _pmode()
+    _enter_loud(p)
+    row = next(r for r in w.rows if r["group_key"] == _GK_Q)
+    # σ_ref=(3−(−3))/(2·3)=1 · half=5·1=5
+    assert row["method"] == "quantile"
+    assert row["ucl"] == pytest.approx(5.0) and row["lcl"] == pytest.approx(-5.0)   # center±half
+    assert row["sigma"] == 1.0                               # 참고통계 승계
+
+
+def test_center_from_phase0_buffer():
+    """중심 자체산출(Review G) — Phase 0 버퍼 n≥min_n이면 버퍼 평균."""
+    p, w, t, _ = _pmode()
+    p.on_pm("SIM_CH_1", 5)
+    p._phase0_center["SIM_CH_1"][_GK_S] = [505.0, 5]         # sum=505, n=5 → mean=101
+    p.on_qual_verdict("SIM_CH_1", "loud")
+    row = next(r for r in w.rows if r["group_key"] == _GK_S)
+    assert row["center"] == pytest.approx(101.0)             # 버퍼 평균 (old 100 아님)
+    assert row["ucl"] == pytest.approx(151.0)                # 101+half(50)
+
+
+def test_center_fallback_when_buffer_insufficient():
+    """데이터 부족(n<min_n) → old_center fallback (크래시 X, Review2)."""
+    p, w, t, _ = _pmode()
+    p.on_pm("SIM_CH_1", 5)
+    p._phase0_center["SIM_CH_1"][_GK_S] = [100.0, 1]         # n=1 < min_n=3
+    p.on_qual_verdict("SIM_CH_1", "loud")
+    row = next(r for r in w.rows if r["group_key"] == _GK_S)
+    assert row["center"] == 100.0                            # old_center
+
+
+def test_make_provisional_only_this_chamber():
+    """_make_provisional은 해당 챔버 그룹만 (타 챔버 gk 제외)."""
+    p, w, t, _ = _pmode()
+    _enter_loud(p, chamber="SIM_CH_1")
+    gks = {r["group_key"] for r in w.rows}
+    assert _GK_OTHER not in gks and {_GK_S, _GK_Q} <= gks
+
+
+def test_set_excluded_union_across_chambers():
+    """2챔버 순차 요란 → set_excluded는 union (첫 챔버 제외 보존, Review B)."""
+    p, w, t, _ = _pmode()
+    _enter_loud(p, chamber="SIM_CH_1", pm=5)
+    _enter_loud(p, chamber="SIM_CH_2", pm=5)
+    assert t.excluded == {"SIM_CH_1", "SIM_CH_2"}            # 둘 다 (교체 시맨틱 대비)
+
+
+# ── Pass 4: on_wafer (A7 카운터·wafer dedup·중심 축적·Phase 2 신호) ──
+
+from collections import namedtuple
+
+_Pt = namedtuple("_Pt", "group_key value")
+
+
+def test_on_wafer_counts_post_pm():
+    """wafer마다 post_pm_count +1 (Phase 0)."""
+    p, w, t, _ = _pmode()
+    p.on_pm("SIM_CH_1", 5)
+    p.on_wafer("SIM_CH_1", "W1", [_Pt(_GK_S, 100.0)])
+    p.on_wafer("SIM_CH_1", "W2", [_Pt(_GK_S, 100.0)])
+    assert p._state["SIM_CH_1"]["post_pm_count"] == 2
+
+
+def test_on_wafer_dedup_same_wafer_id():
+    """같은 wafer_id 중복 유입 → +1 안 함 (재전달 방어)."""
+    p, w, t, _ = _pmode()
+    p.on_pm("SIM_CH_1", 5)
+    p.on_wafer("SIM_CH_1", "W1", [_Pt(_GK_S, 100.0)])
+    p.on_wafer("SIM_CH_1", "W1", [_Pt(_GK_S, 100.0)])       # 중복
+    assert p._state["SIM_CH_1"]["post_pm_count"] == 1
+
+
+def test_on_wafer_wafer_unit_not_per_point():
+    """★한 wafer에 그룹 point 여럿 → +1만 (point마다 세면 과다카운트)."""
+    p, w, t, _ = _pmode()
+    p.on_pm("SIM_CH_1", 5)
+    p.on_wafer("SIM_CH_1", "W1", [_Pt(_GK_S, 100.0), _Pt(_GK_Q, 0.0)])  # 2 point
+    assert p._state["SIM_CH_1"]["post_pm_count"] == 1        # wafer 단위 1
+
+
+def test_on_wafer_phase0_accumulates_center():
+    """Phase 0 wafer → 새-레짐 중심 버퍼 그룹별 축적 (new_center 소스)."""
+    p, w, t, _ = _pmode()
+    p.on_pm("SIM_CH_1", 5)
+    p.on_wafer("SIM_CH_1", "W1", [_Pt(_GK_S, 100.0)])
+    p.on_wafer("SIM_CH_1", "W2", [_Pt(_GK_S, 102.0)])
+    buf = p._phase0_center["SIM_CH_1"][_GK_S]                # [sum, n]
+    assert buf == [202.0, 2]                                 # 그룹별 러닝
+
+
+def test_phase2_signal_at_boundary():
+    """Phase 1에서 post_pm_count가 경계 도달 → AWAITING_PHASE2 + 신호."""
+    p, w, t, _ = _pmode()
+    p2 = ProvisionalMode(_cfg(seasoning_loud=3), limits=_limits(),
+                         writer=w, tttm=t, reload_fn=lambda: None)
+    p2.on_pm("SIM_CH_1", 5)
+    p2.on_qual_verdict("SIM_CH_1", "loud")                   # Phase 1, 경계=3
+    assert p2.on_wafer("SIM_CH_1", "W1", []) is None
+    assert p2.on_wafer("SIM_CH_1", "W2", []) is None
+    sig = p2.on_wafer("SIM_CH_1", "W3", [])                  # 3장 → 경계
+    assert sig is not None and sig.chamber == "SIM_CH_1"
+    assert p2.get_phase("SIM_CH_1") == Phase.AWAITING_PHASE2
+
+
+def test_phase2_signal_only_once():
+    """★신호 1회만 (Review3) — 경계 넘겨도 재발행 X."""
+    w2, t2 = _FakeWriter(), _FakeTTTM()
+    p = ProvisionalMode(_cfg(seasoning_loud=2), limits=_limits(),
+                        writer=w2, tttm=t2, reload_fn=lambda: None)
+    p.on_pm("SIM_CH_1", 5)
+    p.on_qual_verdict("SIM_CH_1", "loud")
+    p.on_wafer("SIM_CH_1", "W1", [])
+    assert p.on_wafer("SIM_CH_1", "W2", []) is not None      # 경계 도달 신호
+    assert p.on_wafer("SIM_CH_1", "W3", []) is None          # 그 후 재발행 X
+
+
+def test_on_wafer_normal_chamber_noop():
+    """NORMAL(PM 없음·조용 복귀) → 카운트·버퍼·신호 없음."""
+    p, w, t, _ = _pmode()
+    assert p.on_wafer("SIM_CH_9", "W1", [_Pt(_GK_S, 100.0)]) is None
+    assert "SIM_CH_9" not in p._state
+
+
+# ── Pass 5: restore(라운드트립·재제외) + 통합 라이프사이클 ────────────
+
+def _state(phase, post=0, boundary=None, last_pm=5, verdict=None):
+    return {"phase": phase, "post_pm_count": post, "boundary": boundary,
+            "last_pm_count": last_pm, "verdict": verdict}
+
+
+def test_restore_round_trips_state():
+    """재시작 복구(Review E) — 전 필드 라운드트립."""
+    p, w, t, _ = _pmode()
+    p.restore({"SIM_CH_1": _state(Phase.PHASE_1, post=500, boundary=1000, verdict="loud")})
+    st = p._state["SIM_CH_1"]
+    assert st["phase"] == Phase.PHASE_1 and st["post_pm_count"] == 500
+    assert st["boundary"] == 1000 and st["last_pm_count"] == 5 and st["verdict"] == "loud"
+    assert p.get_phase("SIM_CH_1") == Phase.PHASE_1
+
+
+def test_restore_reapplies_exclusion_union():
+    """PHASE_1 챔버 → set_excluded(union) 재적용 (excluded는 tttm 인메모리라 유실)."""
+    p, w, t, _ = _pmode()
+    p.restore({"SIM_CH_1": _state(Phase.PHASE_1, boundary=1000),
+               "SIM_CH_2": _state(Phase.PHASE_1, boundary=1000),
+               "SIM_CH_3": _state(Phase.NORMAL)})
+    assert t.excluded == {"SIM_CH_1", "SIM_CH_2"}            # PHASE_1만, union
+
+
+def test_restore_resets_last_wafer_id():
+    """last_wafer_id는 미영속(인메모리, ±1 허용) → 복구 시 None."""
+    p, w, t, _ = _pmode()
+    p.restore({"SIM_CH_1": _state(Phase.PHASE_1, post=500, boundary=1000)})
+    assert p._state["SIM_CH_1"]["last_wafer_id"] is None
+
+
+def test_restore_accepts_phase_value_string():
+    """persist가 enum value(str)로 저장했어도 복구 (라운드트립 호환)."""
+    p, w, t, _ = _pmode()
+    p.restore({"SIM_CH_1": _state("phase_1", post=500, boundary=1000)})
+    assert p.get_phase("SIM_CH_1") == Phase.PHASE_1
+
+
+def test_restore_then_continues_counting():
+    """복구 후 Phase 1 카운트 이어서 → 경계 도달 신호."""
+    w2, t2 = _FakeWriter(), _FakeTTTM()
+    p = ProvisionalMode(_cfg(seasoning_loud=502), limits=_limits(),
+                        writer=w2, tttm=t2, reload_fn=lambda: None)
+    p.restore({"SIM_CH_1": _state(Phase.PHASE_1, post=500, boundary=502)})
+    assert p.on_wafer("SIM_CH_1", "W1", []) is None          # 501
+    assert p.on_wafer("SIM_CH_1", "W2", []) is not None      # 502 → 신호
+
+
+def test_full_lifecycle_pm_to_phase2_signal():
+    """관통 — PM→Phase0→loud→Phase1→정착→Phase2 신호."""
+    w2, t2, reloads = _FakeWriter(), _FakeTTTM(), []
+    p = ProvisionalMode(_cfg(seasoning_loud=3), limits=_limits(),
+                        writer=w2, tttm=t2, reload_fn=lambda: reloads.append(1))
+    p.on_pm("SIM_CH_1", 5)
+    assert p.get_phase("SIM_CH_1") == Phase.PHASE_0          # 억제
+    p.on_wafer("SIM_CH_1", "Q1", [_Pt(_GK_S, 101.0)])        # Phase0 (post=1)
+    p.on_qual_verdict("SIM_CH_1", "loud")                    # → Phase1 (광폭 write·excluded)
+    assert p.get_phase("SIM_CH_1") == Phase.PHASE_1
+    assert w2.calls == 1 and t2.excluded == {"SIM_CH_1"} and len(reloads) == 1
+    p.on_wafer("SIM_CH_1", "W1", [])                         # post=2
+    sig = p.on_wafer("SIM_CH_1", "W2", [])                   # post=3 → 경계
+    assert isinstance(sig, pm.Phase2Signal) and sig.chamber == "SIM_CH_1"
+    assert p.get_phase("SIM_CH_1") == Phase.AWAITING_PHASE2
