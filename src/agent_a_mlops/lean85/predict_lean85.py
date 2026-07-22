@@ -11,10 +11,13 @@ predict_lean85.py — lean-85 신규 데이터 예측 CLI
 주의: pm_log 는 반드시 **최신 운영 로그**를 쓸 것 (오래된 로그 = days/레짐 피처 왜곡).
 """
 import argparse
+import logging
 
 import pandas as pd
 
 import lean85_pipeline as lp
+
+logger = logging.getLogger(__name__)
 
 
 def main():
@@ -24,31 +27,32 @@ def main():
     ap.add_argument("--pm-log", default=None, help="최신 pm_log.json (기본: 프로젝트 루트 자동 탐색)")
     ap.add_argument("--out", default="preds_lean85.csv", help="예측 저장 경로")
     a = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
 
     model, mani = lp.load_model(a.model)
     lean, _, _ = lp.load_frozen()
     assert mani["features_n"] == len(lean) == 85, "모델-피처 스펙 불일치"
     pm_p = a.pm_log or lp.find_file("pm_log.json")
 
-    print(f"[1/3] 모델 {a.model} (학습 {mani['created_at_local'][:10]}, "
-          f"웨이퍼 {mani['n_wafers_train']:,})")
+    logger.info("[1/3] 모델 %s (학습 %s, 웨이퍼 %s)",
+                a.model, mani["created_at_local"][:10], f"{mani['n_wafers_train']:,}")
     raw = pd.read_csv(a.data)
-    print(f"[2/3] 피처 빌드: rows={len(raw):,} | pm_log={pm_p}")
+    logger.info("[2/3] 피처 빌드: rows=%s | pm_log=%s", f"{len(raw):,}", pm_p)
     table = lp.build_wafer_table(raw, pm_p, lean)
 
     ok, reasons = lp.should_retrain(mani, pm_p)
     if ok:
-        print("⚠️  재학습 권고 상태의 모델입니다:")
+        logger.warning("⚠️  재학습 권고 상태의 모델입니다:")
         for r in reasons:
-            print(f"    - {r}")
+            logger.warning("    - %s", r)
 
     preds = lp.predict_lean85(model, table, lean)
     preds.to_csv(a.out, index=False)
     n_low = int(preds["low_confidence"].sum())
-    print(f"[3/3] 저장: {a.out} | 웨이퍼 {len(preds):,} | "
-          f"low_confidence {n_low:,} ({n_low / max(len(preds), 1):.1%})")
+    logger.info("[3/3] 저장: %s | 웨이퍼 %s | low_confidence %s (%.1f%%)",
+                a.out, f"{len(preds):,}", f"{n_low:,}", 100 * n_low / max(len(preds), 1))
     if n_low:
-        print("    ⚠️ 레짐-온셋(요란 PM 후 7일) 웨이퍼 포함 — 해당 예측은 참고용.")
+        logger.warning("    ⚠️ 레짐-온셋(요란 PM 후 7일) 웨이퍼 포함 — 해당 예측은 참고용.")
 
 
 if __name__ == "__main__":

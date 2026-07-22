@@ -53,6 +53,18 @@
 >
 > **B 신규 파라미터 9종 등재 (2026-07-10 PM 승인, 출처: B 목록)**: trim_quantile 0.01 / min_trim_n 100 / min_group_n 30 / false_alarm_warn_pct 2.0(2파일 공용 — 단일 등재) / cv_warn 0.5 / activity_min 0.05 / mag_min 0.10 / time_gap_threshold_hours 72 / **context_score_pred_weight null**(B7 후속 — B4-1 착수 시 B 확정, 단독 발동 불가·가한계 Phase 0~1 가중 0) — params.yaml `spc:` 섹션. **결정 A(분위수) q_low/q_high 등재 완료 (2026-07-12 B): 0.00135 / 0.99865 (±3σ 등가).**
 
+### C-2. lean-85 C65 예측 모델 파라미터 (2026-07-20, PR① — handoff v1.0 이관)
+
+> `config/params.yaml[lean85]` 신설. 값은 handoff 동결 스펙과 동일 — Phase 0 로컬 venv 재현 pooled **100.080 PASS**(기준 99.84±0.5). `lean85_pipeline._load_lean85_config()` 폴백 기본값과 일치.
+
+| 키 | 값 | 근거 |
+|---|---|---|
+| onset_days | 7.0 | 요란 PM 후 레짐-온셋 → `low_confidence=1` (B2′) |
+| retrain_days | 7 | 정기 재학습 주기(일). ⚠ CT① 정본 = `ct.ct1_trigger`(pm_cycle_end, C3). **7일 정기·PSI는 보조 트리거 후보 — 정식 인정은 계획 §4·CLAUDE.md 3-3 PM 결정 대기** |
+| bench_pooled_rmse | 99.840 | B2′ 시간축 수용검사 기준(정본 인용). lot-CV 66.8~67.0 인용 금지 |
+| bench_tol | 0.5 | 수용 허용 오차 (R6 — 공식 판정 = 로컬 venv) |
+| psi_warn / psi_alert | 0.10 / 0.25 | 입력 PSI 주의 / 경보 (drift_report level) |
+
 ## D. Agent / LLM (조정 권한: C 신은비) *(2026-07-06 C 검토 반영 — 상태 범례: ✅ 확정 · 🔄 수정/미확정 · 🆕 신규(미확정) · ⏳ 검토 중)*
 
 > **LLM 운용 방침 (기획 수정 — PM 확정, 2026-07-06)**: 외부 LLM API 미사용 — **로컬(오픈소스) LLM을 AWS GPU 인스턴스에 셀프호스팅** (vLLM 서빙 = D13과 정합). D9 후보 3종(Qwen3-30B-A3B Q4 / EXAONE 32B / Gemma 27B)은 이 전제에서 선정. ⚠️ 기획서에도 반영 필요 (헌법 4-3).

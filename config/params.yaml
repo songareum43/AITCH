@@ -84,6 +84,26 @@ ct:
                                         #    ※ 구 placeholder 'reset_on_pm: bool'은 全PM 리셋 의미 — 신규 결정 5와 모순이라 키 교체
     min_labels_for_auto: 50             # 자동 적용 최소 표본 (SE≈σ/√50≈10.7 — 사이클_정의 §4). ✅ 회의 확정 (2026-07-11, C3478와 함께)
 
+# --- C-2. lean-85 C65 예측 모델 (A 김민지) — handoff v1.0 이관 (2026-07-20, PR① 정합화, 헌법 6-4) ---
+# 값은 handoff 동결 스펙과 동일(Phase 0 재현성). lean85_pipeline._load_lean85_config() 폴백 기본값과 일치.
+lean85:
+  onset_days: 7.0                       # 요란 PM 후 레짐-온셋 구간 → low_confidence=1 (B2′ 근거)
+  # --- 재학습 설계 (2026-07-23 — 조합안 §3-1). 코드(should_retrain/retrain) 재구현은 후속 ---
+  retrain_days: 1                       # 재학습 주기(일) = daily 권장. ⚠ 잠정 — 1일 vs 7일 성능 비교 실험 후 확정(대기)
+  retrain_window_days: 240              # 슬라이딩 윈도우 = 메이저 사이클 120일 × 2 (이전+직전 사이클)
+  major_cycle_days: 120                 # 메이저 PM 사이클 길이(일)
+  retrain_window_cycles: 2
+  retrain_window_extend_until_high_regime: true  # 윈도우 내 loud PM 0개면 직전 하이 레짐 온전 포함까지 확장 후 240일 복귀
+  retrain_variable_amount: true         # 추가 학습 개념 — 재학습 데이터 양 가변 허용 (멘토 확정)
+                                        #   ※ CT① 트리거 문구(ct.ct1_trigger=pm_cycle_end) → 슬라이딩 윈도우로 헌법 3-3 개정 안건.
+                                        #     ct.ct1_window_cycles(3)와 단위·값 정합 확인 필요.
+  bench_pooled_rmse: 99.840             # B2′ 시간축 수용검사 기준(정본 인용). 로컬 venv 재현 100.080 PASS(2026-07-20)
+  bench_tol: 0.5                        # 수용 허용 오차 (R6 — 공식 판정 = 로컬 venv)
+  psi_warn: 0.10                        # 입력 PSI 주의 임계 (drift_report level)
+  psi_alert: 0.25                       # 입력 PSI 경보 임계 (보조 트리거 후보 — retrain_days와 동일 거버넌스)
+  model_search_glob: "models/c65_predictor/*/lean85_*"  # consumer 기동 시 최신 stamp 자동 선택 (타입-우선 구조 4-1). env LEAN85_MODEL_DIR로 직접 지정 가능
+  model_store_dir: "models/c65_predictor/v2_lean85"     # 재학습 산출물 저장 위치(REPO_ROOT 상대). 재학습마다 lean85_<stamp>_<tag>/ 신규 (4-1). champion 승격·v버전 bump는 수동
+
 # --- D. Agent / LLM (C 신은비) --------------------------------------------------
 agent:
   rag_top_k: 5                          # D1 (필터 후)
