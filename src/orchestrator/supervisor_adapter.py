@@ -28,7 +28,15 @@ log = logging.getLogger("supervisor-adapter")
 
 VERDICTS = {"equipment_fault", "process_shift", "baseline_aging", "escalate"}
 OPTION_KEYS = ("recipe_option", "limit_option", "manual_option")
-SELECTABLE = set(OPTION_KEYS) | {"escalate"}
+# selected 의 값 범위는 **옵션 3종 또는 None** 이다 (라이브러리 §4-1, 2026-07-22 명문화).
+#   · escalate 는 verdict(판정)이지 option(실행안)이 아니다 — parallel_options 에
+#     대응하는 escalate_option 이 없으므로 "고를 옵션이 없다"의 표현은 None 이다.
+#   · None 은 3경우 모두 **정상 동작**이다: verdict=escalate / 가드①(실행불가) / 가드②(정합).
+#     C 라운드7c 실측 Brief 41건 중 15건(37%)이 None — 위반 처리 시 ADR-31 드랍 기준(>10%)을
+#     크게 넘어 M2 관통에서 Brief 3건 중 1건이 사라진다.
+#   · "escalate" 는 하위호환으로 남긴다(구 stub·수기 입력 대비).
+# 라우팅은 selected 단독이 아니라 verdict 와 함께 본다 — None 이어도 verdict 는 항상 채워진다.
+SELECTABLE = set(OPTION_KEYS) | {"escalate", None}
 _ID_RE = re.compile(r"^SUP-\d{8}-")
 
 
@@ -69,7 +77,9 @@ def validate_brief(brief: Any) -> list[str]:
         rec = {}
     sel = rec.get("selected")
     if sel not in SELECTABLE:
-        problems.append(f"selected 미지값: {sel!r} (기대 {sorted(SELECTABLE)})")
+        # sorted() 는 None 과 str 을 비교할 수 없다 — 문자열만 정렬하고 null 은 문구로 알린다.
+        expected = sorted(v for v in SELECTABLE if v is not None) + ["null(고를 옵션 없음)"]
+        problems.append(f"selected 미지값: {sel!r} (기대 {expected})")
     verdict = rec.get("verdict")
     if verdict not in VERDICTS:
         problems.append(f"verdict enum 위반: {verdict!r}")
@@ -112,10 +122,16 @@ def to_gate_report(brief: dict, lim_detail: Optional[dict] = None,
     }
     lim = lim_detail or {}
     if lim:
+        # C 리포트(라이브러리 §2)와 게이트 내부형은 이름이 다르다 — **둘 다 받는다**.
+        # 앞이 C 정본 이름, 뒤가 기존 stub·legacy 경로 이름(경로 ① 보존).
+        #   sensor_id ↔ sensor · center_after ↔ center_proposed · limit_version ↔ limit_version_current
+        # (2026-07-22 C 확인: 이 이름들이 안 맞아 limit_analysis 가 전부 null 이었고,
+        #  승인해도 fdc.correction 의 변경 금지 필드 sensor·limit_version 이 비어 나갔다)
         out["limit_analysis"] = {
-            "sensor": lim.get("sensor"),
-            "limit_version_current": lim.get("limit_version_current"),
-            "center_proposed": lim.get("center_proposed"),
+            "sensor": lim.get("sensor_id") or lim.get("sensor"),
+            "limit_version_current": lim.get("limit_version") or lim.get("limit_version_current"),
+            "center_proposed": lim.get("center_after") if lim.get("center_after") is not None
+                               else lim.get("center_proposed"),
             "correction_id": lim.get("correction_id"),   # B 채번 승계 (limit_corrections PK — B-② 2026-07-21)
         }
     rcp = rcp_detail or {}

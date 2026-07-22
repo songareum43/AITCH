@@ -128,6 +128,53 @@ def test_verdict_fallback():
     assert _verdict_from_selected(None) is None or _verdict_from_selected(None) == ""
 
 
+# --- C 정합 (2026-07-22 C 확인분) ------------------------------------------------
+def test_selected_null_is_not_a_violation():
+    """selected=null 은 정상이다 — escalate / 가드①(실행불가) / 가드②(정합) 세 경우.
+
+    C 라운드7c 실측 Brief 41건 중 15건(37%)이 null. 위반 처리하면 ADR-31 드랍 기준(>10%)을
+    크게 넘어 M2 관통에서 Brief 3건 중 1건이 게이트 앞에서 사라진다 (라이브러리 §4-1).
+    escalate 는 verdict 이지 option 이 아니라서 selected 자리에 들어가지 않는다.
+    """
+    for verdict in ("escalate", "baseline_aging"):        # ①원인미상 / ②원인확정·실행불가
+        b = _brief()
+        b["supervisor_recommendation"]["selected"] = None
+        b["supervisor_recommendation"]["verdict"] = verdict
+        assert validate_brief(b) == [], f"{verdict} + selected=null 이 드랍됨"
+    # 쓰레기값 차단은 그대로 유지된다
+    b = _brief(); b["supervisor_recommendation"]["selected"] = "yolo_option"
+    assert any("selected" in p for p in validate_brief(b))
+
+
+def test_limit_analysis_accepts_c_field_names():
+    """C 정본(라이브러리 §2) 이름으로도 수치가 채워진다 — sensor_id·center_after·limit_version.
+
+    이 이름들이 안 맞아 limit_analysis 가 전부 null 이었고, 승인해도 fdc.correction 의
+    변경 금지 필드(sensor·limit_version, 계약 §2-1)가 빈 채로 B 에게 갔다.
+    """
+    b = _brief()
+    b["parallel_options"]["limit_option"] = {
+        "report_id": "LIM-20260722-SIMCH3-001",
+        "correction_id": "LIM-20260722-SIMCH3-002",
+        "sensor_id": "C11", "center_after": -64.2, "limit_version": "v3",   # C 정본 이름
+        "confidence": 0.88,
+    }
+    g = to_gate_report(b, b["parallel_options"]["limit_option"], None)
+    assert g["limit_analysis"] == {"sensor": "C11", "limit_version_current": "v3",
+                                   "center_proposed": -64.2,
+                                   "correction_id": "LIM-20260722-SIMCH3-002"}
+    p = build_correction_payload(b["incident_id"], g["selected_option"], g)
+    assert p["sensor"] == "C11" and p["limit_version"] == "v3" and p["value_proposed"] == -64.2
+
+
+def test_center_after_zero_survives():
+    """center_after=0.0 이 살아남는다 — `or` 로 병합하면 0.0 이 falsy 라 사라진다."""
+    b = _brief()
+    b["parallel_options"]["limit_option"] = {"sensor_id": "C11", "center_after": 0.0}
+    g = to_gate_report(b, b["parallel_options"]["limit_option"], None)
+    assert g["limit_analysis"]["center_proposed"] == 0.0
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for f in fns:
