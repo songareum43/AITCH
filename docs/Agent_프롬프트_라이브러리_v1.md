@@ -323,47 +323,52 @@ STEP 2. 판정 확정 전 — 아래 '절대 금지'를 마지막으로 점검�
 
 `verdict` enum: `equipment_fault` / `process_shift` / `baseline_aging` / `escalate`.
 
-### 4-1. `selected` 가 **null** 인 경우 — 소비자 필독 *(2026-07-22 명문화)*
+### 4-1. `selected` — "고를 옵션이 없다"의 표현 *(2026-07-22 개정)*
 
-`selected` 의 값 범위는 **옵션 3종(`recipe_option`/`limit_option`/`manual_option`) 또는 `null`** 이다.
-**`"escalate"` 라는 값은 들어가지 않는다** — escalate 는 *verdict*(판정)이지 *option*(실행안)이 아니고,
-`parallel_options` 에 대응하는 `escalate_option` 이 존재하지 않기 때문이다. "고를 옵션이 없다"의
-표현이 `null` 이다.
+`selected` 의 값 범위는 **옵션 3종(`recipe_option`/`limit_option`/`manual_option`)
+또는 `"none_executable"`** 이다.
 
-null 이 되는 경우는 **세 가지이며 전부 정상 동작**이다 (오류나 누락이 아니다):
+- **`"escalate"` 는 들어가지 않는다** — escalate 는 *verdict*(판정)이지 *option*(실행안)이
+  아니고, `parallel_options` 에 대응하는 `escalate_option` 이 없다.
+- **`null` 도 정상값이 아니다.** "고를 것이 없다"는 `"none_executable"` 로 **명시**한다.
+  §0 불확실성 원칙("유사 사례 0건이면 '없음'이라고 명시한다")과 같은 계열 — 침묵 대신 명시.
+
+> **왜 sentinel 인가.** null 은 *"의도적으로 고를 게 없음"* 과 *"LLM 이 칸을 안 채움"* 을
+> 구분하지 못한다. 소비자는 둘 다 빈칸으로 보므로, 전자를 위반 처리하면 정상 Brief 의
+> **37%**(라운드7c 실측 41건 중 15건)에 거짓 경보가 붙고, 후자를 통과시키면 진짜 누락을
+> 놓친다. 명시하면 **남은 null 은 오직 LLM 누락**이라는 단일한 뜻을 갖는다(코드로 진단 가능).
+
+`"none_executable"` 이 되는 경우는 **넷이며 전부 정상 동작**이다 — 코드가 채운다(LLM 아님):
 
 | 경우 | 왜 | 근거 |
 |---|---|---|
-| `verdict = "escalate"` | 4지선다의 ④는 실행안이 아니라 사람에게 넘기는 판정 | 헌법 1-4 · §4 판정 규칙1 |
-| **가드 ①(실행가능)** 이 강등 | 리포트에 조치 수치가 없어 실행 불가한 옵션을 고른 것을 무효화 | §4 규칙7 |
-| **가드 ②(정합)** 이 강등 | `verdict` 와 대응하지 않는 옵션을 골라 비움 | §4 규칙8 · STEP2 ⛔ |
-
-> ⚠️ **소비자는 `selected = null` 을 스키마 위반으로 드랍하면 안 된다.**
-> 2026-07-22 실측(라운드7c, Brief 41건): null **15건 = 37%** (escalate 8 · 가드② 6 · fallback 1).
-> ADR-31 드랍 기준(>10%)을 크게 넘으므로, null 을 위반으로 처리하면 Brief 3건 중 1건이 사라진다.
-> `verdict` 는 null 인 경우에도 **항상 채워진다**.
+| `verdict = "escalate"` | 4지선다의 ④는 실행안이 아니라 사람에게 넘기는 판정 | 헌법 1-4 · §4 규칙1 |
+| **가드 ①(실행가능)** 강등 | 리포트에 조치 수치가 없어 실행 불가한 선택을 무효화 | §4 규칙7 |
+| **가드 ②(정합)** 강등 | `verdict` 와 대응하지 않는 옵션을 골라 무효화 | §4 규칙8 · STEP2 ⛔ |
+| **§6 fallback** | LLM 실패 — 판정 창작 없이 에스컬레이션 | §6 |
 
 #### 소비자 라우팅 — `selected` 단독이 아니라 `verdict` 와 **함께** 본다
 
-`selected` 하나만 보면 아래 ②와 ①이 구분되지 않는다. 둘은 **엔지니어가 할 일이 다르다.**
-
 | # | `verdict` | `selected` | 이 Brief 가 말하는 것 | 보내야 할 곳 / 엔지니어가 할 일 |
 |---|---|---|---|---|
-| ① | `escalate` | `null` | **원인을 앞 3개로 좁히지 못했다** (헌법 1-4 "모두 아닌가") | 공정 검토 — 근거 패키지 전달. **원인 조사부터** |
-| ② | `escalate` **외** | `null` | **원인은 확정**했으나 그 조치안이 실행 불가 (가드 ①/② 강등) | 수치 보완·수동 조치. **원인 조사는 이미 끝났다** |
+| ① | `escalate` | `none_executable` | **원인을 앞 3개로 좁히지 못했다** (헌법 1-4 "모두 아닌가") | 공정 검토 — 근거 패키지. **원인 조사부터** |
+| ② | `escalate` **외** | `none_executable` | **원인은 확정**, 그 조치안이 실행 불가 | 수치 보완·수동 조치. **원인 조사는 끝났다** |
 | ③ | 무엇이든 | 옵션 3종 중 하나 | 실행 가능한 안이 있다 | 정상 승인 요청 |
+| ⚠️ | 무엇이든 | **`null`** | **LLM 이 칸을 건너뛴 신호** | 이상 — 재시도·확인 대상 |
 
 **②를 ①로 뭉치면 시스템이 이미 해낸 판정을 버리게 된다.** 예: `verdict=baseline_aging` +
-`selected=null` 은 *"기준선 노후로 판단했고, 다만 재설정 수치가 성립하지 않는다"* 는 뜻이다 —
-정비팀이 아니라 SPC 담당이 볼 건이고, 원인 조사를 다시 시킬 이유가 없다.
+`none_executable` 은 *"기준선 노후로 판단했고, 다만 재설정 수치가 성립하지 않는다"* 는 뜻이라
+정비팀이 아니라 SPC 담당이 볼 건이고 원인 조사를 다시 시킬 이유가 없다.
 (2026-07-22 실측: 가드② 6건 중 5건이 `baseline_aging`, 1건이 `process_shift`)
 
 ```python
-# 소비자 참고 구현 — selected 로 드랍 판정하지 말 것
-if brief["supervisor_recommendation"]["verdict"] not in VERDICTS:
-    drop()                                   # verdict 는 항상 있어야 한다 (필수)
-sel = brief["supervisor_recommendation"]["selected"]      # None 가능 — 위반 아님
+# 소비자 참고 구현
+if verdict not in VERDICTS:
+    drop()                                    # verdict 는 항상 있어야 한다 (필수)
+sel = brief["supervisor_recommendation"]["selected"]
 if sel is None:
+    flag("LLM 누락 의심")                      # 정상 Brief 는 null 이 아니다
+elif sel == "none_executable":
     route = "원인미상" if verdict == "escalate" else "실행불가"
 else:
     route = "승인요청"
@@ -373,7 +378,7 @@ else:
 // escalate 예시 — 실행안 없이 근거 패키지만 넘긴다
 "supervisor_recommendation": {
   "decision_frame": "4지선다",
-  "selected": null,                 // ← "escalate" 가 아니라 null
+  "selected": "none_executable",    // ← "escalate" 도 null 도 아니다
   "verdict": "escalate",
   "reason": "리포트 간 근거가 상충하고 유사 사례가 0건 — 확신을 만들 재료가 부족하다.",
   "evidence": ["...", "...", "..."],
@@ -381,6 +386,8 @@ else:
   "confidence": 0.42
 }
 ```
+
+> 하위호환: 소비자는 당분간 `null` 도 받아들이되(구 계약 Brief) 경고를 남긴다.
 
 ---
 

@@ -28,15 +28,16 @@ log = logging.getLogger("supervisor-adapter")
 
 VERDICTS = {"equipment_fault", "process_shift", "baseline_aging", "escalate"}
 OPTION_KEYS = ("recipe_option", "limit_option", "manual_option")
-# selected 의 값 범위는 **옵션 3종 또는 None** 이다 (라이브러리 §4-1, 2026-07-22 명문화).
-#   · escalate 는 verdict(판정)이지 option(실행안)이 아니다 — parallel_options 에
-#     대응하는 escalate_option 이 없으므로 "고를 옵션이 없다"의 표현은 None 이다.
-#   · None 은 3경우 모두 **정상 동작**이다: verdict=escalate / 가드①(실행불가) / 가드②(정합).
-#     C 라운드7c 실측 Brief 41건 중 15건(37%)이 None — 위반 처리 시 ADR-31 드랍 기준(>10%)을
-#     크게 넘어 M2 관통에서 Brief 3건 중 1건이 사라진다.
-#   · "escalate" 는 하위호환으로 남긴다(구 stub·수기 입력 대비).
-# 라우팅은 selected 단독이 아니라 verdict 와 함께 본다 — None 이어도 verdict 는 항상 채워진다.
-SELECTABLE = set(OPTION_KEYS) | {"escalate", None}
+# selected 의 값 범위 = **옵션 3종 + "none_executable"** (라이브러리 §4-1, 2026-07-22).
+#   · escalate 는 verdict(판정)이지 option(실행안)이 아니다 — parallel_options 에 대응하는
+#     escalate_option 이 없으므로 selected 자리에 들어가지 않는다.
+#   · "고를 옵션이 없다"는 **null 이 아니라 sentinel 로 명시**된다. C 가 코드로 채우며
+#     3경우 모두 정상이다: verdict=escalate / 가드①(실행불가) / 가드②(정합) / §6 fallback.
+#   · 따라서 **정상 Brief 는 selected 가 null 이 아니다.** null 이 오면 LLM 이 칸을
+#     건너뛴 것이므로 위반으로 잡는 게 맞다 — 침묵을 정상으로 오해하지 않기 위한 설계다.
+#     (구 계약에서는 null 이 정상이었다. 하위호환으로 None 도 받되 경고를 남긴다.)
+# 라우팅은 selected 단독이 아니라 verdict 와 함께 본다 — verdict 는 항상 채워진다.
+SELECTABLE = set(OPTION_KEYS) | {"none_executable", "escalate", None}
 _ID_RE = re.compile(r"^SUP-\d{8}-")
 
 
@@ -77,9 +78,13 @@ def validate_brief(brief: Any) -> list[str]:
         rec = {}
     sel = rec.get("selected")
     if sel not in SELECTABLE:
-        # sorted() 는 None 과 str 을 비교할 수 없다 — 문자열만 정렬하고 null 은 문구로 알린다.
-        expected = sorted(v for v in SELECTABLE if v is not None) + ["null(고를 옵션 없음)"]
-        problems.append(f"selected 미지값: {sel!r} (기대 {expected})")
+        # sorted() 는 None 과 str 을 비교할 수 없다 — 문자열만 정렬한다.
+        expected = sorted(v for v in SELECTABLE if v is not None)
+        problems.append(f"selected 미지값: {sel!r} (기대 {expected} 또는 null)")
+    elif sel is None:
+        # 정상 Brief 는 null 이 아니다(C 가 sentinel 로 채운다). 드랍하진 않되 남긴다 —
+        # LLM 이 칸을 건너뛴 신호일 수 있다(구 계약 Brief 면 무해).
+        log.warning("selected=null — 구 계약이거나 LLM 누락 (기대: none_executable)")
     verdict = rec.get("verdict")
     if verdict not in VERDICTS:
         problems.append(f"verdict enum 위반: {verdict!r}")

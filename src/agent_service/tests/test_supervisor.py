@@ -23,6 +23,7 @@ from agent_service.app.llm.client import MockBackend  # noqa: E402
 from agent_service.app.pipeline import handle_alert_with_brief  # noqa: E402
 from agent_service.app.schemas.alert import AlertModel  # noqa: E402
 from agent_service.app.schemas.report import (  # noqa: E402
+    NONE_EXECUTABLE,
     LimitOption,
     ManualOption,
     RecipeOption,
@@ -93,7 +94,8 @@ def test_executable_guard_blocks_unactionable_option() -> None:
     verdict 는 건드리지 않는다: 진단("낡았다")과 실행("지금 적용 가능한가")은 다른 질문.
     """
     out = sup.enforce_executable_guard(_brief(), _reports(limit_center=None))
-    assert out.supervisor_recommendation.selected is None
+    # null 이 아니라 sentinel — "고를 게 없다"(의도)와 "안 채웠다"(LLM 누락)를 가른다 (2026-07-22)
+    assert out.supervisor_recommendation.selected == NONE_EXECUTABLE
     assert out.supervisor_recommendation.verdict == "baseline_aging"  # 진단 유지
     assert "실행 가능한 조치가 없다" in out.supervisor_recommendation.reason
 
@@ -130,7 +132,7 @@ def test_has_actionable_proposal_per_option_type() -> None:
 def test_verdict_option_guard_blocks_mismatch() -> None:
     """baseline_aging 인데 manual_option 을 고르면 선택 무효화 (VERDICT_TO_OPTION 대조)."""
     out = sup.enforce_verdict_option_guard(_brief(selected="manual_option"))
-    assert out.supervisor_recommendation.selected is None
+    assert out.supervisor_recommendation.selected == NONE_EXECUTABLE
     assert "정합 불일치" in out.supervisor_recommendation.reason
 
 
@@ -146,9 +148,13 @@ def test_verdict_option_guard_allows_match() -> None:
 
 
 def test_verdict_option_guard_allows_none_selected() -> None:
-    """selected=None 은 항상 허용 — 진단은 섰지만 실행 불가한 경우가 정당하게 존재한다."""
-    out = sup.enforce_verdict_option_guard(_brief(verdict="escalate", selected=None))
-    assert out.supervisor_recommendation.selected is None
+    """'고를 것 없음'은 항상 허용 — 진단은 섰지만 실행 불가한 경우가 정당하게 존재한다.
+
+    null(LLM 누락)이든 sentinel(의도)이든 정합을 따질 대상이 아니므로 그대로 통과시킨다.
+    """
+    for sel in (None, NONE_EXECUTABLE):
+        out = sup.enforce_verdict_option_guard(_brief(verdict="escalate", selected=sel))
+        assert out.supervisor_recommendation.selected == sel
 
 
 # --- 가드 ③: 유령 인용 ----------------------------------------------------------
@@ -242,7 +248,7 @@ def test_fallback_brief_escalates_without_inventing_verdict() -> None:
     """파싱 실패 시 판정을 창작하지 않고 escalate — 근거 없는 판정이 승인 큐에 뜨면 안 된다."""
     b = make_fallback_brief(_alert(), INCIDENT)
     assert b.supervisor_recommendation.verdict == "escalate"
-    assert b.supervisor_recommendation.selected is None
+    assert b.supervisor_recommendation.selected == NONE_EXECUTABLE  # 침묵 대신 명시
     assert b.supervisor_recommendation.confidence == 0.0
     assert b.approval_status == "PENDING"
     assert b.wafer_disposition.recommendation == "HOLD"
@@ -296,6 +302,34 @@ def _run_brief(alert: AlertModel, sup_json: str = SUP_JSON):
             incident_id=INCIDENT,
         )
     )
+
+
+def test_escalate_null_is_normalized_to_sentinel() -> None:
+    """verdict=escalate 인데 LLM 이 selected 를 비우면 코드가 sentinel 로 채운다.
+
+    **정상 Brief 는 selected 가 절대 null 이 아니다** — 그래야 남은 null 이
+    "LLM 이 칸을 건너뛴 것"이라는 단일한 뜻을 갖는다(소비자가 코드로 진단 가능).
+    비워두면 '의도'와 '누락'이 화면에서 똑같이 빈칸이라 사람이 구분을 포기한다.
+    """
+    sup_json = json.loads(SUP_JSON)
+    sup_json["supervisor_recommendation"]["verdict"] = "escalate"
+    sup_json["supervisor_recommendation"]["selected"] = None
+    _, brief = _run_brief(_alert(), json.dumps(sup_json, ensure_ascii=False))
+    assert brief.supervisor_recommendation.selected == NONE_EXECUTABLE
+
+
+def test_non_escalate_null_is_left_as_signal() -> None:
+    """verdict 가 escalate 가 아닌데 null 이면 **일부러 두지 않는다** — 그게 이상 신호다.
+
+    고를 옵션이 있는 판정인데 선택이 비었다는 건 LLM 이 건너뛴 것이다. sentinel 로 덮으면
+    '의도적으로 없음'으로 위장돼 영영 안 드러난다.
+    """
+    sup_json = json.loads(SUP_JSON)
+    sup_json["supervisor_recommendation"]["verdict"] = "baseline_aging"
+    sup_json["supervisor_recommendation"]["selected"] = None
+    _, brief = _run_brief(_alert(), json.dumps(sup_json, ensure_ascii=False))
+    assert brief.supervisor_recommendation.selected is None      # 신호로 남는다
+    assert brief.supervisor_recommendation.verdict == "baseline_aging"
 
 
 def test_pipeline_yields_three_reports_and_one_brief() -> None:

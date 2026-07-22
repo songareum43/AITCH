@@ -217,8 +217,21 @@ SUP_PREFIX = "SUP"  # supervisor brief (헌법 6-4 PREFIX 고정목록)
 #: 4지선다 판정 (라이브러리 §4 `verdict` enum)
 Verdict = Literal["equipment_fault", "process_shift", "baseline_aging", "escalate"]
 
-#: 옵션 종류 — parallel_options 키이자 selected 값
+#: 옵션 종류 — parallel_options 의 키 (실행안 3종)
 OptionType = Literal["recipe_option", "limit_option", "manual_option"]
+
+#: `selected` 전용 sentinel — "옵션들을 검토했고 **고를 것이 없다**".
+#  parallel_options 에 대응 블록이 없으므로 OptionType 에는 넣지 않는다(키가 아니다).
+NONE_EXECUTABLE = "none_executable"
+
+#: `selected` 값 범위 = 실행안 3종 + sentinel.
+#  **왜 null 을 쓰지 않고 sentinel 을 두는가** (2026-07-22):
+#    null 은 "의도적으로 고를 게 없음"과 "LLM 이 칸을 안 채움"을 구분하지 못한다. 소비자는
+#    둘 다 빈칸으로 보고, 전자를 위반으로 처리하면 정상 Brief 의 37%(라운드7c 실측)에
+#    거짓 경보가 붙고, 후자를 통과시키면 진짜 누락을 놓친다.
+#    → **정상 Brief 는 selected 가 절대 null 이 아니다.** 남은 null 은 LLM 누락 신호다.
+#    §0 불확실성 원칙("0건이면 '없음'이라고 명시한다")과 같은 계열 — 침묵 대신 명시.
+SelectedOption = Literal["recipe_option", "limit_option", "manual_option", "none_executable"]
 
 #: verdict → 그 판정이 선택해야 하는 옵션 (정합 가드의 정답지, 라이브러리 §4 판정 프레임)
 #: escalate 는 "모두 아님"이므로 선택 옵션이 없다 → None.
@@ -254,8 +267,12 @@ class SupervisorRecommendation(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     decision_frame: Literal["4지선다"] = "4지선다"
-    selected: Optional[OptionType] = Field(
-        default=None, description="선택 옵션. verdict=escalate 면 None (고를 옵션이 없다)"
+    # Optional 로 두는 이유는 "정상값"이 아니라 **누락 신호**를 표현하기 위해서다 —
+    # 정상 Brief 에서는 코드가 항상 3종 중 하나 또는 NONE_EXECUTABLE 로 채운다(supervisor.run).
+    # null 이 남아 있으면 LLM 이 칸을 건너뛴 것이고, 그건 소비자가 알아야 할 이상 신호다.
+    selected: Optional[SelectedOption] = Field(
+        default=None,
+        description="실행할 옵션. 고를 것이 없으면 'none_executable'(verdict=escalate·가드 강등·fallback). null 은 LLM 누락 신호",
     )
     verdict: Verdict = Field(..., description="4지선다 판정 — 부록 치트시트 기준")
     reason: str = Field(..., description="판정 사유 한 문단 (엔지니어가 30초에 읽는다)")
@@ -364,7 +381,7 @@ def make_fallback_brief(alert: AlertModel, incident_id: str) -> "SupervisorBrief
         suspected_root_causes=[],
         parallel_options={},
         supervisor_recommendation=SupervisorRecommendation(
-            selected=None,
+            selected=NONE_EXECUTABLE,   # 고를 것이 없음을 **명시** — null(누락)과 구분된다
             verdict="escalate",
             reason=f"{_FALLBACK_MSG} (§6 fallback) — 판정 창작 없이 에스컬레이션.",
             evidence=[

@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from orchestrator.supervisor_adapter import (  # noqa: E402
     _verdict_from_selected, to_gate_report, validate_brief)
 from orchestrator.approval_graph import (  # noqa: E402
-    build_correction_payload, merge_reports)
+    apply_target, build_correction_payload, merge_reports)
 
 
 def _brief(**over):
@@ -129,21 +129,34 @@ def test_verdict_fallback():
 
 
 # --- C 정합 (2026-07-22 C 확인분) ------------------------------------------------
-def test_selected_null_is_not_a_violation():
-    """selected=null 은 정상이다 — escalate / 가드①(실행불가) / 가드②(정합) 세 경우.
+def test_none_executable_is_valid_and_applies_nothing():
+    """'고를 옵션 없음'은 sentinel 로 온다 — 정상값이며 적용 대상이 없다.
 
-    C 라운드7c 실측 Brief 41건 중 15건(37%)이 null. 위반 처리하면 ADR-31 드랍 기준(>10%)을
-    크게 넘어 M2 관통에서 Brief 3건 중 1건이 게이트 앞에서 사라진다 (라이브러리 §4-1).
+    C 라운드7c 실측 Brief 41건 중 15건(37%)이 이 상태다(escalate 8 · 가드② 6 · fallback 1).
     escalate 는 verdict 이지 option 이 아니라서 selected 자리에 들어가지 않는다.
     """
     for verdict in ("escalate", "baseline_aging"):        # ①원인미상 / ②원인확정·실행불가
         b = _brief()
-        b["supervisor_recommendation"]["selected"] = None
+        b["supervisor_recommendation"]["selected"] = "none_executable"
         b["supervisor_recommendation"]["verdict"] = verdict
-        assert validate_brief(b) == [], f"{verdict} + selected=null 이 드랍됨"
+        assert validate_brief(b) == [], f"{verdict} + none_executable 이 위반 처리됨"
+    # 게이트 하류 — 적용 대상이 없어야 한다 (None 과 동일 취급)
+    assert apply_target("none_executable") == apply_target(None)
+    p2 = build_correction_payload("INC-1", "none_executable", {})
+    assert p2.get("correction_type") is None       # fdc.correction 로 안 나간다
     # 쓰레기값 차단은 그대로 유지된다
     b = _brief(); b["supervisor_recommendation"]["selected"] = "yolo_option"
     assert any("selected" in p for p in validate_brief(b))
+
+
+def test_legacy_null_selected_still_passes():
+    """구 계약(null) Brief 도 드랍하지 않는다 — 하위호환. 다만 경고 로그를 남긴다.
+
+    정상 Brief 는 이제 null 이 아니므로(C 가 sentinel 로 채움), null 은 구 계약이거나
+    LLM 이 칸을 건너뛴 신호다. 드랍은 엔지니어 몫이라 통과시키되 흔적을 남긴다.
+    """
+    b = _brief(); b["supervisor_recommendation"]["selected"] = None
+    assert validate_brief(b) == []
 
 
 def test_limit_analysis_accepts_c_field_names():

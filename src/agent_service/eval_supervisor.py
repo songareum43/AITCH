@@ -47,7 +47,7 @@ sys.path.insert(0, str(SERVICE_ROOT / "tests"))
 from src.agent_service.app.config import load_settings  # noqa: E402
 from src.agent_service.app.llm.factory import make_backend  # noqa: E402
 from src.agent_service.app.pipeline import handle_alert_with_brief  # noqa: E402
-from src.agent_service.app.schemas.report import VERDICT_TO_OPTION  # noqa: E402
+from src.agent_service.app.schemas.report import NONE_EXECUTABLE, VERDICT_TO_OPTION  # noqa: E402
 from src.agent_service.app.source import iter_replay_alerts  # noqa: E402
 
 logger = logging.getLogger("eval_supervisor")
@@ -246,8 +246,12 @@ def classify_selected_none(r) -> Optional[str]:
     ※ 가드①/②는 reason 에 남기는 문구('강등'/'무효화')로 판별 — 계측용 휴리스틱이다.
     selected 가 None 이 아니면 None(해당 없음) 반환.
     """
-    if r.selected is not None:
-        return None
+    if r.selected is None:
+        # 2026-07-22 이후 **정상 Brief 는 null 이 아니다**(코드가 sentinel 로 채운다).
+        # 그러므로 남은 null 은 LLM 이 칸을 건너뛴 것 — 휴리스틱이 아니라 확정 신호다.
+        return "llm_skip(누락)"
+    if r.selected != NONE_EXECUTABLE:
+        return None                       # 실행안이 선택됨 — 해당 없음
     if _FALLBACK_MARK in r.reason:
         return "fallback"                 # 실패 기본값 (is_fallback=true)
     if r.verdict == "escalate":
@@ -256,7 +260,7 @@ def classify_selected_none(r) -> Optional[str]:
         return "guard①(실행불가)"         # 고른 옵션에 실행 수치가 없어 치움
     if "무효화" in r.reason:
         return "guard②(정합)"             # verdict 와 안 맞는 옵션 골라 치움
-    return "llm_skip(의심)"               # 매핑 옵션 있는데 가드 흔적 없이 None → LLM 이 건너뜀
+    return "none_executable(사유 미상)"   # sentinel 인데 가드 흔적이 없다 — 확인 필요
 
 
 # --- 1건 평가 --------------------------------------------------------------------
@@ -293,7 +297,7 @@ async def evaluate_one(alert, settings, backend, *, real: bool) -> dict[str, Any
         "sup_evidence_empty_n": sum(1 for e in r.evidence if _NO_EVIDENCE_MARK in e),
         "sup_masked_citations": sum(1 for e in r.evidence if "미확인 인용" in e),
         "sup_is_fallback": _FALLBACK_MARK in r.reason,
-        "sup_is_predict_selected_match": r.selected in (None, VERDICT_TO_OPTION.get(r.verdict)),
+        "sup_is_predict_selected_match": r.selected in (None, NONE_EXECUTABLE, VERDICT_TO_OPTION.get(r.verdict)),
         "sup_rejected_filled": sum(
             1 for t, o in brief.parallel_options.items()
             if t != r.selected and o.rejected_because

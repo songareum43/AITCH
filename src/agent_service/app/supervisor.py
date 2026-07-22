@@ -25,6 +25,7 @@ from .config import Settings
 from .llm.client import LlmBackend, generate_structured
 from .schemas.alert import AlertModel
 from .schemas.report import (
+    NONE_EXECUTABLE,
     SUP_PREFIX,
     VERDICT_TO_OPTION,
     OptionReport,
@@ -229,12 +230,13 @@ def enforce_executable_guard(
         f"{rec.selected} 은 실행 가능한 조치가 없다"
         f"({chosen.escalate_reason or '조치 수치 없음'}) — 선택 불가로 강등."
     )
-    logger.warning("실행가능 가드: brief=%s selected=%s → None (%s)",
-                   brief.report_id, rec.selected, chosen.escalate_reason)
+    logger.warning("실행가능 가드: brief=%s selected=%s → %s (%s)",
+                   brief.report_id, rec.selected, NONE_EXECUTABLE, chosen.escalate_reason)
     return brief.model_copy(
         update={
             "supervisor_recommendation": rec.model_copy(
-                update={"selected": None, "reason": f"{rec.reason} / {note}"}
+                # null 이 아니라 sentinel — "고를 게 없다"(의도)와 "안 채웠다"(누락)를 가른다
+                update={"selected": NONE_EXECUTABLE, "reason": f"{rec.reason} / {note}"}
             )
         }
     )
@@ -250,7 +252,7 @@ def enforce_verdict_option_guard(brief: SupervisorBrief) -> SupervisorBrief:
     잘못 고른 옵션이 승인 큐로 가는 게 더 위험하기 때문.
     """
     rec = brief.supervisor_recommendation
-    if rec.selected is None:
+    if rec.selected in (None, NONE_EXECUTABLE):   # 이미 '고를 것 없음' — 정합을 따질 대상이 아니다
         return brief
     expected = VERDICT_TO_OPTION.get(rec.verdict)
     if rec.selected == expected:
@@ -264,7 +266,8 @@ def enforce_verdict_option_guard(brief: SupervisorBrief) -> SupervisorBrief:
     return brief.model_copy(
         update={
             "supervisor_recommendation": rec.model_copy(
-                update={"selected": None, "reason": f"{rec.reason} / {note}"}
+                # 가드①과 같이 sentinel — 비운 게 아니라 "고를 게 없다"를 명시한 것이다
+                update={"selected": NONE_EXECUTABLE, "reason": f"{rec.reason} / {note}"}
             )
         }
     )
@@ -483,6 +486,22 @@ async def run(
     )
     brief = enforce_rejection_reason_guard(brief)
     brief = enforce_scrap_guard(brief, alert, settings)  # ⑤ 되돌릴 수 없는 SCRAP 은 fail-safe
+
+    # 최종 정규화 — **정상 Brief 는 selected 가 null 이 아니다.**
+    # verdict=escalate 는 애초에 고를 옵션이 없다(헌법 1-4 "모두 아닌가"). LLM 은 그 자리를
+    # 비워두지만, 비워두면 소비자가 "LLM 이 칸을 건너뛴 것"과 구분할 수 없다.
+    # 여기서 sentinel 로 바꾸면 **남는 null 은 오직 LLM 누락**이라는 뜻이 된다(진단 가능).
+    # ⚠️ verdict 가 escalate 가 아닌데 null 이면 **일부러 두지 않는다** — 그게 이상 신호다.
+    rec = brief.supervisor_recommendation
+    if rec.selected is None and rec.verdict == "escalate":
+        brief = brief.model_copy(
+            update={"supervisor_recommendation": rec.model_copy(update={"selected": NONE_EXECUTABLE})}
+        )
+    elif rec.selected is None:
+        logger.warning(
+            "selected 누락 의심: brief=%s verdict=%s — 가드 흔적 없이 null (LLM 이 건너뜀)",
+            brief.report_id, rec.verdict,
+        )
 
     rec = brief.supervisor_recommendation
     logger.info(
