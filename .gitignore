@@ -107,3 +107,6 @@ src/agent_a_mlops/lean85/pm_log.json
 src/agent_a_mlops/lean85/core10_meta_wf.csv
 src/agent_a_mlops/lean85/v13_fdc_pool_wf_oof.csv.gz
 �鳻��_Ŭ��.html
+
+# Claude Code — 개인 로컬 설정 (팀 공유 대상 아님, 헌법 8장 CLAUDE.local.md와 동일 취지)
+.claude/settings.local.json
