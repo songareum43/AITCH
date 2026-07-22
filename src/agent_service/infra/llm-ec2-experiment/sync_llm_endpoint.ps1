@@ -1,4 +1,4 @@
-# sync_llm_endpoint.ps1 — terraform output 의 LLM 주소를 repo 루트 .env 에 주입한다.
+﻿# sync_llm_endpoint.ps1 — terraform output 의 LLM 주소를 repo 루트 .env 에 주입한다.
 #
 # 왜: EC2 를 destroy/apply 하면 퍼블릭 IP 가 매번 바뀐다(stateless 설계·스팟 중단 시에도).
 #     주소는 "적어두는 값"이 아니라 terraform 이 아는 **파생값**이므로, 손으로 옮기지 말고 뽑아 쓴다.
