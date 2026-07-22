@@ -25,7 +25,7 @@
 ## 🏗️ 아키텍처 한눈에
 
 ```
-[시뮬레이터]  실데이터 리플레이 x 가상 챔버 6대 + 시나리오 주입
+[시뮬레이터]  실데이터 리플레이 x 가상 챔버 4대 (장비 1대=4PM) + 시나리오 주입
     |
     | fdc.raw (Kafka) -- A. B 병렬 구독
     +-------------------------+
@@ -50,7 +50,7 @@
                               Qual 검증 -> AE 재학습 + 실력치 재산정
 ```
 
-Stack: **Kafka**(6 토픽 + fdc.actual 초안) · **PostgreSQL**(15 테이블) · **Qdrant**(RAG, payload 필터) · **LangGraph**(승인 상태머신) · **React + FastAPI**(대시보드) · **MLflow**
+Stack: **Kafka**(6 토픽 + fdc.actual 초안) · **PostgreSQL**(17 테이블) · **Qdrant**(RAG, payload 필터) · **LangGraph**(승인 상태머신) · **React + FastAPI**(대시보드) · **MLflow**
 
 ---
 
@@ -70,7 +70,7 @@ Stack: **Kafka**(6 토픽 + fdc.actual 초안) · **PostgreSQL**(15 테이블) �
 ```
 ├── CLAUDE.md               # 프로젝트 헌법 — 모든 코드 리뷰 기준 (필독)
 ├── CLAUDE.local.md.example # 개인 설정 템플릿 (복사해서 사용, git 미추적)
-├── db/init.sql             # PostgreSQL 스키마 15 테이블
+├── db/init.sql             # PostgreSQL 스키마 17 테이블
 ├── docker-compose.yml      # Kafka·PostgreSQL·Qdrant
 ├── docs/                   # 설계 문서 (아래 문서 지도)
 │   └── adr/                # 아키텍처 결정(ADR) + 트러블슈팅(TSR) 기록
@@ -91,7 +91,7 @@ Stack: **Kafka**(6 토픽 + fdc.actual 초안) · **PostgreSQL**(15 테이블) �
 | 모듈 입출력 JSON 계약 | `docs/API_Contract_명세서.md` |
 | 컬럼 의미 (C11이 뭐야?) | `docs/데이터_사전_v1.md` |
 | DB/네이밍 규칙 | `db/init.sql` + `docs/DB_네이밍_컨벤션_v1.md` |
-| 역할과 일정 | `docs/팀_RnR_정의서_v3.md` · `docs/일정_v3_task단위.md` |
+| 역할과 일정 | `docs/팀_RnR_정의서_v4.md` · `docs/일정_v5_task단위.md` |
 | 화면 정의 (S0~S11) | `docs/프론트_화면_정의서_v1.md` |
 | 시뮬레이터 스펙 | `docs/시뮬레이터_스펙_v1.md` |
 | 파라미터 합의 | `docs/config_파라미터_합의안_v1.md` |
@@ -119,8 +119,8 @@ cp CLAUDE.local.md.example CLAUDE.local.md
 
 ## 🤖 AI 자동 리뷰 & SDD
 
-모든 PR은 CodeRabbit + Claude가 CLAUDE.md(헌법)를 기준으로 자동 리뷰합니다. 헌법 1장(불변 원칙) 위반은 즉시 차단됩니다.
+모든 PR은 CodeRabbit + Claude가 CLAUDE.md(헌법)를 기준으로 자동 리뷰합니다. 헌법 1장(불변 원칙) 위반은 즉시 차단됩니다. 여기에 더해 **pytest 유닛 게이트**(`.github/workflows/tests.yml`)가 임포트·로직 회귀를 차단합니다 (실 인프라 필요 테스트는 로컬/Level 2 — 2026-07-21 신설).
 
 ---
 
-*SK hynix · M&T Data Science · ASAC DE 2기 · 발표 2026-08-19 · 문서 기준 v4.5*
+*SK hynix · M&T Data Science · ASAC DE 2기 · 발표 2026-08-13 (일정 v5) · 문서 기준 v4.5*

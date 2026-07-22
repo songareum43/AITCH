@@ -136,7 +136,7 @@ def run(args) -> None:
         # 개방 감지 시 Qual 5장 선발행 (생산 재개 전 — 사이클_정의 Qual 실행 스펙)
         for qmsg in qual_pub.on_wafer(chamber_id, wafer, ch_wafer_idx, pm_count):
             producer.produce(topic=TOPIC_RAW,
-                             key=qmsg["wafer_id"].encode("utf-8"),
+                             key=chamber_id.encode("utf-8"),   # 파티션 키=chamber — 순서 보장 (B 요청 2026-07-21, 계약 §1)
                              value=json.dumps(qmsg, ensure_ascii=False).encode("utf-8"))
             producer.poll(0)
 
@@ -152,7 +152,9 @@ def run(args) -> None:
                                 recipe_applier=recipe_applier)
             producer.produce(
                 topic=TOPIC_RAW,
-                key=wafer_id.encode("utf-8"),
+                # 파티션 키=chamber (구 wafer_id) — 챔버=파티션=순서 보장. backlog 소비 시
+                # 파티션 인터리빙으로 도착 순서 역전 → Nelson 정상 wafer 드롭 실측 65% 해소 (B 요청 2026-07-21)
+                key=chamber_id.encode("utf-8"),
                 value=json.dumps(msg, ensure_ascii=False).encode("utf-8"),
             )
             producer.poll(0)

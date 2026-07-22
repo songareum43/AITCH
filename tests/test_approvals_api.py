@@ -8,8 +8,8 @@ fastapi/psycopg2/langgraph 불요. 라우트·실 DB·resume 실행은 사용자
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from gateway.approvals import validate_decision, fetch_pending  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # repo 루트 — gateway 상대 임포트(..orchestrator) 정합 (21c74fe)
+from src.gateway.approvals import validate_decision, fetch_pending  # noqa: E402
 
 
 def _expect_error(body):

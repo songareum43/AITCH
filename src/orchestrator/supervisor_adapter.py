@@ -8,8 +8,10 @@
   · 판단(4지선다·순위·문장)은 C — 이 모듈은 **검증과 변환만** 한다. 수치 재계산 금지('정량은 B').
   · 스키마 정본 = docs/Agent_프롬프트_라이브러리_v1.md §4 (Brief) · §2 (LIM 상세) · §1 (RCP 상세).
   · 게이트 소비 형 = approval_graph.build_correction_payload가 읽는 키:
-      report.selected_option / report.limit_analysis{sensor, limit_version_current, center_proposed}
-      / report.recipe_tuning{parameter_id, delta_pct, value_proposed}
+      report.selected_option / report.limit_analysis{sensor, limit_version_current, center_proposed, correction_id}
+      / report.recipe_tuning{parameter_id, delta_pct, value_proposed, recipe_correction_id}
+  · chamber_id·correction_id (2026-07-21 추가 — C-②·B-② 요청): chamber_id는 Brief 필수
+      (agent_reports NOT NULL), correction ID는 B 채번 승계값 (헌법 6-4 — 생성 금지).
   · ADR-31 드랍 정책: 필수 위반 = 드랍(problems 반환 — 호출측이 에스컬/재시도 결정),
       권고 위반 = 경고 로그만. 드랍률 >10% 시 완화 순서 = 재시도 → 정규화 레이어 → 필수/선택 분리.
 
@@ -36,8 +38,9 @@ _ID_RE = re.compile(r"^SUP-\d{8}-")
 def validate_brief(brief: Any) -> list[str]:
     """Brief 필수 요건 위반 목록 반환 (빈 리스트 = 통과). 권고 위반은 warn 로그만.
 
-    필수: dict 형 / report_id(SUP- 포맷) / incident_id / parallel_options 3키 전부
-          / recommendation.selected ∈ 4지선다 / verdict ∈ enum / confidence ∈ [0,1].
+    필수: dict 형 / report_id(SUP- 포맷) / incident_id / chamber_id (agent_reports NOT NULL —
+          C-② 2026-07-21) / parallel_options 3키 전부 / recommendation.selected ∈ 4지선다
+          / verdict ∈ enum / confidence ∈ [0,1].
     권고: 비선택 옵션의 rejected_because / counter_evidence / evidence 2~4개.
     """
     if not isinstance(brief, dict):
@@ -49,6 +52,8 @@ def validate_brief(brief: Any) -> list[str]:
         problems.append(f"report_id 포맷 위반 (SUP-<YYYYMMDD>-... 기대): {rid!r}")
     if not brief.get("incident_id"):
         problems.append("incident_id 누락")
+    if not brief.get("chamber_id"):
+        problems.append("chamber_id 누락 (agent_reports.chamber_id NOT NULL — 적재 불가, C-② 2026-07-21)")
 
     po = brief.get("parallel_options")
     if not isinstance(po, dict):
@@ -102,6 +107,7 @@ def to_gate_report(brief: dict, lim_detail: Optional[dict] = None,
         "selected_option": sel,
         "verdict": rec.get("verdict"),
         "confidence": rec.get("confidence"),
+        "chamber_id": brief.get("chamber_id"),   # C-② (2026-07-21) — alert 승계값
         "brief": brief,                      # 원문 보존 — S4 Brief 렌더·approval_records payload
     }
     lim = lim_detail or {}
@@ -110,6 +116,7 @@ def to_gate_report(brief: dict, lim_detail: Optional[dict] = None,
             "sensor": lim.get("sensor"),
             "limit_version_current": lim.get("limit_version_current"),
             "center_proposed": lim.get("center_proposed"),
+            "correction_id": lim.get("correction_id"),   # B 채번 승계 (limit_corrections PK — B-② 2026-07-21)
         }
     rcp = rcp_detail or {}
     if rcp:
@@ -117,6 +124,7 @@ def to_gate_report(brief: dict, lim_detail: Optional[dict] = None,
             "parameter_id": rcp.get("parameter_id"),
             "delta_pct": rcp.get("delta_pct"),
             "value_proposed": rcp.get("value_proposed"),
+            "recipe_correction_id": rcp.get("recipe_correction_id"),   # RCP 대칭 (recipe_corrections PK)
         }
     return out
 
@@ -132,7 +140,7 @@ def fetch_bundle(conn, incident_id: str) -> Optional[tuple[dict, Optional[dict],
     """
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT report_id, incident_id, severity_score, suspected_root_causes, "
+            "SELECT report_id, incident_id, chamber_id, severity_score, suspected_root_causes, "
             "       recipe_option, limit_option, manual_option, "
             "       supervisor_recommendation, supervisor_reason, supervisor_confidence "
             "FROM agent_reports WHERE incident_id = %s AND report_id LIKE 'SUP-%%' "
@@ -140,9 +148,9 @@ def fetch_bundle(conn, incident_id: str) -> Optional[tuple[dict, Optional[dict],
         row = cur.fetchone()
     if row is None:
         return None
-    (rid, inc, score, causes, rcp, lim, mnt, sel, reason, conf) = row
+    (rid, inc, chamber, score, causes, rcp, lim, mnt, sel, reason, conf) = row
     brief = {
-        "report_id": rid, "incident_id": inc, "context_score": score,
+        "report_id": rid, "incident_id": inc, "chamber_id": chamber, "context_score": score,
         "suspected_root_causes": causes or [],
         "parallel_options": {"recipe_option": rcp or {}, "limit_option": lim or {},
                              "manual_option": mnt or {}},
