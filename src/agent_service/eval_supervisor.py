@@ -214,9 +214,11 @@ COLUMN_DOCS: dict[str, str] = {
     "sup_masked_citations": "[총괄] 유령 인용 마스킹 수(가드③) = 잡힌 유령 개수. 0 이 정상",
     "sup_is_fallback": "[총괄] Brief 가 §6 fallback 인가(bool). true면 predict=escalate·conf=0·selected=None 이 코드로 강제된 실패 기본값 (LLM 판단 아님)",
     "sup_rejected_filled": "[총괄] 안 고른 옵션 중 rejected_because 채워진 개수 (정상=2)",
-    # 파생 플래그(selected 부가 정보) — 핵심 outcome 뒤로 뺌
-    "sup_selected_none_reason": "[총괄·파생] selected=None 인 '이유' — escalate(정상)/fallback/guard①(실행불가)/guard②(정합)/llm_skip(의심). selected 있으면 null. ★ llm_skip(의심)=골라야 하는데 건너뜀",
-    "sup_is_predict_selected_match": "[총괄·파생] predict↔selected 짝 정합(가드②) 여부(bool). true=맞음/None · false=어긋나 가드가 selected 무효화",
+    # ⓘ 2026-07-22 파생 컬럼 2종 삭제 — selected 에 none_executable sentinel 이 생겨 불필요해졌다.
+    #    · sup_selected_none_reason : (selected, verdict, is_fallback) 로 100% 파생됨(41/41 검증).
+    #      원래 태어난 이유가 "selected=null 만으로는 정상/가드/누락을 구분 못 한다"였는데
+    #      값 자체가 구분하게 되면서 전제가 사라졌다. reason 문자열 매칭 휴리스틱도 함께 제거.
+    #    · sup_is_predict_selected_match : 가드②가 강제하므로 **항상 true**(실측 41/41) — 정보량 0.
     "sup_brief": "[총괄·중첩] reason·evidence(3줄)·counter_evidence·suspected_root_causes·wafer_disposition·rejected_because",
     # ③ tool(리포트 3종) — tool_
     "tool_reports_n": "[tool] 입력 리포트 수 (항상 3)",
@@ -236,31 +238,6 @@ def write_column_docs() -> None:
     COLUMNS_META.write_text(
         json.dumps(COLUMN_DOCS, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-
-
-def classify_selected_none(r) -> Optional[str]:
-    """sup_selected_option 이 None 인 '이유'를 분류한다 (계측용 파생 컬럼).
-
-    flat 컬럼 `sup_selected_option=null` 만으로는 정상(escalate)인지·가드가 치운 건지·
-    LLM 이 그냥 건너뛴 건지 구분이 안 된다. 여기서 미리 갈라 표에서 바로 읽히게 한다.
-    ※ 가드①/②는 reason 에 남기는 문구('강등'/'무효화')로 판별 — 계측용 휴리스틱이다.
-    selected 가 None 이 아니면 None(해당 없음) 반환.
-    """
-    if r.selected is None:
-        # 2026-07-22 이후 **정상 Brief 는 null 이 아니다**(코드가 sentinel 로 채운다).
-        # 그러므로 남은 null 은 LLM 이 칸을 건너뛴 것 — 휴리스틱이 아니라 확정 신호다.
-        return "llm_skip(누락)"
-    if r.selected != NONE_EXECUTABLE:
-        return None                       # 실행안이 선택됨 — 해당 없음
-    if _FALLBACK_MARK in r.reason:
-        return "fallback"                 # 실패 기본값 (is_fallback=true)
-    if r.verdict == "escalate":
-        return "escalate(정상)"           # 원래 고를 옵션 없음
-    if "강등" in r.reason:
-        return "guard①(실행불가)"         # 고른 옵션에 실행 수치가 없어 치움
-    if "무효화" in r.reason:
-        return "guard②(정합)"             # verdict 와 안 맞는 옵션 골라 치움
-    return "none_executable(사유 미상)"   # sentinel 인데 가드 흔적이 없다 — 확인 필요
 
 
 # --- 1건 평가 --------------------------------------------------------------------
@@ -291,13 +268,11 @@ async def evaluate_one(alert, settings, backend, *, real: bool) -> dict[str, Any
         # --- 총괄(Supervisor Brief) 지표 — sup_ 접두 (정답은 caller 가 sup_verdict_answer 로 주입) ---
         "sup_verdict_predict": r.verdict,
         "sup_selected_option": r.selected,
-        "sup_selected_none_reason": classify_selected_none(r),
         "sup_confidence": r.confidence,
         "sup_evidence_n": len(r.evidence),
         "sup_evidence_empty_n": sum(1 for e in r.evidence if _NO_EVIDENCE_MARK in e),
         "sup_masked_citations": sum(1 for e in r.evidence if "미확인 인용" in e),
         "sup_is_fallback": _FALLBACK_MARK in r.reason,
-        "sup_is_predict_selected_match": r.selected in (None, NONE_EXECUTABLE, VERDICT_TO_OPTION.get(r.verdict)),
         "sup_rejected_filled": sum(
             1 for t, o in brief.parallel_options.items()
             if t != r.selected and o.rejected_because
@@ -388,7 +363,10 @@ def score(records: list[dict[str, Any]]) -> dict[str, Any]:
         bad_n = sum(1 for r in live if r["sup_evidence_n"] != 3)
         masked = sum(r["sup_masked_citations"] for r in live)
         no_ev = sum(r["sup_evidence_empty_n"] for r in live)
-        mismatch = sum(1 for r in live if not r["sup_is_predict_selected_match"])
+        # 가드②가 강제하는 정합 대신, **실제로 흔들리는 값**을 본다:
+        #   selected=null = LLM 이 칸을 건너뜀(정상 Brief 는 null 이 아니다 — sentinel 도입 후)
+        sel_null = sum(1 for r in live if r["sup_selected_option"] is None)
+        sel_none = sum(1 for r in live if r["sup_selected_option"] == NONE_EXECUTABLE)
         conf = [r["sup_confidence"] for r in live]
         tool_fb = sum(r.get("tool_fallbacks", 0) for r in live)   # 형식 회귀 사각지대 메움
         cards = sum(r.get("tool_cards_n", 0) for r in live)
@@ -399,7 +377,8 @@ def score(records: list[dict[str, Any]]) -> dict[str, Any]:
         print(f"    evidence 3개 위반: {bad_n}건")
         print(f"    '근거 없음' 표기 : {no_ev}건  (근거 부족을 정직히 표시한 횟수)")
         print(f"    유령 인용 마스킹 : {masked}건")
-        print(f"    verdict↔selected : 불일치 {mismatch}건")
+        print(f"    selected 없음    : {sel_none}건(none_executable — 정상) · "
+              f"**{sel_null}건 누락(null — LLM 이 건너뜀)**")
         print(f"    confidence       : 평균 {sum(conf) / len(conf):.2f} · "
               f"최소 {min(conf):.2f} · 최대 {max(conf):.2f}")
         print(f"\n▶ tool(리포트 3종) 품질 지표  ← 형식 회귀 감시")
