@@ -135,6 +135,7 @@
   "option_type": "limit_option",
   "correction_id": "LIM-20260713-SIMCH3-0042",
   "sensor_id": "C11",
+  "limit_version": "v1",
   "sensor_window": "settled",
   "method": "sigma",
   "center_before": -310.0, "center_after": -302.4,
@@ -149,6 +150,28 @@
   "uncertainty": "재산정 창(N=500)이 최근 캠페인 1종에 치우침 — 캠페인 전환 시 재확인 권장"
 }
 ```
+
+### 2-1. `limit_version` — 층마다 이름이 다르다 *(2026-07-22 명문화)*
+
+**같은 값인데 세 군데서 다른 이름으로 부른다.** 매핑이 어디에도 없어 소비자가 추측하던
+자리였고, 실제로 어댑터가 못 찾아 null 로 흐르고 있었다. 값의 뜻은 하나다 —
+**"이 제안이 대체하려는 관리선 버전"**.
+
+| 층 | 필드명 | 비고 |
+|---|---|---|
+| alert (계약 §3) | `violations[].limit_version` | **원천** — 위반 판정 시 적용 중이던 버전 |
+| **C 리포트 (여기 §2)** | **`limit_version`** | 계약 이름을 따른다. 코드가 alert 에서 승계(LLM 금지) |
+| 이벤트 (계약 §6) | `limit_version` | `fdc.correction` 변경 금지 필드(헌법 2-1) |
+| DB (B 소유 표) | `limit_corrections.limit_version_before` | 짝이 되는 `_after` 는 **B 채번**(새 `control_limits` 행) |
+| 게이트 내부 | `limit_analysis.limit_version_current` | PM 어댑터의 임시 형 |
+
+**왜 C 가 싣는가**: 승인을 기다리는 동안 B 가 **정기 리캘리브레이션**(헌법 1-1 예외 — 무승인
+자동)으로 관리선을 갱신할 수 있다. 그때 이 값이 없으면 B 는 낡은 제안을 최신 버전 위에
+덮어쓴다. **"내가 본 버전"을 함께 보내야 충돌을 감지할 수 있다**(낙관적 잠금).
+승인 시점에 alert 을 다시 읽는 방식으로는 대체되지 않는다 — 그 사이 버전이 바뀌었을 수 있고,
+**제안이 어느 버전을 기준으로 만들어졌는지는 제안의 일부**이기 때문이다.
+
+`after` 는 C 가 알 수 없다(새 행을 만드는 주체가 B). `correction_id` 와 같은 경계다.
 
 ---
 

@@ -60,6 +60,7 @@ SYSTEM_PROMPT = (
    근거로 쓴다 — "같은 센서 재설정 시 과거 오탐 N% 감소·미탐 M건" 형태로 인용하고, 그것이 현재
    재산정의 검증이 아님을 uncertainty에 명시한다.
 6. recalc 가 null 이면 재설정 수치를 창작하지 말고 escalate_reason 에 사유를 쓴다.
+7. limit_version 은 쓰지 마라 — 코드가 alert 에서 승계한다 (지어내면 B 가 엉뚱한 관리선을 대체한다).
 """
     + EVIDENCE_CARD_RULES
     + "\n[JSON 스키마로만 응답]"
@@ -165,6 +166,24 @@ def build_case_query(alert: AlertModel) -> str:
         return ""
     parts = (v.sensor, v.sensor_name or "", v.rule_id or "", v.description or "")
     return " ".join(t for t in parts if t).strip()
+
+
+def limit_version_of(alert: AlertModel, sensor_id: str | None) -> str | None:
+    """재설정 대상 센서의 위반이 판정될 때 적용 중이던 관리선 버전을 alert 에서 찾는다.
+
+    계약 §6 `fdc.correction.limit_version` 에 그대로 실리는 값이다(= db
+    `limit_corrections.limit_version_before`). B RecalcProposal 은 이 값을 산출하지 않으므로
+    **alert 이 유일한 출처**다 — 나중에 B 가 제공하면 그쪽이 우선이 된다.
+
+    센서를 특정할 수 없으면(가드가 sensor_id 를 비웠거나 LLM 이 위반 밖 센서를 지목) None.
+    창작하지 않는다(§0) — 틀린 버전을 실으면 B 가 엉뚱한 관리선을 대체한다.
+    """
+    if not sensor_id:
+        return None
+    for v in alert.violations:
+        if v.sensor == sensor_id:
+            return v.limit_version
+    return None
 
 
 def build_payload(
@@ -346,9 +365,12 @@ async def run(
     #   · correction_id : **B(recalc) 채번** — db limit_corrections 가 NOT NULL·UNIQUE 라
     #     이게 없으면 승인 결과를 그 행에 못 붙인다. LLM 이 지어내면 엉뚱한 이력에 붙으므로 덮어쓴다.
     #     B 미연결(스텁) 구간에는 recalc 에 없어 null 로 남는다 — 창작보다 null 이 정직하다(§0).
+    #   · limit_version : **alert 승계** — 대체 대상 관리선 버전(계약 §6 동명). 승인 대기 중
+    #     B 정기 리캘리브레이션(헌법 1-1 예외)이 끼어들면 B 가 이 값으로 충돌을 감지한다.
     report = report.model_copy(update={
         "report_id": make_report_id(LIM_PREFIX, alert),
         "correction_id": (recalc or {}).get("correction_id"),
+        "limit_version": limit_version_of(alert, report.sensor_id),
     })
 
     # 코드 강제 가드 3종 (LLM 이 규칙을 어겨도 위험한 재설정안은 승인 큐로 못 간다, 헌법 1-1).

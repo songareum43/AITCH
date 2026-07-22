@@ -872,6 +872,36 @@ def test_correction_id_null_when_recalc_missing(monkeypatch) -> None:
     assert out.correction_id is None
 
 
+# --- limit_version 승계 (계약 §6 동명 · 2026-07-22) -----------------------------
+def test_limit_version_inherited_from_alert(monkeypatch) -> None:
+    """limit_version 은 alert 승계 — LLM 이 지어내도 그 센서의 위반 값으로 덮어쓴다.
+
+    승인 대기 중 B 정기 리캘리브레이션(헌법 1-1 예외 — 무승인 자동)이 관리선을 갱신할 수 있다.
+    이 값이 틀리면 B 가 **엉뚱한 버전을 대체**한다(낙관적 잠금이 무너진다).
+    """
+    from src.agent_service.app.tools import limit as L
+
+    monkeypatch.setattr(L, "fetch_recalc", lambda alert, settings: {"center_after": -302.4})
+    bogus = json.loads(MOCK_LIMIT_JSON)
+    bogus["sensor_id"] = "C31"            # fixture 28 의 위반 센서
+    bogus["limit_version"] = "v99"        # LLM 이 지어낸 값
+    out = asyncio.run(L.run(_alert("28_equipment_fault_high.json"),
+                            MockBackend([json.dumps(bogus, ensure_ascii=False)]), SETTINGS))
+    assert out.limit_version == "v1"      # alert violations[].limit_version 이 이긴다
+
+
+def test_limit_version_null_when_sensor_not_in_violations(monkeypatch) -> None:
+    """지목 센서가 위반 목록에 없으면 창작하지 말고 null — 틀린 버전보다 없는 게 낫다(§0)."""
+    from src.agent_service.app.tools import limit as L
+
+    monkeypatch.setattr(L, "fetch_recalc", lambda alert, settings: {"center_after": -302.4})
+    bogus = json.loads(MOCK_LIMIT_JSON)   # sensor_id=C11 — fixture 28 의 위반은 C31 뿐
+    bogus["limit_version"] = "v99"
+    out = asyncio.run(L.run(_alert("28_equipment_fault_high.json"),
+                            MockBackend([json.dumps(bogus, ensure_ascii=False)]), SETTINGS))
+    assert out.limit_version is None
+
+
 # --- knob_map 브리징 필드 (2026-07-21 process_shift 0/5 원인) --------------------
 def test_knob_map_carries_measurement_bridge_fields() -> None:
     """knob_map 은 related_sensors·cause_effect 를 실어야 한다.

@@ -150,6 +150,16 @@ class LimitOption(OptionReportBase):
         default=None, description="B RecalcProposal.correction_id 값 그대로 (LIM-<YYYYMMDD>-<CHAMBER>-<SEQ> — B 확인 2026-07-21). C 는 가공·검증하지 않는다"
     )
     sensor_id: Optional[str] = Field(default=None, description="C코드 센서 ID (6-4)")
+    # 이 제안이 **어느 버전의 관리선을 대체하는가**. 계약 §6 `fdc.correction.limit_version` 과 동명이고
+    # db `limit_corrections.limit_version_before` 와 같은 값이다 (after 는 B 채번 — 새 control_limits 행).
+    # ⚠️ LLM 이 만드는 값이 아니다 — 코드가 alert `violations[].limit_version` 을 승계한다.
+    # 왜 제안 시점에 박아야 하나: 승인을 기다리는 동안 B 가 **정기 리캘리브레이션**(헌법 1-1 예외 —
+    # 무승인 자동)으로 관리선을 갱신할 수 있다. 그때 이 값이 없으면 B 는 낡은 제안을 최신 버전 위에
+    # 덮어써 버린다. "내가 본 버전"을 함께 보내야 B 가 충돌을 감지한다(낙관적 잠금).
+    limit_version: Optional[str] = Field(
+        default=None,
+        description="재설정 대상 관리선 버전 — alert violations[].limit_version 승계 (계약 §6 동명). C 는 가공하지 않는다",
+    )
     sensor_window: Optional[Window] = None
     method: Optional[LimitMethod] = Field(default=None, description="sigma | quantile(비정규 분포)")
     center_before: Optional[float] = None
