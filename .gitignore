@@ -127,7 +127,12 @@ zz_ox_test/
 �鳻��_Ŭ��.html
 
 # 평가 하네스 실행 결과 (실행마다 달라짐 — 리포트만 notes/ 에 남긴다)
-/src/agent_service/notes/eval/
+# 작업 노트 전체 — 팀 레포에 올리지 않는다 (2026-07-22)
+#   작업브리핑·학습노트·시작메모·멘토브리핑·벤치마크 원자료는 C 개인 작업 기록이고
+#   (헌법 8: 개인 메모는 git 미추적), origin(개인 fork)에만 둔다.
+#   ⚠ 팀에 전달할 내용은 notes/ 에 묻어두지 말고 **PR 본문·슬랙·docs/** 로 꺼낸다 —
+#     여기 있으면 upstream 에서 안 보인다.
+/src/agent_service/notes/
 
 # 실행 로그 (agent_service) — git 미추적
 /src/agent_service/logs/
