@@ -123,6 +123,11 @@ def load_settings() -> Settings:
 
 
 # 편의: 모듈 임포트 시 지연 로딩 대신 명시적 호출 권장 (테스트 격리).
+#
+# ⚠️ 아래 print 는 헌법 6-1 이 금지하는 "디버깅용 print" 가 아니라 **CLI 진단 출력**이다
+#    (`python -m src.agent_service.app.config` 로 지금 어떤 스위치가 걸려 있는지 확인하는 용도).
+#    logging 으로 바꾸면 레벨·핸들러 설정에 따라 안 보일 수 있어 진단 목적에 반한다.
+#    파이프라인 로직에는 print 가 한 줄도 없다 (2026-07-22 리뷰 확인).
 if __name__ == "__main__":
     s = load_settings()
     print("SOURCE_MODE :", s.source_mode.value)

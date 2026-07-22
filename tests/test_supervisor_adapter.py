@@ -180,12 +180,33 @@ def test_limit_analysis_accepts_c_field_names():
     assert p["sensor"] == "C11" and p["limit_version"] == "v3" and p["value_proposed"] == -64.2
 
 
-def test_center_after_zero_survives():
-    """center_after=0.0 이 살아남는다 — `or` 로 병합하면 0.0 이 falsy 라 사라진다."""
+def test_falsy_but_valid_values_survive():
+    """falsy-but-valid 값이 폴백에 먹히지 않는다 — 0.0 과 "" 둘 다.
+
+    `or` 로 병합하면 0.0·"" 이 falsy 라 뒤 필드(구 이름)로 넘어가 버린다.
+    "값이 있으나 비었다"와 "키가 아예 없다"는 다르므로 None 여부로만 판단한다.
+    """
     b = _brief()
-    b["parallel_options"]["limit_option"] = {"sensor_id": "C11", "center_after": 0.0}
+    b["parallel_options"]["limit_option"] = {
+        "sensor_id": "", "center_after": 0.0, "limit_version": "",   # C 정본 이름, 전부 falsy
+        "sensor": "C99", "center_proposed": -1.0, "limit_version_current": "v9",  # 구 이름
+    }
     g = to_gate_report(b, b["parallel_options"]["limit_option"], None)
-    assert g["limit_analysis"]["center_proposed"] == 0.0
+    la = g["limit_analysis"]
+    assert la["center_proposed"] == 0.0        # 구 이름(-1.0)으로 안 넘어감
+    assert la["sensor"] == ""                  # 구 이름("C99")으로 안 넘어감
+    assert la["limit_version_current"] == ""   # 구 이름("v9")으로 안 넘어감
+
+
+def test_legacy_names_still_used_when_c_names_absent():
+    """C 정본 이름이 **없을 때만** 구 이름으로 폴백한다 (경로 ① stub 보존)."""
+    b = _brief()
+    b["parallel_options"]["limit_option"] = {
+        "sensor": "C11", "center_proposed": -64.2, "limit_version_current": "v3",
+    }
+    la = to_gate_report(b, b["parallel_options"]["limit_option"], None)["limit_analysis"]
+    assert la == {"sensor": "C11", "limit_version_current": "v3",
+                  "center_proposed": -64.2, "correction_id": None}
 
 
 if __name__ == "__main__":

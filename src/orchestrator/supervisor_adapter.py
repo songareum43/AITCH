@@ -132,11 +132,18 @@ def to_gate_report(brief: dict, lim_detail: Optional[dict] = None,
         #   sensor_id ↔ sensor · center_after ↔ center_proposed · limit_version ↔ limit_version_current
         # (2026-07-22 C 확인: 이 이름들이 안 맞아 limit_analysis 가 전부 null 이었고,
         #  승인해도 fdc.correction 의 변경 금지 필드 sensor·limit_version 이 비어 나갔다)
+        # ⚠️ `or` 폴백을 쓰지 않는다 — falsy-but-valid 값이 사라진다:
+        #    center 는 0.0, 문자열은 "" 가 그렇다. "값이 있으나 비었다"와 "키가 없다"는 다르므로
+        #    **None 여부**로만 판단한다 (2026-07-22 리뷰 지적).
+        def _pick(primary: str, legacy: str) -> Any:
+            """C 정본 이름을 우선하되, 없을 때만 게이트 내부형(구 stub·경로 ①)으로 폴백."""
+            v = lim.get(primary)
+            return v if v is not None else lim.get(legacy)
+
         out["limit_analysis"] = {
-            "sensor": lim.get("sensor_id") or lim.get("sensor"),
-            "limit_version_current": lim.get("limit_version") or lim.get("limit_version_current"),
-            "center_proposed": lim.get("center_after") if lim.get("center_after") is not None
-                               else lim.get("center_proposed"),
+            "sensor": _pick("sensor_id", "sensor"),
+            "limit_version_current": _pick("limit_version", "limit_version_current"),
+            "center_proposed": _pick("center_after", "center_proposed"),
             "correction_id": lim.get("correction_id"),   # B 채번 승계 (limit_corrections PK — B-② 2026-07-21)
         }
     rcp = rcp_detail or {}

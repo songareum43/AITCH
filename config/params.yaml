@@ -87,7 +87,10 @@ ct:
 # --- D. Agent / LLM (C 신은비) --------------------------------------------------
 agent:
   rag_top_k: 5                          # D1 (필터 후)
-  similarity_min: 0.7                   # D2 cosine 기준 (D18) — hybrid는 RRF 융합이라 dense prefetch 단계에 적용(융합 전). 코드 반영 필요
+  similarity_min: 0.7                   # D2 cosine 기준 (D18). ⚠️ **현재 코드 미사용** —
+                                        #   검색이 hybrid(dense+sparse RRF 융합)라 융합 점수는 cosine 이 아니고,
+                                        #   임계를 dense prefetch 단계에 걸지 융합 후에 걸지 미정이다(D18 재검토 대상).
+                                        #   값을 지우지 않는 이유: 합의안 등재 항목이라 삭제엔 합의가 필요(2026-07-22 리뷰 확인)
   json_parse_retry: 2                   # D3 [헌법 6-3 고정]
   slow_path_max_sec: 30                 # D4 slow-path 목표 지연
   fast_slow_cutoff: 31                  # D4-보조 — 31 = 분기 비활성(가동 건 전부 slow).
