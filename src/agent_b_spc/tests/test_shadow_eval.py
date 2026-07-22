@@ -1,7 +1,7 @@
 """shadow_eval 테스트 (B5-1b — 실력치 재설정 섀도 평가).
 
 전부 순수(DB·Kafka 없이): 구/신 limits + replay Point 주입 → 오탐 감소율·verdict.
-미탐(missed_fn)은 seam(멘토 확정 대기) — None이면 verdict=UNKNOWN. 답안지식 stub으로 검증.
+미탐은 미채점(2026-07-22 확정 — 판정 기준 애매) → verdict는 오탐 감소율만.
 """
 from __future__ import annotations
 
@@ -39,8 +39,8 @@ def _stream(*values, gk=GK):
     return pts
 
 
-def _cfg(reduction_min_pct=35.0, missed_max=0, n_wafers=30, time_gap_hours=72.0):
-    return se.ShadowConfig(reduction_min_pct=reduction_min_pct, missed_max=missed_max,
+def _cfg(reduction_min_pct=35.0, n_wafers=30, time_gap_hours=72.0):
+    return se.ShadowConfig(reduction_min_pct=reduction_min_pct,
                            n_wafers=n_wafers, time_gap_hours=time_gap_hours)
 
 
@@ -74,8 +74,7 @@ def test_negative_reduction_when_old_positive():
     old = _lim(0.0, 2.0, 6.0, -6.0)                   # 3σ=6 → value 7만 위반
     new = _lim(0.0, 1.0, 3.0, -3.0)                   # 3σ=3 → value 7·3.5 둘 다 위반
     pts = _stream(7.0, 3.5, 0.0)
-    r = se.evaluate_shadow(old, new, pts, _cfg(), group_key=GK,
-                           missed_fn=lambda nl, p, g: 0)
+    r = se.evaluate_shadow(old, new, pts, _cfg(), group_key=GK)
     assert r["old_violating_wafers"] == 1 and r["new_violating_wafers"] == 2
     assert r["false_alarm_reduction_pct"] == -100.0
     assert r["verdict"] == "FAIL"
@@ -89,41 +88,24 @@ def test_violation_counted_per_wafer_not_per_rule():
     assert r["old_violating_wafers"] == 4             # wafer 수(다중룰이어도 wafer당 1)
 
 
-# ── verdict 파생 (결정 5) ───────────────────────────────────────────
+# ── verdict 파생 (결정 5 — 오탐만) ──────────────────────────────────
 
-def test_verdict_unknown_when_missed_none():
-    """미탐 seam 미주입(None) → 거짓 PASS 방지 위해 UNKNOWN."""
+def test_verdict_pass_when_reduction_ok():
+    """오탐 감소 ≥35% → PASS (측정가능)."""
     pts = [_pt(4.0, "W1", 0), _pt(4.0, "W2", 1)]
     r = se.evaluate_shadow(_OLD_TIGHT, _NEW_WIDE, pts, _cfg(), group_key=GK)
-    assert r["missed_detection"] is None and r["verdict"] == "UNKNOWN"
-
-
-def test_verdict_pass_when_reduction_ok_and_no_missed():
-    """오탐 감소 ≥35% & 미탐 0 → PASS."""
-    pts = [_pt(4.0, "W1", 0), _pt(4.0, "W2", 1)]
-    r = se.evaluate_shadow(_OLD_TIGHT, _NEW_WIDE, pts, _cfg(), group_key=GK,
-                           missed_fn=lambda nl, p, g: 0)
     assert r["false_alarm_reduction_pct"] == 100.0 and r["verdict"] == "PASS"
 
 
 def test_verdict_fail_when_reduction_below_threshold():
-    """감소율 < 35% → FAIL (미탐 0이어도)."""
+    """감소율 < 35% → FAIL."""
     # 구 3 위반, 신 2 위반 → 감소 33.3% < 35
     old = _OLD_TIGHT                                  # 3σ=3 → 7·7·4 셋 다 위반
     new = _lim(0.0, 2.0, 6.0, -6.0)                   # 3σ=6 → 7·7만 위반(4는 통과)
     pts = _stream(7.0, 7.0, 4.0)
-    r = se.evaluate_shadow(old, new, pts, _cfg(), group_key=GK,
-                           missed_fn=lambda nl, p, g: 0)
+    r = se.evaluate_shadow(old, new, pts, _cfg(), group_key=GK)
     assert r["old_violating_wafers"] == 3 and r["new_violating_wafers"] == 2
     assert r["false_alarm_reduction_pct"] == 33.3 and r["verdict"] == "FAIL"
-
-
-def test_verdict_fail_when_missed_positive():
-    """미탐 > missed_max(0) → 감소율 높아도 FAIL (미탐 우선)."""
-    pts = [_pt(4.0, "W1", 0), _pt(4.0, "W2", 1)]
-    r = se.evaluate_shadow(_OLD_TIGHT, _NEW_WIDE, pts, _cfg(), group_key=GK,
-                           missed_fn=lambda nl, p, g: 1)
-    assert r["missed_detection"] == 1 and r["verdict"] == "FAIL"
 
 
 # ── stateful 격리 · 단일 그룹 · 방어 정렬 ────────────────────────────
@@ -156,8 +138,7 @@ def test_output_shape():
     pts = [_pt(4.0, "W1", 0)]
     r = se.evaluate_shadow(_OLD_TIGHT, _NEW_WIDE, pts, _cfg(), group_key=GK)
     assert set(r) == {"group_key", "n_wafers", "false_alarm_reduction_pct",
-                      "old_violating_wafers", "new_violating_wafers",
-                      "missed_detection", "verdict"}
+                      "old_violating_wafers", "new_violating_wafers", "verdict"}
     assert r["group_key"] == GK and r["n_wafers"] == 1
 
 
@@ -167,6 +148,6 @@ def test_shadow_config_loads_from_params():
     """A5/A6 — limit_engine(shadow_*) + spc(time_gap) 2-섹션 로드, 키 명시 매핑."""
     cfg = se.ShadowConfig.load()
     assert cfg.reduction_min_pct == 35.0             # limit_engine.shadow_pass_false_alarm_reduction_min_pct
-    assert cfg.missed_max == 0                        # limit_engine.shadow_pass_missed_detection_max
     assert cfg.n_wafers == 30                         # limit_engine.shadow_eval_wafers
     assert cfg.time_gap_hours == 72.0                # spc.time_gap_threshold_hours
+    assert not hasattr(cfg, "missed_max")            # 미채점 — missed_max 필드 제거 확인
