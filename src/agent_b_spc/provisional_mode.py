@@ -222,14 +222,32 @@ class ProvisionalMode:
             return Phase2Signal(chamber)             # 실제 재산정은 b
         return None
 
+    def on_firm_established(self, chamber: str) -> None:
+        """firm 확립 → provisional 탈출 (c 배선이 firm 적용 시점 호출, b 결정4).
+
+        **AWAITING_PHASE2(Phase 2 정착 후)에서만** 동작한다 — R9 반려 시 c가 안 부르면
+        provisional holding이 유지된다(멱등·가드). provisional set에서 제거 → 남은 union으로
+        `set_excluded` 재적용해 TTTM 복귀(교체 시맨틱, Review B) → 새-레짐 중심 버퍼 정리 → NORMAL.
+        """
+        st = self._state.get(chamber)
+        if st is None or st["phase"] != Phase.AWAITING_PHASE2:
+            return                               # 정착 후에만 (반려 시 holding 유지)
+        self._provisional.discard(chamber)       # union에서 제거
+        if self.tttm is not None:
+            self.tttm.set_excluded(set(self._provisional))   # 남은 union → TTTM 복귀
+        self._phase0_center.pop(chamber, None)   # 새-레짐 중심 버퍼 정리
+        st["phase"] = Phase.NORMAL
+        self._do_persist(chamber)
+
     def restore(self, state: dict) -> None:
         """재시작 복구 (c) — 주입 state로 전 필드 복원 + PHASE_1 챔버 재-제외.
 
         `state = {chamber: {phase, post_pm_count, verdict, boundary, last_pm_count}}`. phase는
         Phase enum 또는 그 value(str) 둘 다 허용(라운드트립 호환). `last_wafer_id`는 미영속
         (인메모리·±1 허용)이라 None으로. verdict/phase는 quals·control_limits로도 파생 가능하나
-        (계약 §8-B) 여기선 주입 state를 신뢰한다. PHASE_1 챔버는 `_provisional` 재구성 후
-        `set_excluded(union)` 재적용 — excluded는 tttm 인메모리라 재시작 시 유실되므로.
+        (계약 §8-B) 여기선 주입 state를 신뢰한다. **PHASE_1·AWAITING_PHASE2** 챔버(둘 다 firm
+        전까진 provisional-active·TTTM 제외 상태)는 `_provisional` 재구성 후 `set_excluded(union)`
+        재적용 — excluded는 tttm 인메모리라 재시작 시 유실되므로(AWAITING 누락 시 조기 fleet 복귀→오염).
         """
         for chamber, s in state.items():
             st = self._new_state()
@@ -238,8 +256,8 @@ class ProvisionalMode:
                 st["phase"] = Phase(st["phase"])
             st["last_wafer_id"] = None               # 미영속
             self._state[chamber] = st
-            if st["phase"] == Phase.PHASE_1:
-                self._provisional.add(chamber)
+            if st["phase"] in (Phase.PHASE_1, Phase.AWAITING_PHASE2):
+                self._provisional.add(chamber)       # 둘 다 firm 전 provisional-active·TTTM 제외
         if self._provisional and self.tttm is not None:
             self.tttm.set_excluded(set(self._provisional))   # union 재적용 (excluded 유실 방어)
 

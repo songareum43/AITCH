@@ -364,6 +364,75 @@ def test_restore_then_continues_counting():
     assert p.on_wafer("SIM_CH_1", "W2", []) is not None      # 502 → 신호
 
 
+# ── Step 4-add: on_firm_established (firm 탈출 훅) + restore AWAITING 포함 ──
+
+def _to_awaiting(p, ch, pm=5):
+    """챔버를 AWAITING_PHASE2까지 몰기 (seasoning_loud=1 cfg 전제)."""
+    p.on_pm(ch, pm)
+    p.on_qual_verdict(ch, "loud")           # Phase 1 · _provisional 등록
+    p.on_wafer(ch, "W1", [])                # 경계=1 → AWAITING_PHASE2
+
+
+def _awaiting_pmode():
+    w, t, reloads = _FakeWriter(), _FakeTTTM(), []
+    p = ProvisionalMode(_cfg(seasoning_loud=1), limits=_limits(),
+                        writer=w, tttm=t, reload_fn=lambda: reloads.append(1))
+    return p, w, t
+
+
+def test_on_firm_established_exits_to_normal():
+    """AWAITING_PHASE2 → firm 확립 → NORMAL·provisional 해제·TTTM 복귀·버퍼 정리."""
+    p, w, t = _awaiting_pmode()
+    _to_awaiting(p, "SIM_CH_1")
+    assert p.get_phase("SIM_CH_1") == Phase.AWAITING_PHASE2
+    assert "SIM_CH_1" in p._provisional and "SIM_CH_1" in p._phase0_center
+    p.on_firm_established("SIM_CH_1")
+    assert p.get_phase("SIM_CH_1") == Phase.NORMAL          # firm 복귀
+    assert "SIM_CH_1" not in p._provisional                 # union에서 제거
+    assert t.excluded == set()                              # TTTM 복귀(남은 union 빔)
+    assert "SIM_CH_1" not in p._phase0_center               # 버퍼 정리
+
+
+def test_on_firm_established_guard_non_awaiting():
+    """가드 — 非AWAITING_PHASE2(PHASE_0/1·NORMAL) 호출 → no-op(멱등, 반려 시 holding 유지)."""
+    p, w, t = _awaiting_pmode()
+    p.on_pm("SIM_CH_1", 5)                                  # PHASE_0
+    p.on_firm_established("SIM_CH_1")
+    assert p.get_phase("SIM_CH_1") == Phase.PHASE_0         # 안 바뀜
+    p.on_qual_verdict("SIM_CH_1", "loud")                   # PHASE_1
+    p.on_firm_established("SIM_CH_1")
+    assert p.get_phase("SIM_CH_1") == Phase.PHASE_1         # 안 바뀜(정착 전)
+
+
+def test_on_firm_established_one_of_two_keeps_union():
+    """★2챔버 중 1개만 firm → 나머지 provisional union 유지 (Review B)."""
+    p, w, t = _awaiting_pmode()
+    _to_awaiting(p, "SIM_CH_1")
+    _to_awaiting(p, "SIM_CH_2")
+    assert t.excluded == {"SIM_CH_1", "SIM_CH_2"}
+    p.on_firm_established("SIM_CH_1")                       # CH1만 firm
+    assert p._provisional == {"SIM_CH_2"}                  # CH2 유지
+    assert t.excluded == {"SIM_CH_2"}                      # 줄어든 union 전달
+
+
+def test_on_firm_established_idempotent():
+    """멱등 — 이미 NORMAL(firm 완료)에서 재호출 → no-op."""
+    p, w, t = _awaiting_pmode()
+    _to_awaiting(p, "SIM_CH_1")
+    p.on_firm_established("SIM_CH_1")
+    p.on_firm_established("SIM_CH_1")                       # 재호출
+    assert p.get_phase("SIM_CH_1") == Phase.NORMAL and p._provisional == set()
+
+
+def test_restore_reapplies_exclusion_for_awaiting_too():
+    """🐛 수정 — restore가 PHASE_1뿐 아니라 AWAITING_PHASE2도 재-제외(둘 다 firm 전 provisional-active)."""
+    p, w, t, _ = _pmode()
+    p.restore({"SIM_CH_1": _state(Phase.PHASE_1, boundary=1000),
+               "SIM_CH_2": _state(Phase.AWAITING_PHASE2, post=1000, boundary=1000)})
+    assert p._provisional == {"SIM_CH_1", "SIM_CH_2"}      # 둘 다 (AWAITING 누락 방지)
+    assert t.excluded == {"SIM_CH_1", "SIM_CH_2"}          # set_excluded 반영
+
+
 def test_full_lifecycle_pm_to_phase2_signal():
     """관통 — PM→Phase0→loud→Phase1→정착→Phase2 신호."""
     w2, t2, reloads = _FakeWriter(), _FakeTTTM(), []
