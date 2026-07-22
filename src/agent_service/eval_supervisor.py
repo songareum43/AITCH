@@ -31,6 +31,7 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import sys
 from collections import Counter, defaultdict
 from datetime import datetime
@@ -118,6 +119,63 @@ def _preflight(base_url: str | None) -> None:
     logger.info("preflight OK — %s", url)
 
 
+#: 파이프라인이 근거를 길어오는 KB 컬렉션 (논리명 — 물리명은 kb_schema 가 만든다).
+KB_COLLECTIONS = ("error_manual", "historical_case", "process_knowledge")
+QDRANT_URL_ENV = "QDRANT_URL"
+DEFAULT_QDRANT_URL = "http://localhost:6333"
+
+
+def _preflight_data() -> None:
+    """실측 전 KB(Qdrant)·로그 DB(Postgres) 생존 확인.
+
+    **2026-07-22 실측 — 이 함수가 없어서 하루를 잃었다.** 도커가 꺼진 채 라운드를 두 번
+    돌렸는데, 실행은 끝까지 '성공'했다. Qdrant 가 없으면 cases·kb_hits·manual_hits·knob_map 이
+    전부 빈 채로 가고, 카드 규칙 3(출처 2종 — spc/model/**kb**/**case**)을 못 채워
+    evidence_cards 가 **세 도구 모두 0장**이 된다. 판정 정확도까지 함께 무너지지만
+    로그에는 아무 에러도 안 남는다 — '측정 불가'가 '나쁜 성적'으로 기록된다.
+
+    LLM preflight(_preflight)와 같은 취지다: **재료가 안 흐르면 아예 시작하지 않는다.**
+    Qdrant 는 하드 스톱, Postgres 는 경고만 — 로그 근거가 없어도 파이프라인은 돌고
+    근거가 얕아질 뿐이라 측정 자체가 무효가 되지는 않는다.
+    """
+    url = os.environ.get(QDRANT_URL_ENV, DEFAULT_QDRANT_URL).rstrip("/")
+    try:
+        with httpx.Client(timeout=PREFLIGHT_TIMEOUT_S) as client:
+            resp = client.get(url + "/collections")
+            resp.raise_for_status()
+            got = {c["name"] for c in resp.json()["result"]["collections"]}
+    except Exception as exc:
+        raise SystemExit(
+            f"Qdrant 응답 없음 ({type(exc).__name__}) — {url}\n"
+            "  KB 가 없으면 근거 카드가 세 도구 모두 0장이 되고 판정도 함께 무너진다.\n"
+            "  docker compose up -d postgres qdrant"
+        ) from exc
+
+    from src.agent_service.vectordb import physical_name  # noqa: PLC0415 — 무거운 의존성 지연 로딩
+
+    missing = sorted({physical_name(c) for c in KB_COLLECTIONS} - got)
+    if missing:
+        raise SystemExit(
+            f"Qdrant 컬렉션 누락: {missing}\n"
+            f"  현재 있는 것: {sorted(got) or '없음'}\n"
+            "  적재부터 해라 — KB 가 비면 '사례 없음'으로 조용히 진행된다."
+        )
+    logger.info("preflight OK — Qdrant %s (컬렉션 %d종)", url, len(KB_COLLECTIONS))
+
+    try:
+        from src.agent_service.app import db  # noqa: PLC0415
+
+        with db.connect() as conn:
+            conn.execute("SELECT 1")
+        logger.info("preflight OK — Postgres")
+    except Exception as exc:
+        logger.warning(
+            "Postgres 연결 실패 (%s) — 로그 근거 없이 진행한다(근거가 얕아짐). "
+            "복구: docker compose up -d postgres",
+            type(exc).__name__,
+        )
+
+
 def build_backend(real: bool):
     """Mock(기본) 또는 실 LLM. Mock 은 테스트 대본을 재사용해 **배관만** 검증한다."""
     settings = load_settings()
@@ -125,6 +183,7 @@ def build_backend(real: bool):
         logger.info("실 LLM 백엔드 (LLM_MODE=%s, url=%s)",
                     settings.llm_mode.value, settings.llm_base_url)
         _preflight(settings.llm_base_url)
+        _preflight_data()  # LLM 이 살아 있어도 재료가 안 흐르면 측정이 무효다 (2026-07-22)
         return make_backend(settings), settings
 
     from test_pipeline_fanout import MOCK_BY_TYPE, RoutingBackend
