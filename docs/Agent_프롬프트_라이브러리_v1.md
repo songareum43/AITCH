@@ -300,6 +300,39 @@ STEP 2. 판정 확정 전 — 아래 '절대 금지'를 마지막으로 점검�
 
 `verdict` enum: `equipment_fault` / `process_shift` / `baseline_aging` / `escalate`.
 
+### 4-1. `selected` 가 **null** 인 경우 — 소비자 필독 *(2026-07-22 명문화)*
+
+`selected` 의 값 범위는 **옵션 3종(`recipe_option`/`limit_option`/`manual_option`) 또는 `null`** 이다.
+**`"escalate"` 라는 값은 들어가지 않는다** — escalate 는 *verdict*(판정)이지 *option*(실행안)이 아니고,
+`parallel_options` 에 대응하는 `escalate_option` 이 존재하지 않기 때문이다. "고를 옵션이 없다"의
+표현이 `null` 이다.
+
+null 이 되는 경우는 **세 가지이며 전부 정상 동작**이다 (오류나 누락이 아니다):
+
+| 경우 | 왜 | 근거 |
+|---|---|---|
+| `verdict = "escalate"` | 4지선다의 ④는 실행안이 아니라 사람에게 넘기는 판정 | 헌법 1-4 · §4 판정 규칙1 |
+| **가드 ①(실행가능)** 이 강등 | 리포트에 조치 수치가 없어 실행 불가한 옵션을 고른 것을 무효화 | §4 규칙7 |
+| **가드 ②(정합)** 이 강등 | `verdict` 와 대응하지 않는 옵션을 골라 비움 | §4 규칙8 · STEP2 ⛔ |
+
+> ⚠️ **소비자는 `selected = null` 을 스키마 위반으로 드랍하면 안 된다.**
+> 2026-07-22 실측(라운드7c, Brief 41건): null **15건 = 37%** (escalate 8 · 가드② 6 · fallback 1).
+> ADR-31 드랍 기준(>10%)을 크게 넘으므로, null 을 위반으로 처리하면 Brief 3건 중 1건이 사라진다.
+> `verdict` 는 null 인 경우에도 **항상 채워진다** — 소비자는 `selected` 가 아니라 `verdict` 로 분기하라.
+
+```jsonc
+// escalate 예시 — 실행안 없이 근거 패키지만 넘긴다
+"supervisor_recommendation": {
+  "decision_frame": "4지선다",
+  "selected": null,                 // ← "escalate" 가 아니라 null
+  "verdict": "escalate",
+  "reason": "리포트 간 근거가 상충하고 유사 사례가 0건 — 확신을 만들 재료가 부족하다.",
+  "evidence": ["...", "...", "..."],
+  "counter_evidence": "...",
+  "confidence": 0.42
+}
+```
+
 ---
 
 ## 5. Evidence Card 스키마 (C4-2 — 옵션별 근거 카드)
