@@ -254,7 +254,9 @@ SUP_JSON = json.dumps(
         "report_id": "SUP-LLM이-지어낸-값",
         "incident_id": "INC-지어낸값",
         "chamber_id": "SIM_CH_9",
-        "context_score": 84,
+        # 게이트(31) 아래 값을 일부러 넣는다 — 이 값이 새어나가면 "게이트를 통과한 알람인데
+        # Brief 에는 게이트 미만 점수"라는 모순이 화면에 뜬다. 모의는 적대적이어야 구멍을 잡는다.
+        "context_score": 11,
         "suspected_root_causes": ["C32 단발 급변 [SPC]"],
         "parallel_options": {
             "recipe_option": {
@@ -314,6 +316,10 @@ def test_brief_report_id_is_stamped_not_llm_value() -> None:
     # chamber_id 는 alert 에서 승계 — LLM 이 SIM_CH_9 라고 우겨도 무시한다.
     # 틀린 챔버가 실리면 엔지니어가 엉뚱한 설비를 연다(헌법 1-4: Incident 는 챔버 1개).
     assert brief.chamber_id == "SIM_CH_4"
+    # context_score 도 마찬가지 — **B 가 계산한 게이트 점수**다(B7). LLM 이 11 이라고 써도
+    # alert 값으로 덮는다. S3 승인 큐·S4 가 이 숫자를 렌더하므로, 새어나가면 엔지니어가
+    # 보는 점수가 alert 과 어긋난다(§0 수치 원칙 — 입력 값만 인용).
+    assert brief.context_score == _alert().context_score
 
 
 def test_gate_closed_yields_no_brief() -> None:

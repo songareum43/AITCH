@@ -457,11 +457,15 @@ async def run(
     # 신원 필드는 LLM 이 정할 값이 아니다 — 예시를 그대로 베끼는 것이 실측됨(tool 과 동일).
     # chamber_id 는 **alert 에서 승계**한다: Incident 는 정의상 챔버 1개이고(헌법 1-4),
     # LLM 이 다른 챔버를 적으면 엔지니어가 엉뚱한 설비를 열게 된다.
+    # context_score 도 같다 — **B 가 계산한 게이트 점수**(B7)이지 LLM 이 매기는 값이 아니다.
+    # S3 승인 큐·S4 Brief 가 이 숫자를 그대로 렌더하므로, LLM 이 다시 쓰면 엔지니어가 보는
+    # 점수가 alert 의 실제 점수와 어긋난다(§0 수치 원칙 — 입력 값만 인용, 창작 금지).
     brief = brief.model_copy(
         update={
             "report_id": make_report_id(SUP_PREFIX, alert),
             "incident_id": incident_id,
             "chamber_id": alert.chamber_id,
+            "context_score": alert.context_score,
         }
     )
 
