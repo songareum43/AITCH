@@ -19,7 +19,7 @@ limit_engine:
   #   상·하한 비대칭 크면 side별 분리는 B4-3 재량.
   recalc_method: rolling_mean_3sigma    # A4 [멘토확정] EWMA 폐기
   rolling_window_n: 500                 # A4 값 유지 확정 (B4-4, 2026-07-11) — 500÷231wpd≈2.2일치 "최근 구간" 의도 유지 (구 "3일치"는 처리율 170 과소집계, 2026-07-10 정정; E2 확정 후 재점검)
-  shadow_eval_wafers: 30                # A5 (승인 필요 재설정만 섀도 평가)
+  shadow_eval_wafers: 30                # A5 소급 채점 창 — drift 재설정·상한 초과 승인 전환만 (Phase 2 신규 수립 제외·대기 없음, 11차 개정 2026-07-22)
   shadow_pass_missed_detection_max: 0   # A6
   shadow_pass_false_alarm_reduction_min_pct: 35.0  # A6 (M5 지표 동일)
   seasoning_exclude_wafers: 10          # A7 PM 후 첫 N wafer 재산정 표본 제외
@@ -136,5 +136,4 @@ simulator:
     approx_wafers_fullscale: 13900      #    참고: 231/일 × 60일 (데모 축소 시 비율로 재계산 — 2026-07-08 처리율 정정)
 
 operations:
-  pending_timeout_h: 24                 # E4 (데모 모드에서는 비활성)
-  dashboard_poll_sec: 5                 # E5 (푸시 + 폴링)
+  pending_timeout_h: 24                 # E4 
