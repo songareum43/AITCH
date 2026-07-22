@@ -180,6 +180,57 @@ def approvals_decide(incident_id: str, body: dict = Body(...)) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# P5-4 — S1 실배선 (fdc.prediction → REST 초기 이력 + SSE append)
+# 코어는 gateway/prediction_feed.py (fastapi 무의존) — 여기는 라우트만.
+# ---------------------------------------------------------------------------
+from .prediction_feed import PredictionFeed  # noqa: E402
+
+_feed = PredictionFeed()
+
+
+@app.on_event("startup")
+def _start_prediction_feed() -> None:
+    """fdc.prediction 소비 스레드 기동 — Kafka 미가용이어도 gateway는 산다 (백오프 재시도)."""
+    try:
+        _feed.start()
+        log.info("✅ fdc.prediction 피드 기동 (consumer-group-dashboard)")
+    except Exception as e:                               # noqa: BLE001
+        log.warning(f"prediction 피드 미기동: {e}")
+
+
+@app.on_event("shutdown")
+def _stop_prediction_feed() -> None:
+    """소비 스레드 graceful 종료 (헌법 6-2)."""
+    _feed.stop()
+
+
+@app.get("/predictions/recent")
+def predictions_recent(n: int = 40, chamber: str | None = None) -> dict:
+    """S1 초기 이력 — 최근 예측 n건 (최신 우선) + 피드 상태."""
+    return {"status": _feed.status(), "items": _feed.recent(n, chamber)}
+
+
+async def _prediction_sse():
+    """SSE 제너레이터 — 접속 시점 이후 신규만 push (이력은 REST가 담당)."""
+    cursor = _feed.head_seq()
+    while True:
+        items = _feed.since(cursor)
+        if items:
+            cursor = items[-1]["_seq"]
+            for it in items:
+                yield f"event: prediction\ndata: {json.dumps(it, ensure_ascii=False)}\n\n"
+        else:
+            yield ": keep-alive\n\n"                     # 프록시 idle 타임아웃 방지
+        await asyncio.sleep(1.0)
+
+
+@app.get("/predictions/stream")
+async def predictions_stream() -> StreamingResponse:
+    """S1 append 채널 — wafer 예측 1건 = 이벤트 1건 (useLiveFdc의 wafer 클럭)."""
+    return StreamingResponse(_prediction_sse(), media_type="text/event-stream")
+
+
+# ---------------------------------------------------------------------------
 # P6-3 — S11 시뮬레이터 실배선 (RUN 버튼 = CLI와 동일 효과)
 # 코어는 gateway/simulator_runner.py (fastapi 무의존) — 여기는 라우트만.
 # ---------------------------------------------------------------------------
