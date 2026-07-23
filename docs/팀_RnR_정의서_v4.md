@@ -39,7 +39,7 @@
 | Autoencoder | Drift/Anomaly Score 산출 (→ Context Score 입력), CT②: Qual 데이터 재학습 잡 — **정식 재학습 시점 = Phase 2 예약** (R6) *(v4)* |
 | **Model R2R ★ (확정 방식)** *(v4)* | **당 사이클 rolling bias 한정**(이전 사이클 잔차 전이 기각 — F8 실증), **fdc.actual 구독**(label_delay 2개월), 상한 clamp(±1×RMSE)+ct_decisions 기록, 초과=Incident 신호(기존 레짐 Incident 귀속), 경계=**요란 판정 PM**(신규 결정 5), 자동 적용 최소 표본 50. **+라벨-프리 프라이어**(요란 시 C17 델타×앵커 기울기 → bias 초기값+'추정' 플래그, 감쇠 템플릿, D+60 rolling 인수 — 신규 결정 9) **+전이 원장 테이블**(BL2) **+pm_log verdict 필드**(판정 기반 플래그 전환 — BL5) |
 | **Qual 취합 ★** | Qual 4지표(AE·C65는 자체 — **C65는 proxy 예측값, 과도기 기여 없음 명시** / **σ-갭·Nelson은 B API** *(v4 — 구 TTTM 갭 대체)*) 취합 → S7 판정 데이터 공급 |
-| **CT①** | 실측 Y 채점 → PM Cycle 종료 트리거, sliding window(3개월 상당) → champion–challenger(**평가셋 = 레짐 홀드아웃 + 최근 라벨 가중** *(v4)*) → MLflow 버전 관리 (배포 게이트 — 헌법 3-3) |
+| **CT①** | 실측 Y 채점 → **일간 슬라이딩 재학습**(창 365일 + 완결 요란 레짐 조항 — *2026-07-22 재확정, 멘토 7/21. 구 "PM Cycle 종료·3개월"*) → champion–challenger(**평가셋 = 레짐 홀드아웃 + 최근 라벨 가중** *(v4)*) → MLflow 버전 관리 (배포 게이트 — 헌법 3-3). 입력 드리프트(PSI·AE)는 재학습 아닌 서빙 보호·에스컬레이션 |
 | 운영 | 멀티챔버 병렬화, Consumer 멱등, Dockerfile (지원 슬롯: P) |
 | **공동작업 ★** | Kafka 배선 · Alert(fdc.alert) · Context Score를 B와 공동 구현 — v3와 동일 |
 
@@ -113,4 +113,4 @@
 - 스코프 가드: Must = 시나리오 1·2 E2E + Must 9화면 (v4에서도 불변 — 시나리오 3은 High, 시나리오 4는 Stretch)
 - **미확정 항목** *(7/11 회의 후 최종 — 결정 대기 0건, 전부 시점부)*: ① 시점부 config 값 2건 — q_low/q_high(결정 A 구현 착수 시)·context_score_pred_weight(B4-1 착수 시), 둘 다 B 기입 ② **프라이어 ⓟ1 v8 재실측** (A — 감쇠 템플릿 거취, A4-3 착수 전) ③ 계약 v4.6 소비자 리뷰 (A·B·C — **월요일 슬랙 컨펌으로 대체**, 컨펌 즉시 actual publisher 온·P4-6 종결) ④ ~~BL8 채택 여부~~ **채택 확정 (7/11 PM)** — 목표 지정형 temp 축, 구현 = W5 P5-3(합성 Y 모드 편입)
 - **7/11 회의 종결분**: 일정 v4·RnR v4 리베이스 전원 승인 · C3478 멘토 확정(선진행 값 그대로)+min_labels 50 컨펌 · 신규 결정 9·10 확정 · C2 σ-갭 교체 확정 · 결정 A·B 조합② 멘토 확인(헌법 1-1 예외 2 종결) · C54·C56 §0 C 리뷰 · task 소유 전건 확인
-- **7/10 종결분** (참조): predicted_c65 = 심각도 가중 확정(Phase 0~1 가중 0) · B5-4 수임 확정 · 결정 A·B 조합② 확정(헌법 1-1 예외 2) · C25 기각 · control_limits DDL 승인(v4.6, 16테이블) · 파라미터 8종+B7 가중치 등재 · C6_1 baseline 제외 · D_CH5960 SPC 제외 · C54·C56 
+- **7/10 종결분** (참조): predicted_c65 = 심각도 가중 확정(Phase 0~1 가중 0) · B5-4 수임 확정 · 결정 A·B 조합② 확정(헌법 1-1 예외 2) · C25 기각 · control_limits DDL 승인(v4.6, 16테이블) · 파라미터 8종+B7 가중치 등재 · C6_1 baseline 제외 · D_CH5960 SPC 제외 · C54·C56 정착 이동 (**7/12 과도 재정정** — B raw-std 오류·PM 승인) · chamber 복제+오프셋 전달

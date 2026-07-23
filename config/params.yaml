@@ -73,8 +73,9 @@ qual:
   pass_c65_max: 1404                    # C2 train P95 — ⚠ 운영 C65는 proxy 예측값(Qual은 WT 미경유): 과도기 기여 없음 명시 (7/11)
 
 ct:
-  ct1_trigger: pm_cycle_end             # C3 ✅멘토 확정 (2026-07-11 — 선진행 값 그대로) C33 리셋 감지
-  ct1_window_cycles: 3                  # C4 ✅멘토 확정 (7/11) 최근 3개월 상당 sliding window (K=3)
+  ct1_trigger: daily                    # C3 ✅재확정 (2026-07-22, 멘토 7/21) 일간 슬라이딩 재학습 (구 pm_cycle_end — 실시간 스트리밍 정합). 생성만, 배포는 게이트 통과 시만
+  ct1_window_days: 365                  # C4 ✅재확정 (2026-07-22) 학습 창 1년 (현업 대PM 3~4개월 × 최악 3사이클). 구 ct1_window_cycles:3 대체
+  ct1_require_complete_loud_regime: true  # C4 창 내 완결 요란 레짐(loud PM~다음 PM) <1이면 직전 완결 요란 레짐까지 임시 확장 (희소 전환 표본 보장), 충족 시 365 복귀
   ct1_promote_min_rmse_gain_pct: 3.0    # C5 champion–challenger 승격 기준
   ae_anomaly_threshold: 0.2             # C6 (Qual 기준과 동일값 출발)
   model_r2r:                            # C7·C8 ✅멘토 확정 (7/11 — 데이터 검증: 무보정 513 / 당레짐 rolling 85)
@@ -136,4 +137,5 @@ simulator:
     approx_wafers_fullscale: 13900      #    참고: 231/일 × 60일 (데모 축소 시 비율로 재계산 — 2026-07-08 처리율 정정)
 
 operations:
-  pending_timeout_h: 24                 # E4 
+  pending_timeout_h: 24                 # E4 (데모 모드에서는 비활성)
+  dashboard_poll_sec: 5                 # E5 (푸시 + 폴링)

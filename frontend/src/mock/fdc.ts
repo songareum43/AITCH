@@ -427,4 +427,8 @@ export const copilot = {
 
 export const site = {
   fab: "FAB A", org: "SK HYNIX", cycle: "CYCLE 424", tool: "ETCH-01",
-  versions
+  versions: "XGB v2 · AE v3",
+};
+
+export const fmtAge = (m: number): string =>
+  m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`;
