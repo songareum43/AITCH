@@ -147,11 +147,24 @@ Dashboard(GW): consumer-group-dashboard → fdc.prediction  (읽기 전용 링�
   ],
   "spc_flags": [ {"sensor": "C11", "rule": "N3"} ],
   "is_qual": false,
+  "model_version": "lean85_20260720_163040_initial",
+  "low_confidence": 0,
   "timestamp": "2026-07-13T10:00:10.000Z"
 }
 ```
 
 > **`spc_flags`는 SHAP과 독립 채널** — SHAP 순위에 룰 개입 금지 (헌법 3-3). 변경 금지 필드: wafer_id, predicted_c65, drift_score, shap_top3
+
+#### 신규 필드 (2026-07-23 추가 — 헌법 2-2, 소비자 B·Dashboard 리뷰 대상)
+
+| 필드 | 타입 | 발행 조건 | 사유 |
+|---|---|---|---|
+| `model_version` | string | **항상** | 예측 출처 추적. 값 = lean-85 재학습 stamp 폴더명(`lean85_<stamp>_<tag>`) = 모델 버전 단위(헌법 4-1). 더미 폴백 시 `"dummy"` — 실모델 예측과 구분해야 채점·Model R2R에서 오염되지 않음. `wafer_predictions` 적재 시 함께 저장 |
+| `low_confidence` | int (0/1) | **`LEAN85_PUBLISH_LOW_CONFIDENCE=1`일 때만** (기본 0 = 미발행) | 요란 PM 직후 레짐-온셋 구간(`params.yaml` `lean85.onset_days`) 예측의 신뢰도 저하 표시. **참고용 신호이며 판정 근거 아님** — B의 SPC 판정·알람 로직 변경 불필요 |
+
+> **하위 호환**: 두 필드 모두 **추가**이며 기존 필드의 이름 변경·삭제 없음(헌법 2-2). `low_confidence`는 소비자 승인 전까지 env 플래그로 **발행 차단**되어 있어 기존 소비자에 영향 없음 — 승인 후 플래그를 1로 전환한다.
+> **변경 금지 필드에는 미포함** — 신규 필드이므로 소비자 승인 후 재평가.
+> `lot_id`·`recipe_id`는 `wafer_id` 종속이라 이벤트에 싣지 않고 wafer 마스터 조인으로 해석한다(정규화 — 2026-07-23 A 결정).
 
 ## 3. 🚨 [B → C, PM] SPC 경보 — `fdc.alert` (단일 경보 채널)
 
