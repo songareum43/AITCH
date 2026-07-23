@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -52,6 +53,31 @@ class ShadowConfig:
             reduction_min_pct=float(
                 _key(le, "shadow_pass_false_alarm_reduction_min_pct", "limit_engine", path)),
             n_wafers=int(_key(le, "shadow_eval_wafers", "limit_engine", path)),
+            time_gap_hours=float(_key(spc, "time_gap_threshold_hours", "spc", path)),
+        )
+
+
+@dataclass(frozen=True)
+class VerifyConfig:
+    """verifying(B6-3-b V) 임계 — 새 firm 관리선 forward 오탐 품질.
+
+    합격선은 **절대 오탐율 상한**이다(shadow의 감소율이 아님 — 새 firm 관리선은 비교 대상이
+    없다). 키는 2섹션: 상한은 `limit_engine:`(신규 B 키), time_gap은 `spc:`. forward N은
+    수집 시점을 c가 정하므로(shadow_eval_wafers) 코어 채점엔 불요.
+    """
+
+    false_alarm_max_pct: float              # 절대 오탐율 상한 (PASS 기준)
+    time_gap_hours: float                   # _replay_flagged 재사용(Nelson 버퍼 리셋)
+
+    @classmethod
+    def load(cls, path=CONFIG_PATH) -> "VerifyConfig":
+        with open(path, encoding="utf-8") as f:
+            cfg = yaml.safe_load(f) or {}
+        le = _section(cfg, "limit_engine", path)
+        spc = _section(cfg, "spc", path)
+        return cls(
+            false_alarm_max_pct=float(
+                _key(le, "verify_forward_false_alarm_max_pct", "limit_engine", path)),
             time_gap_hours=float(_key(spc, "time_gap_threshold_hours", "spc", path)),
         )
 
@@ -99,4 +125,39 @@ def evaluate_shadow(old_limits: dict, new_limits: dict, points: list[Point],
         "old_violating_wafers": old_flagged,
         "new_violating_wafers": new_flagged,
         "verdict": verdict,                  # PASS / FAIL / UNKNOWN
+    }
+
+
+def verify_forward(new_firm_limits: dict, forward_points: list[Point],
+                   cfg: VerifyConfig, *, group_key: tuple) -> dict:
+    """새 firm 관리선을 forward N장으로 채점 — 절대 오탐율 ≤ 상한이면 PASS (B6-3-b V).
+
+    shadow_eval의 과거 replay와 반대 방향(사후 forward). 승인·적용된 firm 관리선이 실가동
+    데이터에서 과하게 알람 내지 않는지 검증한다. **비교 대상(구 관리선)이 없어 감소율이 아니라
+    절대 오탐율**로 판정한다. `forward_points`는 c가 firm 후 실시간으로 모은 집합이고, b는
+    **주어진 집합을 채점만** 한다(수집·호출 시점은 c 비동기). 0장이면 UNKNOWN(판정 유보).
+    """
+    if group_key not in new_firm_limits:             # 관리선 부재 → 채점 불가(거짓 PASS 방지)
+        return {"group_key": group_key, "n_wafers": 0, "flagged_wafers": 0,
+                "false_alarm_pct": 0.0, "verdict": "UNKNOWN"}
+    # 분자/분모 universe 정합 — 채점 가능한 point만(그룹 일치 + 유효값). NaN/None은
+    # _replay_flagged가 분자서 스킵하므로 분모(n_wafers)에서도 제외해야 오탐율이 안 희석됨.
+    valid = [p for p in forward_points
+             if p.group_key == group_key and p.value is not None and not math.isnan(p.value)]
+    valid.sort(key=lambda p: p.timestamp)            # 방어 정렬(stateful 안전)
+    flagged = _replay_flagged(new_firm_limits, valid, group_key, cfg)
+    total = len({p.wafer_id for p in valid})
+    if total == 0:
+        pct, verdict = 0.0, "UNKNOWN"                # 채점 불가(유효 forward 0장)
+    else:
+        pct = flagged / total * 100
+        verdict = "PASS" if pct <= cfg.false_alarm_max_pct else "FAIL"
+    logger.info("verify_forward %s: forward %d장 중 %d 위반 (오탐 %.1f%%, 상한 %.1f) → %s",
+                group_key, total, flagged, pct, cfg.false_alarm_max_pct, verdict)
+    return {
+        "group_key": group_key,
+        "n_wafers": total,
+        "flagged_wafers": flagged,
+        "false_alarm_pct": round(pct, 1),
+        "verdict": verdict,                          # PASS / FAIL / UNKNOWN
     }
