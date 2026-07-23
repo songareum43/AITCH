@@ -1,0 +1,19 @@
+# =============================================================================
+# Agent Service (팀원 C — src/agent_service) 런타임 의존성
+# 루트 requirements.txt(프로젝트 전체)에서 이 서비스가 실제로 import 하는 것만 추린 서브셋.
+# 뼈대(C4-1) 단계 최소 의존 — LangGraph·Qdrant·FlagEmbedding 등 무거운 스택은
+# 해당 태스크(C4-3·C5-x) 착수 시 추가한다.
+# =============================================================================
+
+pydantic>=2.5            # AlertModel 등 스키마 (v2 필수)
+pyyaml>=6.0             # config/params.yaml 로딩 (헌법 6-1)
+python-dotenv>=1.0     # .env 스위치 로딩 (config.py)
+
+# --- 서비스/클라이언트 (C4-1 이후 사용) ---
+fastapi>=0.110         # 승인 API·헬스체크 (P4-1 연동 지점)
+uvicorn[standard]>=0.27
+httpx>=0.27            # B 실력치 엔진 / A 예측 / Ollama·vLLM HTTP 클라이언트
+psycopg[binary]>=3.1   # Postgres — KB 조치로그 페어링 조회 (app/db.py, C5-2)
+
+# --- 테스트 ---
+pytest>=8.0

@@ -19,7 +19,7 @@ limit_engine:
   #   상·하한 비대칭 크면 side별 분리는 B4-3 재량.
   recalc_method: rolling_mean_3sigma    # A4 [멘토확정] EWMA 폐기
   rolling_window_n: 500                 # A4 값 유지 확정 (B4-4, 2026-07-11) — 500÷231wpd≈2.2일치 "최근 구간" 의도 유지 (구 "3일치"는 처리율 170 과소집계, 2026-07-10 정정; E2 확정 후 재점검)
-  shadow_eval_wafers: 30                # A5 (승인 필요 재설정만 섀도 평가)
+  shadow_eval_wafers: 30                # A5 소급 채점 창 — drift 재설정·상한 초과 승인 전환만 (Phase 2 신규 수립 제외·대기 없음, 11차 개정 2026-07-22)
   shadow_pass_missed_detection_max: 0   # A6
   shadow_pass_false_alarm_reduction_min_pct: 35.0  # A6 (M5 지표 동일)
   seasoning_exclude_wafers: 10          # A7 PM 후 첫 N wafer 재산정 표본 제외
@@ -32,7 +32,7 @@ spc:
   tttm_warning: 2.0                     # B1
   tttm_critical: 3.0                    # B1
   tttm_reference: fleet_median          # B2 [멘토확정] + 자기 Qual 스냅샷 절대 비교
-  reverse_rule_min_chambers: 4          # B3 동시 이탈 ≥ 4/6 (오탐↑→5, 미탐↑→3 튜닝)
+  reverse_rule_min_chambers: 3          # B3 동시 이탈 ≥ 3/4 과반 (챔버 6→4 축소, 멘토 2026-07-19). 구 4/6→4챔버선 4=만장일치라 3/4로 과반 재정의 (오탐↑→4, 미탐↑→2 튜닝)
   tttm_window_wafers: 20                # B4-2 챔버별 rolling median window 길이 (Incident 병합창 20 정합)
   tttm_window_min_fill: 10              # B4-2 fleet median·판정 warmup 최소 충전 (⌈W/2⌉). 미충전 챔버는 판정 유예
   drift_score_threshold: 0.7            # B4 초기값 — ROC 재산출 예정. (C6 AE와 별개 신호)
@@ -73,8 +73,9 @@ qual:
   pass_c65_max: 1404                    # C2 train P95 — ⚠ 운영 C65는 proxy 예측값(Qual은 WT 미경유): 과도기 기여 없음 명시 (7/11)
 
 ct:
-  ct1_trigger: pm_cycle_end             # C3 ✅멘토 확정 (2026-07-11 — 선진행 값 그대로) C33 리셋 감지
-  ct1_window_cycles: 3                  # C4 ✅멘토 확정 (7/11) 최근 3개월 상당 sliding window (K=3)
+  ct1_trigger: daily                    # C3 ✅재확정 (2026-07-22, 멘토 7/21) 일간 슬라이딩 재학습 (구 pm_cycle_end — 실시간 스트리밍 정합). 생성만, 배포는 게이트 통과 시만
+  ct1_window_days: 365                  # C4 ✅재확정 (2026-07-22) 학습 창 1년 (현업 대PM 3~4개월 × 최악 3사이클). 구 ct1_window_cycles:3 대체
+  ct1_require_complete_loud_regime: true  # C4 창 내 완결 요란 레짐(loud PM~다음 PM) <1이면 직전 완결 요란 레짐까지 임시 확장 (희소 전환 표본 보장), 충족 시 365 복귀
   ct1_promote_min_rmse_gain_pct: 3.0    # C5 champion–challenger 승격 기준
   ae_anomaly_threshold: 0.2             # C6 (Qual 기준과 동일값 출발)
   model_r2r:                            # C7·C8 ✅멘토 확정 (7/11 — 데이터 검증: 무보정 513 / 당레짐 rolling 85)
@@ -84,10 +85,34 @@ ct:
                                         #    ※ 구 placeholder 'reset_on_pm: bool'은 全PM 리셋 의미 — 신규 결정 5와 모순이라 키 교체
     min_labels_for_auto: 50             # 자동 적용 최소 표본 (SE≈σ/√50≈10.7 — 사이클_정의 §4). ✅ 회의 확정 (2026-07-11, C3478와 함께)
 
+# --- C-2. lean-85 C65 예측 모델 (A 김민지) — handoff v1.0 이관 (2026-07-20, PR① 정합화, 헌법 6-4) ---
+# 값은 handoff 동결 스펙과 동일(Phase 0 재현성). lean85_pipeline._load_lean85_config() 폴백 기본값과 일치.
+lean85:
+  onset_days: 7.0                       # 요란 PM 후 레짐-온셋 구간 → low_confidence=1 (B2′ 근거)
+  # --- 재학습 설계 (2026-07-23 — 조합안 §3-1). 코드(should_retrain/retrain) 재구현은 후속 ---
+  retrain_days: 1                       # 재학습 주기(일) = 일간 확정 (C3 13차 — 멘토 7/21 '실시간 스트리밍 1일'. 구 '잠정' 해제 2026-07-23)
+  retrain_window_days: 365              # 슬라이딩 윈도우 = C4 13차 정본 (현업 대PM 3~4개월 × 최악 3사이클 스팬 = 완결 2 + 진행 1.
+                                        #   구 240=120×2는 진행 중 사이클 누락 과소 — 2026-07-23 병합 정합. 스윕 240/300/365 여지, 조정 권한 A)
+  major_cycle_days: 120                 # 메이저 PM 사이클 길이(일) — 사이클_정의 실효 119일과 정합
+  retrain_window_cycles: 3              # 스팬 표기(완결 2 + 진행 1) — retrain_window_days가 정본
+  retrain_window_extend_until_high_regime: true  # 윈도우 내 loud PM 0개면 직전 하이 레짐 온전 포함까지 확장 후 240일 복귀
+  retrain_variable_amount: true         # 추가 학습 개념 — 재학습 데이터 양 가변 허용 (멘토 확정)
+                                        #   ※ ct 절 정본과 정합 완료 (2026-07-23 병합): ct1_trigger=daily · ct1_window_days=365 (C3·C4 13차)
+                                        #     + ct1_require_complete_loud_regime = 본 절 extend_until_high_regime과 동일 조항.
+  bench_pooled_rmse: 99.840             # B2′ 시간축 수용검사 기준(정본 인용). 로컬 venv 재현 100.080 PASS(2026-07-20)
+  bench_tol: 0.5                        # 수용 허용 오차 (R6 — 공식 판정 = 로컬 venv)
+  psi_warn: 0.10                        # 입력 PSI 주의 임계 (drift_report level)
+  psi_alert: 0.25                       # 입력 PSI 경보 임계 — 재학습 트리거 아님: 서빙 보호(low_confidence)·에스컬레이션 채널 (CLAUDE.md 3-3, 2026-07-23)
+  model_search_glob: "models/c65_predictor/*/lean85_*"  # consumer 기동 시 최신 stamp 자동 선택 (타입-우선 구조 4-1). env LEAN85_MODEL_DIR로 직접 지정 가능
+  model_store_dir: "models/c65_predictor/v2_lean85"     # 재학습 산출물 저장 위치(REPO_ROOT 상대). 재학습마다 lean85_<stamp>_<tag>/ 신규 (4-1). champion 승격·v버전 bump는 수동
+
 # --- D. Agent / LLM (C 신은비) --------------------------------------------------
 agent:
   rag_top_k: 5                          # D1 (필터 후)
-  similarity_min: 0.7                   # D2 cosine 기준 (D18)
+  similarity_min: 0.7                   # D2 cosine 기준 (D18). ⚠️ **현재 코드 미사용** —
+                                        #   검색이 hybrid(dense+sparse RRF 융합)라 융합 점수는 cosine 이 아니고,
+                                        #   임계를 dense prefetch 단계에 걸지 융합 후에 걸지 미정이다(D18 재검토 대상).
+                                        #   값을 지우지 않는 이유: 합의안 등재 항목이라 삭제엔 합의가 필요(2026-07-22 리뷰 확인)
   json_parse_retry: 2                   # D3 [헌법 6-3 고정]
   slow_path_max_sec: 30                 # D4 slow-path 목표 지연
   fast_slow_cutoff: 31                  # D4-보조 — 31 = 분기 비활성(가동 건 전부 slow).
@@ -99,8 +124,12 @@ llm:                                    # 운용 방침: 로컬 LLM + AWS GPU �
   embedding_model: bge-m3               # D7 ✅확정 (C 벤치 2026-07-09, g6e — 골든셋 47문항 MRR 0.901 1위, hybrid dense+sparse)
   embedding_mode: hybrid                # D7 dense+sparse (dense 단독 0.890 대비 우위)
   kb_seed_target_chunks: 10000          # D8 KB 5타입 합산 목표 — ✅달성 (7/11 실측 13,481청크, W6 목표 3주 선행)
-  gen_model: qwen3:30b-a3b              # D9 ✅확정 (C 재대결 2026-07-10 — 판정 11/12·action 12/12·순수지연 1.8s, exaone 9/12 대비). exaone3.5:32b = 리포트 폴백 보류
-                                        #   ※ 리포트 영어 사고과정 누출은 /no_think + num_predict 상향으로 해결 (JSON 출력엔 무영향). ⚠ 최종 LLM 재확인 중(사용자)
+  gen_model: qwen3.6:35b-a3b            # D9 ✅확정 (C 3파전 재대결 2026-07-14 — 3.6 판정 11/12 최상, 3.0·3.5 각 9/12. 리포트·RAG도 3.6 견고). exaone3.5:32b = 리포트 폴백 보류
+                                        #   ※ 3.0의 리포트 영어 CoT 누출은 3.5부터 해소(3.6 정상). 근거: notes/벤치마크_리포트/llm/llm_qwen_3way_요약.md
+  # ⚠️ gen_model 은 **Ollama 태그** 표기다. vLLM 은 HF repo id 를 요구하며, 모르는 이름을 보내면
+  #    404(모델 미등록)를 낸다 — 2026-07-20 실측. 엔진마다 식별자 체계가 달라 키를 분리한다.
+  #    infra/llm-ec2-experiment/variables.tf 의 `vllm_model` 기본값과 **반드시 일치**해야 한다.
+  vllm_model: QuantTrio/Qwen3.6-35B-A3B-AWQ  # D9-b (2026-07-20) — AWQ 4bit. FP8 은 단일 L40S 에서 KV캐시 OOM
   temperature: 0.15                     # D10 (0.1~0.2 — 벤치로 최종화)
   max_output_tokens: 2000               # D11 (리포트 템플릿 확정 후 재조정)
   seed: 42                              # D12 시연 재현성
@@ -109,17 +138,19 @@ llm:                                    # 운용 방침: 로컬 LLM + AWS GPU �
   call_retry: 1                         # D14 (D3 파싱 재시도와 별개)
 
 retrieval:
-  chunk_tokens: 400                     # D15 (300~500 — KB 특성 보고 확정)
-  chunk_overlap_pct: 15                 # D15
-  reranker_model: bge-reranker-v2       # D16 (도입 여부 + D4 지연 영향 검토 중)
+  chunk_tokens: 400                     # D15 설계목표(300~500). 구현(chunking.py)은 섹션heading 우선분할 + 문자기준
+  chunk_chars: 900                      # D15 구현값 — error_manual 청커 실제(≈300~400토큰). 로그·사건형은 1레코드=1청크
+  chunk_overlap_pct: 0                  # D15 구현 — heading 경계분할이라 overlap 미사용(원래안 15%는 미적용)
+  reranker_model: bge-reranker-v2       # D16 (도입 여부 + D4 지연 영향 검토 중 — 미구현)
   rerank_top_k: 5                       # D16
-  hybrid_dense_weight: 0.7              # D17 dense:sparse = 0.7:0.3 (D7 확정 후)
+  fusion_method: rrf                    # D17 hybrid 융합 = RRF(rank fusion, vectordb.hybrid_search). 코드 정합
+  hybrid_dense_weight: 0.7              # D17 dense:sparse 가중 — RRF에선 미적용(가중융합=DBSF 전환 시 사용)
   distance_metric: cosine               # D18
   normalize: true                       # D18
   qdrant_ef_search: 64                  # D19 (D8 규모 확정 후 조정)
   qdrant_m: 16                          # D19
 
-# deploy(D20~D22)는 인프라 값이라 .env/compose에서 관리 — 참고: g6e.xlarge 권장, AWQ 4bit 기본
+# deploy(D20~D22) 배포 인스턴스·양자화·서빙 배치는 src/agent_service/config/deploy.yaml 로 분리 (D절, C 신은비)
 
 # --- E. 시뮬레이터 / 운영 (PM 윤준호) --------------------------------------------
 simulator:

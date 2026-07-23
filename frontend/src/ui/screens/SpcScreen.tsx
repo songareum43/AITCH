@@ -7,7 +7,7 @@ import SpcFlow from "../SpcFlow";
 const LIMIT_HIST = [
   { v: "v1", at: "06/30", by: "B2-1 시딩", note: "초기 실력치 (정착 세그먼트)" },
   { v: "v2", at: "07/01·05", by: "정기 리캘리 (자동)", note: "0.5σ 이내 · trigger=periodic" },
-  { v: "v3", at: "07/12", by: "승인 재설정", note: "C11 +4.1% · INC-CH3-001 · 섀도 통과" },
+  { v: "v3", at: "07/12", by: "승인 재설정", note: "C11 +4.1% · INC-CH3-001 · 소급 채점 통과" },
 ];
 
 export default function SpcScreen({

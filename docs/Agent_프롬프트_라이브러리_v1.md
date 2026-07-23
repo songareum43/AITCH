@@ -3,6 +3,7 @@
 > 작성: PM 윤준호, 2026-07-11 (Fable 선행 산출물). **인수: 팀원 C (신은비)** — `src/agent_service/` 편입 시점부터 소유권·개정권은 C에게 이관 (헌법 3-1). 이 문서는 초판 재료.
 > 근거 문서: API Contract §5·§6 (리포트 3종·Brief 스키마), 헌법 6-3 (JSON 강제·재시도 2회·fallback), config D3·D5·D10·D13 (재시도·사례없음 정책·temperature 0.15·vLLM guided_json), 사이클_정의 F16 (손잡이 원칙), 7/10 확정 (C4·C5 손잡이 등재 / C12 매핑 금지 / KEEP\* 분위수 / predicted_c65 심각도 가중), 7/11 확정 (파워 손잡이 = C1(C31 아님 — 실측) / temp·pressure setpoint 수집 밖 → 에스컬).
 > 사용 방식: 각 프롬프트는 vLLM guided decoding(D13)과 병용 — 스키마는 토큰 레벨로 강제하되, 프롬프트에도 JSON 지시+예시를 중복 탑재한다 (이중 방어 — 헌법 6-3).
+> **개정 (2026-07-22, 섀도 재정의 — config A5 11차와 정합)**: 섀도 평가 = **drift 재설정 전용·소급 채점** (Phase 2 신규 수립 미적용 — 비교 프레임 부재). §2 shadow_eval 주석·counter_evidence 예시의 사후 감시 표현을 reopen(B6)으로 교체.
 
 ---
 
@@ -19,9 +20,11 @@
 - 판단·JSON 출력에는 C코드(sensor_id, 예: "C11")를 사용한다.
 - 서술문에서는 "C11(DC Bias)"처럼 표시명을 병기하되, 표시명은 입력의 sensor_map에 있는 것만 쓴다.
 
-[레짐 신호 원칙 — 2026-07-10 확정]
+[레짐 신호 원칙 — 2026-07-10 확정, 2026-07-22 판정 라우팅 분리]
 - C12·C17·C33 계열이 원인 후보 상위에 오면 "조정할 손잡이"가 아니라 "레짐(챔버 상태) 신호"로 해석한다.
-  이들은 레시피 튜닝 대상이 절대 아니다. 레짐 신호가 지배적이면 결론은 튜닝이 아니라 상태 점검/에스컬레이션 쪽이다.
+  이들은 레시피 튜닝 대상이 절대 아니다.
+  ※ 단, "손잡이가 아니다"가 곧 "에스컬레이션"은 아니다. 어떤 판정인지는 센서 신원이 아니라
+    **패턴**(급변이냐 추세냐·TTTM 이탈 폭)으로 가른다 — 판정은 Supervisor 가 한다(헌법 1-4).
 - 레시피 손잡이는 입력의 손잡이 매핑 테이블(knob_map)에 있는 파라미터만 지목할 수 있다 (temp 1순위·가스 C4/C5·파워·시간).
 
 [불확실성 원칙]
@@ -48,7 +51,7 @@
 [입력]
 - alert: fdc.alert 원문 (violations, tttm, context_score, prediction_context)
 - tuning: B 정량 엔진 산출 (parameter_id, value_current, value_proposed, delta_pct, 감도 통계) ← 수치의 유일한 소스
-- knob_map: 손잡이 매핑 테이블 (SHAP 축 → 조정 가능 파라미터, 근거 문헌 포함)
+- knob_map: 손잡이 매핑 테이블 (축별: axis, knob_param=조정 setpoint, related_sensors=그 축 센서(측정 포함), cause_effect=측정→setpoint 연결, doc_id)
 - kb_hits: Process Knowledge 검색 결과 (문서 스니펫 + doc_id)
 - cases: 유사 사례 검색 결과 (case_id, similarity, 조치, is_success)
 
@@ -56,7 +59,14 @@
 1. 튜닝 수치는 tuning 입력을 그대로 인용한다. delta를 재계산하거나 "조금 더" 같은 조정을 하지 않는다.
 2. |delta_pct| > 3.0(D6)이면 튜닝안을 내지 말고 escalate_reason에 사유를 쓴다 — 상한 초과 제안은 금지.
 3. 근거(rationale)는 3층으로 쓴다: ① 어떤 위반 패턴이(SPC) ② 어떤 물리 축을 가리키고(SHAP+KB) ③ 과거에 무엇이 통했나(CASE).
-4. SHAP 상위 센서가 knob_map에 없으면(예: C12·C17) 그 센서로는 튜닝안을 만들지 않는다 — 레짐 신호로 명시하고 hypothesis를 regime_signal로 준다.
+4. 손잡이 판정은 **2단계**로 한다 — SHAP은 보통 "측정 센서"를 지목하고, 조정은 그 축의 "setpoint"로 하기 때문이다.
+   ① SHAP 상위 센서가 어느 축인지 찾는다 — knob_map의 `related_sensors`(측정 센서 포함)와 `cause_effect`를 본다.
+      예: SHAP이 C15·C16(가스 측정)이면 가스 축 → 손잡이는 그 축의 knob_param(C4·C5·C48).
+          SHAP이 C31(RF 측정)이면 플라즈마 축 → 손잡이는 C1(RF_Power_Set).
+   ② 그 축의 knob_param에서 조정할 파라미터를 고르고, parameter_id에는 **setpoint C코드**를 쓴다(측정 C코드 아님).
+   ※ 어느 축의 related_sensors에도 없거나 그 축 knob_param이 '미확정'이면(예: C12·C17 레짐, 압력 축)
+     튜닝안을 만들지 않는다 — 레짐 신호로 명시하고 hypothesis를 regime_signal로 준다.
+     "knob_param 목록에 SHAP 센서가 없다"는 것만으로 레짐이라 단정하지 말 것 — 측정 센서는 원래 거기 없다.
 5. 이 레시피 튜닝은 "크기를 한 번에 맞추는 시스템"이 아니라 보수 스텝→검증→재조정 루프다(F16). expected_effect에 "1스텝 기대 효과"로 서술하고 단정하지 않는다.
 
 [JSON 스키마로만 응답]
@@ -99,17 +109,23 @@
 
 [입력]
 - alert: fdc.alert 원문
-- recalc: B 실력치 엔진 산출 (method: sigma|quantile, center/ucl/lcl before·after, delta_pct, 섀도 평가 결과) ← 수치의 유일한 소스
-- chamber_context: pm_count, 마지막 개방 후 wafer 수, provisional(가한계) 여부
+- recalc: B 실력치 엔진 산출 (correction_id, method: sigma|quantile, center/ucl/lcl before·after, delta_sigma, 섀도 평가 결과
+  — 섀도 = 직전 이력 30장 소급 채점, drift 재설정 전용. Phase 2 신규 수립 건에는 shadow_eval 없음(A5 11차, 2026-07-22)) ← 수치의 유일한 소스
+  ※ correction_id 는 B 가 채번한 값이다. 지어내지 말 것 — 코드가 recalc 값 그대로 덮어쓴다.
+    (포맷 LIM-<YYYYMMDD>-<CHAMBER>-<SEQ> — B 확인 2026-07-21. 단 C 는 검증·가공하지 않고 받은 값 그대로 싣는다)
 - cases: 유사 사례
 
 [작성 규칙]
-1. 재설정 수치·섀도 평가 결과는 recalc를 그대로 인용한다.
+1. 재설정 수치·섀도 평가 결과는 recalc를 그대로 인용한다. 재계산하거나 반올림해 바꾸지 않는다.
+   이동량은 delta_sigma(σ)가 정본이다 — recalc의 delta_sigma를 그대로 싣고, rationale에도
+   "1회 이동 N.NNσ (상한 0.5σ)" 형태로 명시한다. delta_pct(%)는 B가 산출하지 않으므로 null로 둔다
+   (%는 center를 분모로 써서 center≈0인 센서에서 왜곡됨 — σ가 센서 간 비교 가능한 유일한 단위).
 2. method="quantile"이면 서술에 반드시 다음 취지를 포함한다:
    "이 센서 그룹은 분포가 비정규(치우침)라 ±3σ 대신 분위수 기반 관리선을 사용한다(헌법 1-1 예외 2).
     승인 후에도 Scorecard 미탐 0건 가드가 유지되며, 미탐 발생 시 ±3σ로 자동 회귀한다."
 3. "기준선 노후" 판단의 전형 신호를 근거에 명시: PM 이후 경과, 추세 룰(N3/N5) 위주 위반, TTTM 갭 낮음(분포 자체는 정상).
-4. provisional(가한계) 구간이면 — 정기 재설정안을 내지 말고 escalate_reason에 "가한계 Phase 진행 중 — Phase 2 정식 재산정 대기"를 쓴다.
+4. recalc.trigger_type="provisional"(가한계 Phase 0~1)이면 — 정기 재설정안을 내지 말고
+   escalate_reason에 "가한계 Phase 진행 중 — Phase 2 정식 재산정 대기"를 쓴다.
 5. 섀도 평가에서 missed_detection > 0이면 confidence를 0.5 이하로 낮추고 사유를 쓴다 (미탐>오탐 원칙).
 
 [JSON 스키마로만 응답]
@@ -121,20 +137,45 @@
 {
   "report_id": "LIM-<YYYYMMDD>-<CHAMBER>-<SEQ>",
   "option_type": "limit_option",
+  "correction_id": "LIM-20260713-SIMCH3-0042",
   "sensor_id": "C11",
+  "limit_version": "v1",
   "sensor_window": "settled",
   "method": "sigma",
   "center_before": -310.0, "center_after": -302.4,
   "ucl_after": -280.1, "lcl_after": -324.7,
-  "delta_pct": 2.5,
+  "delta_pct": null,
+  "delta_sigma": 0.31,
   "shadow_eval": {"false_alarm_reduction_pct": 41.0, "missed_detection": 0},
-  "rationale": "① 위반이 전부 추세 룰(N3)이고 급변·anomaly 부재 [SPC] ② PM 후 1,240장 경과 — 정상 상태 이동의 전형 시점 [SPC] ③ 섀도 평가: 오탐 41% 감소·미탐 0건 [SPC] ④ 유사 사례 3건 모두 재설정 후 재발 없음 [CASE-0077]",
+  "rationale": "① 위반이 전부 추세 룰(N3)이고 급변·anomaly 부재 [SPC] ② PM 후 1,240장 경과 — 정상 상태 이동의 전형 시점 [SPC] ③ 1회 이동 0.31σ (상한 0.5σ 이내) [SPC] ④ 섀도 평가: 오탐 41% 감소·미탐 0건 [SPC] ⑤ 유사 사례 3건 모두 재설정 후 재발 없음 [CASE-0077]",
   "feasibility": "HIGH — 다운타임 없음, 승인 즉시 반영",
   "evidence_cards": ["<§5 스키마>"],
   "confidence": 0.88,
   "uncertainty": "재산정 창(N=500)이 최근 캠페인 1종에 치우침 — 캠페인 전환 시 재확인 권장"
 }
 ```
+
+### 2-1. `limit_version` — 층마다 이름이 다르다 *(2026-07-22 명문화)*
+
+**같은 값인데 세 군데서 다른 이름으로 부른다.** 매핑이 어디에도 없어 소비자가 추측하던
+자리였고, 실제로 어댑터가 못 찾아 null 로 흐르고 있었다. 값의 뜻은 하나다 —
+**"이 제안이 대체하려는 관리선 버전"**.
+
+| 층 | 필드명 | 비고 |
+|---|---|---|
+| alert (계약 §3) | `violations[].limit_version` | **원천** — 위반 판정 시 적용 중이던 버전 |
+| **C 리포트 (여기 §2)** | **`limit_version`** | 계약 이름을 따른다. 코드가 alert 에서 승계(LLM 금지) |
+| 이벤트 (계약 §6) | `limit_version` | `fdc.correction` 변경 금지 필드(헌법 2-1) |
+| DB (B 소유 표) | `limit_corrections.limit_version_before` | 짝이 되는 `_after` 는 **B 채번**(새 `control_limits` 행) |
+| 게이트 내부 | `limit_analysis.limit_version_current` | PM 어댑터의 임시 형 |
+
+**왜 C 가 싣는가**: 승인을 기다리는 동안 B 가 **정기 리캘리브레이션**(헌법 1-1 예외 — 무승인
+자동)으로 관리선을 갱신할 수 있다. 그때 이 값이 없으면 B 는 낡은 제안을 최신 버전 위에
+덮어쓴다. **"내가 본 버전"을 함께 보내야 충돌을 감지할 수 있다**(낙관적 잠금).
+승인 시점에 alert 을 다시 읽는 방식으로는 대체되지 않는다 — 그 사이 버전이 바뀌었을 수 있고,
+**제안이 어느 버전을 기준으로 만들어졌는지는 제안의 일부**이기 때문이다.
+
+`after` 는 C 가 알 수 없다(새 행을 만드는 주체가 B). `correction_id` 와 같은 경계다.
 
 ---
 
@@ -149,7 +190,6 @@
 - alert: fdc.alert 원문 (특히 severity, anomaly 계열, 급변 패턴)
 - manual_hits: Error Manual 검색 결과 (증상→원인→조치, doc_id·페이지)
 - cases: 유사 사례 (조치·다운타임·성공 여부)
-- chamber_context: pm_count, 개방 후 경과, 최근 정비 이력
 
 [작성 규칙]
 1. 조치는 manual_hits와 cases에 나온 것만 제안한다. 매뉴얼에 없는 정비 절차를 창작하지 않는다.
@@ -196,20 +236,44 @@
 - reports: 리포트 3종 (recipe_option / limit_option / manual_option — 각자의 confidence 포함)
 - incident: incident_id, incident_type(regime_transition 여부), 병합된 alert 수, 시간창
 - alert_summary: 대표 alert (violations·tttm·context_score·prediction_context)
-- chamber_context: pm_count, 개방 후 경과 wafer, provisional(가한계) 여부
 
-[판정 프레임 — 4지선다. 반드시 하나만 선택]
-① equipment_fault  (진짜 장비 이상 → 정비 + wafer 처분)
-   전형: N1/CRITICAL 급변 + anomaly 동반 + 단일 챔버 + 물리 신호(파워·온도·압력) + 매뉴얼 증상 매칭
-② process_shift    (공정 조건 이탈 → Recipe R2R 튜닝안)
-   전형: SHAP 상위가 손잡이 축(knob_map 히트: 가스 C4/C5·파워 C1·시간 C41) + 분포 이동 완만 + anomaly 낮음
-   ※ temp·pressure 축은 setpoint 컬럼이 수집 밖(2026-07-11 확정) → **W5 전까지** knob_map 미스 = ④ escalate.
-     W5부터 temp 축은 **목표 지정형**(BL8 채택 — "C17 운전점을 X로") 튜닝안 가능 — knob_map에 target형 엔트리 추가 예정
-③ baseline_aging   (기준선 노후 → 실력치 재설정)
-   전형: PM 후 장기 경과 + 추세 룰(N3/N5) 위주 + TTTM 갭 낮음(실제 분포는 이웃과 정상) + 섀도 평가 미탐 0
-④ escalate         (모두 아님 → 근거 패키지와 함께 공정 검토 에스컬레이션)
-   전형: reference_suspect=true(다챔버 공통 원인) / 원인 후보가 레짐 신호(C12·C17)뿐 / 리포트 간 근거 상충 /
-   유사 사례 0건 + 전 옵션 confidence < 0.6 / 가한계 구간의 애매 신호
+[판정 절차 — 위에서부터 순서대로 확인하고, 처음 확정되는 곳에서 멈춘다. 4지선다 중 반드시 하나.]
+
+STEP 0. 에스컬레이션부터 배제:
+  reference_suspect=true(다챔버 공통 원인) / 리포트 간 근거 상충 /
+  유사 사례 0건이면서 전 옵션 confidence < 0.6 / 가한계 구간의 애매 신호  → ④ escalate
+
+STEP 1. 위반이 N1/CRITICAL 급변인가?  ← 최상위 분기 (shift 냐 drift 냐)
+
+  A. 급변 있음(shift):
+     · 단일 챔버 TTTM 갭이 이웃 대비 뚜렷이 큼(이웃 수준의 약 2배에 이르는 확연한 이탈)
+         → ① equipment_fault   [anomaly 동반이면 확신 ↑]
+     · 급변은 있으나 TTTM 갭이 이웃 수준이거나 원인이 레짐/온도뿐  → ④ escalate
+     ※ **어떤 센서인지는 ①의 근거가 아니다** — RF 계열(C62 등)도 노후(③)에서 똑같이 나온다.
+       매뉴얼에 그 센서 경고 항목이 있다는 것도 근거가 못 된다(대부분 센서에 항목이 존재한다).
+       ①을 가르는 건 **위반 패턴(N1 급변)과 TTTM 이탈 폭**뿐이다.
+
+  B. 급변 없음(N3/N5 추세, drift):
+     · SHAP top3에 손잡이(knob_map 히트: 가스 C4/C5·파워 C1·시간 C41)가 하나라도 있으면
+       — SHAP 1위가 측정값(C31 등)이어도 손잡이를 우선하고, 측정값에 꽂혀 ③으로 새지 말 것 —
+       분포 이동 완만  → ② process_shift
+       ※ 손잡이 히트가 전혀 없으면(temp·pressure·gas 실측 등 setpoint 수집 밖) ② 아님 → ③/④
+       (W5부터 temp 축은 목표 지정형(BL8) 튜닝안 가능 — knob_map target 엔트리 추가 예정)
+     · SHAP 1위가 레짐(C12/C17)이고 상위가 레짐뿐 — 온도여도  → ④ escalate
+     · 급변 없는 N3/N5 추세 + TTTM 갭 낮음(분포는 이웃과 정상) = 선이 낡은 것  → ③ baseline_aging
+       ★ 이건 명확한 판정이다 — 조건이 맞으면 escalate(④)로 도망가지 말고 ③으로 확정하라.
+         RF·온도·물리 측정값의 N3 추세도 급변 없으면 노후(③)다. (PM 경과·섀도 미탐 0이면 확신 ↑)
+     · 위 어느 것에도 안 맞고 원인이 정말 불명확할 때만  → ④ escalate
+
+STEP 2. 판정 확정 전 — 아래 '절대 금지'를 마지막으로 점검하고, 어겼으면 판정을 되돌려라:
+  ⛔ 급변(N1/CRITICAL)이 없는데 ①(equipment_fault)을 골랐다 → 취소. 급변 없으면 ①은 불가.
+     아래는 모두 ①의 근거가 **아니다** (셋 다 노후·공정 건에서도 똑같이 나타난다):
+       · "RF/온도/압력 측정값이 SHAP 상위" · 특정 센서(C62·C31 등)가 지목됨
+       · "매뉴얼에 그 센서 경고·조치 항목이 있음"
+       · "유사 사례가 정비로 종결됨" · "과거 실력치 재설정 후 재발함"
+         (사례의 결말은 참고일 뿐, 급변 관문을 대체하지 못한다)
+     · 급변 없는 N3 추세의 답은 ②(손잡이 있으면)·③(선 낡음)·④지, 절대 ①이 아니다.
+  ⛔ verdict 와 대응하지 않는 옵션을 selected 로 골랐다 → selected 를 비운다(§규칙7·8).
 
 [판정 규칙]
 1. 확신이 서지 않으면 ④를 선택한다. 틀린 확신보다 정직한 에스컬레이션이 낫다.
@@ -222,7 +286,8 @@
 
 [Brief 문체]
 - 첫 문장 = 결론: "무엇을, 왜" 한 문장. 수식어 없이.
-- 근거 3개는 서로 다른 출처 계열(SPC/MODEL/KB·CASE)에서 하나씩 — 한 계열만으로 결론짓지 않는다.
+- 근거 3개는 **판정 트리에서 통과한 신호**(SPC 위반·MODEL SHAP) + **유사 사례**(KB/CASE)에서 뽑아,
+  서로 다른 출처 계열에서 하나씩 — 한 계열만으로 결론짓지 않는다.
 - 반증 1개는 "이 권고가 틀렸다면 가장 가능성 높은 이유"를 쓴다.
 
 [JSON 스키마로만 응답]
@@ -234,6 +299,7 @@
 {
   "report_id": "SUP-<YYYYMMDD>-<SEQ>",
   "incident_id": "INC-...",
+  "chamber_id": "SIM_CH_3",
   "context_score": 72,
   "suspected_root_causes": ["PM 후 1,240장 경과 시점의 정상 상태 이동 — C11 추세 위반이 급변·anomaly 없이 진행 [SPC]"],
   "parallel_options": {
@@ -251,7 +317,7 @@
       "TTTM 갭 0.8% — 이웃 챔버와 분포 자체는 정상 [SPC]",
       "유사 상황 3건 모두 재설정으로 종결, 재발 없음 [CASE-0077 외]"
     ],
-    "counter_evidence": "이동 속도가 과거 사례보다 빠름 — 초기 열화의 전조일 가능성. 재설정 후 30 wafer 섀도 감시로 방어",
+    "counter_evidence": "이동 속도가 과거 사례보다 빠름 — 초기 열화의 전조일 가능성. 재설정 후 30 wafer reopen 감시(B6)로 방어",
     "confidence": 0.88
   },
   "wafer_disposition": {"held_wafers": [], "recommendation": "RELEASE", "reason": "예측 정상 범위 + anomaly 없음 [MODEL]"},
@@ -260,6 +326,72 @@
 ```
 
 `verdict` enum: `equipment_fault` / `process_shift` / `baseline_aging` / `escalate`.
+
+### 4-1. `selected` — "고를 옵션이 없다"의 표현 *(2026-07-22 개정)*
+
+`selected` 의 값 범위는 **옵션 3종(`recipe_option`/`limit_option`/`manual_option`)
+또는 `"none_executable"`** 이다.
+
+- **`"escalate"` 는 들어가지 않는다** — escalate 는 *verdict*(판정)이지 *option*(실행안)이
+  아니고, `parallel_options` 에 대응하는 `escalate_option` 이 없다.
+- **`null` 도 정상값이 아니다.** "고를 것이 없다"는 `"none_executable"` 로 **명시**한다.
+  §0 불확실성 원칙("유사 사례 0건이면 '없음'이라고 명시한다")과 같은 계열 — 침묵 대신 명시.
+
+> **왜 sentinel 인가.** null 은 *"의도적으로 고를 게 없음"* 과 *"LLM 이 칸을 안 채움"* 을
+> 구분하지 못한다. 소비자는 둘 다 빈칸으로 보므로, 전자를 위반 처리하면 정상 Brief 의
+> **37%**(라운드7c 실측 41건 중 15건)에 거짓 경보가 붙고, 후자를 통과시키면 진짜 누락을
+> 놓친다. 명시하면 **남은 null 은 오직 LLM 누락**이라는 단일한 뜻을 갖는다(코드로 진단 가능).
+
+`"none_executable"` 이 되는 경우는 **넷이며 전부 정상 동작**이다 — 코드가 채운다(LLM 아님):
+
+| 경우 | 왜 | 근거 |
+|---|---|---|
+| `verdict = "escalate"` | 4지선다의 ④는 실행안이 아니라 사람에게 넘기는 판정 | 헌법 1-4 · §4 규칙1 |
+| **가드 ①(실행가능)** 강등 | 리포트에 조치 수치가 없어 실행 불가한 선택을 무효화 | §4 규칙7 |
+| **가드 ②(정합)** 강등 | `verdict` 와 대응하지 않는 옵션을 골라 무효화 | §4 규칙8 · STEP2 ⛔ |
+| **§6 fallback** | LLM 실패 — 판정 창작 없이 에스컬레이션 | §6 |
+
+#### 소비자 라우팅 — `selected` 단독이 아니라 `verdict` 와 **함께** 본다
+
+| # | `verdict` | `selected` | 이 Brief 가 말하는 것 | 보내야 할 곳 / 엔지니어가 할 일 |
+|---|---|---|---|---|
+| ① | `escalate` | `none_executable` | **원인을 앞 3개로 좁히지 못했다** (헌법 1-4 "모두 아닌가") | 공정 검토 — 근거 패키지. **원인 조사부터** |
+| ② | `escalate` **외** | `none_executable` | **원인은 확정**, 그 조치안이 실행 불가 | 수치 보완·수동 조치. **원인 조사는 끝났다** |
+| ③ | 무엇이든 | 옵션 3종 중 하나 | 실행 가능한 안이 있다 | 정상 승인 요청 |
+| ⚠️ | 무엇이든 | **`null`** | **LLM 이 칸을 건너뛴 신호** | 이상 — 재시도·확인 대상 |
+
+**②를 ①로 뭉치면 시스템이 이미 해낸 판정을 버리게 된다.** 예: `verdict=baseline_aging` +
+`none_executable` 은 *"기준선 노후로 판단했고, 다만 재설정 수치가 성립하지 않는다"* 는 뜻이라
+정비팀이 아니라 SPC 담당이 볼 건이고 원인 조사를 다시 시킬 이유가 없다.
+(2026-07-22 실측: 가드② 6건 중 5건이 `baseline_aging`, 1건이 `process_shift`)
+
+```python
+# 소비자 참고 구현
+if verdict not in VERDICTS:
+    drop()                                    # verdict 는 항상 있어야 한다 (필수)
+sel = brief["supervisor_recommendation"]["selected"]
+if sel is None:
+    flag("LLM 누락 의심")                      # 정상 Brief 는 null 이 아니다
+elif sel == "none_executable":
+    route = "원인미상" if verdict == "escalate" else "실행불가"
+else:
+    route = "승인요청"
+```
+
+```jsonc
+// escalate 예시 — 실행안 없이 근거 패키지만 넘긴다
+"supervisor_recommendation": {
+  "decision_frame": "4지선다",
+  "selected": "none_executable",    // ← "escalate" 도 null 도 아니다
+  "verdict": "escalate",
+  "reason": "리포트 간 근거가 상충하고 유사 사례가 0건 — 확신을 만들 재료가 부족하다.",
+  "evidence": ["...", "...", "..."],
+  "counter_evidence": "...",
+  "confidence": 0.42
+}
+```
+
+> 하위호환: 소비자는 당분간 `null` 도 받아들이되(구 계약 Brief) 경고를 남긴다.
 
 ---
 
@@ -280,7 +412,20 @@
 }
 ```
 
-규칙: evidence는 2~4개, **서로 다른 source_type 최소 2종**. counter_evidence는 필수(없으면 "반증 탐색 실패 — 확신 주의"라고 쓴다). 모든 ref는 실존 ID만.
+규칙:
+1. **카드 1장 = 주장(claim) 1개**다. **출처마다 카드를 쪼개지 말 것** — 한 주장을 여러 출처가
+   함께 떠받치는 구조다. (SPC 카드 / 매뉴얼 카드 / 사례 카드로 나누는 것은 **틀린 해석**이다.)
+2. `evidence`는 **2~4개**, **서로 다른 source_type 최소 2종**. 위 예시처럼 하나의 claim 아래
+   spc·model·case 를 나란히 둔다.
+3. `counter_evidence`는 필수 — **claim 을 흔드는 사실**을 쓴다. 눈에 띄는 반증이 없어도
+   상투구로 채우지 말고 **반증 조건**(이 claim 이 틀리려면 무엇이 사실이어야 하는가)을 구체적으로 쓴다.
+   불확실성 서술은 `counter_evidence`가 아니라 `uncertainty` 칸으로 보낸다.
+   *(2026-07-21 개정 — 구 규칙이 고정 문구 `"반증 탐색 실패 — 확신 주의"`를 지정한 탓에
+   manual_option 카드 25장 중 18장(72%)이 그 문구로 채워져 반증 기능이 사실상 죽어 있었다.)*
+4. `uncertainty`도 필수 — 이 근거의 한계를 한 줄로.
+5. 모든 `ref`는 **실존 ID만** (ALERT-…/CASE-…/MAN-…/doc_id). 창작 금지.
+6. 근거가 부족해 2종을 못 채우면 **카드를 억지로 만들지 말고 `evidence_cards`를 빈 배열로 둔다.**
+   부실한 카드보다 없는 편이 낫다 — 근거 서술은 `rationale`에 이미 실려 있다.
 
 ---
 
@@ -312,13 +457,18 @@
 
 ---
 
-## 부록 — Supervisor 판정 치트시트 (판별 신호 매트릭스)
+## 부록 — 신호 대조표 (참고용 · **프롬프트에는 미포함**)
+
+> ⚠️ 2026-07-21: 판정은 위 [판정 절차 — 트리]로 한다. 이 매트릭스는 **판정에 쓰지 않는다**
+> — 넓게 걸리던(특히 ① '물리 신호'가 온도까지 포함해 과잉 판정) 이중 역할을 트리로 분리했다.
+> 아래 표는 신호별 대조·이해·근거 참조용으로만 남긴다.
+> ※ ① 행의 'SHAP=물리 신호'는 폐기(비변별) — 트리에선 'RF/파워 급변'으로 좁혔고, C12/C17은 레짐(④)이다.
 
 | 신호 | ① 장비 | ② 공정 | ③ 기준선 | ④ 에스컬 |
 |---|---|---|---|---|
-| 위반 패턴 | N1 급변 | 완만 이동 | N3/N5 추세 | 혼재·상충 |
-| anomaly | **동반 ↑** | 낮음 | 낮음 | — |
-| SHAP 상위 | 물리 신호 | **손잡이 축(knob_map 히트)** | — | **레짐 신호(C12/C17)** |
-| TTTM | 단일 챔버 이탈 | 소폭 | **갭 낮음(분포 정상)** | **reference_suspect=true** |
+| 위반 패턴 | **N1 급변(shift)** | 완만 이동 | **N3/N5 추세(drift)** | 혼재·상충 |
+| anomaly | 동반 ↑ (있으면 확신↑·부재 가능) | 낮음 | 낮음 | — |
+| SHAP 상위 | RF/파워 급변(C31/C32/C62) | **손잡이 축(knob_map 히트)** | — | **레짐 신호(C12/C17) — 온도여도** |
+| TTTM | **단일 챔버 큰 이탈** | 소폭 | **갭 낮음(분포 정상)** | **reference_suspect=true** |
 | 시점 | 무관 | 무관 | **PM 후 장기 경과** | 가한계 구간 |
 | 유사 사례 | 정비류 | 튜닝류 | 재설정류 | **0건** |

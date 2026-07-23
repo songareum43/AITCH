@@ -1,0 +1,290 @@
+"""C4-1 관통 파이프라인 — alert 1건 → 게이트 → 3조수 병렬 팬아웃 → 리포트 3건.
+
+흐름 (아키텍처 다이어그램 §1):
+    AlertModel(파싱 완료) → context_score 게이트(B7) → asyncio 병렬 팬아웃 → OptionReport 3건
+
+경계:
+- **파싱(AlertModel)·소스(replay/kafka)는 이 모듈 밖** (schemas/·source.py). 여기는 "게이트+팬아웃"만.
+- 게이트 임계값은 config/params.yaml `spc.context_score_agent_min`(B7) 이 단일 소스(헌법 6-1).
+  AlertModel.agent_gate_open 은 계약 명문(31) 기본값일 뿐 — 운영 판정은 여기서 config 로 한다.
+- 승인 게이트(interrupt)는 이 단계에 없다. Supervisor 통합 뒤 한 곳(헌법 1-4) — C5.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from .config import Settings
+from .llm.client import LlmBackend
+from .llm.factory import make_backend
+from .schemas.alert import AlertModel
+from .schemas.report import OptionReport
+from .tools import TOOLS, AgentTool
+
+logger = logging.getLogger(__name__)
+
+# vectordb 는 **상대 임포트**(`..vectordb`)로 가져온다. 절대 경로(`src.agent_service.vectordb`)는
+# repo 루트가 sys.path 에 있어야만 해석되어, 실행 위치가 바뀌면 조용히 ImportError 가 난다.
+# 무중단 설계(6-2)가 그 예외를 삼키므로 **KB 근거가 통째로 빠진 채 리포트가 나온다** —
+# 2026-07-20 EC2 스모크에서 '유사 사례 0건'으로 위장되어 실측 발견.
+
+
+def gate_open(alert: AlertModel, settings: Settings) -> bool:
+    """context_score 게이트 — B7 미만은 Agent 미가동(기록만). 임계값은 config 정본."""
+    threshold = int(settings.require("spc.context_score_agent_min"))
+    return alert.context_score >= threshold
+
+
+def _load_knob_map() -> list[dict] | None:
+    """Qdrant 에서 손잡이 매핑표(tuning_axis 5장)를 1회 조회 (1-2).
+
+    Qdrant 미기동·조회 실패 시 None 반환 + 경고 — 파이프라인은 죽지 않는다(헌법 6-3).
+    knob_map 이 None 이면 LLM 은 손잡이를 확정하지 못하고 정직하게 그 부재를 반영한다.
+    """
+    try:
+        from ..vectordb import fetch_knob_map, get_qdrant_client
+
+        return fetch_knob_map(get_qdrant_client())
+    except Exception as exc:  # Qdrant 연결/조회 실패 — 무중단
+        logger.warning("knob_map 조회 실패 — knob_map 없이 진행 (%s)", exc)
+        return None
+
+
+def _search_recipe_evidence(alert: AlertModel) -> dict:
+    """레시피 근거 재료(kb_hits·cases)를 컬렉션별 검색어로 Qdrant 에서 조회한다 (1-3).
+
+    검색어는 컬렉션마다 다르다(실측 2026-07-18): 지식은 센서 중심 짧게, 사례는 룰+서술 포함.
+    검색어 구성은 recipe.build_kb_query/build_case_query(순수 함수)가 단일 소스.
+    Qdrant 실패 시 빈 결과 + 경고 — 무중단(6-3). 빈 결과면 LLM 은 "근거 없음"으로 정직 반영.
+
+    Returns: {"kb_hits": [...], "cases": [...]} — payload 에 그대로 실릴 형.
+    """
+    from .tools.recipe import build_case_query, build_kb_query
+
+    top_k = 3  # 근거 상위 K (프롬프트 rationale 3층에 충분 — params 승격은 값 확정 후)
+    try:
+        from ..vectordb import get_qdrant_client, search_kb
+
+        client = get_qdrant_client()
+        kb = [p.payload for p in search_kb(client, "process_knowledge", build_kb_query(alert), limit=top_k)]
+        cases = [p.payload for p in search_kb(client, "historical_case", build_case_query(alert), limit=top_k)]
+        return {"kb_hits": kb, "cases": cases}
+    except Exception as exc:  # Qdrant 연결/검색 실패 — 무중단
+        logger.warning("근거 검색 실패 — kb_hits/cases 없이 진행 (%s)", exc)
+        return {"kb_hits": [], "cases": []}
+
+
+def _search_manual_evidence(alert: AlertModel) -> dict:
+    """정비 근거 재료(manual_hits)를 error_manual 컬렉션에서 조회한다 (C5-2).
+
+    검색어 구성은 maintenance.build_manual_query(순수 함수)가 단일 소스.
+    ⚠️ error_manual 은 증상→원인→조치 구조라 recipe 의 검색어 실측(2026-07-18)이 그대로
+    적용되지 않는다 — 초안 검색어이며 EC2 스모크에서 품질 실측 후 조정한다.
+    Qdrant 실패 시 빈 결과 + 경고 — 무중단(6-3). 빈 결과면 §6 KB 미커버 경로로 간다.
+
+    Returns: {"manual_hits": [...]} — payload 에 그대로 실릴 형.
+    """
+    from .tools.maintenance import build_manual_query
+
+    top_k = 3  # 근거 상위 K (recipe 근거 검색과 동일 — params 승격은 값 확정 후)
+    try:
+        from ..vectordb import get_qdrant_client, search_kb
+
+        hits = search_kb(
+            get_qdrant_client(), "error_manual", build_manual_query(alert), limit=top_k
+        )
+        return {"manual_hits": [p.payload for p in hits]}
+    except Exception as exc:  # Qdrant 연결/검색 실패 — 무중단
+        logger.warning("정비 매뉴얼 검색 실패 — manual_hits 없이 진행 (%s)", exc)
+        return {"manual_hits": []}
+
+
+def _fetch_pairing_logs(cases: list[dict] | None) -> dict:
+    """유사 사례의 incident_id 로 Postgres 조치로그를 페어링 조회한다 (C5-2).
+
+    벡터 KB(historical_case)는 **서사**만 준다 — "무슨 일이 있었나". "얼마나 바꿨고 결과가
+    어땠나"의 정밀 수치는 Postgres 로그에 있다(kb_schema.yaml:9 역할 경계, 2026-07-10).
+    두 축은 incident_id 로 짝지어진다(형제 관계).
+
+    Postgres 미기동·조회 실패 시 빈 결과 — 근거가 얕아질 뿐 파이프라인은 산다(헌법 6-2).
+
+    Returns: {"limit_logs": [...], "recipe_logs": [...]}
+    """
+    from .db import fetch_limit_logs, fetch_recipe_logs, incident_ids_of
+
+    ids = incident_ids_of(cases)
+    if not ids:
+        return {"limit_logs": [], "recipe_logs": []}
+    return {"limit_logs": fetch_limit_logs(ids), "recipe_logs": fetch_recipe_logs(ids)}
+
+
+def _tool_kwargs(tool: AgentTool, recipe_inputs: dict | None, manual_inputs: dict | None) -> dict:
+    """tool 별 추가 재료 선택 — 각 tool 이 자기 재료만 받는다.
+
+    재료가 특정 tool 에만 필요할 때 계약(run 시그니처)을 모든 tool 에 퍼뜨리지 않으려는 것.
+    각 run 은 재료를 keyword-only 로 받으므로 안 넘기는 tool 은 영향 없다.
+
+    · recipe      : knob_map · kb_hits · cases · recipe_logs  (§1)
+    · limit       : cases · limit_logs                        (§2 — recalc 는 tool 자체 조회)
+    · maintenance : manual_hits · cases                        (§3 — 정비는 조치로그 테이블 없음)
+
+    cases·*_logs 는 recipe_inputs 에 함께 담겨 온다(같은 검색·조회분 재사용 — 중복 조회 방지).
+    """
+    recipe_inputs = recipe_inputs or {}
+    cases = recipe_inputs.get("cases")
+    if tool.name == "recipe":
+        return {k: v for k, v in recipe_inputs.items() if k != "limit_logs"}
+    if tool.name == "limit":
+        return {"cases": cases, "limit_logs": recipe_inputs.get("limit_logs")}
+    if tool.name == "maintenance":
+        return {**(manual_inputs or {}), "cases": cases}
+    return {}
+
+
+async def fan_out(
+    alert: AlertModel,
+    backend: LlmBackend,
+    settings: Settings,
+    tools: tuple[AgentTool, ...] = TOOLS,
+    *,
+    recipe_inputs: dict | None = None,
+    manual_inputs: dict | None = None,
+) -> list[OptionReport]:
+    """3조수를 asyncio 로 병렬 실행해 리포트 리스트를 모은다 (헌법 1-2 병렬).
+
+    backend·settings 를 각 tool 에 주입한다(의존성 주입) — tool 은 어느 엔진인지 모른다.
+    재료 묶음(recipe_inputs·manual_inputs)은 _tool_kwargs 로 각 tool 에만 배분된다.
+    """
+    reports = await asyncio.gather(
+        *(
+            tool.run(alert, backend, settings, **_tool_kwargs(tool, recipe_inputs, manual_inputs))
+            for tool in tools
+        )
+    )
+    return list(reports)
+
+
+async def handle_alert(
+    alert: AlertModel,
+    settings: Settings,
+    tools: tuple[AgentTool, ...] = TOOLS,
+    backend: LlmBackend | None = None,
+    recipe_inputs: dict | None = None,
+    manual_inputs: dict | None = None,
+) -> list[OptionReport]:
+    """알람 1건 처리 — 게이트 통과 시에만 팬아웃. 미통과면 빈 리스트(기록만).
+
+    Args:
+        backend: 주입할 LLM 백엔드. None 이면 게이트 통과 후 settings 로 생성한다
+            (게이트 미통과 시엔 만들지 않는다 — 미가동인데 엔드포인트를 요구하면 안 되므로).
+        recipe_inputs: 근거 재료 묶음 {knob_map, kb_hits, cases, limit_logs, recipe_logs}. None 이면 게이트 통과
+            후 Qdrant 에서 조회·검색한다(게이트 미통과 시엔 안 함 — backend 와 같은 지연 준비).
+            테스트는 이 dict 를 주입해 Qdrant 를 타지 않는다.
+        manual_inputs: 정비 근거 재료 묶음 {manual_hits}. recipe_inputs 와 같은 지연 준비 규칙.
+
+    Returns: 리포트 리스트. 게이트 미통과 → [] (LLM 미가동, B7).
+    """
+    if not gate_open(alert, settings):
+        logger.info(
+            "gate closed: alert=%s score=%d < B7 — 기록만(Agent 미가동)",
+            alert.alert_id,
+            alert.context_score,
+        )
+        return []
+
+    if backend is None:
+        backend = make_backend(settings)
+    if recipe_inputs is None:
+        # 게이트 통과분만 Qdrant 조회 — knob_map(1-2, 전수) + 근거 검색(1-3, alert별).
+        evidence = _search_recipe_evidence(alert)
+        recipe_inputs = {
+            "knob_map": _load_knob_map(),
+            **evidence,
+            **_fetch_pairing_logs(evidence.get("cases")),
+        }
+    if manual_inputs is None:
+        manual_inputs = _search_manual_evidence(alert)
+    reports = await fan_out(
+        alert, backend, settings, tools, recipe_inputs=recipe_inputs, manual_inputs=manual_inputs
+    )
+    logger.info(
+        "fan-out done: alert=%s score=%d → %d reports (%s)",
+        alert.alert_id,
+        alert.context_score,
+        len(reports),
+        ", ".join(r.option_type for r in reports),
+    )
+    return reports
+
+
+async def handle_alert_with_brief(
+    alert: AlertModel,
+    settings: Settings,
+    tools: tuple[AgentTool, ...] = TOOLS,
+    backend: LlmBackend | None = None,
+    recipe_inputs: dict | None = None,
+    manual_inputs: dict | None = None,
+    *,
+    incident_id: str | None = None,
+    incident_type: str | None = None,
+) -> tuple[list[OptionReport], "SupervisorBrief | None"]:
+    """관통 (C5-3): alert → 게이트 → 리포트 3종 → **Supervisor Brief 1건** (헌법 1-4).
+
+    handle_alert 를 감싸는 얇은 층이다 — 기존 호출부(리포트만 필요한 곳)를 깨지 않으려는 것.
+
+    incident_id 는 PM 그루퍼가 채번한다(계약 §4). alert 는 자기 incident_id 를 모르므로
+    주입받으며, 미주입 시 **alert 1건 = Incident 1건**으로 임시 채번한다(M2 시연 경로).
+    PM 그래프가 붙으면 실제 묶음 ID 를 넘겨주면 되고 이 함수는 그대로다.
+
+    Returns: (리포트 리스트, Brief). 게이트 미통과면 ([], None) — LLM 미가동(B7).
+    """
+    from .schemas.report import INC_PREFIX, make_report_id
+    from .supervisor import run as supervisor_run
+
+    # ⚠️ 재료를 **여기서 먼저 준비**한다. handle_alert 안에서 만들면 그건 지역 변수라
+    #    Supervisor 인용 가드의 정답지(evidence_sources)가 비어 버린다 — 실존 문서 ID
+    #    (PK-TUNE-PLASMA 등)가 "미확인 인용"으로 오탐됐다(2026-07-20 실측 10~11건).
+    if gate_open(alert, settings):
+        if recipe_inputs is None:
+            evidence = _search_recipe_evidence(alert)
+            recipe_inputs = {
+                "knob_map": _load_knob_map(),
+                **evidence,
+                **_fetch_pairing_logs(evidence.get("cases")),
+            }
+        if manual_inputs is None:
+            manual_inputs = _search_manual_evidence(alert)
+
+    reports = await handle_alert(
+        alert, settings, tools, backend, recipe_inputs, manual_inputs
+    )
+    if not reports:
+        return [], None  # 게이트 미통과 — Supervisor 도 돌리지 않는다
+
+    if backend is None:
+        backend = make_backend(settings)
+    if incident_id is None:
+        incident_id = make_report_id(INC_PREFIX, alert)
+        logger.debug("incident_id 미주입 — alert 1건=Incident 1건으로 임시 채번: %s", incident_id)
+
+    brief = await supervisor_run(
+        reports,
+        alert,
+        backend,
+        settings,
+        incident_id=incident_id,
+        incident_type=incident_type,
+        cases=(recipe_inputs or {}).get("cases"),
+        # 인용 가드 정답지 — tool 에 들어간 **모든** 근거 재료. cases 만 주면 knob_map·KB 문서
+        # ID(PK-…/EM-…)가 유령으로 오탐된다(2026-07-20 실측 11건).
+        evidence_sources=[
+            (recipe_inputs or {}).get("cases"),
+            (recipe_inputs or {}).get("kb_hits"),
+            (recipe_inputs or {}).get("knob_map"),
+            (recipe_inputs or {}).get("limit_logs"),
+            (recipe_inputs or {}).get("recipe_logs"),
+            (manual_inputs or {}).get("manual_hits"),
+        ],
+    )
+    return reports, brief
