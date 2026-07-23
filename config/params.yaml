@@ -85,6 +85,27 @@ ct:
                                         #    ※ 구 placeholder 'reset_on_pm: bool'은 全PM 리셋 의미 — 신규 결정 5와 모순이라 키 교체
     min_labels_for_auto: 50             # 자동 적용 최소 표본 (SE≈σ/√50≈10.7 — 사이클_정의 §4). ✅ 회의 확정 (2026-07-11, C3478와 함께)
 
+# --- C-2. lean-85 C65 예측 모델 (A 김민지) — handoff v1.0 이관 (2026-07-20, PR① 정합화, 헌법 6-4) ---
+# 값은 handoff 동결 스펙과 동일(Phase 0 재현성). lean85_pipeline._load_lean85_config() 폴백 기본값과 일치.
+lean85:
+  onset_days: 7.0                       # 요란 PM 후 레짐-온셋 구간 → low_confidence=1 (B2′ 근거)
+  # --- 재학습 설계 (2026-07-23 — 조합안 §3-1). 코드(should_retrain/retrain) 재구현은 후속 ---
+  retrain_days: 1                       # 재학습 주기(일) = 일간 확정 (C3 13차 — 멘토 7/21 '실시간 스트리밍 1일'. 구 '잠정' 해제 2026-07-23)
+  retrain_window_days: 365              # 슬라이딩 윈도우 = C4 13차 정본 (현업 대PM 3~4개월 × 최악 3사이클 스팬 = 완결 2 + 진행 1.
+                                        #   구 240=120×2는 진행 중 사이클 누락 과소 — 2026-07-23 병합 정합. 스윕 240/300/365 여지, 조정 권한 A)
+  major_cycle_days: 120                 # 메이저 PM 사이클 길이(일) — 사이클_정의 실효 119일과 정합
+  retrain_window_cycles: 3              # 스팬 표기(완결 2 + 진행 1) — retrain_window_days가 정본
+  retrain_window_extend_until_high_regime: true  # 윈도우 내 loud PM 0개면 직전 하이 레짐 온전 포함까지 확장 후 240일 복귀
+  retrain_variable_amount: true         # 추가 학습 개념 — 재학습 데이터 양 가변 허용 (멘토 확정)
+                                        #   ※ ct 절 정본과 정합 완료 (2026-07-23 병합): ct1_trigger=daily · ct1_window_days=365 (C3·C4 13차)
+                                        #     + ct1_require_complete_loud_regime = 본 절 extend_until_high_regime과 동일 조항.
+  bench_pooled_rmse: 99.840             # B2′ 시간축 수용검사 기준(정본 인용). 로컬 venv 재현 100.080 PASS(2026-07-20)
+  bench_tol: 0.5                        # 수용 허용 오차 (R6 — 공식 판정 = 로컬 venv)
+  psi_warn: 0.10                        # 입력 PSI 주의 임계 (drift_report level)
+  psi_alert: 0.25                       # 입력 PSI 경보 임계 — 재학습 트리거 아님: 서빙 보호(low_confidence)·에스컬레이션 채널 (CLAUDE.md 3-3, 2026-07-23)
+  model_search_glob: "models/c65_predictor/*/lean85_*"  # consumer 기동 시 최신 stamp 자동 선택 (타입-우선 구조 4-1). env LEAN85_MODEL_DIR로 직접 지정 가능
+  model_store_dir: "models/c65_predictor/v2_lean85"     # 재학습 산출물 저장 위치(REPO_ROOT 상대). 재학습마다 lean85_<stamp>_<tag>/ 신규 (4-1). champion 승격·v버전 bump는 수동
+
 # --- D. Agent / LLM (C 신은비) --------------------------------------------------
 agent:
   rag_top_k: 5                          # D1 (필터 후)

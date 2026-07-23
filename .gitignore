@@ -124,7 +124,18 @@ frontend/src.bak-*/
 frontend/tsconfig.tsbuildinfo
 frontend/trav-dashboard/
 zz_ox_test/
-�鳻��_Ŭ��.html
+
+# lean-85 handoff — 로컬 전용/재현 대조 산출물 (커밋 제외 — 계획 §1: repo엔 결과 요약만)
+.ipynb_checkpoints/
+src/agent_a_mlops/lean85/lean85env/
+src/agent_a_mlops/lean85/models/
+src/agent_a_mlops/lean85/pm_log.json
+src/agent_a_mlops/lean85/core10_meta_wf.csv
+src/agent_a_mlops/lean85/v13_fdc_pool_wf_oof.csv.gz
+�鳻��_Ŭ��.html
+
+# Claude Code — 개인 로컬 설정 (팀 공유 대상 아님, 헌법 8장 CLAUDE.local.md와 동일 취지)
+.claude/settings.local.json
 
 # 평가 하네스 실행 결과 (실행마다 달라짐 — 리포트만 notes/ 에 남긴다)
 # 작업 노트 전체 — 팀 레포에 올리지 않는다 (2026-07-22)

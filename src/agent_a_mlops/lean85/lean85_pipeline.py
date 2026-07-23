@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import platform
 import re
@@ -42,11 +43,15 @@ import pandas as pd
 import xgboost as xgb
 from sklearn.metrics import mean_squared_error
 
+logger = logging.getLogger(__name__)
+
 # ──────────────────────────────────────────────────────────────────────
 # 상수 (동결)
 # ──────────────────────────────────────────────────────────────────────
 PKG_DIR = Path(__file__).resolve().parent
 FROZEN_DIR = PKG_DIR / "frozen"
+REPO_ROOT = PKG_DIR.parents[2]                 # AITCH repo 루트 (lean85 → agent_a_mlops → src → AITCH)
+DATA_DIR = REPO_ROOT / "Data" / "문제1(하)"     # AITCH 표준 데이터 위치 (train/valid/test)
 
 ID_COL, STEP_COL, TARGET_COL, LOT_COL = "C64", "C7", "C65", "C20"
 TIME_COL, FMT = "C40", "%Y-%m-%d %H:%M:%S.%f"
@@ -63,10 +68,29 @@ PROTECTED = ["C17", "C11", "C31", "C15", "C16"]      # R10 필수 5센서
 META_COLS = ["is_high_regime", "high_regime_days", "days_since_last_pm", "C33",
              "dslp_x_hour", "hour", "hour_x_c33", "is_special_recipe"]
 
-ONSET_DAYS = 7.0        # 요란 PM 후 이 기간 = 레짐-온셋 → 예측 신뢰 낮음 플래그 (B2′ 근거)
-RETRAIN_DAYS = 7        # 정기 재학습 주기(일)
-BENCH_POOLED = 99.840   # B2′/v14 V0 lean-85 시간축 벤치마크 (수용 검사 기준)
-BENCH_TOL = 0.5         # 환경차 허용 오차 (R6 — 공식 판정은 로컬 venv)
+# 운영 파라미터 — config/params.yaml[lean85] 단일 소스 (헌법 6-4).
+# 파일·키·PyYAML 부재 시 아래 동결 기본값으로 폴백 → 동작 불변(Phase 0 재현성 보존).
+def _load_lean85_config() -> dict:
+    """config/params.yaml 의 lean85 섹션을 읽어 운영 파라미터 반환 (실패 시 동결 기본값)."""
+    cfg = {"onset_days": 7.0, "retrain_days": 7, "bench_pooled_rmse": 99.840,
+           "bench_tol": 0.5, "psi_warn": 0.10, "psi_alert": 0.25}
+    try:
+        import yaml
+        with open(REPO_ROOT / "config" / "params.yaml", encoding="utf-8") as f:
+            section = (yaml.safe_load(f) or {}).get("lean85") or {}
+        cfg.update({k: section[k] for k in cfg if k in section})
+    except Exception as e:                       # 폴백: 동결 기본값
+        logger.warning("params.yaml[lean85] 로드 실패 → 동결 기본값 사용: %s", e)
+    return cfg
+
+
+_LEAN_CFG = _load_lean85_config()
+ONSET_DAYS = float(_LEAN_CFG["onset_days"])           # 요란 PM 후 레짐-온셋 → low_confidence (B2′)
+RETRAIN_DAYS = int(_LEAN_CFG["retrain_days"])         # 정기 재학습 주기(일) — 보조 트리거(계획 §4·PM 결정)
+BENCH_POOLED = float(_LEAN_CFG["bench_pooled_rmse"])  # B2′ 시간축 수용검사 기준(정본 99.84)
+BENCH_TOL = float(_LEAN_CFG["bench_tol"])             # 환경차 허용 오차 (R6 — 공식 판정=로컬 venv)
+PSI_WARN = float(_LEAN_CFG["psi_warn"])               # 입력 PSI 주의 임계
+PSI_ALERT = float(_LEAN_CFG["psi_alert"])             # 입력 PSI 경보 임계 (보조 트리거 후보)
 
 XGB_DEVICE = os.environ.get("XGB_DEVICE", "cpu")
 
@@ -96,6 +120,7 @@ def find_file(name: str, extra_dirs=()) -> Path:
     """패키지·프로젝트 표준 위치에서 파일 탐색 (노트북/CLI 공용)."""
     root = PKG_DIR.parent
     dirs = [PKG_DIR, FROZEN_DIR, root, root / "문제1(하)",
+            REPO_ROOT, REPO_ROOT / "Data", DATA_DIR,
             root / "modeling_v13" / "data", root / "modeling_v13" / "colab_GA",
             root / "modeling_v14" / "data", *map(Path, extra_dirs)]
     for d in dirs:
@@ -260,12 +285,28 @@ def evaluate_rmse(model, table: pd.DataFrame, lean):
 # ──────────────────────────────────────────────────────────────────────
 # 재학습 (핵심 SOP) — 전체 누적 데이터로 재적합 → 버전 폴더에 저장
 # ──────────────────────────────────────────────────────────────────────
-def retrain(raw_all: pd.DataFrame, pm_log, out_dir="models", tag: str | None = None,
+def _default_store_dir() -> Path:
+    """재학습 산출물 기본 저장 위치 (헌법 4-1·6-4): config lean85.model_store_dir → REPO_ROOT 상대."""
+    rel = "models/c65_predictor/v2_lean85"
+    try:
+        import yaml
+        with open(REPO_ROOT / "config" / "params.yaml", encoding="utf-8") as f:
+            v = ((yaml.safe_load(f) or {}).get("lean85") or {}).get("model_store_dir")
+        if v:
+            rel = v
+    except Exception as e:
+        logger.warning("params.yaml model_store_dir 로드 실패 → 기본값: %s", e)
+    return REPO_ROOT / rel
+
+
+def retrain(raw_all: pd.DataFrame, pm_log, out_dir=None, tag: str | None = None,
             lean=None, params=None, rounds=None):
     """누적 raw 전체 + 최신 pm_log 로 lean-85 재적합 후 버전 저장.
 
+    저장 위치: out_dir=None → config canonical(`models/c65_predictor/v2_lean85`, 4-1).
+      명시적 상대경로(예: 노트북 "models")는 PKG_DIR 스크래치 유지(재현 실험용).
     반환: (버전 폴더 Path, 학습된 모델, manifest dict)
-    저장: lean85_model.json (XGB 이식 포맷) + manifest.json (재현 메타)
+    산출: lean85_model.json (XGB 네이티브 포맷) + manifest.json (재현 메타)
     """
     if lean is None:
         lean, params, rounds = load_frozen()
@@ -273,8 +314,13 @@ def retrain(raw_all: pd.DataFrame, pm_log, out_dir="models", tag: str | None = N
     model = fit_lean85(table, lean, params, rounds)
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    vdir = Path(out_dir) if os.path.isabs(str(out_dir)) else PKG_DIR / out_dir
-    vdir = vdir / (f"lean85_{stamp}" + (f"_{tag}" if tag else ""))
+    if out_dir is None:                       # 기본: canonical (models/c65_predictor/v2_lean85)
+        base = _default_store_dir()
+    elif os.path.isabs(str(out_dir)):
+        base = Path(out_dir)
+    else:                                     # 명시적 상대경로(노트북 "models") = PKG_DIR 스크래치 보존
+        base = PKG_DIR / out_dir
+    vdir = base / (f"lean85_{stamp}" + (f"_{tag}" if tag else ""))
     vdir.mkdir(parents=True, exist_ok=True)
     model.save_model(str(vdir / "lean85_model.json"))
 
@@ -349,7 +395,7 @@ def drift_report(ref_table: pd.DataFrame, new_table: pd.DataFrame, lean, top=15)
     """피처별 PSI 상위 top — 재학습 보조 트리거·원인 추적용."""
     rows = [{"feature": c, "psi": psi(ref_table[c], new_table[c])} for c in lean]
     rep = pd.DataFrame(rows).sort_values("psi", ascending=False).reset_index(drop=True)
-    rep["level"] = np.select([rep["psi"] >= 0.25, rep["psi"] >= 0.1],
+    rep["level"] = np.select([rep["psi"] >= PSI_ALERT, rep["psi"] >= PSI_WARN],
                              ["경보", "주의"], default="안정")
     return rep.head(top)
 
@@ -386,7 +432,8 @@ def walkforward_acceptance(table: pd.DataFrame, lean, params, rounds,
                       "train_n": int(tr.sum()), "rmse": round(r, 3)})
         ys.append(y[te]); ps.append(p)
         if verbose:
-            print(f"  {str(T)[:10]}  test {te.sum():>4} | train {tr.sum():>5} | RMSE {r:7.2f}")
+            logger.info("  %s  test %4d | train %5d | RMSE %7.2f",
+                        str(T)[:10], int(te.sum()), int(tr.sum()), r)
         T += H
 
     pooled = _rmse(np.concatenate(ys), np.concatenate(ps))
@@ -395,6 +442,6 @@ def walkforward_acceptance(table: pd.DataFrame, lean, params, rounds,
            "benchmark": BENCH_POOLED, "delta": round(pooled - BENCH_POOLED, 3),
            "pass": bool(abs(pooled - BENCH_POOLED) <= BENCH_TOL)}
     if verbose:
-        print(f"pooled {pooled:.3f} (기준 {BENCH_POOLED}±{BENCH_TOL}) → "
-              f"{'✅ 수용' if out['pass'] else '❌ 기준 이탈 — 환경/코드 점검'}")
+        logger.info("pooled %.3f (기준 %s±%s) → %s", pooled, BENCH_POOLED, BENCH_TOL,
+                    "✅ 수용" if out["pass"] else "❌ 기준 이탈 — 환경/코드 점검")
     return out
