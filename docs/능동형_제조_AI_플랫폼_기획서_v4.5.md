@@ -15,7 +15,8 @@
 > **v4.6 개정 요지 (사이클 정의 확정 + 데이터 재검증 — 2026-07-08)**: **PM 사이클 세계관의 단일 소스는 `docs/사이클_정의_v1.md`** (시뮬레이터·CT·Model R2R·실력치·Qual 공유). 핵심 확정: ① **레짐 대응은 작업 유형(소정비/대PM)이 아니라 Qual 판정(조용/요란)에 건다** — 대PM의 ~70%는 조용이므로 유형 기반 트리거 금지. 피처 `is_post_pm → is_post_loud_pm`(요란 판정 이후), `pm_log.json`에 요란 판정 PM만 기록. ② **처리율 231 wafer/일 정정** (구 170은 train 단독 과소집계 → 3분할 합산 15,919÷69=230.7 실측; label_delay 절대환산 10,200→13,900). ③ **Qual σ-갭 판정식** — 건강 센서 8종(C11·C15·C16·C17·C31·C61·C62·C63, C12 제외) 3σ, 기준=직전 사이클 전체 산포. 운영 주력 = σ-갭 + AE. ④ **시간피처(hour) 실측 확정** — 날짜·배치 통제 후 잔존(진폭 41), 시뮬 재현(합성 Y 생성 시 적용). ⑤ **재분할은 시간(레짐) 기준** — 랜덤 재섞기는 시간피처 성능 착시. ⑥ ~~C25 within-급등 신호(+0.459) 보류~~ → **기각 확정 (2026-07-10, A)**: 레짐 통제 전 confound(레짐 프록시) — M2 gain 23위·직접 투입 CV +3.31 악화, 시뮬 C25-Y 결합 불요. ⑦ **라벨-프리 레벨 프라이어(신규 결정 9)** — 요란 후 예측 천장 문제를 D+0 C17 프라이어(추정)→D+60 rolling bias(실측)→재학습의 3단 릴레이로 해소, 커버리지 486→64 실측(인샘플). ⑧ **레짐 전환 Incident 명시 개설(신규 결정 10/P2)** + **헌법 1-4 "동시 pending 1건" 해석(P3)**. ⑨ 레시피 R2R = 크기를 찾아가는 루프(교락은 split-run 실험 원장으로 점진 해소, F16). **🔒 2026-07-08 사이클 세계관 기획 마감** — 이후 변경은 Incident 방식 재오픈만, 보류 항목은 `docs/사이클_정의_v1.md` §5-1.
 > **확정 추가 (2026-07-10~11 — 빌드 단계 확정, 세계관 불변)**: ① **모델·인프라 확정** — 임베딩 bge-m3 hybrid·생성 qwen3:30b-a3b·g5.xlarge 단일 (C 벤치, dual/g6e 불필요). ② **레시피 손잡이 확정** — 파워=C1·가스=C4/C5·시간=C41만(C12·C17·C31 금지), temp·pressure setpoint는 데이터 수집 밖 → 에스컬(temp는 목표 지정형 BL8, W5). ③ **C3478 멘토 확정**(CT①=Cycle 종료·3 cycle / Model R2R clamp ±1×RMSE·요란후 rolling500). ④ **결정 A·B 조합②**(KEEP* 6그룹 분위수 — 헌법 1-1 예외 2, 멘토 확인). ⑤ **DB v4.6** — control_limits 신설(16테이블). ⑥ **C25 기각**(레짐 프록시). 상세는 `일정_v4_task단위.md`·`config_파라미터_합의안_v1.md`·`회의_브리핑_20260711.md`.
 > **v4.6-a 멘토 확인 반영 (2026-07-09)**: ⓐ **Recipe R2R 손잡이 = 가변 para(temp·gas유량·pressure, temp 1순위)** 멘토 확정 — SHAP가 지목한 축을 이 가변 para로 변환하는 Process KB 매핑이 옵션① Recipe Tuning의 근거 계층 (temp 가변 시 EPD·장비 상태 para 연동 변화 = 교락의 정상 원인, F16). ⓑ **조치 성공 지표 의미 = "1회 해결"이 아니라 "불량률 개선"** (멘토: "한 번에 해결 불가·구조불량 상존") — 합성 사례 `is_success` 재정의, R2R 튜닝 루프(소폭 조정→검증→재조정)와 정합. ⓒ 정기 리캘리(무이상 시 recal)·BM 사고성은 기존 A1·A4와 정합 — 변경 없음.
-> **v4.6-c 학습기 현행화 (2026-07-22 — A 요청·PM 승인)**: 최종 예측 모델 = **XGBoost · lean-85(FDC+시간 85피처) · 네이티브 json 포맷** (AE는 83피처 별도). 본문 현행 서술 11곳의 "LightGBM"을 XGBoost로 교체. **v4.4 개정 요지·기각 사유 표(1D-CNN·Ensemble)의 "LightGBM"은 당시 기록으로 유지** (기각 논리 "부스팅+SHAP로 충분"은 XGBoost에도 동일 성립). CT① 트리거 "미확정" 잔재 2곳은 C3 확정(pm_cycle_end, 7/10) 반영. SHAP Top-3 채널(계약 `shap_top3`·헌법 3-3)은 하이브리드 결정("SHAP 센서 축 구조적 생존")에 따라 유지.
+> **v4.6-d CT① 재학습 재확정 (2026-07-22 — 멘토 7/21 피드백)**: CT① = **일간 슬라이딩 재학습**(구 pm_cycle_end 트리거 대체 — "실시간 스트리밍이니 1일") · **학습 창 365일**(구 sliding 3 cycle 대체 — 현업 대PM 3~4개월 × 최악 3사이클) · **완결 요란 레짐(loud PM~다음 PM) 확장 조항**(창 내 미포함 시 직전 완결 구간까지). 생성만+champion–challenger 게이트 불변. **입력 드리프트(PSI·AE) = 재학습 아닌 서빙 보호·에스컬레이션**(역할 분리). §CT 표·트리거 노트·미결정 표·config C3·C4 동기. A 구현 조율 대기.
+> **v4.6-c 학습기 현행화 (2026-07-22 — A 요청·PM 승인)**: 최종 예측 모델 = **XGBoost · lean-85(FDC+시간 85피처) · 네이티브 json 포맷** (AE는 83피처 별도). 본문 현행 서술 11곳의 "LightGBM"을 XGBoost로 교체. **v4.4 개정 요지·기각 사유 표(1D-CNN·Ensemble)의 "LightGBM"은 당시 기록으로 유지** (기각 논리 "부스팅+SHAP로 충분"은 XGBoost에도 동일 성립). CT① 트리거 "미확정" 잔재 2곳은 C3 확정(pm_cycle_end, 7/10) 반영 (→ 직후 **v4.6-d에서 일간 슬라이딩으로 재확정** — 위 항목). SHAP Top-3 채널(계약 `shap_top3`·헌법 3-3)은 하이브리드 결정("SHAP 센서 축 구조적 생존")에 따라 유지.
 > **v4.6-b 섀도 평가 재정의 (2026-07-22 — 멘토 "현업은 섀도 안 함" 질의 후속, B·PM 합의)**: ⓐ **적용 대상 = drift 이상 대응 재설정·상한 초과 승인 전환만** — Phase 2 신규 기준선 수립(요란 PM)은 제외 (비교 프레임 부재: 구 한계 대비=자명·가한계 대비=조임·자기 표본 대비=만점. Phase 2 검증 = Qual 4지표+정착 게이트+R9 승인+reopen). ⓑ **방식 = 소급 채점 확정** — 직전 이력 30장에 후보 관리선 재적용, 즉시 산출(대기 없음). 채점 결과는 승인 Brief의 **사전 근거**이며, 적용 **후** 감시는 reopen(B6·30장)이 전담. ⓒ 발표 포지셔닝: 현업 표준이 아니라 "AI 제안이므로 승인 근거를 한 겹 더 만든 것" (KEEP\* 전례와 동일 프레임). 4-2·Incident Lifecycle·시나리오 10단계·M5·R6 및 config A5(11차)·라이브러리·일정 B5-1b 동기 개정.
 
 ---
@@ -335,7 +336,7 @@ Etch FDC 센서 데이터
   ╔═══════ CT RETRAINING LOOP (Layer 외부, 재학습 순환 2종) ═══════╗
   ║ ① XGBoost (자동): 실측 Y 도착 → 채점 → 자동 재학습             ║
   ║    → champion-challenger 통과 시 배포 → L2·A 갱신              ║
-  ║    ※ 재학습 트리거 = PM Cycle 종료 (C3 확정 7/10 — 구 미확정)  ║
+  ║    ※ 재학습 = 일간 슬라이딩 (창 365일 — 재확정 7/22)         ║
   ║ ② Autoencoder (Qual 기반): PM 완료 → 설비 오프라인             ║
   ║    → Qual Wafer 투입 → A/B/C가 Qual 결과 산출 → Dashboard 제시 ║
   ║    → 엔지니어 승인 → AE 재학습 + 실력치 재산정 → L2·B 갱신     ║
@@ -356,7 +357,7 @@ Etch FDC 센서 데이터
 | Approval Gate → 엔지니어 (L7) | Approval Brief (Incident당 1건) | 합류 완료 시 | — |
 | 엔지니어 → 조치 | 실력치 반영 **또는** 정비 실행 **또는** 에스컬레이션 + wafer SCRAP/RELEASE | **엔지니어 최종 선택** 시 (승인/수정/반려) | — |
 | 승인 → L3 *(v4.3)* | 승인된 실력치 (`limit_version`, `effective_from`) — `fdc.correction` 발행, **팀원 B가 구독하여 SPC 한계 즉시 갱신** | CorrectionApplied 시 | 비동기 |
-| CT① → L2·A | 재학습된 XGBoost | **PM Cycle 종료** → sliding window(최근 3개월 상당) 자동 재학습 → champion-challenger 통과 시 배포. Cycle 내에는 Model R2R(bias)로 대응 *(v4.5)* | 지연·자동 |
+| CT① → L2·A | 재학습된 XGBoost | **일간 슬라이딩** 자동 재학습(창 365일 + 완결 요란 레짐 조항) → champion-challenger 통과 시 배포. Cycle 내에는 Model R2R(bias)로 대응 *(v4.5 / 재학습 캐던스 2026-07-22 갱신 — 멘토 7/21)* | 지연·자동 |
 | CT② → L2·B | 재학습된 Autoencoder | PM 후 Qual 검증 통과 + **엔지니어 승인** 시 (실력치 재산정과 공통 트리거) | Qual 완료 후 |
 | L3 → L6 *(v4.3)* | Incident Reopen (조치 후 동일 패턴 재발) | verifying 구간 내 재알람 시 | 비동기 |
 
@@ -530,6 +531,8 @@ Dashboard에 Qual 결과 요약 제시
 |------|------|
 | **진짜 (실제 구현·실행)** | AE 추론·재학습, Nelson 판정, TTTM 계산, C65 예측, 판정 기준 4종 계산, 승인 워크플로, 실력치 재산정 — 전부 실동작. **Qual 전용 코드 경로 없음** (평소와 같은 Pipeline A/B/C가 처리) |
 | **모사 (시뮬레이터가 데이터로 대체)** | PM이라는 물리 이벤트(C33 리셋 + 분포 이동 주입), Qual wafer의 물리적 처리(→ trace 생성), 물리 계측(→ C65 라벨 생성) |
+
+**PM 주기 설정 (세계관 — 정본: `docs/사이클_정의_v1.md` §4 생성 규칙)** *(2026-07-22 기획서 명시 — PM)*: 개방(소정비 포함)은 **uniform(25~50일)** 간격으로 발생하고, **대PM은 달력이 아니라 RF 사용량 기준으로 승격**된다 — 직전 대PM 이후 누적 C33 ≥ 156(≈가동 100일 상당)이면 그 개방에서 킷 교체 수행(R8, "안 돌린 장비는 부품이 안 닳는다"는 수명 카운터 문법). 파생: **대PM 실효 주기 100~150일(기대 ~119일 — 멘토 확인 "3~4개월"과 정합)**, 소정비 레짐당 2~3회, 다운타임 대PM 17h(실측)/소정비 8h(문헌), **최소 사이클 100일 > 라벨 지연 60일 → 모든 대PM 사이클에서 Model R2R 가동 보장**(의도된 결합). 수급·물량에 의한 교체 연기, 사고성 조기 대PM 등 **현업 예외는 배경 생성 규칙에서 의도적으로 제외** — 필요 시 시나리오 계층에서 통제 주입하며(조기 개방은 S7 재정비·정비 승인 경로가 담당), 시스템 대응은 유형이 아닌 **Qual 판정 축**이므로 예외가 발생해도 무관하게 성립한다.
 
 **구현 흐름**:
 
@@ -1186,10 +1189,10 @@ fdc.mlops         # CT 재학습 권고 및 실행 결과
 
 | CT | 대상 모델 | 개입 방식 | 흐름 | 근거 |
 |----|----------|----------|------|------|
-| **① XGBoost** | Pipeline A (C65 예측) | **자동 재학습** — 단, 배포는 champion–challenger 통과 시 (가드레일 3) | 실측 Y 도착 → RMSE 채점 → 재학습 (트리거 = PM Cycle 종료 — C3 확정 7/10) → 평가 통과 시 MLflow 버전 갱신·배포 | "능동형" 핵심 — Y 예측 재학습에 사람 개입 없음 |
+| **① XGBoost** | Pipeline A (C65 예측) | **자동 재학습** — 단, 배포는 champion–challenger 통과 시 (가드레일 3) | 실측 Y 도착 → RMSE 채점 → **일간 슬라이딩 재학습** (창 365일 + 완결 요란 레짐 조항 — 재확정 7/22) → 평가 통과 시 MLflow 버전 갱신·배포 | "능동형" 핵심 — Y 예측 재학습에 사람 개입 없음 |
 | **② Autoencoder** | Pipeline B (Chamber 이상 감지) | **수동 (엔지니어 승인)** | PM 완료 → Qual Wafer 검증 (3-4절) → Dashboard 제시 → 엔지니어 승인 → AE 재학습 + 실력치 재산정 → MLflow 버전 갱신 | Human-in-the-Loop — PM 후 설비 오프라인 상태에서 정상 여부 판단 필요 |
 
-> **※ CT① 재학습 트리거 (확정 — v4.5, 멘토 제안 시퀀스)**: **PM Cycle(C33=RF time 리셋 간격) 종료 시** sliding window(최근 3개월 상당 = 과거 여러 Cycle) 재학습 → 다음 3 Cycle 예측. Cycle 내에는 Model R2R(Residual Bias 자동 update, 상한 clamp + ct_decisions 기록)로 대응하고, 상한 초과 격차는 재학습이 아니라 **Incident 신호**로 라우팅 (PM 초반 며칠치 데이터만으로는 재학습이 성립하지 않음).
+> **※ CT① 재학습 (재확정 2026-07-22 — 멘토 7/21 피드백. 구 "PM Cycle 종료 트리거·sliding 3 cycle" 대체)**: **일간 슬라이딩 재학습** — 매일 재학습(생성만)하고 가장 오래된 하루를 버린다(실시간 스트리밍 정합). **학습 창 = 365일** (근거: 현업 대PM 주기 3~4개월 → 최악 3사이클(완결 2 + 진행 중) = 1년). **창 내 완결 요란 레짐(loud PM~다음 PM)이 1개 미만이면 직전 완결 요란 레짐까지 임시 확장** 후 충족 시 365일 복귀 (요란은 대PM의 ~30%라 1년 창도 미포함 가능 — 희소 전환 표본 보장). 워밍업 = 창이 찰 때까지 누적. **배포는 champion–challenger 통과 시만** (헌법 3-3 — 불변). Cycle 내 격차는 Model R2R(Residual Bias 자동 update, 상한 clamp + ct_decisions 기록)로 대응하고, 상한 초과 격차는 재학습이 아니라 **Incident 신호**로 라우팅. **입력 드리프트 신호(PSI·AE)는 재학습 트리거가 아니라 서빙 보호(low_confidence)·Incident 에스컬레이션 채널** (라벨 지연 하에서 재학습으로는 새 레짐 대응 불가 — 역할 분리). *(A 구현 조율 대기: 트리거 캐던스·창 스윕 240/300/365)*
 
 #### Data Engineering
 
@@ -1385,7 +1388,7 @@ Phase 3-4 (4주): "FDC → SPC → 실력치 보정 → Agent가 하나의 Close
 | 가드레일 2 | **쿨다운**: 재학습 간 최소 간격 — drift 오탐으로 인한 재학습 폭주 방지 |
 | 가드레일 3 | **재학습 ≠ 자동 배포**: champion–challenger 평가 통과 시에만 교체, MLflow 버전 + CHANGELOG 기록 |
 | 가드레일 4 | **라벨 지연 가정 명시**: 현장에서는 C65 확보까지 수 주 소요 (A4 참조) |
-| ~~미결정 *(v4.4)*~~ **확정 (7/10 — C3)** | ~~**CT①(LightGBM) 재학습 트리거 시점**: 실측마다 / 일배치 / 월배치 중 Phase 4에서 확정~~ → **CT①(XGBoost) 트리거 = PM Cycle 종료(pm_cycle_end) · sliding window 3 cycle** (C3·C4 멘토 확정, config 합의안 10차) |
+| ~~미결정 *(v4.4)*~~ **확정 (7/10 → 재확정 7/22)** | ~~**CT①(LightGBM) 재학습 트리거 시점**: 실측마다 / 일배치 / 월배치~~ / ~~pm_cycle_end·3 cycle~~ → **CT①(XGBoost) = 일간 슬라이딩 재학습 · 창 365일 + 완결 요란 레짐 조항** (멘토 7/21 피드백 — "실시간 스트리밍이니 1일", config 합의안 13차) |
 
 ### 6-3. 운영 견고성
 
@@ -1430,4 +1433,49 @@ Phase 3-4 (4주): "FDC → SPC → 실력치 보정 → Agent가 하나의 Close
 
 2. **Tool-Using AI Agent**: 단순 LLM 챗봇이 아니라, 제조 데이터 파이프라인의 API를 직접 호출하여 SPC 상태 조회·TTTM 비교·RAG 검색·실력치 시뮬레이션을 수행하는 Agent. "말만 하는 AI"가 아니라 "행동하는 AI".
 
-3. **Approval Log as Knowledge Asset**: 승인/반려/수정 이력이 축적되면서 Agent의 추천 품질이 지속적으로 개선되는 
+3. **Approval Log as Knowledge Asset**: 승인/반려/수정 이력이 축적되면서 Agent의 추천 품질이 지속적으로 개선되는 선순환 구조. 어떤 추천이 승인되었는가, 엔지니어는 무엇을 수정했는가, 반려 사유는 무엇인가, 승인 후 실제 개선되었는가를 학습.
+
+---
+
+## 최종 정리
+
+> **반도체 Etch 공정의 FDC Trace 데이터를 기반으로 C65 불량을 예측하고, SPC/TTTM으로 이상 원인을 분석하며, AI Agent가 Recipe Tuning(R2R)·실력치 재설정·정비 조치안을 산출해 엔지니어 승인 후 적용한다. 이상 wafer는 HOLD → 스크랩/해제 Disposition으로 처리한다. 이후 RAG 기반 AI Agent가 과거 유사 사례·공정 매뉴얼·실력치 변경 이력을 검색하여 엔지니어 승인용 근거 리포트를 생성하는 Human-in-the-Loop 제조 AI 플랫폼을 구축한다.**
+
+이 시나리오는 **인터락 → 분석 → 근거 검색 → 실력치/정비 조치 제안 → 승인 → 조치 저장 → 재학습**까지 보여주는 Agentic Closed Loop이다.
+
+---
+
+### 기술 스택 요약
+
+| 영역 | 기술 |
+|------|------|
+| Streaming | Kafka (6 Topic) |
+| API | FastAPI |
+| Time-series DB | PostgreSQL / TimescaleDB |
+| Vector DB | Qdrant (payload 필터 + 벡터 검색) |
+| ML | LightGBM + SHAP |
+| DL | PyTorch Autoencoder |
+| Workflow | Airflow |
+| Agent Framework | LangGraph (Agent + 승인 상태머신) |
+| Dashboard | **React** (SPA, FastAPI REST + WebSocket/SSE) *(v4.4: Streamlit → React 전환)* |
+| Container | Docker Compose |
+| MLOps | MLflow + Optuna |
+
+---
+
+*SK hynix · M&T Data Science · ASAC DE 2기 · Ver 4.5*
+
+---
+
+## 부록. 현업 용어 매핑 *(v4.5)*
+
+| 현업 용어 (멘토) | 본 시스템 대응 |
+|---|---|
+| R2R (Run-to-Run) | 넓은 의미의 보정 루프 — 멘토는 "FDC 실력치"도 R2R로 지칭. 본 문서는 ① Recipe R2R(공정), ② Model R2R(모델 bias), ③ 실력치 리캘리브레이션(기준선)으로 구분 |
+| RTD (Real-Time Dispatcher) | 자동 inhibit (챔버 배차 제외) |
+| BM (Breakdown Maintenance) | 정비 조치 (Maintenance Agent 권고 → 승인) |
+| Sample wafer | Qual wafer (QUAL 모드 5장) |
+| crazy wafer | spot성 단발 outlier — 자동 HOLD → 승인 스크랩 |
+| WT (Wafer Test) | 최종 검사 — C65(fail bit count)의 출처 |
+| RF time | C33 — RF 누적 시간, 리셋 = PM (PM Cycle 식별 기준) |
+| Cycle | PM ~ 다음 PM 구간 — CT① 재학습 단위 |
