@@ -11,6 +11,7 @@
 > - 2026-07-06 — 기획서 v4.5(멘토 정정) 반영: **Recipe R2R 부활** — "전면 금지"는 오해였음이 확인되어 **무승인 자동 적용 금지**로 완화 (SHAP 기반 튜닝안 → 승인 → 적용 → 검증 루프 포함). Supervisor 3지선다 → **4지선다**. **Model R2R**(Cycle 내 Residual Bias 자동 보정, 상한+기록) 신설. CT① 트리거 = **PM Cycle 종료**(sliding window) 확정.
 > - 2026-07-06 — 팀원 A 제안 반영 (PM 승인): **dev 통합 브랜치 도입** (main·dev 직접 push 금지, 릴리스 PR 전원 승인), **자주 하는 실수 섹션** 신설 (당사자 1인 승인 머지), **CLAUDE.local.md 개인 설정 분리**, **TSR 트러블슈팅 이력**(docs/adr/) 도입.
 > - 2026-07-10 — 팀원 B 제안 반영 (PM 승인): 1-1에 **예외 2 신설** — 비정규(치우침) KEEP\* 그룹 한정 **분위수 관리선 허용** (결정 A·B 조합②, Scorecard 미탐 0건 가드·위반 시 ±3σ 회귀). 멘토 사후 공유 방식.
+> - 2026-07-22 — 팀원 A 요청 반영 (PM 승인): 최종 예측 모델 **XGBoost 확정** — 3-3 학습기 명칭(구 LightGBM)·모델 포맷(**네이티브 json**) 현행화. 상단 개정 이력의 과거 "LightGBM" 표기는 당시 기록으로 유지.
 
 ---
 
@@ -86,10 +87,10 @@
 - 컬럼 추가(ALTER)는 가능하되, 기존 컬럼 삭제/이름 변경은 금지한다.
 
 ### 3-3. 모델 로딩 및 재학습 규칙
-- 팀원 A는 `models/` 디렉토리의 `.joblib` / `.pth` 파일을 **joblib.load() / torch.load()로 로드**하여 추론한다.
+- 팀원 A는 `models/` 디렉토리의 모델 파일을 로드하여 추론한다 — **예측(XGBoost) = 네이티브 `.json`(`Booster.load_model`) / AE = `.pth`(torch.load) / v1 레거시 = `.joblib`(joblib.load, 보존용)**. *(2026-07-22 현행화 — 최종 모델 XGBoost 확정, A 요청·PM 승인)*
 - 모델을 직접 학습(fit)하는 코드는 `src/agent_a_mlops/` 내에서 **CT 재학습 플래그 조건 하에서만** 허용한다.
 - 모델 재학습 시 반드시 `models/CHANGELOG.md`에 버전, RMSE, 변경 사유를 기록한다.
-- **모델 갱신 3종 원칙 (v4.5)**: ⓪ Model R2R(bias)은 자동이되 상한+`ct_decisions` 기록 필수 (1-1). ① LightGBM 재학습은 **PM Cycle 종료 트리거**(sliding window)로 자동이되 **champion–challenger 평가 통과 전 배포(모델 교체) 금지**. ② Autoencoder 재학습은 **PM 후 Qual 검증 + 엔지니어 승인 없이 실행 금지**.
+- **모델 갱신 3종 원칙 (v4.5 / 학습기 현행화 2026-07-22)**: ⓪ Model R2R(bias)은 자동이되 상한+`ct_decisions` 기록 필수 (1-1). ① **XGBoost**(예측 — 구 LightGBM) 재학습은 **PM Cycle 종료 트리거**(sliding window)로 자동이되 **champion–challenger 평가 통과 전 배포(모델 교체) 금지**. ② Autoencoder 재학습은 **PM 후 Qual 검증 + 엔지니어 승인 없이 실행 금지**.
 - **SHAP 독립 채널 원칙 (v4.4)**: 룰 기반 로직이 SHAP 기여도 순위를 수정·재정렬하는 코드는 금지한다. Nelson 위반 센서는 별도 `spc_flags` 필드로 병렬 제공한다.
 
 ---
@@ -232,10 +233,4 @@ test: SPC 단위 테스트 추가
 
 **개인 설정 분리**
 - 개인 메모·명령·작업 컨텍스트는 `CLAUDE.local.md`에 기록 (git 미추적 — .gitignore 등록).
-- `CLAUDE.local.md.example`을 복사해서 시작. 팀 규약 변경은 이 파일이 아니라 CLAUDE.md PR로.
-
-**트러블슈팅 이력 (TSR)**
-- **30분 이상 소요된 디버깅은 `docs/adr/`에 TSR 작성 의무** (`TSR-NNNN-<kebab-case>.md`, 템플릿 참조).
-- 작성 PR은 당사자 1인 승인으로 머지 가능. `docs/adr/README.md` 인덱스에 한 줄 추가.
-- TSR의 재발 방지 항목 → 7장 실수 한 줄 추가까지 세트로 진행.
-- 아키텍처 결정 기록은 `ADR-NNNN-` 접두사로 같은 디렉토리에 관리.
+- `CLAUDE.local.md.example`을 복사해서 시작. 팀 �
