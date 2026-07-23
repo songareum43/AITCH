@@ -1,0 +1,12 @@
+{
+  "total": 71,
+  "kb_type": "process_knowledge",
+  "card_type": "process_concept",
+  "by_doc": {
+    "dram_device_operation": 8,
+    "dram_device_overview": 15,
+    "dram_device_physics": 16,
+    "dram_engineering_roles": 20,
+    "dram_process_integration": 12
+  }
+}

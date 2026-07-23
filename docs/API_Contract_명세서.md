@@ -1,9 +1,9 @@
 # 능동형 제조 AI 플랫폼 v4 — 시스템 간 데이터 통신 규약 (API & Event Contract)
 
-**버전**: v4.5 (Recipe R2R 부활 + Model R2R + Cycle 기반 CT — 2026-07-06 개정) / **v4.6 초안 (2026-07-10 확장)**: ① `fdc.actual`(실측 C65 지연 피드백) 신설 ② `QualVerdictConfirmed` 이벤트(§8-B — 레짐 스위치 단일 소스) ③ CorrectionApplied recipe형 예시(§6) ④ §0 C54·C56 Window 정정 — **소비자 A·B 리뷰 대기 (7/15, 헌법 2-2)** + §0은 C 확인 1건
+**버전**: v4.5 (Recipe R2R 부활 + Model R2R + Cycle 기반 CT — 2026-07-06 개정) / **v4.6 초안 (2026-07-10 확장)**: ① `fdc.actual`(실측 C65 지연 피드백) 신설 ② `QualVerdictConfirmed` 이벤트(§8-B — 레짐 스위치 단일 소스) ③ CorrectionApplied recipe형 예시(§6) ④ §0 C54·C56 Window 정정 — **소비자 A·B 리뷰 대기 (7/15, 헌법 2-2)** + §0은 C 확인 1건 / **v4.6-b (2026-07-22)**: ⑤ **§8-C `ChamberRequalified` 스키마 신설** + §0 B 구독 필터 갱신 + §8-B quals 복구 갭 각주 (B6-3-c 요청 — 소비자 = 요청자 B라 리뷰 충족)
 **목적**: 팀원 A, B, C가 서로의 코드 완성을 기다리지 않고, 이 문서의 JSON 포맷만 믿고 즉시 병렬 개발을 시작할 수 있도록 한다.
 **v4.2 → v4.4 주요 변경**: ① `fdc.r2r` → **`fdc.correction`** (Recipe 보정 폐기 → 실력치 재설정), ② `fdc.raw`에 **`is_qual`** 필드 추가, ③ prediction에 **`spc_flags`** 독립 채널 추가, ④ **`incident_id`** 도입 (승인은 Incident당 1건), ⑤ 컬럼 의미를 데이터 사전 v3 기준으로 정정 (C11=Vdc 등), ⑥ chamber_id는 **시뮬레이터가 부여하는 가상 챔버**(SIM_CH_1~4 — *2026-07-20 6→4 정정, 장비 1대=4PM 멘토 확정·시뮬 스펙 v1.3*).
-**v4.4 → v4.5 변경**: ⑦ `fdc.correction`에 **`correction_type`**(limit/recipe) 추가 — recipe면 **시뮬레이터가 구독해 setpoint 반영**, ⑧ Agent 리포트 옵션 3종(Recipe/실력치/정비) + Supervisor 4지선다, ⑨ CT① 트리거 = **PM Cycle 종료**, Model R2R(bias)은 ct_type='ct0_bias'로 기록, ⑩ C33 = **RF time**(리셋=PM).
+**v4.4 → v4.5 변경**: ⑦ `fdc.correction`에 **`correction_type`**(limit/recipe) 추가 — recipe면 **시뮬레이터가 구독해 setpoint 반영**, ⑧ Agent 리포트 옵션 3종(Recipe/실력치/정비) + Supervisor 4지선다, ⑨ CT① 트리거 = ~~PM Cycle 종료~~ **일간 슬라이딩·창 365일 (2026-07-22 재확정, 멘토 7/21 — CT① 캐던스는 계약 필드가 아닌 A 내부 동작)**, Model R2R(bias)은 ct_type='ct0_bias'로 기록, ⑩ C33 = **RF time**(리셋=PM).
 
 ---
 
@@ -71,10 +71,11 @@ fdc.actual        ← 시뮬레이터 발행 (label_delay 경과 후) · A 구�
 
 ```
 팀원 A: consumer-group-prediction   → fdc.raw + fdc.actual(v4.6 초안 — Model R2R·CT 채점용) + fdc.agent(QualVerdictConfirmed만 — is_post_loud_pm·bias 리셋, v4.6)
-팀원 B: consumer-group-spc          → fdc.raw + fdc.prediction + fdc.correction(limit만 처리) + fdc.agent(QualVerdictConfirmed만 — 가한계 Phase 전환, v4.6)
+팀원 B: consumer-group-spc          → fdc.raw + fdc.prediction + fdc.correction(limit만 처리) + fdc.agent(QualVerdictConfirmed + ChamberRequalified — 가한계 Phase 전환 / verify 30장 경계·Y-임계 1회 write. §8-C, 2026-07-22 추가)
 시뮬레이터: consumer-group-simulator → fdc.correction(recipe만 처리 — 승인된 튜닝을 챔버 setpoint에 반영, v4.5)
 팀원 C: consumer-group-agent        → fdc.alert  (통합 Agent Service 1개 — 내부에서 tool 3종 병렬 실행, v4.5)
 PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드)
+Dashboard(GW): consumer-group-dashboard → fdc.prediction  (읽기 전용 링버퍼 — S1 실배선 P5-4. 무커밋·earliest 재생: 재기동 시 토픽 재생 후 최근 N만 유지. 스키마 소비만 — 필드 변경 없음, 2026-07-22 등재)
 ```
 
 > v4.2의 "C와 D가 다른 Consumer Group" 규칙은 폐기 — 통합 Agent Service가 한 번 수신해 내부에서 **논리적 Agent(tool) 3종(Recipe·실력치·정비 — v4.5)**을 병렬 실행한다 (헌법 1-2의 병렬성은 서비스 내부에서 보장. ~~2종~~은 v4.4 잔재).
@@ -327,6 +328,31 @@ S7 판정(조용/요란)이 엔지니어 승인으로 확정되는 순간, 승�
 - **소비 3곳**: **A** = `is_post_loud_pm` 갱신(gain 1·2위 피처 합 77% — BL5)·Model R2R **bias=0 리셋·이전 라벨 차단**(신규 결정 5) / **B** = 가한계 Phase 0→1 진입·TTTM 유예·median 제외(신규 결정 3·8) / **Dashboard** = S7 상태
 - 필터 관례: `fdc.agent`의 타 메시지(Brief)는 `event_type`으로 skip — `fdc.correction`의 type 필터와 동일 패턴
 - **부트스트랩·재시작 복구 = `quals` 테이블 조회** (이벤트 유실 대비 멱등 — 헌법 6-2). 신규 토픽·기존 필드 변경 없음(추가만 — 하위 호환)
+  - ⚠ **갭 인정 (2026-07-22, B 지적)**: 현 `quals`는 판정 후보(PASS/FAIL)만 보유 — **확정 verdict의 영속 소스가 없음**. P6-1에서 `quals`에 `confirmed_verdict`·`confirmed_at`·`approved_by` 컬럼 추가(ALTER — 헌법 3-2 허용, PM 소유)로 복구 원칙을 실체화한다. 그 전까지 verdict의 유일 소스 = 본 이벤트.
+
+### 8-C. ChamberRequalified 이벤트 — 재인증 완료 경계 *(2026-07-22 신설 — B6-3-c 요청·PM 확정. §8-A 말미 "→ ChamberRequalified"의 스키마 구체화)*
+
+**발행 시점 (권위 정의)**: R9(신규 기준선 수립) 승인 resume에서 **firm corrections(`fdc.correction`, 그룹별 여러 건)의 발행이 모두 완료된 직후, 마지막에 1회** — regime_transition Incident 종결(신규 결정 10: 종결 = Phase 2 + R9 완료)과 동시. 토픽 = **`fdc.agent`**.
+
+```json
+{
+  "event_type": "ChamberRequalified",
+  "incident_id": "INC-20260713-SIMCH3-001",
+  "chamber_id": "SIM_CH_3",
+  "qual_id": "QUAL-20260713-SIMCH3-001",
+  "pm_count": 25,
+  "corrections_applied": ["LIM-20260713-SIMCH3-002", "LIM-20260713-SIMCH3-003"],
+  "limit_version": "v4",
+  "requalified_at": "2026-07-13T18:30:00.000Z",
+  "approved_by": "engineer_01"
+}
+```
+
+- **멱등 키 = `incident_id`** — Incident당 정확히 1회 발행, 소비자는 재수신 시 skip
+- `requalified_at` = **verify 창(firm 적용 후 30장 — B6)의 카운트 시작 경계이자 Y-임계 1회 write의 권위 신호**
+- `corrections_applied` = 함께 적용된 firm correction ID 목록 (B 채번 승계값 — 수신 측 크로스체크용)
+- 소비: **B**(verify 경계·`y_thresholds` write) · **Dashboard**(S7 복귀 표시·F8 진행바 종결) · *(후속·선택)* 시뮬레이터(QUAL→RUN 게이팅 — 시뮬 스펙 §93. 현 시뮬은 대기 없이 재개하므로 데모 영향 없음)
+- **발행 구현 = P6-1 (7/28, orchestrator — PM)**. 그 전 소비자 배선 테스트는 콘솔 프로듀서 수동 발행으로 (개발 가이드 1 참조)
 
 ---
 

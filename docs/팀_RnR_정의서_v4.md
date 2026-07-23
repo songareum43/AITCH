@@ -39,7 +39,7 @@
 | Autoencoder | Drift/Anomaly Score 산출 (→ Context Score 입력), CT②: Qual 데이터 재학습 잡 — **정식 재학습 시점 = Phase 2 예약** (R6) *(v4)* |
 | **Model R2R ★ (확정 방식)** *(v4)* | **당 사이클 rolling bias 한정**(이전 사이클 잔차 전이 기각 — F8 실증), **fdc.actual 구독**(label_delay 2개월), 상한 clamp(±1×RMSE)+ct_decisions 기록, 초과=Incident 신호(기존 레짐 Incident 귀속), 경계=**요란 판정 PM**(신규 결정 5), 자동 적용 최소 표본 50. **+라벨-프리 프라이어**(요란 시 C17 델타×앵커 기울기 → bias 초기값+'추정' 플래그, 감쇠 템플릿, D+60 rolling 인수 — 신규 결정 9) **+전이 원장 테이블**(BL2) **+pm_log verdict 필드**(판정 기반 플래그 전환 — BL5) |
 | **Qual 취합 ★** | Qual 4지표(AE·C65는 자체 — **C65는 proxy 예측값, 과도기 기여 없음 명시** / **σ-갭·Nelson은 B API** *(v4 — 구 TTTM 갭 대체)*) 취합 → S7 판정 데이터 공급 |
-| **CT①** | 실측 Y 채점 → PM Cycle 종료 트리거, sliding window(3개월 상당) → champion–challenger(**평가셋 = 레짐 홀드아웃 + 최근 라벨 가중** *(v4)*) → MLflow 버전 관리 (배포 게이트 — 헌법 3-3) |
+| **CT①** | 실측 Y 채점 → **일간 슬라이딩 재학습**(창 365일 + 완결 요란 레짐 조항 — *2026-07-22 재확정, 멘토 7/21. 구 "PM Cycle 종료·3개월"*) → champion–challenger(**평가셋 = 레짐 홀드아웃 + 최근 라벨 가중** *(v4)*) → MLflow 버전 관리 (배포 게이트 — 헌법 3-3). 입력 드리프트(PSI·AE)는 재학습 아닌 서빙 보호·에스컬레이션 |
 | 운영 | 멀티챔버 병렬화, Consumer 멱등, Dockerfile (지원 슬롯: P) |
 | **공동작업 ★** | Kafka 배선 · Alert(fdc.alert) · Context Score를 B와 공동 구현 — v3와 동일 |
 
@@ -51,7 +51,7 @@
 | Nelson Rules | N1~N8 판정 → spc_violations 기록. Window 단위 집계(과도 C42=1/정착). 입력 = fdc.raw만 — C65 불필요 *(7/10 착수, W4 초 완료)*. **KEEP\* 6그룹은 σ-존 룰(N1·N5~N8) 제외·σ-무관(N2·N3·N4)만 + N1 분위수 대체 (결정 B-2 확정 7/10, Scorecard 미탐 0건 가드)** |
 | TTTM | fleet median 기본 + Qual 스냅샷 보조, 역방향 룰. **가한계 챔버 유예 + median 표본 제외**(M1 — 신규 결정 8, B6-3에서 부착) *(v4)* |
 | **공동작업: Kafka·Alert·Context Score ★** | A와 공동 구현 (물리적 안착 B) — v3와 동일. predicted_c65는 **심각도 가중 항으로 확정 (7/10)** — 단독 발동 불가, **가한계 Phase 0~1 가중 자동 0**, 가중치 값은 B4-1 착수 시 config(`context_score_pred_weight`) 기입 |
-| 실력치 엔진 | rolling mean±3σ 재산정 — **KEEP\* 6그룹은 분위수 관리선 (결정 A 조합② 확정 7/10, 헌법 1-1 예외 2 — q값 config 등재 예정)**, 2트랙(정기 자동 리캘리 + 이상 대응 승인), 재설정 폭 상한, 섀도 평가, fdc.correction 구독→한계 즉시 갱신. **현행 선 저장 = `control_limits`(v4.6 — method 컬럼·is_active, 초기 시딩 = initial_limits_v1 + 챔버 오프셋 shift)** |
+| 실력치 엔진 | rolling mean±3σ 재산정 — **KEEP\* 6그룹은 분위수 관리선 (결정 A 조합② 확정 7/10, 헌법 1-1 예외 2 — q값 config 등재 예정)**, 2트랙(정기 자동 리캘리 + 이상 대응 승인), 재설정 폭 상한, **섀도 평가(소급 채점 — drift 재설정·상한 초과만, Phase 2 제외·대기 없음, A5 11차 2026-07-22)**, fdc.correction 구독→한계 즉시 갱신. **현행 선 저장 = `control_limits`(v4.6 — method 컬럼·is_active, 초기 시딩 = initial_limits_v1 + 챔버 오프셋 shift)** |
 | **가한계(Provisional) 3단계 ★** *(v4 신설 — 사이클_정의 편입)* | **Phase 0**(개방~Qual: 알람 억제) → **Phase 1**(중심 이동·광폭 4~5σ·provisional 플래그·**정기 리캘리 비활성** R2) → **Phase 2**(정착 1,000장: 정식 재산정 + **스냅샷 리베이스 R5** + Y-임계 1차 갱신). A7 차등(조용 10/요란 1,000 — 신규 결정 4), **신규 기준선 수립 분류**(A2·A3 상한 미적용, R9 승인 연동 — 신규 결정 2), **Y-임계 레짐 갱신**(B9 챔버별 — 신규 결정 1). *구 'Qual 통과 시 재산정+스냅샷 저장'(B6-1) 포함* |
 | **Qual 지표** *(v4 개정)* | **σ-갭 판정식**(스냅샷 대비, 기준 산포=직전 사이클 전체·C12 제외·3σ·과도 제외 — F12·R1, 부트스트랩=seg1 시딩 R3) **+ Nelson** 산출 API (구 'TTTM 갭' 대체. 4지표 취합·화면 공급은 A) |
 | **Recipe Tuning 정량 엔진 ★** | SHAP 상위 센서 + sensor_map → 감도 통계 delta API + 상한(D6) 체크 — 실력치와 동일한 '정량은 B' 패턴. **B 확정 (7/10 — 합의 안건 종결)**. 폴백은 담당 문제가 아니라 일정 지연 시에만 *(v4)*: A what-if 폐기 → W7 이월 + PM 지원 |
