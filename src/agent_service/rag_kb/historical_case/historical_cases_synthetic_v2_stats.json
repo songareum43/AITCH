@@ -1,0 +1,19 @@
+{
+  "total": 10000,
+  "kb_type": "historical_case",
+  "unique_incident_ids": 10000,
+  "by_action_type": {
+    "escalation": 2605,
+    "limit_correction": 1775,
+    "maintenance": 4972,
+    "recipe_r2r": 648
+  },
+  "by_wafer_disposition": {
+    "none": 8210,
+    "scrap": 1790
+  },
+  "by_provenance": {
+    "synthetic_seed": 10000
+  },
+  "with_knob_param": 648
+}

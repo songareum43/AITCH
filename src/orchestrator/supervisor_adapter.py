@@ -28,7 +28,16 @@ log = logging.getLogger("supervisor-adapter")
 
 VERDICTS = {"equipment_fault", "process_shift", "baseline_aging", "escalate"}
 OPTION_KEYS = ("recipe_option", "limit_option", "manual_option")
-SELECTABLE = set(OPTION_KEYS) | {"escalate"}
+# selected 의 값 범위 = **옵션 3종 + "none_executable"** (라이브러리 §4-1, 2026-07-22).
+#   · escalate 는 verdict(판정)이지 option(실행안)이 아니다 — parallel_options 에 대응하는
+#     escalate_option 이 없으므로 selected 자리에 들어가지 않는다.
+#   · "고를 옵션이 없다"는 **null 이 아니라 sentinel 로 명시**된다. C 가 코드로 채우며
+#     3경우 모두 정상이다: verdict=escalate / 가드①(실행불가) / 가드②(정합) / §6 fallback.
+#   · 따라서 **정상 Brief 는 selected 가 null 이 아니다.** null 이 오면 LLM 이 칸을
+#     건너뛴 것이므로 위반으로 잡는 게 맞다 — 침묵을 정상으로 오해하지 않기 위한 설계다.
+#     (구 계약에서는 null 이 정상이었다. 하위호환으로 None 도 받되 경고를 남긴다.)
+# 라우팅은 selected 단독이 아니라 verdict 와 함께 본다 — verdict 는 항상 채워진다.
+SELECTABLE = set(OPTION_KEYS) | {"none_executable", "escalate", None}
 _ID_RE = re.compile(r"^SUP-\d{8}-")
 
 
@@ -69,7 +78,13 @@ def validate_brief(brief: Any) -> list[str]:
         rec = {}
     sel = rec.get("selected")
     if sel not in SELECTABLE:
-        problems.append(f"selected 미지값: {sel!r} (기대 {sorted(SELECTABLE)})")
+        # sorted() 는 None 과 str 을 비교할 수 없다 — 문자열만 정렬한다.
+        expected = sorted(v for v in SELECTABLE if v is not None)
+        problems.append(f"selected 미지값: {sel!r} (기대 {expected} 또는 null)")
+    elif sel is None:
+        # 정상 Brief 는 null 이 아니다(C 가 sentinel 로 채운다). 드랍하진 않되 남긴다 —
+        # LLM 이 칸을 건너뛴 신호일 수 있다(구 계약 Brief 면 무해).
+        log.warning("selected=null — 구 계약이거나 LLM 누락 (기대: none_executable)")
     verdict = rec.get("verdict")
     if verdict not in VERDICTS:
         problems.append(f"verdict enum 위반: {verdict!r}")
@@ -112,10 +127,23 @@ def to_gate_report(brief: dict, lim_detail: Optional[dict] = None,
     }
     lim = lim_detail or {}
     if lim:
+        # C 리포트(라이브러리 §2)와 게이트 내부형은 이름이 다르다 — **둘 다 받는다**.
+        # 앞이 C 정본 이름, 뒤가 기존 stub·legacy 경로 이름(경로 ① 보존).
+        #   sensor_id ↔ sensor · center_after ↔ center_proposed · limit_version ↔ limit_version_current
+        # (2026-07-22 C 확인: 이 이름들이 안 맞아 limit_analysis 가 전부 null 이었고,
+        #  승인해도 fdc.correction 의 변경 금지 필드 sensor·limit_version 이 비어 나갔다)
+        # ⚠️ `or` 폴백을 쓰지 않는다 — falsy-but-valid 값이 사라진다:
+        #    center 는 0.0, 문자열은 "" 가 그렇다. "값이 있으나 비었다"와 "키가 없다"는 다르므로
+        #    **None 여부**로만 판단한다 (2026-07-22 리뷰 지적).
+        def _pick(primary: str, legacy: str) -> Any:
+            """C 정본 이름을 우선하되, 없을 때만 게이트 내부형(구 stub·경로 ①)으로 폴백."""
+            v = lim.get(primary)
+            return v if v is not None else lim.get(legacy)
+
         out["limit_analysis"] = {
-            "sensor": lim.get("sensor"),
-            "limit_version_current": lim.get("limit_version_current"),
-            "center_proposed": lim.get("center_proposed"),
+            "sensor": _pick("sensor_id", "sensor"),
+            "limit_version_current": _pick("limit_version", "limit_version_current"),
+            "center_proposed": _pick("center_after", "center_proposed"),
             "correction_id": lim.get("correction_id"),   # B 채번 승계 (limit_corrections PK — B-② 2026-07-21)
         }
     rcp = rcp_detail or {}

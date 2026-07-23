@@ -232,6 +232,7 @@ test: SPC 단위 테스트 추가
 - ❌ fdc.alert 우회하여 Agent 직접 호출 → ✅ 반드시 fdc.alert 토픽 경유 (1-2)
 - ❌ 공용 파일 수정 후 문서 미동기화 → ✅ 코드·문서 같은 PR에서 업데이트 (4-3)
 - ❌ 발표용 센서명(DC_Bias)을 판정 로직에 하드코딩 → ✅ C코드(sensor_id='C11') 사용, 표시 계층만 변환 (6-4)
+- ❌ 한글 들어간 `.ps1`을 BOM 없는 UTF-8로 저장 → ✅ **UTF-8 with BOM**으로 저장 (Windows PowerShell 5.1은 BOM이 없으면 시스템 ANSI 코드페이지(한국어=cp949)로 읽어 한글이 깨진다. PowerShell 7은 안 깨져서 못 보고 지나치기 쉽다)
 
 ---
 
