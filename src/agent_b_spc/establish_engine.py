@@ -205,20 +205,7 @@ def write_y_threshold(conn, y: YThreshold) -> str:
                              "ver": version, "n": y.calc_window_n, "tt": y.trigger_type})
     return version
 
-
-def assemble_package(chamber, recipe, sample, current_by_group, recent_predictions,
-                     cfg: EstablishConfig):
-    """정착 표본 1벌에서 세 산출물(관리선·스냅샷·Y)을 한 패키지로 조립 — 순수.
-
-    셋 다 **같은 정착 표본**에서 나와 "같은 순간의 같은 레짐"을 가리킨다(제안≠적용 불일치 방지).
-    `sample`이 None(정착 부족)이면 None(대기 전파). 관리선은 current가 있는 그룹만(method 필요).
-    record_proposed·R9 승인·apply 일괄(firm·rebase·Y write·on_firm_established·verify_forward)
-    오케스트레이션은 **c 배선**(라이브 트리거·승인 하류) — b는 산출·writer만 제공.
-    """
-    if sample is None:
-        return None
-    limits = {gk: establish_group(gk, vals, current_by_group[gk], cfg)
-              for gk, vals in sample.items() if gk in current_by_group}
-    snapshot = rebase_snapshot(chamber, sample, current_by_group, cfg)
-    y = compute_y_threshold(chamber, recipe, recent_predictions, cfg)
-    return {"chamber_id": chamber, "limits": limits, "snapshot": snapshot, "y": y}
+# 참고 (B6-3-b C-2 결정, 2026-07-22): 세 산출물을 한 패키지로 묶던 `assemble_package`는 제거됨.
+# c 오케스트레이션이 **관리선=제안 시점(record_proposed·승인값 그대로)** / **스냅샷·Y=apply 시점 재계산**
+# (스냅샷=c 정착버퍼·rebase_snapshot · Y=wafer_predictions read·compute_y_threshold)으로 시점을
+# 분리하므로, 셋을 동시 산출·묶는 헬퍼는 시점 충돌(제안≠적용)이라 미사용 확정. 개별 함수는 그대로.

@@ -244,8 +244,9 @@ class ProvisionalMode:
 
         `state = {chamber: {phase, post_pm_count, verdict, boundary, last_pm_count}}`. phase는
         Phase enum 또는 그 value(str) 둘 다 허용(라운드트립 호환). `last_wafer_id`는 미영속
-        (인메모리·±1 허용)이라 None으로. verdict/phase는 quals·control_limits로도 파생 가능하나
-        (계약 §8-B) 여기선 주입 state를 신뢰한다. **PHASE_1·AWAITING_PHASE2** 챔버(둘 다 firm
+        (인메모리·±1 허용)이라 None으로. 복구 소스(c): phase←control_limits(provisional 활성)
+        파생·verdict는 provisional-활성이 loud 함의(quals=PASS/FAIL이라 loud/quiet 직접 복구 X —
+        §8-B 'quals 복구' 문구 정정). 여기선 주입 state를 신뢰한다. **PHASE_1·AWAITING_PHASE2** 챔버(둘 다 firm
         전까진 provisional-active·TTTM 제외 상태)는 `_provisional` 재구성 후 `set_excluded(union)`
         재적용 — excluded는 tttm 인메모리라 재시작 시 유실되므로(AWAITING 누락 시 조기 fleet 복귀→오염).
         """
