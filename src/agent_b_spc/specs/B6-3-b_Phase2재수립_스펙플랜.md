@@ -19,7 +19,7 @@
 
 요란 PM으로 챔버 정상이 이사간 뒤(B6-3-a가 provisional 광폭으로 억제하며 **정착 1,000장** 대기), 정착이 끝나면(`PHASE2_SIGNAL`) **새 레짐의 정식 실력치를 세우고 챔버를 firm으로 졸업**시킨다.
 
-핵심은 **한 정착 표본에서 세 산출물을 동시 산출한 "패키지"** 를 만들어 R9 승인 → 일괄 적용하는 것이다(§2).
+핵심은 **관리선은 제안·승인**(승인값 그대로), **스냅샷·Y는 파생 참조라 apply 시 재계산**(스냅샷=c 정착버퍼 · Y=`wafer_predictions` read, C-2 ⓑ)하는 것이다 — 셋 다 같은 정착 레짐을 가리킨다(§2, 저장 불필요=② 해소).
 
 - **경계(IN)** = ① 신규수립 재산정(상한 없음·항상 승인) · ② A7 과도 제외 표본 선택 · ③ 스냅샷 리베이스(R5) · ④ Y-임계 1차 갱신 · ⑤ firm 전환(provisional→firm) · ⑥ verifying(forward 오탐 품질 채점) — **산출·writer는 b 소유**
 - **이월** = 승인 게이트(R9)·Incident 상태머신·반려 재트리거 = **orchestrator(PM)** · 라이브 트리거·버퍼 공급·firm apply = **c 배선** · CT②(AE 재학습) = **A** · Y read-side(B9 챔버별 read) = **B4-1**
@@ -33,24 +33,22 @@
       │
 [b] 정착 표본 1벌 선택 (A7 1,000 제외 + 그 뒤 N=500 — 결정3·①)
       │   └ 표본 부족(1,001~1,500 미축적)이면 대기·None → c 재호출 (Review1 가드)
-      ├─ 관리선   = establish_group(표본)         # 상한 없음·항상 승인 (결정1)
-      ├─ 스냅샷    = rebase_snapshot(표본)          # σ=전체창 (R5-1)
-      └─ Y-임계    = compute_y_threshold(예측분포)  # P95/P99 (Y-1)
-      → 패키지 {관리선·스냅샷·Y} PROPOSED 기록  (저장 위치=②열림)
+      └─ 관리선 = establish_group(표본) → **PROPOSED 기록**(limit_corrections)  # 상한 없음·항상 승인 (결정1)
+      │      ※ 스냅샷·Y는 제안 때 계산·저장 안 함 — apply 시점에 재계산(스냅샷=c버퍼 · Y=wafer_predictions read, 파생 참조라 무방, ②해소)
       │
 [R9] 엔지니어 승인 (orchestrator 게이트 — 이월)
       │
-[적용] 승인된 값 그대로 일괄 (c 배선 트리거):
-      ├─ firm 관리선 적재 (+ provisional 자동 deactivate) — B5-1a apply 재사용 (결정4·5)
-      ├─ 스냅샷 리베이스 (기존 active 비활성 → 신규 active)
-      ├─ Y-임계 write (전용 `y_thresholds` 챔버별 행 — Y-1 ⓑ)
+[적용] c 배선 트리거:
+      ├─ firm 관리선 적재 (+ provisional 자동 deactivate) — **승인값 그대로**, B5-1a apply 재사용 (결정4·5)
+      ├─ 스냅샷 리베이스 = rebase_snapshot(c 버퍼 정착표본) → 기존 active 비활성→신규 active  # apply 시 재계산 (R5-1)
+      ├─ Y-임계 write = compute_y_threshold(**`wafer_predictions` 최근 N행 read**) → 전용 `y_thresholds` 행  # apply 시 재계산 (Y-1 ⓑ · 소스=C-2 ⓑ)
       ├─ a.on_firm_established(chamber) → TTTM 복귀·NORMAL (a 훅)
       └─ verifying 예약 (firm 후 forward 30장 축적되면 c가 verify_forward 호출 — 비동기, V·Review4)
       │
 [종결] regime_transition Incident close (orchestrator)  · 반려 시 holding + 재트리거 대기(⑥)
 ```
 
-**핵심 원칙**: 엔지니어가 승인하는 값 = 적용되는 값. 그래서 **제안 시점에 계산해 기록**하고, 승인되면 **기록된 값을 그대로** 적용한다(제안≠적용 불일치 방지). 셋 다 **같은 정착 표본**에서 나와 "같은 순간의 같은 레짐"을 가리킨다.
+**핵심 원칙**: **관리선**은 엔지니어가 승인하는 값이라 **제안 시점에 계산·기록 → 승인값 그대로 적용**(제안≠적용 불일치 방지, limit_corrections에 저장). **스냅샷·Y-임계**는 승인 대상이 아니라 **파생 참조**(엔지니어는 관리선=레짐전환을 승인)라, 저장 없이 **apply 시점에 재계산**한다(스냅샷=c 정착버퍼 · Y=`wafer_predictions` 최근 N행 read; 레짐이 정착 상태라 값 사실상 동일 — ② 저장 문제 해소). 모두 **같은 정착 레짐**을 가리킨다.
 
 ---
 
@@ -153,16 +151,22 @@ verify_forward(new_firm_limits, forward_points, cfg) -> {오탐율, verdict}:
 ```
 > **★ 실행 시점 = 지연/비동기**(Review4): firm 적용 t=0엔 미래 forward 30장이 **아직 없다**. `verify_forward`는 승인 즉시 실행이 아니라, **firm 적용 후 30장이 실시간으로 흘러들어오는 동안 c(컨슈머)가 `forward_points`를 모아** 30장 채워지면 호출한다. b의 `verify_forward`는 **주어진 forward 집합을 채점만** 하는 순수 함수고, forward 수집·호출 시점은 c 라이브(shadow_eval의 과거 replay와 정확히 반대 방향).
 
-**패키지 조립·적용 (c 배선이 오케스트레이션 — b는 산출·writer 제공)**
+**c 오케스트레이션 (b는 산출·writer 제공만) — proposal=관리선 / apply=스냅샷·Y 재계산**
 ```
-on_phase2_signal(chamber):                        # a의 PHASE2_SIGNAL 수신 (c)
-    sample = select_establishment_sample(buffer, cfg)         # 정착 표본 1벌
-    package = { limits: {gk: establish_group(gk, sample[gk], current[gk], cfg)},
-                snapshot: rebase_snapshot(chamber, sample, cfg),
-                y: compute_y_threshold(chamber, recipe, recent_preds, cfg) }
-    record_proposed(package)                       # PROPOSED (저장 위치=②열림)
-    # → R9 승인 → apply 일괄: firm write(provisional deactivate)·rebase·Y write
-    #   · a.on_firm_established(chamber) · verify_forward 시작
+# [제안] a의 PHASE2_SIGNAL 수신 (c)
+on_phase2_signal(chamber):
+    sample = select_establishment_sample(buffer, cfg)         # 정착 표본(부족 시 None→대기)
+    if sample is None: return
+    for gk, vals in sample: record_proposed(establish_group(gk, vals, current[gk], cfg))  # 관리선만 PROPOSED
+
+# [적용] 승인된 firm correction 유입 시 (c) — 스냅샷=c 정착버퍼·Y=wafer_predictions read로 재계산(② 해소·C-2 ⓑ)
+on_firm_correction_applied(chamber, recipe):
+    # (firm 관리선은 B5-1a apply가 이미 적재·provisional deactivate)
+    write_snapshot(rebase_snapshot(chamber, buffer.settled(chamber), current, cfg))   # apply 시 재계산
+    write_y_threshold(compute_y_threshold(chamber, recipe, read_recent_predictions(chamber, recipe, cfg), cfg)) # apply 시 wafer_predictions read (C-2 ⓑ)
+    a.on_firm_established(chamber)                 # TTTM 복귀·NORMAL
+    verify.start(chamber)                          # forward 30장 tally 예약
+# 확정(c): assemble_package(세 산출 묶음) 미사용 = 단일(개별 호출) — 관리선=제안시 승인값·스냅샷/Y=apply 재계산이라 시점 상이(②·제안≠적용 충돌). 사함수→삭제 권장(저우선)
 ```
 
 ---
@@ -199,7 +203,7 @@ on_phase2_signal(chamber):                        # a의 PHASE2_SIGNAL 수신 (c
 | apply가 correction.trigger_type 승계 | `approval_apply.py:110` (확인됨) |
 
 **열린 항목 (b 단독 확정 금물 — 제안 + 의존)**
-- **② 승인대기 패키지 저장 위치** — 스냅샷·Y stats는 `limit_corrections`에 자리 없음. **b 제안**: 승인 워크플로 payload(approval_records/체크포인트)에 패키지째 실어 apply 시 재구성. **PM 승인워크플로와 협의 필요**(QualVerdictConfirmed류 크로스파트). *a 순수 산출은 무관.*
+- **✅ 승인대기 패키지 저장 = 해소 (저장 불필요, 2026-07-22)** — 스냅샷·Y는 **승인받는 값이 아니라 파생 참조**(엔지니어는 관리선=레짐 전환을 승인). 따라서 저장 안 하고 **apply 시점에 c 버퍼(정착 표본)로 재계산**한다. 관리선만 승인값 그대로(limit_corrections). c 버퍼는 계속 갱신돼 apply 때도 정착 데이터 있음(재시작도 재충전). → **PM 협의 불필요.** *`assemble_package`(세 산출 묶음 헬퍼)는 c가 proposal=관리선·apply=스냅샷/Y 재계산으로 오케스트레이션하면 안 쓰일 수 있음 → c 구현 시 사용/삭제 결정(기능 영향 없음).*
 - **✅ Y write 표현 = 전용 `y_thresholds` 테이블 확정 (ⓑ, 2026-07-22)** — control_limits 부적합(net-new·2임계·가상센서)을 원천 해결. ⓐ(2 가상센서: 가짜메타·센서명·loader 방어·의미부채)·ⓒ(config: 런타임 갱신 불가) 기각. **PM 요청**: DDL 제안(`limits/y_thresholds_ddl_proposal.sql`) → **init.sql 승인**(헌법 3-2). loader/Nelson 자동편입(M1) 문제도 control_limits 미사용으로 소멸.
 - **③ Y read-side** — crazy 판정(B9)이 글로벌 상수(1572) 대신 챔버별 `y_thresholds`(P99) 읽어야 효과 · Qual(C2)은 P95. **B4-1/A 하류 배선 의존.** b는 계산·쓰기까지.
 - **① 정착 창 정확 경계** — "1,000 후 +500" 잠정 확정, **최종 수는 시뮬 거동 튜닝**(provisional_k 선례처럼 값만 교체).
@@ -241,7 +245,7 @@ on_phase2_signal(chamber):                        # a의 PHASE2_SIGNAL 수신 (c
   - **compute_y_threshold** + **write_y_threshold** — 예측분포 P95/P99 계산 · **전용 `y_thresholds` 테이블** INSERT(is_active 교체·net-new INSERT) · label-free 1차 · *테이블은 PM init.sql 승인 후*
 - [ ] **묶음3 (verifying)**
   - **verify_forward** — 새 firm 관리선 forward N=30 오탐율·verdict · shadow_eval 재사용 · 단일세트 · **순수 채점(주어진 forward 집합)** — 수집·호출 시점은 c 비동기(firm 후 30장 축적, Review4)
-- [ ] **패키지·통합** — 세 산출물 한 표본 조립 · record_proposed · (mock) apply 일괄에서 firm·rebase·Y·`on_firm_established`·verify 순서
+- [ ] **통합(c 오케스트레이션)** — 제안=관리선 record_proposed · **apply 시 재계산**(스냅샷=c버퍼·Y=`wafer_predictions` read, 저장 X) · (mock) apply 순서 firm·rebase·Y·`on_firm_established`·verify · ***`assemble_package`=미사용 확정(단일)·삭제 권장***
 - [ ] **검증** — 그린 + 기존 recalc·shadow·qual 무회귀 · 서브에이전트 독립 검토(코드 대조)
 
 ## 10. 이월 · 확인
@@ -252,7 +256,8 @@ on_phase2_signal(chamber):                        # a의 PHASE2_SIGNAL 수신 (c
 - ✅ **13개 결정 확정**(묶음1 5 + 묶음2 4 + 묶음3 1 + 부가 3: ①정착창·⑤apply승계·⑥반려) · 그라운딩 완료(recalc·writer·approval_apply·qual_snapshots·shadow_eval·config·일정)
 - ✅ **⑤ apply 승계 확인**(`approval_apply.py:110`) — 결정5(writer 2줄)만 필요
 - ✅ **Y write 표현 확정(ⓑ, 2026-07-22)** — 전용 `y_thresholds` 테이블(control_limits 부적합 원천 해결). **PM 요청**: config 2키(a — provisional_k·seasoning_loud, 합의안 sync) + **`y_thresholds` DDL 승인**(제안 파일 첨부). 카톡 전달용 초안 완료
-- ⚠️ **열린 항목**: ② 패키지 저장(PM 협의) · ③ Y read-side(B4-1/A) · ① 정착 창 정확 수(시뮬 튜닝)
+- ✅ **② 패키지 저장 = 해소** — apply 시 재계산(파생 참조, 저장·PM 불필요): **스냅샷=c 정착버퍼 · Y=`wafer_predictions` 최근 N행 read**(C-2 ⓑ — 예측은 인메모리 버퍼 아님). 관리선만 승인값 저장(limit_corrections)
+- ⚠️ **열린 항목**: ③ Y read-side(B4-1/A) · ① 정착 창 정확 수(시뮬 튜닝)
 - ⚠️ **B6-3-a 반영 대기 없음** — a 구현·훅·restore 완료(PR #42·#43). b는 a 인터페이스 위에서 착수 가능
 - ✅ **로버스트니스 리뷰 반영(2026-07-22)** — 표본 하한 가드(Review1, ①(b) 대기 메커니즘 겸함)·스냅샷 NaN/소표본 가드(Review3)·verify_forward 비동기 시점(Review4)·write 필수컬럼 승계 명시(Review2). *단 Review2의 `limit_basis` 컬럼 우려는 스키마상 무효(해당 컬럼 없음, 구분=trigger_type) — 정정.*
 - ✅ **서브에이전트 코드대조 검토 반영(2026-07-22)** — 🟠 **Y write 경로 재설계**(H1·H2: net-new라 apply_approved 재사용 불가·P95/P99 2임계 → 전용 설계·열린항목 승격) · 🟡 establish_group 시그니처(M2: method·n_used·dict·분기) · 🟡 loader 자동편입 정정(M1) · 🟡 NOT NULL列表 교정(M3) · 🟡 verify config 정정(M4). **✅ 검증 통과**: 결정5(:123)·apply승계(:110)·결정2(:43)·config 실재·R5/verify 재사용·헌법 — 묶음1 배관 전부 성립.

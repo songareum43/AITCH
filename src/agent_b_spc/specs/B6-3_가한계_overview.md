@@ -50,7 +50,7 @@ PM 직후 **과도(transient) 구간**(실측 요란 ~1,000장 지수감쇠)은 
 | `limit_basis` 필드 | `nelson_engine.py:234` (현 `'firm'` 예약) | provisional/firm 표시 |
 | `trigger_type='provisional'` | `db/init.sql:187` (예약) | provisional 관리선 적재 |
 | Qual 스냅샷 리베이스 | `qual_engine.py:8` (*"리베이스는 B6-3"*) | Phase 2 R5 |
-| `reload_limits` | B5-1a seam | 관리선 변경 엔진 반영 · **provisional write 시 `limit_version` bump 필수**(안 올리면 Nelson/TTTM 버퍼 flush 안 됨 → reload 무효, a §3) |
+| `reload_limits` | B5-1a seam | 관리선 변경 엔진 반영 · **provisional write 시 `limit_version` bump 필수**(안 올리면 Nelson/TTTM **_rebaseline(zones 재계산)** 미발동 → reload 무효·새 밴드 미반영. 버퍼는 유지 — clear는 pm_count↑·time-gap에서만, a §3) |
 | `recalc_engine.recompute_group` | B4-3 | 재산정 산식(단, 신규수립 모드는 B6-3 추가) |
 | `sigma_ref_of(row, k)` | `recalc_engine.py:90` | robust-σ 헬퍼 — 광폭 σ_ref(sigma/quantile 분기). q_ucl/q_lcl 인라인 금지(loader에 없음, a §3) |
 | provisional write payload | `recalc_writer.apply_auto` 패턴 | version bump→활성행 deactivate→INSERT(필수컬럼 전체) — a §3 |
@@ -67,7 +67,7 @@ PM 직후 **과도(transient) 구간**(실측 요란 ~1,000장 지수감쇠)은 
 | pm_count | **fdc.raw 스키마** (Point.pm_count) |
 | 신규 기준선 수립(A2·A3 상한 미적용·R9) | **합의안 신규결정 2** · 헌법 1-1 정합 |
 | Y-임계 레짐 갱신(**B9·C2, 챔버별·B 소유**) — Phase 2서 예측분포로 label-free 1차 갱신→라벨 보정 | **신규결정 1**(사이클_정의) · **B9=B 확정**(합의안). *A/C 충돌 아님 — A=C65 예측, B=임계 갱신. b가 대상·산식 상세* |
-| 재시작 복구 = quals·control_limits 파생(verdict·phase) · **post_pm_count만 영속 필요** | **API_Contract §8-B**(복구=quals) · a §2·§7 (스토어 c 결정) |
+| 재시작 복구 = control_limits 파생(phase=provisional 활성) · verdict enum은 provisional-활성이 loud 함의 · **post_pm_count만 영속 필요** | **API_Contract §8-B**(단 'quals 복구'는 스키마상 부정확 — quals=PASS/FAIL, loud/quiet 없음) · a §2·§7 (스토어 c 결정) |
 
 *(클래스 내부 구조·메서드명은 B 내부 설계 자유 — src/agent_b_spc/ B 소유)*
 
