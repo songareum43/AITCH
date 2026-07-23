@@ -155,7 +155,7 @@ CREATE TABLE IF NOT EXISTS limit_corrections (
     trigger_type    VARCHAR(16)   NOT NULL DEFAULT 'incident',  -- incident / qual / periodic (정기 자동 리캘리브레이션 — 멘토 확인)
     calc_window_n   SMALLINT,                       -- rolling window 표본 수 (mean ± 3σ 산식, EWMA 폐기)
     status          VARCHAR(16)   NOT NULL DEFAULT 'PROPOSED',
-    shadow_false_alarm_reduction_pct FLOAT,
+    shadow_false_alarm_reduction_pct FLOAT,        -- 섀도 = 승인 전 소급 채점 (직전 이력 30장 재적용, drift 재설정·상한 초과만 — Phase 2 신규 수립은 NULL. A5 11차 2026-07-22, 컬럼명 유지 = 헌법 3-2)
     shadow_missed_detection SMALLINT,
     effective_from  TIMESTAMPTZ,
     created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
@@ -364,11 +364,4 @@ CREATE TABLE IF NOT EXISTS sim_events (
     ground_truth_type VARCHAR(32) NOT NULL,
     correct_action  VARCHAR(32),
     correct_disposition VARCHAR(16),
-    c65_effect      VARCHAR(16)   NOT NULL DEFAULT 'none',
-    created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
-);
-
-DO $$
-BEGIN
-    RAISE NOTICE '✅ FDC Platform DB v4.6 초기화 완료: 17개 테이블 + langgraph 스키마';
-END $$;
+    c65_effect      VARCHAR(16)   NOT NULL DEFAULT '
