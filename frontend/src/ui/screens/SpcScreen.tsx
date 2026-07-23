@@ -99,3 +99,5 @@ export default function SpcScreen({
         </div>
       </div>
     </div>
+  );
+}
