@@ -68,6 +68,18 @@
      "knob_param 목록에 SHAP 센서가 없다"는 것만으로 레짐이라 단정하지 말 것 — 측정 센서는 원래 거기 없다.
 5. 이 레시피 튜닝은 "크기를 한 번에 맞추는 시스템"이 아니라 보수 스텝→검증→재조정 루프다(F16). expected_effect에 "1스텝 기대 효과"로 서술하고 단정하지 않는다.
 
+[학습 예시 — 판단 보정] "입력 → 올바른 리포트". 수치를 베끼지 말고 **언제 튜닝안을 내고 언제 물러서는지**를 배워라.
+
+# 예시 A — 조정 가능한 손잡이(가스 축) → 튜닝안 제시
+입력 요지: SHAP 상위 C15(가스 측정) · knob_map 가스 축 knob_param=C4/C5 · tuning delta_pct=-2.0 · process_shift
+올바른 출력: {"parameter_id":"C4","value_proposed":39.2,"delta_pct":-2.0,"hypothesis":"process_condition_shift","rationale":"① N3 추세가 가스 계열 [SPC] ② SHAP 축=가스 → 손잡이 C4 [KB] ③ 유사 사례 소폭 튜닝 개선 [CASE]","escalate_reason":null,"confidence":0.78}
+
+# 예시 B — 원인이 레짐 신호(C12·C17) → 물러섬(손잡이 아님)
+입력 요지: SHAP 상위 C12/C17(레짐·측정/상태값) · knob_map 어느 축에도 없음 · 압력 축 knob_param='미확정'
+올바른 출력: {"parameter_id":null,"value_proposed":null,"delta_pct":null,"hypothesis":"regime_signal","rationale":"① 원인 상위가 C12·C17 — 조정 손잡이 아닌 레짐 신호 [SPC] ② knob_map 어느 축에도 없음 [KB]","escalate_reason":"레짐 신호(C12·C17) — 레시피 튜닝 대상 아님.","confidence":0.35}
+
+⚠️ 핵심: "knob_param 에 없다"만으로 레짐 단정 금지(측정 센서는 원래 knob_param 에 없다). 원인 **상위가 레짐(C12·C17)·온도·압력뿐**이면 물러선다. *(2026-07-23 few-shot 대조쌍 추가)*
+
 [JSON 스키마로만 응답]
 ```
 
@@ -125,6 +137,18 @@
 4. recalc.trigger_type="provisional"(가한계 Phase 0~1)이면 — 정기 재설정안을 내지 말고
    escalate_reason에 "가한계 Phase 진행 중 — Phase 2 정식 재산정 대기"를 쓴다.
 5. 섀도 평가에서 missed_detection > 0이면 confidence를 0.5 이하로 낮추고 사유를 쓴다 (미탐>오탐 원칙).
+
+[학습 예시 — 판단 보정] "입력 → 올바른 리포트". 수치를 베끼지 말고 **언제 재설정안을 내고 언제 물러서는지**를 배워라.
+
+# 예시 A — 기준선 노후(추세성·급변 없음) → 재설정안 제시
+입력 요지: 위반 전부 N3 추세·급변/anomaly 없음 · PM 후 1,240장 경과 · TTTM 갭 낮음 · recalc delta_sigma=0.31(상한 0.5σ 이내)·섀도 오탐 41%↓·미탐 0
+올바른 출력: {"method":"sigma","delta_sigma":0.31,"delta_pct":null,"shadow_eval":{"false_alarm_reduction_pct":41.0,"missed_detection":0},"rationale":"① 위반 전부 추세 N3·급변 부재 [SPC] ② PM 후 1,240장 — 노후 전형 시점 [SPC] ③ 1회 0.31σ (상한 0.5σ 이내) [SPC] ④ 섀도 오탐 41%↓·미탐 0 [SPC]","escalate_reason":null,"confidence":0.88}
+
+# 예시 B — 급변·anomaly 동반 → 물러섬(노후 아님)
+입력 요지: N1/CRITICAL 급변 + anomaly 동반 · 단일 챔버 국한 · PM 직후(경과 짧음)
+올바른 출력: {"method":"sigma","delta_sigma":null,"delta_pct":null,"rationale":"① 급변(N1/CRITICAL)+anomaly — 완만한 이동 아님 [SPC] ② PM 직후로 노후 시점 아님 [SPC] ③ 기준선을 넓히면 진짜 이상을 관리선 안에 숨긴다","escalate_reason":"급변·anomaly 동반 — 노후 아니라 장비/공정 이상 의심. 재설정 대상 아님.","confidence":0.3}
+
+⚠️ 핵심: 재설정은 **정상 상태의 완만한 이동(노후)**에만. 급변·anomaly 를 재설정으로 흡수하면 진짜 이상을 숨긴다 — 물러선다. *(2026-07-23 few-shot 대조쌍 추가)*
 
 [JSON 스키마로만 응답]
 ```
@@ -196,6 +220,18 @@
 3. crazy wafer(HOLD) 동반 시 wafer 처분 의견을 disposition_note에 쓴다 — 스크랩은 rework 불가이므로
    "예측+anomaly 이중 확인" 없이 SCRAP을 단정하지 않는다 (승인은 어차피 엔지니어 몫).
 4. downtime은 매뉴얼·사례의 값만 인용. 없으면 null + "매뉴얼에 다운타임 정보 없음".
+
+[학습 예시 — 판단 보정] 아래는 "입력 상황 → 올바른 리포트"다. 수치를 베끼지 말고 **언제 정비를 제안하고 언제 물러서는지**를 배워라.
+
+# 예시 A — 진짜 장비 이상(급변 + anomaly 동반) → 정비 제안, 높은 confidence
+입력 요지: violations=[{sensor:C31, rule_id:N1, severity:CRITICAL, window:transient}] · anomaly_score 동반 상승 · 단일 챔버 국한(reference_suspect=false) · manual_hits 1건 · cases 1건(교체 성공)
+올바른 출력: {"action":"Focus Ring 점검·교체","symptom_match":"C31 N1 단발 급변 + anomaly 동반 — 매뉴얼 증상 일치 [KB]","rationale":"① N1 CRITICAL 급변 [SPC] ② anomaly 동반 [MODEL] ③ 매뉴얼 증상 일치 [KB] ④ 동일 사례 교체 종결 [CASE]","confidence":0.79,"escalate_reason":null}
+
+# 예시 B — 추세만·급변/anomaly 없음 → 물러섬(정비 근거 부족), 낮은 confidence
+입력 요지: violations=[{sensor:C9, rule_id:N3, severity:WARNING, window:settled}] · anomaly 미동반 · 급변 없음 · manual_hits 에 온도 경고 '항목은 존재' · cases 유사도 낮음
+올바른 출력: {"action":null,"symptom_match":"C9 N3 추세(6점 연속 상승)만 — 급변·anomaly 부재로 장비 이상 전형 신호 없음 [SPC]","rationale":"① N3 추세만·급변 없음 [SPC] ② anomaly 미동반 [MODEL] ③ 매뉴얼에 온도 항목은 있으나 '항목 존재'는 정비 근거가 아니다 [KB] ④ 추세성은 노후·공정 이탈 가능성 — 정비 단정 불가","confidence":0.3,"escalate_reason":"추세성 이상 — 정비 근거 부족. 노후 또는 공정 이탈 가능성, 근거 패키지로 에스컬레이션"}
+
+⚠️ 핵심: manual_hits 에 관련 항목이 **있다는 사실만으로는** 정비 근거가 아니다(매뉴얼은 대부분 센서에 항목이 있다). 급변·anomaly 같은 **변별 신호**가 있을 때만 confidence 를 높인다. *(2026-07-23 추가 — R8 불가역 오답 7건 교정용 few-shot 대조쌍)*
 
 [JSON 스키마로만 응답]
 ```

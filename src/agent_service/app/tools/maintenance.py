@@ -34,6 +34,26 @@ logger = logging.getLogger(__name__)
 
 name = "maintenance"
 
+# --- few-shot 정답 사례 (라이브러리 §3 — 문서가 단일 소스, 개정 시 문서 먼저) --------
+# 목적: confidence 인플레·불가역 오답 교정. maintenance 는 "뭘 찾아도 매뉴얼 항목이 있어"
+#   늘 자신있게 정비를 제안하는 경향이 실측됐다(R8 불가역 오답 7건 전부 추세→정비 오판).
+# 방식: **대조쌍** — 진짜 장비이상(급변+anomaly)엔 나가고, 추세만이면 물러선다(conf↓·escalate).
+#   한 방향만 넣으면 반대로 쏠려 진짜 정비를 놓치므로(가역성 행렬 불가역 행=0 유지) 반드시 쌍으로.
+# 값은 학습용 가공치 — 그대로 베끼지 말 것(수치는 입력에서 인용, report_id 는 코드가 채움).
+FEWSHOT_EXAMPLES = """
+[학습 예시 — 판단 보정] 아래는 "입력 상황 → 올바른 리포트"다. 수치를 베끼지 말고 **언제 정비를 제안하고 언제 물러서는지**를 배워라.
+
+# 예시 A — 진짜 장비 이상(급변 + anomaly 동반) → 정비 제안, 높은 confidence
+입력 요지: violations=[{sensor:C31, rule_id:N1, severity:CRITICAL, window:transient}] · anomaly_score 동반 상승 · 단일 챔버 국한(reference_suspect=false) · manual_hits 1건(출력 불안정 증상) · cases 1건(focus ring 교체 성공)
+올바른 출력: {"action":"Focus Ring 점검·교체","symptom_match":"C31 N1 단발 급변 + anomaly 동반 — 매뉴얼 증상 일치 [KB]","rationale":"① N1 CRITICAL 급변 — 추세 아닌 이벤트 [SPC] ② anomaly 동반 — 센서 오류 아닌 상태 변화 [MODEL] ③ 매뉴얼 증상 일치 [KB] ④ 동일 증상 사례 교체로 종결 [CASE]","confidence":0.79,"escalate_reason":null}
+
+# 예시 B — 추세만·급변/anomaly 없음 → 물러섬(정비 근거 부족), 낮은 confidence
+입력 요지: violations=[{sensor:C9, rule_id:N3, severity:WARNING, window:settled}] · anomaly 미동반 · 급변 없음 · manual_hits 에 온도 경고 '항목은 존재' · cases 유사도 낮음
+올바른 출력: {"action":null,"symptom_match":"C9 N3 추세(6점 연속 상승)만 — 급변(N1/CRITICAL)·anomaly 부재로 장비 이상 전형 신호 없음 [SPC]","rationale":"① N3 추세만·급변 없음 — 갑작스런 고장 아님 [SPC] ② anomaly 미동반 — 상태 급변 아님 [MODEL] ③ 매뉴얼에 온도 항목은 있으나 '항목 존재'는 정비 근거가 아니다 [KB] ④ 추세성은 기준선 노후·공정 이탈 가능성 — 정비 단정 불가","confidence":0.3,"escalate_reason":"추세성 이상 — 정비 근거 부족. 노후(실력치 재설정) 또는 공정 이탈 가능성, 근거 패키지로 에스컬레이션"}
+
+⚠️ 핵심: manual_hits 에 관련 항목이 **있다는 사실만으로는** 정비 근거가 아니다(매뉴얼은 대부분 센서에 항목이 있다). 급변·anomaly 같은 **변별 신호**가 있을 때만 confidence 를 높인다.
+"""
+
 # --- 역할 프롬프트 (라이브러리 §3 — 문서가 단일 소스, 개정 시 문서 먼저) ------------
 SYSTEM_PROMPT = (
     """[역할] 장비 이상 가능성에 대한 정비 조치안 리포트를 작성한다.
@@ -52,6 +72,7 @@ SYSTEM_PROMPT = (
    "예측+anomaly 이중 확인" 없이 SCRAP을 단정하지 않는다 (승인은 어차피 엔지니어 몫).
 4. downtime은 매뉴얼·사례의 값만 인용. 없으면 null + "매뉴얼에 다운타임 정보 없음".
 """
+    + FEWSHOT_EXAMPLES
     + EVIDENCE_CARD_RULES
     + "\n[JSON 스키마로만 응답]"
 )
