@@ -275,6 +275,22 @@ class SupervisorRecommendation(BaseModel):
         description="실행할 옵션. 고를 것이 없으면 'none_executable'(verdict=escalate·가드 강등·fallback). null 은 LLM 누락 신호",
     )
     verdict: Verdict = Field(..., description="4지선다 판정 — 부록 치트시트 기준")
+
+    @field_validator("selected", mode="before")
+    @classmethod
+    def _coerce_empty_selected(cls, v: Any) -> Any:
+        """빈 문자열('')·공백을 null(누락 신호)로 강등한다.
+
+        LLM 이 "고를 것 없음"을 sentinel('none_executable') 대신 ''(빈 문자열)로 뱉는 실측이
+        있다(2026-07-23 fewshot1: Literal 위반으로 Brief 전체가 §6 fallback → verdict 유실,
+        R8 대비 fallback 1→5 리그레션). '' 는 유효 enum 도 null 도 아니라 검증이 hard-fail 하는데,
+        의미상 이는 '누락 신호'(=null)다. null 로 강등하면 파싱이 통과하고 supervisor.run 의
+        기존 정규화가 이어받는다(verdict=escalate 면 none_executable 로 채움, 아니면 null 유지+로그).
+        fallback(verdict 유실)보다 항상 낫다. 정상 sentinel·enum 값은 그대로 통과.
+        """
+        if isinstance(v, str) and v.strip() == "":
+            return None
+        return v
     reason: str = Field(..., description="판정 사유 한 문단 (엔지니어가 30초에 읽는다)")
     # 계약 v4.6 원문: Brief(§6)에 `evidence[]`(**정확히 3**)·`counter_evidence`(정확히 1).
     # Brief 는 S4 화면에 3줄로 렌더되므로(30초 화면) 개수가 고정이어야 레이아웃이 안 흔들린다.
