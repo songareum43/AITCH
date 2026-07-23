@@ -151,3 +151,95 @@ def test_shadow_config_loads_from_params():
     assert cfg.n_wafers == 30                         # limit_engine.shadow_eval_wafers
     assert cfg.time_gap_hours == 72.0                # spc.time_gap_threshold_hours
     assert not hasattr(cfg, "missed_max")            # 미채점 — missed_max 필드 제거 확인
+
+
+# ── verify_forward (B6-3-b V — 새 firm 관리선 forward 오탐 품질 채점) ─────────
+#
+# shadow_eval의 과거 replay와 반대 방향: 승인·적용된 firm 관리선을 **forward N장**으로
+# 채점. 합격선 = 절대 오탐율 상한(감소율 아님 — 새 관리선은 비교 대상 없음). b는 채점만.
+
+
+def _vcfg(false_alarm_max_pct=10.0, time_gap_hours=72.0):
+    return se.VerifyConfig(false_alarm_max_pct=false_alarm_max_pct, time_gap_hours=time_gap_hours)
+
+
+def test_verify_forward_pass_when_false_alarm_low():
+    """새 firm 광폭 관리선에서 forward 5장 전부 밴드 내 → 오탐 0% ≤ 상한 → PASS."""
+    pts = [_pt(4.0, f"W{i}", i) for i in range(5)]   # 신 wide(±30)라 무위반
+    r = se.verify_forward(_NEW_WIDE, pts, _vcfg(), group_key=GK)
+    assert r["flagged_wafers"] == 0
+    assert r["n_wafers"] == 5
+    assert r["false_alarm_pct"] == 0.0
+    assert r["verdict"] == "PASS"
+
+
+def test_verify_forward_fail_when_false_alarm_high():
+    """firm 관리선이 과협착이면 forward 대부분 위반 → 오탐율 > 상한 → FAIL."""
+    pts = [_pt(4.0, f"W{i}", i) for i in range(5)]   # 구 tight(3σ=3)면 4.0 전부 N1 위반
+    r = se.verify_forward(_OLD_TIGHT, pts, _vcfg(false_alarm_max_pct=10.0), group_key=GK)
+    assert r["flagged_wafers"] == 5
+    assert r["false_alarm_pct"] == 100.0
+    assert r["verdict"] == "FAIL"
+
+
+def test_verify_forward_boundary_equal_is_pass():
+    """오탐율 == 상한 → PASS (`<=` 시맨틱). 5장 중 1 위반 = 20% == 상한 20."""
+    pts = [_pt(4.0, "W0", 0)] + [_pt(0.0, f"Z{i}", i + 1) for i in range(4)]
+    r = se.verify_forward(_OLD_TIGHT, pts, _vcfg(false_alarm_max_pct=20.0), group_key=GK)
+    assert r["flagged_wafers"] == 1 and r["n_wafers"] == 5
+    assert r["false_alarm_pct"] == 20.0
+    assert r["verdict"] == "PASS"
+
+
+def test_verify_forward_empty_unknown():
+    """forward 0장 → 채점 불가 → UNKNOWN(판정 유보)."""
+    r = se.verify_forward(_NEW_WIDE, [], _vcfg(), group_key=GK)
+    assert r["n_wafers"] == 0
+    assert r["verdict"] == "UNKNOWN"
+
+
+def test_verify_forward_sorts_and_single_group():
+    """방어 정렬 + 단일 그룹(타 그룹 point 제외)."""
+    other = ("SIM_CH_1", "C6_0", 5, "settled", "C11")
+    pts = [_pt(4.0, "W1", 5), _pt(9.0, "W2", 0, gk=other)]   # 역순 + 타그룹
+    r = se.verify_forward(_OLD_TIGHT, pts, _vcfg(), group_key=GK)
+    assert r["flagged_wafers"] == 1                  # W1만(W2 타그룹 skip)
+
+
+def test_verify_forward_output_shape():
+    """출력 계약 — 필드."""
+    r = se.verify_forward(_OLD_TIGHT, [_pt(4.0, "W1", 0)], _vcfg(), group_key=GK)
+    assert set(r) == {"group_key", "n_wafers", "flagged_wafers",
+                      "false_alarm_pct", "verdict"}
+
+
+def test_verify_config_loads_from_params():
+    """VerifyConfig — limit_engine(신규 절대 상한 키) + spc(time_gap) 2-섹션."""
+    cfg = se.VerifyConfig.load()
+    assert cfg.false_alarm_max_pct == 5.0            # limit_engine.verify_forward_false_alarm_max_pct
+    assert cfg.time_gap_hours == 72.0               # spc.time_gap_threshold_hours
+
+
+def test_verify_forward_excludes_nan_from_denominator():
+    """분모/분자 universe 정합 — NaN/None wafer는 채점 불가라 분모(n_wafers)에서도 제외.
+
+    _replay_flagged는 NaN을 feed 단계서 스킵(분자 미포함)하는데 분모가 전체를 세면 오탐율이
+    희석돼 경계 판정이 잘못 PASS로 뒤집힐 수 있다(리뷰 🟡).
+    """
+    pts = [_pt(4.0, "W0", 0), _pt(0.0, "W1", 1), _pt(0.0, "W2", 2),
+           _pt(float("nan"), "W3", 3), _pt(float("nan"), "W4", 4)]
+    r = se.verify_forward(_OLD_TIGHT, pts, _vcfg(false_alarm_max_pct=25.0), group_key=GK)
+    assert r["n_wafers"] == 3                         # NaN 2장 제외(유효 3)
+    assert r["flagged_wafers"] == 1                   # W0만
+    assert r["false_alarm_pct"] == pytest.approx(33.3, abs=0.1)   # 1/3, not 1/5
+    assert r["verdict"] == "FAIL"                     # 33.3 > 25
+
+
+def test_verify_forward_unknown_when_limits_missing_group():
+    """new_firm_limits에 group_key 행이 없으면 채점 불가 → UNKNOWN(거짓 PASS 방지, 리뷰 🟡)."""
+    other = ("SIM_CH_1", "C6_0", 9, "settled", "C99")
+    wrong = {other: {"center": 0.0, "sigma": 1.0, "ucl": 3.0, "lcl": -3.0,
+                     "limit_version": "v1", "method": "sigma"}}
+    pts = [_pt(4.0, "W0", 0)]                         # GK point — 관리선 있었으면 위반
+    r = se.verify_forward(wrong, pts, _vcfg(), group_key=GK)
+    assert r["verdict"] == "UNKNOWN"                  # GK 관리선 부재 → 채점 안 됨

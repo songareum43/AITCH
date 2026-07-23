@@ -368,7 +368,34 @@ CREATE TABLE IF NOT EXISTS sim_events (
     created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
 );
 
+-- ═════════════════════════════════════════════════════════════════════════
+-- ⚠️ TEMP (B6-3-b, 로컬 전용) — y_thresholds: 챔버별 예측수율(C65) 임계 (P95/P99)
+--   상태: PM init.sql 공식 승인 대기(헌법 3-1/3-2). 제안 원본·사유 =
+--         src/agent_b_spc/limits/y_thresholds_ddl_proposal.sql
+--   공식 DDL 도착 시 이 블록을 교체(둘 다 제안 기반이라 diff ≈ 0). 팀 dev PR엔 미포함.
+-- ═════════════════════════════════════════════════════════════════════════
+CREATE TABLE IF NOT EXISTS y_thresholds (
+    id                 BIGSERIAL     PRIMARY KEY,
+    chamber_id         VARCHAR(32)   NOT NULL,
+    recipe_id          VARCHAR(16)   NOT NULL,
+    p95                FLOAT         NOT NULL,               -- C2 Qual 기준
+    p99                FLOAT         NOT NULL,               -- B9 crazy 기준
+    threshold_version  VARCHAR(16)   NOT NULL DEFAULT 'v1',
+    calc_window_n      SMALLINT,
+    label_corrected    BOOLEAN       NOT NULL DEFAULT FALSE, -- label-free 1차(FALSE)/라벨 보정(TRUE)
+    trigger_type       VARCHAR(16)   NOT NULL DEFAULT 'initial',  -- initial / incident(레짐 재수립)
+    is_active          BOOLEAN       NOT NULL DEFAULT TRUE,
+    effective_from     TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
+    created_at         TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
+    UNIQUE (chamber_id, recipe_id, threshold_version)
+);
+CREATE INDEX IF NOT EXISTS idx_y_thresholds_key
+    ON y_thresholds (chamber_id, recipe_id, is_active);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_y_thresholds_active_one
+    ON y_thresholds (chamber_id, recipe_id) WHERE is_active;
+-- ═════════════════════════════ TEMP 끝 ═══════════════════════════════════
+
 DO $$
 BEGIN
-    RAISE NOTICE '✅ FDC Platform DB v4.6 초기화 완료: 17개 테이블 + langgraph 스키마';
+    RAISE NOTICE '✅ FDC Platform DB v4.6 초기화 완료: 17개 테이블(+y_thresholds TEMP) + langgraph 스키마';
 END $$;
