@@ -1,0 +1,196 @@
+"""B4-3: 재산정 결과 DB 반영 — apply_auto(자동) / record_proposed(승인대기).
+
+`apply_auto`: 자동 케이스만 control_limits 새 버전(기존 is_active=false) + limit_corrections
+             (status=AUTO_APPLIED) 반영. 쓰기 순서 = UPDATE(false) 먼저 → INSERT(true)
+             (idx_control_limits_active_one 부분 유니크 — L2).
+`record_proposed`: 승인대기(needs_approval)만 limit_corrections status=PROPOSED 1행. control_limits
+             완전 불변(관리선은 승인 후에야 바뀜 — M6). 전이는 승인 게이트(B5-1).
+
+둘 다 commit 안 함 — 트랜잭션 경계는 호출자 소유(tttm_writer 패턴). 진입 가드로 decision 불일치
+방어(호출자만 믿지 않는 이중 방어). 헌법 4-1(버전 보존)·3-2(control_limits 스키마 무변경).
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
+
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+
+from src.agent_b_spc.recalc_engine import EPS, STATUS_AUTO_APPLIED, STATUS_PROPOSED, TRIGGER_PERIODIC
+
+logger = logging.getLogger(__name__)
+
+_SEQ_MAX_RETRY = 5   # correction_id 채번 경합 시 +1 재시도(주 안전망 — FOR UPDATE는 행 없으면 무력)
+
+# ① 현행(is_active) 행 — FOR UPDATE로 잠그며 읽어 동시성 확보(어차피 UPDATE 대상)
+_SELECT_CURRENT = text(
+    """
+    SELECT limit_version, center, sigma, method, q_low, q_high, k_sigma
+    FROM control_limits
+    WHERE chamber_id = :ch AND recipe_id = :rc AND step = :st
+      AND sensor_window = :win AND sensor_id = :sn AND is_active
+    FOR UPDATE
+    """
+)
+
+# 신규 버전 = 그룹별 MAX(숫자 캐스팅)+1 (문자열 MAX 금지 — 'v9'>'v10' 역전 M2)
+_NEXT_VERSION = text(
+    """
+    SELECT COALESCE(MAX(CAST(SUBSTRING(limit_version FROM 2) AS INTEGER)), 0) + 1
+    FROM control_limits
+    WHERE chamber_id = :ch AND recipe_id = :rc AND step = :st
+      AND sensor_window = :win AND sensor_id = :sn
+    """
+)
+
+_DEACTIVATE = text(
+    """
+    UPDATE control_limits SET is_active = false
+    WHERE chamber_id = :ch AND recipe_id = :rc AND step = :st
+      AND sensor_window = :win AND sensor_id = :sn AND is_active
+    """
+)
+
+_INSERT_LIMIT = text(
+    """
+    INSERT INTO control_limits
+      (chamber_id, recipe_id, step, sensor_window, sensor_id, limit_version, method,
+       center, sigma, ucl, lcl, k_sigma, q_low, q_high, calc_window_n, trigger_type,
+       is_active, effective_from)
+    VALUES
+      (:ch, :rc, :st, :win, :sn, :ver, :method, :center, :sigma, :ucl, :lcl, :k_sigma,
+       :q_low, :q_high, :calc_window_n, :trigger_type, true, :effective_from)
+    """
+)
+
+# 채번: 같은 (chamber, 날짜) 범위의 최대 SEQ+1. date는 8자리 숫자(언더스코어 없음 → LIKE 안전),
+#   chamber는 컬럼으로 필터(언더스코어 와일드카드 회피). SEQ = correction_id 끝자리 숫자.
+_NEXT_SEQ = text(
+    """
+    SELECT COALESCE(MAX(CAST(SUBSTRING(correction_id FROM '[0-9]+$') AS INTEGER)), 0) + 1
+    FROM limit_corrections
+    WHERE chamber_id = :ch AND correction_id LIKE :date_like
+    """
+)
+
+_INSERT_CORRECTION = text(
+    """
+    INSERT INTO limit_corrections
+      (correction_id, chamber_id, recipe_id, step, sensor_window, sensor_id,
+       limit_version_before, limit_version_after, center_before, center_after,
+       ucl_after, lcl_after, delta_pct, delta_sigma, trigger_type, calc_window_n,
+       status, effective_from)
+    VALUES
+      (:correction_id, :ch, :rc, :st, :win, :sn, :vb, :va, :center_before, :center_after,
+       :ucl_after, :lcl_after, :delta_pct, :delta_sigma, :trigger_type, :calc_window_n,
+       :status, :effective_from)
+    """
+)
+
+
+def _gk_params(group_key: tuple) -> dict:
+    ch, rc, st, win, sn = group_key
+    return {"ch": ch, "rc": rc, "st": int(st), "win": win, "sn": sn}
+
+
+def _current(conn, group_key: tuple, lock: bool):
+    """현행(is_active) 행 조회. lock=True면 FOR UPDATE(apply_auto — 어차피 UPDATE 대상)."""
+    stmt = _SELECT_CURRENT if lock else text(str(_SELECT_CURRENT).replace("FOR UPDATE", ""))
+    row = conn.execute(stmt, _gk_params(group_key)).mappings().first()
+    return dict(row) if row is not None else None
+
+
+def _delta_pct(center_before, center_after):
+    """표시용 signed %. |center_before| ≤ EPS(0중심 잔차 센서)면 NULL (0 나눗셈 가드 — L10)."""
+    if abs(center_before) <= EPS:
+        return None
+    return (center_after - center_before) / center_before * 100.0
+
+
+def _insert_correction(conn, proposal, cur, status, version_after, now):
+    """limit_corrections 1행 INSERT. correction_id 경합 시 SAVEPOINT 안에서 +1 재시도(H-B)."""
+    ch = proposal.group_key[0]
+    date = now.strftime("%Y%m%d")
+    date_like = f"LIM-{date}-%"
+    base = {
+        **_gk_params(proposal.group_key),
+        "vb": cur["limit_version"], "va": version_after,
+        "center_before": cur["center"], "center_after": proposal.new_center,
+        "ucl_after": proposal.new_ucl, "lcl_after": proposal.new_lcl,
+        "delta_pct": _delta_pct(cur["center"], proposal.new_center),
+        "delta_sigma": proposal.delta_sigma, "trigger_type": TRIGGER_PERIODIC,
+        "calc_window_n": proposal.n_used, "status": status, "effective_from": now,
+    }
+    for _ in range(_SEQ_MAX_RETRY):
+        seq = conn.execute(_NEXT_SEQ, {"ch": ch, "date_like": date_like}).scalar()
+        correction_id = f"LIM-{date}-{ch}-{seq}"
+        sp = conn.begin_nested()
+        try:
+            conn.execute(_INSERT_CORRECTION, {**base, "correction_id": correction_id})
+            sp.commit()
+            return correction_id
+        except IntegrityError:              # 동시 첫 건이 같은 SEQ 채번 → +1 재시도
+            sp.rollback()
+    raise RuntimeError(f"correction_id 채번 재시도 {_SEQ_MAX_RETRY}회 소진 (chamber={ch}, date={date})")
+
+
+def apply_auto(conn, proposal) -> None:
+    """자동 케이스: control_limits 새 버전 + limit_corrections(AUTO_APPLIED). commit=호출자.
+
+    진입 가드로 auto_applied만 처리 — no_change의 new_*=None이 흘러들면 control_limits는
+    NOT NULL 위반, limit_corrections는 NULL 이력이 조용히 남는다(후자가 더 위험).
+    """
+    if proposal.decision != "auto_applied":
+        logger.warning("apply_auto: decision=%s (auto_applied 아님) — 쓰기 생략 %s",
+                       proposal.decision, proposal.group_key)
+        return
+    cur = _current(conn, proposal.group_key, lock=True)
+    if cur is None:
+        logger.warning("apply_auto: 현행(is_active) 행 없음 — 쓰기 생략 %s", proposal.group_key)
+        return
+
+    now = datetime.now(timezone.utc)
+    p = _gk_params(proposal.group_key)
+    n = conn.execute(_NEXT_VERSION, p).scalar()
+    new_version = f"v{n}"
+
+    # ③ 쓰기 순서 불변식: UPDATE(기존 active=false) 먼저 → INSERT(신규 active=true) (L2)
+    conn.execute(_DEACTIVATE, p)
+    conn.execute(_INSERT_LIMIT, {
+        **p, "ver": new_version, "method": cur["method"],
+        "center": proposal.new_center, "sigma": proposal.new_sigma,
+        "ucl": proposal.new_ucl, "lcl": proposal.new_lcl, "k_sigma": cur["k_sigma"],
+        "q_low": cur["q_low"], "q_high": cur["q_high"],       # quantile이면 승계, sigma면 NULL
+        "calc_window_n": proposal.n_used, "trigger_type": TRIGGER_PERIODIC,
+        "effective_from": now,
+    })
+    # ④ 이력 (status=AUTO_APPLIED, delta_sigma 기록)
+    _insert_correction(conn, proposal, cur, STATUS_AUTO_APPLIED, new_version, now)
+
+    # ⑤ 밴드 폭 관측 로그 (M8 — 상한 판정 없음, W7 Scorecard 실측용). 스키마 무변경.
+    sigma_before = cur["sigma"]
+    band_ratio = proposal.new_sigma / sigma_before if sigma_before and sigma_before > EPS else float("nan")
+    logger.info("recalc auto: %s v%s->%s center %.4g->%.4g sigma %.4g->%.4g (x%.3g) delta_sigma %.3g",
+                proposal.group_key, cur["limit_version"], new_version, cur["center"],
+                proposal.new_center, sigma_before, proposal.new_sigma, band_ratio, proposal.delta_sigma)
+
+
+def record_proposed(conn, proposal) -> None:
+    """승인대기 케이스: limit_corrections status=PROPOSED 1행만. control_limits 불변 (M6).
+
+    감사 추적(헌법 1-1 ⓑ) + 승인 게이트(B5-1)가 읽을 DB 소스. center_after 등엔 제안값을
+    채우되 관리선은 승인 후에야 바뀐다. 전이(PROPOSED→APPROVED_APPLIED/REJECTED)는 B5-1.
+    """
+    if proposal.decision != "needs_approval":
+        logger.warning("record_proposed: decision=%s (needs_approval 아님) — 쓰기 생략 %s",
+                       proposal.decision, proposal.group_key)
+        return
+    cur = _current(conn, proposal.group_key, lock=False)
+    if cur is None:
+        logger.warning("record_proposed: 현행 행 없음 — 쓰기 생략 %s", proposal.group_key)
+        return
+    now = datetime.now(timezone.utc)
+    # version_after=None — 아직 적용 안 함(control_limits 불변)
+    _insert_correction(conn, proposal, cur, STATUS_PROPOSED, None, now)
