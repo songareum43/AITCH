@@ -184,7 +184,7 @@ on_phase2_signal(chamber):                        # a의 PHASE2_SIGNAL 수신 (c
 **신규 (config — B 소유 `limit_engine:`)**
 - `min_establishment_wafers` — 재수립 최소 정착 표본(하한 가드, Review1). 잠정 = `rolling_window_n`(500)와 동일하게 두되, Kafka 누락 여유 위해 소폭 floor(예 400)도 검토 — 값 실측/튜닝
 - `snapshot_min_n` — 리베이스 그룹별 최소 유효 표본(가드, Review3). 잠정 30(B5-2 스냅샷 관행)
-- **verifying (Review M4 정정)**: forward N = **`shadow_eval_wafers`(A5, B 소유)** 우선 — `reopen_window_wafers`는 `incident:`절 **PM 소유**·의미도 "재발 창"이라 부적합. 합격선은 감소율(%) 아닌 **절대 오탐율 상한** = 신규 B 키(`shadow_pass_false_alarm_reduction_min_pct`는 감소율이라 못 씀). 오탐율=`_replay_flagged`(int)/n은 verify 자체 계산
+- **verifying (Review M4 정정)**: forward N = **`shadow_eval_wafers`(A5, B 소유)** 우선 — `reopen_window_wafers`는 `incident:`절 **PM 소유**·의미도 "재발 창"이라 부적합. 합격선은 감소율(%) 아닌 **절대 오탐율 상한** = 신규 B 키 **`verify_forward_false_alarm_max_pct`(잠정 5.0 — 구현 시 확정)**(`shadow_pass_false_alarm_reduction_min_pct`는 감소율이라 못 씀). 오탐율=`_replay_flagged`(int)/n은 verify 자체 계산
 
 ---
 
