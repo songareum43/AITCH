@@ -59,18 +59,19 @@
 
 ```
 fdc.raw           ← 시뮬레이터(PM/PO) 발행 · A, B 구독          [is_qual 필드 추가 — v4.4]
-fdc.prediction    ← 팀원 A 발행 · B, Dashboard 구독
+fdc.prediction    ← 팀원 A 발행 · B, Dashboard, A-sink(DB 적재 — #37) 구독
 fdc.alert         ← 팀원 B 발행 (단일 경보 채널) · C(통합 Agent), PM(Incident 그룹핑) 구독
 fdc.correction    ← C(권고) / 승인워크플로(적용) 발행 · B(limit 한계 갱신), 시뮬레이터(recipe 적용), Dashboard 구독   [v4.5: correction_type=limit|recipe]
 fdc.agent         ← 승인 워크플로(PM 인프라 + C의 Supervisor) 발행 · Dashboard 구독
 fdc.mlops         ← 팀원 A 발행 (CT 트리거·결과)
-fdc.actual        ← 시뮬레이터 발행 (label_delay 경과 후) · A 구독 (Model R2R bias·CT① 채점)   [v4.6 초안 — A 리뷰 대기]
+fdc.actual        ← 시뮬레이터 발행 (label_delay 경과 후) · A, A-sink(actual_c65 UPDATE) 구독 (Model R2R bias·CT① 채점)   [v4.6 초안 — A 소비 구현 개시(#37 sink), 발행측(시뮬) 구현 시 최종화]
 ```
 
 ### Consumer Group 규칙 (4인 체제)
 
 ```
 팀원 A: consumer-group-prediction   → fdc.raw + fdc.actual(v4.6 초안 — Model R2R·CT 채점용) + fdc.agent(QualVerdictConfirmed만 — is_post_loud_pm·bias 리셋, v4.6)
+팀원 A(sink): consumer-group-db-sink → fdc.prediction + fdc.actual — wafer_predictions UPSERT 적재 (모델 consumer 와 분리 프로세스, DB 장애 격리 — #37 등재, 2026-07-23)
 팀원 B: consumer-group-spc          → fdc.raw + fdc.prediction + fdc.correction(limit만 처리) + fdc.agent(QualVerdictConfirmed + ChamberRequalified — 가한계 Phase 전환 / verify 30장 경계·Y-임계 1회 write. §8-C, 2026-07-22 추가)
 시뮬레이터: consumer-group-simulator → fdc.correction(recipe만 처리 — 승인된 튜닝을 챔버 setpoint에 반영, v4.5)
 팀원 C: consumer-group-agent        → fdc.alert  (통합 Agent Service 1개 — 내부에서 tool 3종 병렬 실행, v4.5)
