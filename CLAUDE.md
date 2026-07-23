@@ -226,6 +226,7 @@ test: SPC 단위 테스트 추가
 - ❌ 공용 파일 수정 후 문서 미동기화 → ✅ 코드·문서 같은 PR에서 업데이트 (4-3)
 - ❌ 발표용 센서명(DC_Bias)을 판정 로직에 하드코딩 → ✅ C코드(sensor_id='C11') 사용, 표시 계층만 변환 (6-4)
 - ❌ 한글 들어간 `.ps1`을 BOM 없는 UTF-8로 저장 → ✅ **UTF-8 with BOM**으로 저장 (Windows PowerShell 5.1은 BOM이 없으면 시스템 ANSI 코드페이지(한국어=cp949)로 읽어 한글이 깨진다. PowerShell 7은 안 깨져서 못 보고 지나치기 쉽다)
+- ❌ torch/임베딩 쓰는 실 LLM 평가 라운드(`run_round.ps1`)를 **백그라운드(detached) 프로세스로 실행** → Windows 앱 제어 정책(WDAC)이 `_C` DLL을 차단해 KB 임베딩이 죽고 근거 0장으로 "성공"해 측정 무효 → ✅ 실측 라운드는 **사용자 인터랙티브 터미널에서 foreground로 실행**한다 (foreground는 torch·FlagEmbedding 정상. 상세 `docs/adr/TSR-0001`)
 
 ---
 
