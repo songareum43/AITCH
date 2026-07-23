@@ -2,10 +2,10 @@
 """
 [초안 · 팀원A 제안 — 2026-07-23] 예측 결과 조회 API (wafer_predictions read-only)
 
-⚠ 이 파일은 **gateway 오너(PM/orchestrator) 리뷰용 초안**이다. main.py 는 건드리지 않았다.
-   리뷰 후 오너가 아래 한 줄로 편입:
-       from .predictions_router import router as predictions_router
-       app.include_router(predictions_router)
+오너 편입 완료 (2026-07-23, PM 리뷰 — #37): main.py 말미에서 include_router 로 편입.
+   편입 시 조정 1건 — GET /{wafer_id} → GET /wafer/{wafer_id}. gateway 에는 실시간 라우트
+   /predictions/recent·/predictions/stream(P5-4 링버퍼·SSE)이 이미 있어, 파라미터 경로가
+   "recent"·"stream"을 wafer_id 로 삼키지 않도록 /wafer/ 아래로 격리 (등록 순서 무관).
 
 설계:
   - 읽기 전용. DB sink(prediction_sink.py)가 적재한 wafer_predictions 를 조회만 한다.
@@ -13,7 +13,7 @@
     행→dict 변환은 RealDictCursor(= approvals.py 의 dict(zip(cols,row))와 동치).
   - 엔드포인트:
       GET /predictions                      최근 예측 목록 (chamber_id·wafer_id 필터, 최신순)
-      GET /predictions/{wafer_id}           특정 wafer 최신 예측 1건
+      GET /predictions/wafer/{wafer_id}     특정 wafer 최신 예측 1건
       GET /predictions/chambers/summary     챔버별 건수·평균·최신 (멀티챔버 대시보드용)
 """
 import os
@@ -77,7 +77,7 @@ def chambers_summary(conn=Depends(get_conn)):
         return cur.fetchall()
 
 
-@router.get("/{wafer_id}")
+@router.get("/wafer/{wafer_id}")
 def get_prediction(wafer_id: str, conn=Depends(get_conn)):
     """특정 wafer 의 최신 예측 1건."""
     with conn.cursor(cursor_factory=RealDictCursor) as cur:

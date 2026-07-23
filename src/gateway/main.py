@@ -41,9 +41,6 @@ SSE_INTERVAL_SEC = PARAMS["operations"]["dashboard_poll_sec"]  # E5
 
 app = FastAPI(title="AITCH Gateway", version="0.1.0")
 
-from .predictions_router import router as predictions_router
-app.include_router(predictions_router)
-
 # 개발 편의: Vite dev 서버 허용 (배포 시 도메인 고정)
 app.add_middleware(
     CORSMiddleware,
@@ -365,3 +362,14 @@ def simulator_run(sid: str, body: dict = Body(default={})) -> dict:
 def simulator_stop() -> dict:
     """실행 중지 (terminate — 데모 허용 범위, 헌법 6-2 주석 참조)."""
     return _runner.stop()
+
+
+# ---------------------------------------------------------------------------
+# #37 오너 편입 (2026-07-23, PM) — A 초안 이력 라우터 (wafer_predictions read-only)
+# /predictions 네임스페이스: 실시간 계열 = 위 P5-4(recent·stream — 링버퍼),
+# 이력 계열 = predictions_router(""·/chambers/summary·/wafer/{wafer_id} — DB).
+# 파라미터 경로는 /wafer/ 아래로 격리 — 등록 순서와 무관하게 recent·stream 과 충돌 없음.
+# ---------------------------------------------------------------------------
+from .predictions_router import router as predictions_router  # noqa: E402
+
+app.include_router(predictions_router)
