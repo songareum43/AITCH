@@ -66,7 +66,7 @@ variable "vllm_port" {
 }
 
 variable "expose_vllm_port" {
-  description = "true면 vllm_port 를 allowed_cidr 에 개방(하네스가 노트북에서 접근). false면 SSM/SSH만."
+  description = "true면 vllm_port 를 allowed_cidrs 에 개방(하네스가 노트북에서 접근). false면 SSM/SSH만."
   type        = bool
   default     = true
 }
@@ -139,13 +139,28 @@ variable "key_pair_name" {
   default     = null
 }
 
-variable "allowed_cidr" {
-  description = "SSH(22)/Ollama(11434) 접근 허용 CIDR. 반드시 본인 IP로 좁힐 것(예: 1.2.3.4/32)."
-  type        = string
+variable "allowed_cidrs" {
+  description = <<-EOT
+    SSH(22)/Ollama(11434)/vLLM(8000) 접근 허용 CIDR **목록**. 반드시 개인 IP/32 로 좁힐 것.
+    목록인 이유: 같은 박스를 둘 이상이 붙어야 할 때가 있다(예: 본인 + PM 테스트).
+    예: ["1.2.3.4/32", "5.6.7.8/32"]
+  EOT
+  type        = list(string)
+
+  validation {
+    condition     = length(var.allowed_cidrs) > 0
+    error_message = "allowed_cidrs 는 최소 1개 필요하다(비우면 접근 경로가 SSM 뿐)."
+  }
+
+  # 서빙 포트에는 인증이 없다. 전세계 개방은 실수로도 못 하게 막는다.
+  validation {
+    condition     = !contains(var.allowed_cidrs, "0.0.0.0/0")
+    error_message = "0.0.0.0/0 금지 — Ollama·vLLM 은 인증이 없다(README 보안)."
+  }
 }
 
 variable "expose_ollama_port" {
-  description = "true면 11434를 allowed_cidr에 개방. false면 SSH 터널/SSM으로만 접근."
+  description = "true면 11434를 allowed_cidrs에 개방. false면 SSH 터널/SSM으로만 접근."
   type        = bool
   default     = true
 }

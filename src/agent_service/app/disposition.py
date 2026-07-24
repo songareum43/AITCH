@@ -1,0 +1,251 @@
+"""wafer 처분 판정 — SCRAP / RELEASE / HOLD (C6-1).
+
+정본: 기획서 v4.5 **§4-3**(Interlock & Wafer Disposition — 의심 윈도우 모델) ·
+config 합의안 **B9**(crazy wafer 판정) · 회의 브리핑 2026-07-06(현업 절차 확인).
+
+**이 모듈은 tool 이 아니다.** 4지선다(조치)와 처분(wafer)은 배타적 선택지가 아니라 병렬 축이고
+(④ escalate 를 골라도 wafer 는 처리해야 한다), 처분은 RAG 검색이 아니라 수치 비교라
+LLM 을 부를 이유가 없다. 헌법 1-4 의 "리포트 3종"도 tool 을 셋으로 못박는다.
+
+**판정을 코드가 하는 이유** — 되돌릴 수 없는 결정에 창작 여지를 주지 않는다. 실측 2건:
+  · LLM 이 계약에 없는 `anomaly_score 3.6` 을 지어내 SCRAP 을 정당화 (가드⑤ 신설 사유)
+  · LLM 이 `tttm.score 2.3` 을 anomaly_score 로 오인 인용 (fewshot3, 2026-07-24)
+
+판정 트리 (§4-3 + B9):
+
+    STEP 0. held_wafers ← 의심 윈도우 ∩ 실재 wafer 목록 (범위는 B, 목록은 A 예측 API)
+            ※ 번호 연번 전개 금지 — 실데이터 결손률 62.4% (`endpoints_only` 참조)
+    STEP 1. predicted_c65 조회 불가        → HOLD   (값 없으면 창작 금지 · 원위치 유지)
+    STEP 2. predicted_c65 ≤ B9(1572)       → RELEASE(품질 근거 없음 — 잡아둘 이유가 없다)
+    STEP 3. 초과 wafer 가 2장 이상          → HOLD   (공정 문제 — R2R 경로. "여러 장이면 R2R")
+    STEP 4. 초과 1장(spot) + anomaly 동반   → SCRAP  ("한 장만 높게 나오면 스크랩")
+            초과 1장 + anomaly 없음         → HOLD   (이중 확인 미충족 — 자 하나로는 못 버린다)
+
+장수 축은 **윈도우 폭이 아니라 임계 초과 장수**다. B9 원문이 "(1장 spot) … 연속 2장 이상 =
+Incident 경로"이고 멘토 발언도 "한 장만 **높게 나오면** 스크랩"이라, 세는 대상은 crazy wafer 다.
+(N3 추세면 윈도우가 6~14장이어도 초과가 1장일 수 있다 — 그 경우는 spot 이다.)
+
+HOLD 가 기본값인 이유: 인터락으로 이미 세워둔 상태(db `wafer_dispositions.status DEFAULT 'HOLD'`)
+라 HOLD 는 **원위치**다. 되돌릴 수 없는 SCRAP 과 달리 비용이 없어 fail-safe 가 성립한다.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from typing import Any, Optional
+
+from .config import Settings
+from .schemas.alert import AlertModel
+from .schemas.report import (
+    DispositionVerdict,
+    SupervisorBrief,
+    WaferDisposition,
+    WaferVerdict,
+)
+
+logger = logging.getLogger(__name__)
+
+# 요약(recommendation)에 올릴 순서 — **되돌릴 수 없는 쪽이 위**다. 비용 순위가 아니라
+# 가역성 순위(analyze_quality ②축과 같은 축). 화면 한 줄 요약은 가장 무거운 판정을 보여준다.
+_WEIGHT: dict[str, int] = {"SCRAP": 2, "HOLD": 1, "RELEASE": 0}
+
+# wafer_id = <stem><번호><멀티챔버 접미사?> — 계약 §1: 멀티챔버 복제 시 `C64_516_CH_3` 형태가 된다.
+# 번호만 뽑아 구간을 전개하되 stem·접미사가 다르면 전개하지 않는다(다른 계열을 섞지 않기 위해).
+_WAFER_RE = re.compile(r"^(?P<stem>.*?)(?P<no>\d+)(?P<suffix>(?:_CH_\d+)?)$")
+
+def _parse(wafer_id: str) -> Optional[tuple[str, int, str]]:
+    """wafer_id → (stem, 번호, 접미사). 형식이 안 맞으면 None."""
+    m = _WAFER_RE.match(wafer_id)
+    if not m:
+        return None
+    return m.group("stem"), int(m.group("no")), m.group("suffix")
+
+
+def _by_number(wafer_id: str) -> tuple[int, str]:
+    """정렬 키 — 번호순(=처리 시간순). 문자열 정렬은 'C64_1001' < 'C64_995' 로 뒤집힌다."""
+    p = _parse(wafer_id)
+    return (p[1] if p else 0, wafer_id)
+
+
+def endpoints_only(alert: AlertModel) -> list[str]:
+    """윈도우 내부를 해결하지 못했을 때의 폴백 — **실재가 보장된 id 만** 남긴다.
+
+    ⚠️ **번호를 연번으로 전개하면 안 된다.** 실데이터(`Data/문제1(하)/train_data.csv`) 실측:
+        wafer 번호 범위 1~31,742 중 실재 11,939개 — **결손률 62.4%**
+        연속 wafer 간 번호 차이는 1이 71%뿐이고 2·3·14·26 까지 점프한다.
+    구간을 채우면 존재하지 않는 wafer 가 목록의 다수가 된다(DB 적재·화면 표시가 전부 거짓).
+    번호는 시간순 단조 증가라 **구간(범위) 개념 자체는 유효**하다 — 내부를 지어내는 것만 금지.
+
+    그래서 여기서는 alert 이 **실제로 준 id**(start·end·대표)만 돌려주고 미해결을 로그로 남긴다.
+    정확한 목록은 `select_in_window(alert, 실재 wafer 목록)` 으로만 얻는다.
+    """
+    rep = alert.prediction_context.wafer_id
+    sw = alert.suspect_window
+    if sw is None:
+        return [rep]  # N1 단발 — §4-3 "해당 wafer 1장". 이 경우는 폴백이 아니라 정답이다.
+
+    logger.warning(
+        "윈도우 내부 미해결(실재 목록 없음): %s ~ %s — 끝점만 사용. "
+        "정확한 목록은 A 예측 API 조회 후 select_in_window 로 얻을 것",
+        sw.start_wafer, sw.end_wafer,
+    )
+    return sorted({sw.start_wafer, sw.end_wafer, rep}, key=_by_number)
+
+
+def select_in_window(alert: AlertModel, candidates: list[str]) -> list[str]:
+    """A 예측 API 가 준 **실재 wafer 목록**에서 의심 윈도우 구간만 거른다 — 정본 경로.
+
+    번호가 62% 결손이라(`endpoints_only` 참조) 구간을 채우는 대신 **있는 것만 거른다**.
+    wafer 번호가 시간순 단조 증가라 (lo ≤ n ≤ hi) 비교가 곧 "그 구간에 처리된 wafer"가 된다.
+    윈도우가 없으면 대표 wafer 1장으로 좁힌다.
+    """
+    rep = alert.prediction_context.wafer_id
+    sw = alert.suspect_window
+    if sw is None:
+        return [rep] if rep in candidates else []
+
+    a, b = _parse(sw.start_wafer), _parse(sw.end_wafer)
+    if a is None or b is None:
+        return sorted(set(candidates), key=_by_number)
+
+    stem, lo, suffix = a
+    hi = b[1]
+    out = [
+        w for w in candidates
+        if (p := _parse(w)) and p[0] == stem and p[2] == suffix and lo <= p[1] <= hi
+    ]
+    return sorted(set(out), key=_by_number)
+
+
+def _num(value: Any) -> Optional[float]:
+    """숫자만 통과 — 문자열·None 은 '값 없음'으로 본다(창작 금지 경로로 보낸다)."""
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def decide_wafer(
+    wafer_id: str,
+    predicted: Optional[float],
+    anomaly: Optional[float],
+    n_exceed: int,
+    threshold: float,
+) -> WaferVerdict:
+    """wafer 1장 판정 (모듈 docstring 트리). `reason` 은 정형 문구 — 감사 추적·재현성."""
+    if predicted is None:
+        return WaferVerdict(
+            wafer_id=wafer_id,
+            recommendation="HOLD",
+            reason="예측 조회 불가 — 판정 근거 없음(수치 창작 금지)",
+        )
+
+    if predicted <= threshold:
+        return WaferVerdict(
+            wafer_id=wafer_id, recommendation="RELEASE",
+            reason=f"predicted_c65 {predicted:g} ≤ B9 임계 {threshold:g} — 품질 근거 없음",
+            predicted_c65=predicted, anomaly_score=anomaly,
+        )
+
+    over = f"predicted_c65 {predicted:g} > B9 임계 {threshold:g}"
+
+    if n_exceed >= 2:
+        return WaferVerdict(
+            wafer_id=wafer_id, recommendation="HOLD",
+            reason=f"{over} · 초과 {n_exceed}장 연속 — 공정 경로(R2R) 검토 대상, 스크랩 아님",
+            predicted_c65=predicted, anomaly_score=anomaly,
+        )
+
+    # 1장 spot. anomaly '동반' 판정은 현재 값 유무만 본다 — 임계(B9 "3×기준")는 A 의 anomaly
+    # 발행이 붙은 뒤 config 로 올린다. 그때까지 유무 판정이 계약과 정합(가드⑤와 동일 기준).
+    if anomaly is not None:
+        return WaferVerdict(
+            wafer_id=wafer_id, recommendation="SCRAP",
+            reason=f"{over} · anomaly {anomaly:g} 동반 — 이중 확인 충족(1장 spot)",
+            predicted_c65=predicted, anomaly_score=anomaly,
+        )
+
+    return WaferVerdict(
+        wafer_id=wafer_id, recommendation="HOLD",
+        reason=f"{over} · anomaly 미확인 — 이중 확인 미충족",
+        predicted_c65=predicted, anomaly_score=anomaly,
+    )
+
+
+def heaviest(verdicts: list[WaferVerdict]) -> Optional[DispositionVerdict]:
+    """요약용 — 가장 무거운(되돌리기 어려운) 판정. 빈 목록이면 None."""
+    if not verdicts:
+        return None
+    return max((v.recommendation for v in verdicts), key=lambda r: _WEIGHT[r])
+
+
+def decide_dispositions(
+    alert: AlertModel,
+    predictions: Optional[dict[str, dict[str, Any]]],
+    settings: Settings,
+    held_wafers: Optional[list[str]] = None,
+) -> WaferDisposition:
+    """의심 윈도우 전체를 wafer별로 판정한다 (§4-3 "판정은 wafer별 개별").
+
+    Args:
+        predictions: {wafer_id: {"predicted_c65": float, "anomaly_score": float|None}}
+            A 예측 API 응답. None·미수록 wafer 는 "조회 불가" 경로(HOLD)로 간다.
+        held_wafers: 미지정 시 alert 의 윈도우에서 전개.
+
+    `reason`(한 줄 요약)은 채우지 않는다 — LLM 소관. 병합은 `apply_disposition`.
+    """
+    threshold = float(settings.require("spc.crazy_wafer.predicted_c65_threshold"))
+    src = predictions or {}
+    if held_wafers is not None:
+        wafers = held_wafers
+    elif src:
+        # A 예측 API 응답이 곧 "실재 wafer 목록"이다 — 거기서 구간만 거른다(정본 경로).
+        wafers = select_in_window(alert, list(src)) or endpoints_only(alert)
+    else:
+        wafers = endpoints_only(alert)
+
+    # 초과 장수를 먼저 센다 — 개별 판정이 "이 장 하나"가 아니라 "몇 장이 튀었나"에 달려 있다.
+    n_exceed = sum(
+        1 for w in wafers
+        if (p := _num(src.get(w, {}).get("predicted_c65"))) is not None and p > threshold
+    )
+
+    per_wafer = [
+        decide_wafer(
+            w,
+            _num(src.get(w, {}).get("predicted_c65")),
+            _num(src.get(w, {}).get("anomaly_score")),
+            n_exceed,
+            threshold,
+        )
+        for w in wafers
+    ]
+
+    summary = heaviest(per_wafer)
+    logger.info(
+        "처분 판정: alert=%s wafer %d장 (초과 %d) → %s [%s]",
+        alert.alert_id, len(wafers), n_exceed, summary,
+        " ".join(f"{v.recommendation[0]}" for v in per_wafer),
+    )
+    return WaferDisposition(held_wafers=wafers, recommendation=summary, per_wafer=per_wafer)
+
+
+def apply_disposition(
+    brief: SupervisorBrief,
+    alert: AlertModel,
+    predictions: Optional[dict[str, dict[str, Any]]],
+    settings: Settings,
+) -> SupervisorBrief:
+    """Brief 의 wafer_disposition 을 코드 판정으로 덮어쓴다 (LLM 의 `reason` 한 줄은 보존).
+
+    가드 계열과 같은 위치에서 돈다. LLM 이 낸 `recommendation`·`held_wafers` 는 근거가
+    수치인데 창작 이력이 있어 신뢰하지 않는다 — 다만 사람이 읽는 요약 문장은 LLM 이 낫다.
+    """
+    decided = decide_dispositions(alert, predictions, settings)
+    prev = brief.wafer_disposition
+    if prev.recommendation and prev.recommendation != decided.recommendation:
+        logger.info(
+            "처분 교정: brief=%s LLM=%s → 코드=%s",
+            brief.report_id, prev.recommendation, decided.recommendation,
+        )
+    return brief.model_copy(
+        update={"wafer_disposition": decided.model_copy(update={"reason": prev.reason})}
+    )
