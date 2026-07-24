@@ -69,6 +69,7 @@ class AEModel:
 
         calib = load_calibration(bundle_dir / A["calib"])
         drift_cfg = load_drift(bundle_dir / A["drift"])
+        scaler = io_bundle.load_scaler(bundle_dir / A["scaler"])
 
         mv, cv = MODEL_VERSION, CALIB_VERSION
         man_path = bundle_dir / A["manifest"]
