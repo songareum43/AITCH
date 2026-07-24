@@ -175,7 +175,11 @@ def approvals_decide(incident_id: str, body: dict = Body(...)) -> dict:
         payload = validate_decision(body)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    resume_decision(_gate["app"], incident_id, payload)
+    try:
+        resume_decision(_gate["app"], incident_id, payload)
+    except Exception as e:                        # noqa: BLE001 — 소진/미시작 스레드 재개 시도
+        raise HTTPException(status_code=409,
+                            detail=f"재개할 PENDING 없음 — 이미 결정됐거나 그래프 미시작: {incident_id} ({type(e).__name__})")
     return {"incident_id": incident_id, "action": payload["action"], "status": "resumed"}
 
 
