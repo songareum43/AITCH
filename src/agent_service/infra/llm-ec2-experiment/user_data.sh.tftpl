@@ -1,0 +1,231 @@
+#!/usr/bin/env bash
+# LLM lab 부팅 스크립트 — stateless.
+# 1) S3 모델 sync  2~3) Ollama 설치·기동·모델 등록  4) vLLM 준비  5) 임베딩(옵션)
+#
+# serving_engine (C4-3 / D21 검증):
+#   ollama — 기존 경로(기본·하위호환)
+#   vllm   — vLLM 단독 기동
+#   both   — 둘 다 설치. 48GB VRAM에 FP8 35B + Ollama Q4 동시 적재 불가 → 부팅은 Ollama,
+#            `sudo use_vllm.sh` / `sudo use_ollama.sh` 로 전환하며 순차 비교.
+set -euxo pipefail
+
+LOG=/var/log/llm-bootstrap.log
+exec > >(tee -a "$LOG") 2>&1
+echo "[bootstrap] start $(date -u)"
+
+REGION="${region}"
+MODEL_S3_URI="${model_s3_uri}"
+OLLAMA_MODEL="${ollama_model}"
+QUANTIZATION="${quantization}"   # deploy.yaml D22 (Ollama 경로 = GGUF Q4_K_M)
+SERVING_ENGINE="${serving_engine}"
+MODEL_DIR=/opt/models
+echo "[bootstrap] serving_engine=$SERVING_ENGINE / expected quantization (deploy.yaml D22): $QUANTIZATION"
+
+export DEBIAN_FRONTEND=noninteractive
+export AWS_DEFAULT_REGION="$REGION"
+# Ollama가 외부(11434)에서 접근 가능하도록
+export OLLAMA_HOST=0.0.0.0:11434
+# cloud-init 환경엔 HOME 이 없다 → ollama CLI 가 기동 시 홈 조회하며 panic("$HOME is not defined").
+# 부팅 시 자동 pull 경로가 조용히 실패(|| WARN)하던 원인. 2026-07-16 실측 후 수정.
+export HOME=/root
+
+# ---- 1) S3 -> 로컬 모델 sync ------------------------------------------------
+mkdir -p "$MODEL_DIR"
+# awscli는 DL AMI에 프리로드. 없으면 설치.
+command -v aws >/dev/null 2>&1 || (apt-get update -y && apt-get install -y awscli)
+echo "[bootstrap] syncing $MODEL_S3_URI -> $MODEL_DIR"
+aws s3 sync "$MODEL_S3_URI" "$MODEL_DIR" --only-show-errors
+
+# ---- 2~3) Ollama 경로 (serving_engine = ollama | both) ---------------------
+if [ "$SERVING_ENGINE" = "vllm" ]; then
+echo "[bootstrap] serving_engine=vllm — Ollama 설치/등록 건너뜀"
+else
+
+# ---- 2) Ollama 설치 (systemd 서비스 등록) ----------------------------------
+if ! command -v ollama >/dev/null 2>&1; then
+  curl -fsSL https://ollama.com/install.sh | sh
+fi
+
+# 서비스가 0.0.0.0에 바인딩하도록 override
+mkdir -p /etc/systemd/system/ollama.service.d
+cat >/etc/systemd/system/ollama.service.d/override.conf <<EOF
+[Service]
+Environment="OLLAMA_HOST=0.0.0.0:11434"
+Environment="OLLAMA_MODELS=/opt/ollama-models"
+EOF
+# OLLAMA_MODELS 디렉토리 생성·소유권 (ollama 유저가 쓸 수 있어야 serve 기동됨 — 없으면 exit 1)
+mkdir -p /opt/ollama-models
+chown -R ollama:ollama /opt/ollama-models
+systemctl daemon-reload
+systemctl enable --now ollama
+# 데몬 기동 대기
+for i in $(seq 1 30); do
+  curl -sf http://127.0.0.1:11434/api/tags >/dev/null && break
+  sleep 2
+done
+
+# ---- 3) 모델 등록 ----------------------------------------------------------
+# 우선순위: (a) S3에 Modelfile 존재 → ollama create
+#           (b) *.gguf 존재 → 임시 Modelfile 생성 후 create
+#           (c) 둘 다 없음 → S3 프리픽스에 ollama pull 대상 이름이 있다고 보고 pull
+cd "$MODEL_DIR"
+if [ -f "$MODEL_DIR/Modelfile" ]; then
+  echo "[bootstrap] creating '$OLLAMA_MODEL' from Modelfile"
+  ollama create "$OLLAMA_MODEL" -f "$MODEL_DIR/Modelfile"
+else
+  GGUF="$(find "$MODEL_DIR" -maxdepth 2 -iname '*.gguf' | head -n1 || true)"
+  if [ -n "$GGUF" ]; then
+    # deploy.yaml D22 정합 확인 (파일명에 양자화 태그가 있으면 대조 — 경고만, 중단 안 함)
+    if ! echo "$GGUF" | grep -iq "$QUANTIZATION"; then
+      echo "[bootstrap] WARN: '$GGUF' 파일명이 예상 양자화($QUANTIZATION, deploy.yaml D22)와 불일치"
+    fi
+    echo "[bootstrap] creating '$OLLAMA_MODEL' from $GGUF"
+    printf 'FROM %s\n' "$GGUF" >"$MODEL_DIR/Modelfile.auto"
+    ollama create "$OLLAMA_MODEL" -f "$MODEL_DIR/Modelfile.auto"
+  else
+    echo "[bootstrap] no Modelfile/gguf found; trying 'ollama pull $OLLAMA_MODEL'"
+    ollama pull "$OLLAMA_MODEL" || echo "[bootstrap] WARN: no model registered"
+  fi
+fi
+
+fi   # end: serving_engine != vllm (Ollama 경로)
+
+# ---- 4) vLLM 경로 (serving_engine = vllm | both) ----------------------------
+# 공식 vLLM Docker 이미지 사용 — AMI(DL Base)에 Docker + NVIDIA container toolkit 프리로드.
+# 모델 가중치는 컨테이너가 HF에서 직접 받는다(공식 FP8 — D9 qwen3.6 / deploy.yaml fp8).
+# guided_json(D13)은 "요청 단위" 파라미터라 서버는 기본 기동으로 충분하다.
+if [ "$SERVING_ENGINE" != "ollama" ]; then
+  echo "[bootstrap] vLLM 준비: model=${vllm_model} port=${vllm_port} max_len=${vllm_max_model_len}"
+  mkdir -p /opt/hf-cache
+  HF_ENV=""
+  if [ -n "${hf_token}" ]; then HF_ENV="-e HF_TOKEN=${hf_token}"; fi
+  docker pull vllm/vllm-openai:latest
+
+  # --- 엔진 전환 스크립트 (VRAM 공유 → 동시 기동 불가, 순차 비교용) ---
+  # HF_HUB_OFFLINE=1: 가중치는 아래에서 미리 받아두므로 기동 시 네트워크를 타지 않는다.
+  #   2026-07-16 실측 — HF 가 processor_config.json HEAD 에 504 를 뱉으면 API 서버가 재시도에 갇혀
+  #   엔진은 로딩됐는데 엔드포인트가 안 뜬다. 오프라인 모드로 그 경로를 아예 제거한다.
+  cat >/usr/local/bin/use_vllm.sh <<VSW
+#!/usr/bin/env bash
+set -euo pipefail
+systemctl stop ollama 2>/dev/null || true
+docker rm -f vllm 2>/dev/null || true
+docker run -d --name vllm --gpus all --ipc=host \
+  -p ${vllm_port}:8000 -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 \
+  -v /opt/hf-cache:/root/.cache/huggingface $HF_ENV \
+  vllm/vllm-openai:latest \
+  --model ${vllm_model} --max-model-len ${vllm_max_model_len} --gpu-memory-utilization 0.90
+echo "vLLM 기동 — 가중치 로딩·컴파일에 수 분. 로그: docker logs -f vllm"
+echo "준비 확인: curl -sf http://127.0.0.1:${vllm_port}/v1/models"
+VSW
+  chmod +x /usr/local/bin/use_vllm.sh
+
+  cat >/usr/local/bin/use_ollama.sh <<'OSW'
+#!/usr/bin/env bash
+set -euo pipefail
+docker rm -f vllm 2>/dev/null || true
+systemctl start ollama
+echo "Ollama 기동 (vLLM 중지됨)."
+OSW
+  chmod +x /usr/local/bin/use_ollama.sh
+
+  # 가중치 사전 다운로드 — vllm/both 공통.
+  #   · both : Ollama pull 로 기다리는 부팅 창을 활용 → 전환이 즉시
+  #   · vllm : use_vllm.sh 가 HF_HUB_OFFLINE 으로 뜨므로 **사전 다운로드가 필수**
+  #
+  # ★ S3 스테이징 (self-healing, 2026-07-20)
+  #   순서: ① 우리 S3 캐시 → ② 없으면 HF → ③ 받은 뒤 S3 에 업로드(다음 부팅부터 ①로)
+  #   이유: HF 는 20GB·~10분 + 외부 장애에 노출된다. 같은 리전 S3 는 전송 무료·훨씬 빠르고
+  #        발표 리허설(8/6·8/12)·E2E(8/3)에서 HF 지연이 그대로 사고가 되는 걸 막는다.
+  #   ⚠️ 캐시 키는 **모델 ID 별 디렉토리**다 — vllm_model 을 바꾸면 자동으로 새 경로가 되어
+  #      엉뚱한 가중치를 집어오지 않는다.
+  VLLM_MODEL="${vllm_model}"
+  # HF 캐시 디렉토리 규칙: models--<org>--<name>  (huggingface_hub 규약)
+  HF_MODEL_DIR="models--$(echo "$VLLM_MODEL" | sed 's#/#--#g')"
+  S3_LLM_CACHE="${llm_cache_s3_uri}$HF_MODEL_DIR/"
+
+  mkdir -p /opt/hf-cache/hub
+  echo "[bootstrap] ① S3 캐시 확인: $S3_LLM_CACHE"
+  if aws s3 ls "$S3_LLM_CACHE" >/dev/null 2>&1; then
+    echo "[bootstrap] S3 캐시 적중 — 복원 중 (HF 다운로드 생략)"
+    aws s3 sync "$S3_LLM_CACHE" "/opt/hf-cache/hub/$HF_MODEL_DIR/" --only-show-errors \
+      && LLM_FROM_S3=1 || LLM_FROM_S3=0
+  else
+    echo "[bootstrap] S3 캐시 없음 — HF 에서 받는다"
+    LLM_FROM_S3=0
+  fi
+
+  if [ "$${LLM_FROM_S3:-0}" != "1" ]; then
+    echo "[bootstrap] ② HF 다운로드 ($VLLM_MODEL) — 20GB, 수 분 소요"
+    docker run --rm -v /opt/hf-cache:/root/.cache/huggingface $HF_ENV \
+      --entrypoint python3 vllm/vllm-openai:latest \
+      -c "from huggingface_hub import snapshot_download; snapshot_download('$VLLM_MODEL')" \
+      && HF_OK=1 || { HF_OK=0; echo "[bootstrap] WARN: HF 다운로드 실패 — 오프라인 기동이 실패할 수 있음"; }
+
+    # ③ 다음 부팅을 위해 S3 에 올려둔다 (같은 리전이라 업로드 전송료 없음)
+    if [ "$${HF_OK:-0}" = "1" ] && [ -d "/opt/hf-cache/hub/$HF_MODEL_DIR" ]; then
+      echo "[bootstrap] ③ S3 스테이징 업로드 → $S3_LLM_CACHE"
+      aws s3 sync "/opt/hf-cache/hub/$HF_MODEL_DIR/" "$S3_LLM_CACHE" --only-show-errors \
+        && echo "[bootstrap] S3 스테이징 완료 — 다음 부팅부터 캐시 사용" \
+        || echo "[bootstrap] WARN: S3 업로드 실패 (IAM s3:PutObject 확인) — 동작에는 지장 없음"
+    fi
+  fi
+
+  if [ "$SERVING_ENGINE" = "vllm" ]; then
+    /usr/local/bin/use_vllm.sh
+    echo "[bootstrap] serving_engine=vllm — 엔드포인트: http://<ip>:${vllm_port}/v1 (로딩 수 분)"
+  else
+    echo "[bootstrap] serving_engine=both — 부팅은 Ollama. vLLM 전환: sudo use_vllm.sh (가중치 캐시됨)"
+  fi
+fi
+
+# ---- 5) (옵션) 임베딩 비교 실험 환경 ---------------------------------------
+# LLM(Ollama)과 별개 워크로드. Python venv + FlagEmbedding/ST + 코드/KB 번들(S3).
+# 실행은 온디맨드: SSM 접속 후 `run_embedding.sh`.
+if [ "${enable_embedding}" = "true" ]; then
+  echo "[bootstrap] embedding env 설정 시작"
+  EXP_DIR=/opt/agent_service
+  mkdir -p "$EXP_DIR"
+  # 코드+KB 번들 sync (model 버킷 read 권한으로 커버) → src/... 구조 복원
+  aws s3 cp "${bundle_s3_uri}" /tmp/embed_bundle.tar.gz --only-show-errors
+  tar -xzf /tmp/embed_bundle.tar.gz -C "$EXP_DIR"
+  # Python venv + 의존성 (Linux는 torch가 CUDA 빌드로 자동 설치됨)
+  apt-get update -y && apt-get install -y python3-venv
+  python3 -m venv "$EXP_DIR/.venv"
+  "$EXP_DIR/.venv/bin/pip" install -q --upgrade pip
+  "$EXP_DIR/.venv/bin/pip" install -q FlagEmbedding sentence-transformers "qdrant-client>=1.10" pyyaml
+  # 임베딩 모델 HF 캐시 복원 (S3에 있으면 — bge-m3 등 HF 재다운로드 회피, 로딩 가속)
+  mkdir -p /root/.cache/huggingface/hub
+  aws s3 sync "${hf_cache_s3_uri}" /root/.cache/huggingface/hub/ --only-show-errors || true
+  # 실험 파라미터 env (러너가 source)
+  cat >"$EXP_DIR/exp.env" <<EOF
+RESULTS_S3="${results_s3_uri}"
+EMBED_MODELS_DEFAULT="${embed_models}"
+EMBED_QWEN_DEFAULT="${embed_qwen_id}"
+VENV="$EXP_DIR/.venv"
+HF_CACHE="${hf_cache_s3_uri}"
+EOF
+  # 온디맨드 러너 (인자 없으면 exp.env 기본값 사용)
+  cat >/usr/local/bin/run_embedding.sh <<'RUNNER'
+#!/usr/bin/env bash
+set -euo pipefail
+source /opt/agent_service/exp.env
+MODELS="$${1:-$EMBED_MODELS_DEFAULT}"
+QWEN="$${2:-$EMBED_QWEN_DEFAULT}"
+cd /opt/agent_service
+echo "[run_embedding] models=$MODELS qwen=$QWEN"
+"$VENV/bin/python" -m src.agent_service.benchmarks.compare_embed_models \
+  --models "$MODELS" --qwen-id "$QWEN" \
+  --report /opt/agent_service/model_compare_report.md \
+  --dump   /opt/agent_service/model_compare_results.json
+aws s3 cp /opt/agent_service/model_compare_report.md    "$RESULTS_S3" --only-show-errors
+aws s3 cp /opt/agent_service/model_compare_results.json "$RESULTS_S3" --only-show-errors
+echo "[run_embedding] 결과 업로드: $RESULTS_S3"
+# bge-m3 HF 캐시를 S3에 적재 (다음 부팅 가속 — sync라 이미 있으면 no-op)
+aws s3 sync /root/.cache/huggingface/hub/models--BAAI--bge-m3 "$HF_CACHE"models--BAAI--bge-m3 --only-show-errors 2>/dev/null || true
+RUNNER
+  chmod +x /usr/local/bin/run_embedding.sh
+  echo "[bootstrap] embedding env 준비 완료 — 실행: sudo run_embedding.sh"
+fi
+
+echo "[bootstrap] done $(date -u). test(LLM): curl http://<ip>:11434/api/generate -d '{\"model\":\"$OLLAMA_MODEL\",\"prompt\":\"hi\"}'"

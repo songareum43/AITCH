@@ -1,0 +1,14 @@
+{
+  "total": 30,
+  "kb_type": "process_knowledge",
+  "by_card_type": {
+    "sensor_definition": 30
+  },
+  "by_confidence_grade": {
+    "✅": 12,
+    "🔶": 18
+  },
+  "by_provenance": {
+    "data_dictionary": 30
+  }
+}

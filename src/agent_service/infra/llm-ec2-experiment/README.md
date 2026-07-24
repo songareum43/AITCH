@@ -1,0 +1,145 @@
+# LLM 실험용 GPU EC2 (Terraform)
+
+로컬 LLM을 올려 실험하기 위한 **일회성/stateless** GPU 스팟 인스턴스.
+모델은 S3에 두고 부팅 시 받아오며, **Ollama / vLLM** 으로 서빙한다. `terraform destroy` 한 번으로 전부 정리된다.
+
+## 구성
+
+| 항목 | 값 |
+|---|---|
+| 리전 | `ap-northeast-2` (서울) |
+| 인스턴스 | GPU **스팟** (기본 `g5.xlarge` A10G 24GB / 권장 `g6e.xlarge` L40S 48GB) — `deploy.yaml` D20, `one-time` 요청 |
+| AMI | Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 22.04) — 드라이버·CUDA·Docker·awscli 프리로드 |
+| 스토리지 | 루트 gp3만, `delete_on_termination=true` (stateless) |
+| 모델 | Ollama: S3 `/opt/models` sync 또는 레지스트리 pull · vLLM: HF 다운로드(`/opt/hf-cache`) |
+| 서빙 | `serving_engine` = **ollama**(`:11434`) / **vllm**(`:8000`) / **both** |
+| 접속 | SSM Session Manager(키페어 불필요) + 선택적 SSH |
+
+## 서빙 엔진 선택 (`serving_engine`) — C4-3 / D21 검증
+
+| 값 | 동작 |
+|---|---|
+| `ollama` (기본) | 기존 경로. Ollama만 설치·기동 |
+| `vllm` | vLLM(공식 Docker)만 기동. `vllm_model` 기본 = `Qwen/Qwen3.6-35B-A3B-FP8` |
+| `both` | 둘 다 설치 + **가중치 사전 다운로드**. 부팅은 Ollama, `sudo use_vllm.sh` 로 전환 |
+
+> **`both` 가 순차 전환인 이유**: L40S 48GB 에 FP8 35B(~35GB) + Ollama Q4(~20GB) **동시 적재 불가**.
+> 같은 박스·같은 GPU 에서 **순차 측정**해야 공정한 비교가 된다.
+
+```bash
+# 엔진 전환 (SSM 접속 후)
+sudo use_vllm.sh     # Ollama 중지 → vLLM 기동 (가중치는 부팅 때 캐시됨 → 즉시)
+sudo use_ollama.sh   # vLLM 중지 → Ollama 기동
+
+# 비교 측정 (노트북에서 두 엔드포인트로)
+python -m src.agent_service.benchmarks.compare_serving_engines \
+  --vllm-url http://<ip>:8000 --storm-size 8 --report bench.md
+```
+
+- **FP8/AWQ**: `g6e`(L40S, Ada)는 FP8 HW 지원 → 공식 FP8 권장. `g5`(A10G)는 FP8 불가 → AWQ 대안으로 `vllm_model` 교체.
+- **guided_json**(D13)은 요청 단위 파라미터라 서버는 기본 기동으로 충분하다.
+
+인스턴스에는 상태를 남기지 않는다. 모델·설정은 전부 S3(모델)와 TF(인프라)가 소스.
+
+## 사전 준비
+
+1. Terraform ≥ 1.5, AWS 자격증명(`aws configure` 또는 env var).
+2. 모델을 S3에 업로드. Ollama가 읽을 형태 중 하나:
+   - `Modelfile` + `*.gguf` (권장) → 부팅 시 `ollama create`
+   - `*.gguf` 만 → 자동 `Modelfile.auto` 생성 후 create
+   - 둘 다 없으면 `ollama pull <ollama_model_name>` 시도
+   ```bash
+   aws s3 cp ./my-model.gguf s3://aitch-agent-service/models/
+   aws s3 cp ./Modelfile     s3://aitch-agent-service/models/
+   ```
+
+## 사용
+
+```bash
+cd src/agent_service/infra/llm-ec2-experiment
+cp terraform.tfvars.example terraform.tfvars   # 값 채우기 (버킷, allowed_cidr=본인IP/32)
+
+terraform init
+terraform plan
+terraform apply
+
+# 부팅(모델 sync + ollama create)은 수 분 소요. 로그 확인:
+aws ssm start-session --target $(terraform output -raw instance_id) --region ap-northeast-2
+#   sudo tail -f /var/log/llm-bootstrap.log
+
+# 준비되면 테스트:
+terraform output -raw test_command | bash
+```
+
+## 스팟 / 온디맨드 전환 (`use_spot`)
+
+기본은 **스팟**이다. 스팟은 AWS가 노는 용량을 빌려주는 것이라, 정가(온디맨드) 수요가
+생기면 **이유 없이 2분 예고 후 회수**된다. 부팅이 stateless(가중치는 S3)라 평소엔 스팟이 맞다.
+
+**단, 평가 라운드(약 20분)를 돌릴 때는 온디맨드로 올린다.**
+
+```bash
+terraform apply -var use_spot=false     # 측정용 — 회수 없음
+terraform apply                          # 평소 — 스팟(기본)
+
+terraform output purchase_mode           # 지금 어느 모드인지 확인
+```
+
+| | 스팟 | 온디맨드 |
+|---|---|---|
+| g6e.xlarge 시간당 | 약 $0.68 | 약 $1.86 |
+| 20분 측정 1회 | 약 $0.23 | 약 $0.62 |
+| 회수 | **언제든** | 없음 |
+
+> **2026-07-21 실측** — 평가 라운드6 도중 `Server.SpotInstanceTermination` 으로 회수되어
+> 마지막 4건이 전부 tool fallback 으로 기록됐다. 당시 시세($0.678)는 상한($1.86 = 온디맨드가)의
+> 1/3 이었으므로 **가격 축출이 아니라 용량 회수**이고, 우리가 통제할 수 있는 변수가 아니다.
+> 회수 자체를 막는 방법은 온디맨드뿐이다 (`persistent` 스팟은 재기동만 해줄 뿐,
+> 새 IP + 부트스트랩 수 분이라 측정이 끊기는 건 동일).
+>
+> 러너 쪽 방어는 별도로 들어가 있다 — `eval_supervisor` 는 실측 시작 전 `/v1/models` 를
+> 확인하고 죽어 있으면 시작하지 않으며(`_preflight`), 중단된 라운드는 `--resume` 으로 잇는다.
+
+## 임베딩 비교 실험 (같은 박스에서 LLM과 병행)
+
+LLM(Ollama)과 **별개 워크로드**다 — Python 하네스(`compare_embed_models.py`)로 bge-m3·KORPatent·Qwen3를 벡터 생성·채점(hit@K·MRR·속도). 같은 GPU 박스에 환경만 얹어두고 온디맨드로 돌린다.
+
+**VRAM (비용 고려)**: 벤치는 **g5(24GB)로 충분** — Qwen-8B 임베딩도 단독이면 16GB라 g5에 적재됨.
+`g6e`(48GB)는 **오직 Qwen3-8B 임베딩을 채택 + LLM 30B와 동시 적재**할 때만 필요. 임베딩이 bge-m3/KORPatent(~1GB)면 LLM과 g5 동시도 OK → **Qwen 부적합 판정 시 g5로 운영(비용↓)**.
+
+```bash
+# 1) 코드+KB 번들을 S3에 올린다 (EC2가 GitHub 없이 받도록). apply 전에 1회.
+./make_bundle.sh aitch-agent-service     # → s3://.../bundles/agent_service_embed.tar.gz
+
+# 2) terraform.tfvars 에 enable_embedding=true (+ 필요시 instance_type="g6e.xlarge") 후 apply
+terraform apply
+
+# 3) 부팅 완료 후(venv+deps 설치 수 분) SSM 접속해 실행
+aws ssm start-session --target $(terraform output -raw instance_id) --region ap-northeast-2
+#   sudo run_embedding.sh                                   # tfvars 기본 모델셋
+#   sudo run_embedding.sh "bge_m3_hybrid,korpatent" ""      # 일부만
+#   sudo run_embedding.sh "qwen3" "Qwen/Qwen3-Embedding-8B" # Qwen만
+
+# 4) 결과는 S3(results/)에 업로드됨: model_compare_report.md (정확도·속도·오답 예시) + results.json
+```
+
+- 모델은 부팅/실행 시 **HuggingFace에서 직접 다운로드**(bge-m3 2GB·Qwen3-8B 16GB). 반복 실험이면 S3 캐싱을 별도로 붙이는 게 빠름.
+- IAM은 `results/` 프리픽스에만 **write**를 받고(결과 업로드), 나머지는 read-only 유지.
+
+## 정리 (깔끔한 destroy)
+
+```bash
+terraform destroy
+```
+- 스팟 요청은 `one-time` + `terminate` → 잔여 요청/좀비 인스턴스 없음.
+- 루트 EBS는 종료 시 삭제, 별도 볼륨 없음.
+- IAM 역할/프로필/SG 전부 TF 소유 → 함께 삭제.
+- **모델 S3 버킷은 기본적으로 삭제하지 않는다**(기존 버킷 참조). TF가 만들게 하려면 `create_model_bucket=true`(이 경우 `force_destroy`로 destroy 시 버킷·모델 함께 삭제됨 — 주의).
+
+## 비용 메모
+- 스팟이라 온디맨드 대비 60~70%↓지만, 중단(interruption) 시 인스턴스가 사라지고 재적용하면 IP가 바뀔 수 있다(stateless 설계라 안전).
+- 실험이 끝나면 반드시 `destroy` 또는 콘솔에서 종료. 방치 시 GPU 인스턴스는 비용이 크다.
+
+## 보안
+- `allowed_cidr`는 반드시 `본인IP/32`로. `0.0.0.0/0`로 11434를 여는 것은 금지(Ollama는 인증이 없다).
+- IMDSv2 강제, IAM은 해당 버킷 read-only + SSM 최소 권한.

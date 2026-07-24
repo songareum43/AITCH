@@ -1,0 +1,11 @@
+# Terraform 로컬 상태·민감값
+*.tfstate
+*.tfstate.*
+.terraform/
+.terraform.lock.hcl
+terraform.tfvars
+tfplan
+*.tfplan
+crash.log
+override.tf
+override.tf.json

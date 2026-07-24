@@ -12,35 +12,39 @@ retrain_lean85.py — lean-85 재학습 CLI (운영 SOP 진입점)
 """
 import argparse
 import json
+import logging
 
 import pandas as pd
 
 import lean85_pipeline as lp
+
+logger = logging.getLogger(__name__)
 
 
 def main():
     ap = argparse.ArgumentParser(description="lean-85 재학습")
     ap.add_argument("--data", default=None, help="누적 raw 트레이스 CSV (기본: train_data.csv 자동 탐색)")
     ap.add_argument("--pm-log", default=None, help="pm_log.json 경로 (기본: 프로젝트 루트 자동 탐색)")
-    ap.add_argument("--out", default="models", help="모델 버전 저장 폴더 (기본: handoff_lean85/models)")
+    ap.add_argument("--out", default=None, help="모델 저장 폴더 (기본: params.yaml lean85.model_store_dir = models/c65_predictor/v2_lean85)")
     ap.add_argument("--tag", default=None, help="버전 태그 (예: weekly, postPM)")
     ap.add_argument("--acceptance", action="store_true", help="재학습 후 B2′ 수용검사 실행")
     a = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
 
     data_p = a.data or lp.find_file("train_data.csv")
     pm_p = a.pm_log or lp.find_file("pm_log.json")
-    print(f"[1/3] 데이터 로드: {data_p}")
+    logger.info("[1/3] 데이터 로드: %s", data_p)
     raw = pd.read_csv(data_p)
-    print(f"      rows={len(raw):,} | pm_log={pm_p}")
+    logger.info("      rows=%s | pm_log=%s", f"{len(raw):,}", pm_p)
 
-    print("[2/3] 피처 빌드 + 재학습 (동결 파라미터)")
+    logger.info("[2/3] 피처 빌드 + 재학습 (동결 파라미터)")
     vdir, model, mani = lp.retrain(raw, pm_p, out_dir=a.out, tag=a.tag)
-    print(f"      웨이퍼 {mani['n_wafers_train']:,} | 기간 {mani['train_period'][0][:10]}"
-          f" ~ {mani['train_period'][1][:10]}")
-    print(f"      저장: {vdir}")
+    logger.info("      웨이퍼 %s | 기간 %s ~ %s", f"{mani['n_wafers_train']:,}",
+                mani["train_period"][0][:10], mani["train_period"][1][:10])
+    logger.info("      저장: %s", vdir)
 
     if a.acceptance:
-        print("[3/3] B2′ 수용검사 (기대 99.840±0.5)")
+        logger.info("[3/3] B2′ 수용검사 (기대 99.840±0.5)")
         lean, params, rounds = lp.load_frozen()
         table = lp.build_wafer_table(raw, pm_p, lean)
         acc = lp.walkforward_acceptance(table, lean, params, rounds)
@@ -48,10 +52,10 @@ def main():
         json.dump(mani, open(vdir / "manifest.json", "w", encoding="utf-8"),
                   ensure_ascii=False, indent=2)
     else:
-        print("[3/3] 수용검사 생략 (--acceptance 로 실행 가능)")
+        logger.info("[3/3] 수용검사 생략 (--acceptance 로 실행 가능)")
 
-    print("\n완료. 예측:")
-    print(f"  python predict_lean85.py --model \"{vdir}\" --data <신규_X.csv>")
+    logger.info("\n완료. 예측:")
+    logger.info('  python predict_lean85.py --model "%s" --data <신규_X.csv>', vdir)
 
 
 if __name__ == "__main__":
