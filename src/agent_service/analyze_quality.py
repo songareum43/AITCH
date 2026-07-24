@@ -17,12 +17,16 @@ eval_supervisor.py 가 남긴 supervisor_results_<tag>.jsonl 을 읽어, 지금�
     python -m src.agent_service.analyze_quality --path notes/eval/supervisor_results_round8.jsonl
 
 정합 검증(2026-07-23): R8 손측정 = 정답옵션 conf 1위 아님 10/22 · 카드0장 0/22 · manual 매뉴얼근거 21/22.
+③-C 재정의(2026-07-24): 구 지표는 `[KB` 문자열 유무만 봐 **건강한 리포트를 병으로 셌다**
+    (출처 태그는 필수라 항상 있음 — fewshot3 25/25 는 오탐). "정비를 제안했는데 변별 신호를
+    못 댔나"로 교체. 같은 라운드 재측정 시 값이 크게 낮아지는 것이 정상이다.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections import Counter
 from pathlib import Path
@@ -46,9 +50,39 @@ REVERSIBILITY: dict[str, str] = {
 }
 REV_ORDER = ("불가역", "가역", "무개입")
 
-# ③ manual 근거의 비변별성 근사 탐지: 매뉴얼 존재 자체를 근거로 든 [KB] 라인.
-#   "뭘 찾아도 항상 뭔가 찾아준다"(§4) — 완벽 탐지가 아니라 근사. 판정 규칙은 멘토/후속에서 확정.
-_KB_TAG = "[KB"
+# --- ③-C 변별 신호 탐지 (2026-07-24 재정의) -------------------------------------
+# 구 정의는 rationale 에 `[KB` 문자열이 있으면 "매뉴얼-존재 근거"로 셌다 → **건강한 리포트를
+#   병으로 셌다**. 출처 태그 병기는 Evidence Card 규칙상 필수라 정상 리포트에도 항상 있고,
+#   실측(fewshot3)에서 LLM 은 오히려 "'항목 존재'는 정비 근거가 아니다 [KB]"라고 옳게 쓰면서도
+#   25/25 로 걸렸다. 문구를 쫓는 대신 **행동과 근거의 불일치**를 잰다:
+#       정비를 제안했는데(action≠null) 변별 신호(급변·anomaly)를 근거로 대지 못했나.
+# 변별 신호 = 판정 트리 STEP 1-A 가 ①(정비)을 가르는 기준. "매뉴얼에 항목이 있다"는 대부분
+#   센서에 존재하므로 변별력이 없다(라이브러리 §4).
+_DISCRIMINATING = ("N1", "CRITICAL", "급변", "anomaly", "spike")
+# 부정 문맥("급변 없음"·"anomaly 미동반")은 신호가 **있다**는 뜻이 아니다. rationale 은
+#   "① … ② … ③ …" 절 나열이라 절 단위로 끊어 판정한다 (제안하면서 부재를 적은 모순도 포착).
+_CLAUSE_SPLIT = re.compile(r"[①②③④⑤⑥]")
+_NEGATIONS = ("없", "미동반", "부재", "아님", "불가", "약함", "낮음")
+
+
+def _proposed_maintenance(report: dict[str, Any]) -> bool:
+    """이 manual 리포트가 정비를 **제안**했나 (물러선 것과 구분).
+
+    `action` 이 정본이지만 2026-07-24 이전 저장본에는 그 필드가 없다 → `escalate_reason`
+    부재로 대체한다. 프롬프트 §3 규칙1 이 "제안 못 하면 action=null + escalate_reason 기재"를
+    강제하므로 둘은 사실상 배타다 (구 라운드 소급 분석용 폴백 — 신규 라운드는 action 사용).
+    """
+    if "action" in report:
+        return bool(report.get("action"))
+    return not (report.get("escalate_reason") or "").strip()
+
+
+def cites_discriminating(rationale: Optional[str]) -> bool:
+    """급변(N1/CRITICAL)·anomaly 를 **있다**고 인용한 절이 하나라도 있나."""
+    for clause in _CLAUSE_SPLIT.split(rationale or ""):
+        if any(t in clause for t in _DISCRIMINATING) and not any(n in clause for n in _NEGATIONS):
+            return True
+    return False
 
 
 def results_path(tag: Optional[str], path: Optional[str]) -> Path:
@@ -122,14 +156,18 @@ def evidence_quality(scored: list[dict]) -> None:
     for r in b_zero:
         print(f"       {r['alert_id']} ({r['sup_verdict_answer']})")
 
-    # C. manual 근거가 '매뉴얼 존재'뿐 (비변별 근거 — 근사 탐지)
-    c_hollow = [r for r in hits
-                if any(t["option_type"] == "manual_option" and _KB_TAG in (t.get("rationale") or "")
-                       for t in r.get("tool_reports", []))]
-    print(f"\n  C. manual 리포트가 [KB] 매뉴얼-존재 근거 사용 : {len(c_hollow)}/{n}  "
-          f"(≈ 근사 — 변별력 0 신호)")
-    print("     ⚠️ 정규식 근사다. '매뉴얼에 항목이 있다'는 것 자체는 근거가 아님(§4) — "
-          "판정 규칙 확정은 멘토/후속.")
+    # C. 변별 신호 없이 정비를 제안했나 (매뉴얼 '항목 존재'만으로 미는 패턴 — §4)
+    #    분모 = 정비를 **제안한** manual 리포트. 물러선 리포트(action=null)는 대상이 아니다.
+    proposed = [(r, t) for r in hits for t in r.get("tool_reports", [])
+                if t.get("option_type") == "manual_option" and _proposed_maintenance(t)]
+    c_hollow = [(r, t) for r, t in proposed if not cites_discriminating(t.get("rationale"))]
+    denom = len(proposed)
+    print(f"\n  C. 변별 신호 없이 정비 제안     : {len(c_hollow)}/{denom}  "
+          f"← 0 이어야 건강 (분모=정비 제안한 manual)")
+    for r, t in c_hollow:
+        basis = f"action={t['action']!r}" if "action" in t else "action 미저장(escalate_reason 폴백)"
+        print(f"       {r['alert_id']}: {basis} conf={t.get('confidence')}")
+    print("     ※ 급변(N1/CRITICAL)·anomaly 를 '있다'고 인용했는지로 판정 — 절 단위 부정 문맥 제외.")
 
 
 # --- ② 오답의 방향 (틀린 건 기준) ------------------------------------------------
