@@ -76,6 +76,33 @@ def request_type_for(option: Optional[str]) -> str:
     return "disposition" if option == "manual_option" else "correction"
 
 
+MODIFIED_FIELD_MAP = {"center": "center_modified", "ucl": "ucl_modified", "lcl": "lcl_modified"}
+
+
+def resolve_modified_fields(option: Optional[str], modified_value: Any) -> dict:
+    """modify 수정값 → limit_corrections `*_modified` 컬럼 dict (B5-1 필드규칙 안ⓐ, 2026-07-23).
+
+    limit_option 한정. 스칼라 = center 수정(sigma 그룹), dict = {center|ucl|lcl: 절대값}
+    (분위수 그룹 경계 직접·부분 수정). 미지 키·비수치는 무시+경고 — 구조 가드는 B Layer1 몫.
+    recipe_option 수정값의 DB 반영은 B5-4 후속 — 빈 dict 반환(페이로드 정보성 전달만).
+    """
+    if option != "limit_option" or modified_value is None:
+        return {}
+    if isinstance(modified_value, (int, float)) and not isinstance(modified_value, bool):
+        return {"center_modified": float(modified_value)}
+    if isinstance(modified_value, dict):
+        out = {}
+        for k, v in modified_value.items():
+            col = MODIFIED_FIELD_MAP.get(k)
+            if col is None or isinstance(v, bool) or not isinstance(v, (int, float)):
+                log.warning(f"modify 수정값 필드 무시 (미지 키/비수치): {k}={v!r}")
+                continue
+            out[col] = float(v)
+        return out
+    log.warning(f"modify 수정값 형식 미지원 — DB 미기입 (스칼라/dict만): {type(modified_value).__name__}")
+    return {}
+
+
 def build_correction_payload(incident_id: str, option: Optional[str],
                              report: Optional[dict] = None, modified_value: Any = None) -> dict:
     """CorrectionApplied(fdc.correction) 페이로드 (계약 §6). 값은 승인된 리포트(LIM/RCP)에서 매핑,
@@ -93,7 +120,7 @@ def build_correction_payload(incident_id: str, option: Optional[str],
                "correction_id": None,                           # limit형 — limit_corrections PK (B apply_approved 참조, 2026-07-21)
                "parameter_id": None, "delta_pct": None,         # recipe형
                "recipe_correction_id": None,                    # recipe형 — recipe_corrections PK (대칭)
-               "value_proposed": modified_value}                # 수정 승인 시 엔지니어 값 우선
+               "value_proposed": modified_value}                # 정보성(표시·감사) — B 적용 정본은 limit_corrections.*_modified (COALESCE, B5-1 필드규칙 2026-07-23)
     if ctype == "limit":
         la = report.get("limit_analysis") or {}
         payload["sensor"] = la.get("sensor")
@@ -214,6 +241,21 @@ class ApprovalStore:
                                 "WHERE incident_id = %s", (new_lifecycle, incident_id))
             return True
 
+    def write_modified_fields(self, correction_id: str, fields: dict) -> bool:
+        """modify 수정값을 limit_corrections `*_modified`에 기입 — **발행 전 커밋** (순서 규약).
+
+        B `apply_approved`가 COALESCE(수정,원안)으로 읽는 적용 정본 자리 (B5-1 필드규칙 안ⓐ).
+        원안(*_after)은 불변. 멱등(같은 값 재기입 무해). 대상 행 없으면 False → 호출측 fail-closed.
+        """
+        cols = [c for c in fields if c in {"center_modified", "ucl_modified", "lcl_modified"}]
+        if not cols:
+            return False
+        sets = ", ".join(f"{c} = %s" for c in cols)   # cols = 화이트리스트 통과분만 (인젝션 불가)
+        with self._txn() as cur:
+            cur.execute(f"UPDATE limit_corrections SET {sets} WHERE correction_id = %s",
+                        tuple(fields[c] for c in cols) + (correction_id,))
+            return cur.rowcount > 0
+
 
 # ===========================================================================
 # 노드 로직 — (state, store, emit) 시그니처, 단위 테스트 대상.
@@ -282,16 +324,34 @@ def gate_parse(state: ApprovalState, resume_value: Optional[dict]) -> dict:
 
 
 def apply_correction(state: ApprovalState, store, emit) -> dict:
-    """approve/modify — [판정+actioned] 원자 커밋 후 옵션별 적용 신호 발행."""
+    """approve/modify — [수정값 선기입(modify)] → [판정+actioned 원자 커밋] → 적용 신호 발행.
+
+    순서 규약 (B5-1 필드규칙, 2026-07-23): `*_modified` 기입 커밋이 fdc.correction 발행보다
+    **반드시 앞** — 뒤집히면 B가 원안을 적용하는 레이스. 여기선 판정 커밋보다도 앞에 두어
+    기입 실패 시 PENDING 유지(fail-closed) → 엔지니어 재시도 가능.
+    """
     inc = state["incident_id"]
     action = state.get("decision", "approve")
+    report = state.get("report") or {}
+    option = report.get("selected_option")
+    if action == "modify":
+        fields = resolve_modified_fields(option, state.get("modified_value"))
+        if fields:
+            cid = (report.get("limit_analysis") or {}).get("correction_id")
+            writer = getattr(store, "write_modified_fields", None)
+            if writer is None:
+                log.warning("store가 write_modified_fields 미지원 — 수정값 DB 미기입 (구형 stub 호환, 페이로드만)")
+            elif not cid:
+                log.error(f"modify인데 correction_id 부재 — 발행 중단 (fail-closed, PENDING 유지): {inc}")
+                return {"result": {"blocked": "modify without correction_id"}}
+            elif not writer(cid, fields):
+                log.error(f"수정값 기입 실패 — 발행 중단 (fail-closed, PENDING 유지·재시도 가능): {cid}")
+                return {"result": {"blocked": "modified_fields write failed"}}
     if not store.commit_decision(inc, action, state.get("modified_value"), state.get("reason"),
                                  state.get("approver"), state.get("approver_role"),
                                  new_lifecycle="actioned"):
         log.info(f"이미 판정됨 — apply 스킵 (멱등): {inc}")
         return {"result": {"skipped": "already decided"}}
-    report = state.get("report") or {}
-    option = report.get("selected_option")
     target = apply_target(option)
     payload = build_correction_payload(inc, option, report=report, modified_value=state.get("modified_value"))
     event = "CorrectionApplied" if target.get("topic") == "fdc.correction" else target.get("event", "Applied")

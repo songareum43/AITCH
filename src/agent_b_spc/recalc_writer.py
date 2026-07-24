@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from src.agent_b_spc.recalc_engine import EPS, STATUS_AUTO_APPLIED, STATUS_PROPOSED, TRIGGER_PERIODIC
+from src.agent_b_spc.recalc_engine import EPS, STATUS_AUTO_APPLIED, STATUS_PROPOSED
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +120,7 @@ def _insert_correction(conn, proposal, cur, status, version_after, now):
         "center_before": cur["center"], "center_after": proposal.new_center,
         "ucl_after": proposal.new_ucl, "lcl_after": proposal.new_lcl,
         "delta_pct": _delta_pct(cur["center"], proposal.new_center),
-        "delta_sigma": proposal.delta_sigma, "trigger_type": TRIGGER_PERIODIC,
+        "delta_sigma": proposal.delta_sigma, "trigger_type": proposal.trigger_type,  # 결정5(B6-3-b)
         "calc_window_n": proposal.n_used, "status": status, "effective_from": now,
     }
     for _ in range(_SEQ_MAX_RETRY):
@@ -163,7 +163,7 @@ def apply_auto(conn, proposal) -> None:
         "center": proposal.new_center, "sigma": proposal.new_sigma,
         "ucl": proposal.new_ucl, "lcl": proposal.new_lcl, "k_sigma": cur["k_sigma"],
         "q_low": cur["q_low"], "q_high": cur["q_high"],       # quantile이면 승계, sigma면 NULL
-        "calc_window_n": proposal.n_used, "trigger_type": TRIGGER_PERIODIC,
+        "calc_window_n": proposal.n_used, "trigger_type": proposal.trigger_type,  # 결정5(B6-3-b)
         "effective_from": now,
     })
     # ④ 이력 (status=AUTO_APPLIED, delta_sigma 기록)

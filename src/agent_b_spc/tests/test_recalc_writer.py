@@ -49,18 +49,19 @@ def _db_available() -> bool:
         return False
 
 
-def _auto(new_center=103.0, method="sigma", new_ucl=None, new_lcl=None, new_sigma=10.0):
+def _auto(new_center=103.0, method="sigma", new_ucl=None, new_lcl=None, new_sigma=10.0,
+          trigger_type="periodic"):
     return RecalcProposal(
-        group_key=_GK, decision="auto_applied", method=method, trigger_type="periodic",
+        group_key=_GK, decision="auto_applied", method=method, trigger_type=trigger_type,
         n_used=500, new_center=new_center,
         new_ucl=new_ucl if new_ucl is not None else new_center + K * new_sigma,
         new_lcl=new_lcl if new_lcl is not None else new_center - K * new_sigma,
         new_sigma=new_sigma, delta_sigma=0.3, status="AUTO_APPLIED")
 
 
-def _proposed(new_center=106.0):
+def _proposed(new_center=106.0, trigger_type="periodic"):
     return RecalcProposal(
-        group_key=_GK, decision="needs_approval", method="sigma", trigger_type="periodic",
+        group_key=_GK, decision="needs_approval", method="sigma", trigger_type=trigger_type,
         n_used=500, new_center=new_center, new_ucl=new_center + 30, new_lcl=new_center - 30,
         new_sigma=10.0, delta_sigma=0.6, status="PROPOSED")
 
@@ -280,6 +281,62 @@ def test_active_unique_constraint_rejects_two_active():
                     "m": "sigma", "c": 105.0, "sg": 10.0, "u": 135.0, "l": 75.0, "k": K,
                     "ql": None, "qh": None, "tt": "periodic", "a": True})
             sp.rollback()
+        finally:
+            trans.rollback()
+
+
+# ── trigger_type 파라미터화 (B6-3-b 결정5 — 'incident' 재수립 승계) ──────────
+
+@pytest.mark.skipif(not _db_available(), reason="DATABASE_URL 미접속 — 통합테스트 skip")
+def test_record_proposed_carries_incident_trigger_type():
+    """결정5: needs_approval proposal의 trigger_type='incident'가 이력에 그대로 기록된다.
+
+    establish_group(재수립)은 trigger_type='incident'로 record_proposed를 탄다. writer가
+    TRIGGER_PERIODIC 하드코딩이면 firm이 'incident'으로 안 남아 reset_ref 마커·감사가 어긋남.
+    """
+    engine = make_engine()
+    with engine.connect() as conn:
+        trans = conn.begin()
+        try:
+            _seed_initial(conn, center=100.0)
+            rw.record_proposed(conn, _proposed(new_center=150.0, trigger_type="incident"))
+            corr = _corr(conn)
+            assert len(corr) == 1
+            assert corr[0]["trigger_type"] == "incident"       # 하드코딩이면 'periodic' → RED
+        finally:
+            trans.rollback()
+
+
+@pytest.mark.skipif(not _db_available(), reason="DATABASE_URL 미접속 — 통합테스트 skip")
+def test_record_proposed_periodic_still_periodic():
+    """무회귀: 정기 경로(trigger_type='periodic')는 그대로 'periodic' 기록."""
+    engine = make_engine()
+    with engine.connect() as conn:
+        trans = conn.begin()
+        try:
+            _seed_initial(conn, center=100.0)
+            rw.record_proposed(conn, _proposed(new_center=106.0))   # 기본 periodic
+            assert _corr(conn)[0]["trigger_type"] == "periodic"
+        finally:
+            trans.rollback()
+
+
+@pytest.mark.skipif(not _db_available(), reason="DATABASE_URL 미접속 — 통합테스트 skip")
+def test_apply_auto_carries_proposal_trigger_type():
+    """결정5: apply_auto도 proposal.trigger_type 승계 — control_limits·이력 둘 다.
+
+    apply_auto는 정기 자동 경로라 통상 'periodic'이나, :166 하드코딩 제거로 proposal 값을
+    따르게 해 정합화(무회귀: 기본 periodic 유지는 기존 test가 커버).
+    """
+    engine = make_engine()
+    with engine.connect() as conn:
+        trans = conn.begin()
+        try:
+            _seed_initial(conn, center=100.0, sigma=10.0)
+            rw.apply_auto(conn, _auto(new_center=103.0, trigger_type="incident"))
+            v2 = next(r for r in _rows(conn) if r["limit_version"] == "v2")
+            assert v2["trigger_type"] == "incident"            # :166 하드코딩이면 'periodic' → RED
+            assert _corr(conn)[0]["trigger_type"] == "incident"
         finally:
             trans.rollback()
 

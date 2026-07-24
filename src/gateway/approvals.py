@@ -22,8 +22,17 @@ def validate_decision(body: dict) -> dict:
         raise ValueError(f"action must be one of {sorted(VALID_ACTIONS)} (got {action!r})")
     if not body.get("approver"):
         raise ValueError("approver required (감사 추적, 헌법 1-1)")
-    if action == "modify" and body.get("modified_value") is None:
-        raise ValueError("modify requires modified_value")
+    if action == "modify":
+        mv = body.get("modified_value")
+        if mv is None:
+            raise ValueError("modify requires modified_value")
+        if isinstance(mv, bool) or not isinstance(mv, (int, float, dict)):
+            raise ValueError("modified_value는 숫자(center 절대값) 또는 {center|ucl|lcl: 숫자} (B5-1 필드규칙)")
+        if isinstance(mv, dict):
+            bad = [k for k, v in mv.items()
+                   if k not in ("center", "ucl", "lcl") or isinstance(v, bool) or not isinstance(v, (int, float))]
+            if bad:
+                raise ValueError(f"modified_value 허용 키 center/ucl/lcl·값 숫자만: {bad}")
     if action == "reject" and not body.get("reason"):
         raise ValueError("reject requires reason (거부 사유 필수 — 엔지니어 주도)")
     payload = {"action": action, "approver": body.get("approver"),
@@ -48,7 +57,8 @@ def fetch_pending(conn) -> list:
         cur.execute(
             """
             SELECT ar.incident_id, i.chamber_id, ar.request_type, ar.selected_option,
-                   ar.requested_at, i.priority_score, i.severity_max
+                   ar.requested_at, i.priority_score, i.severity_max,
+                   ar.original_value
               FROM approval_records ar
               JOIN incidents i ON i.incident_id = ar.incident_id
              WHERE ar.status = 'PENDING'
