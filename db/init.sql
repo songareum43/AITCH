@@ -150,6 +150,9 @@ CREATE TABLE IF NOT EXISTS limit_corrections (
     center_after    FLOAT,
     ucl_after       FLOAT,
     lcl_after       FLOAT,
+    center_modified FLOAT,                          -- 수정 승인(modify) 엔지니어 보정값 (B5-1 필드규칙 안ⓐ 2026-07-23, 헌법 3-2 ALTER ADD): 원안(*_after) 불변, B apply는 COALESCE(수정,원안). sigma 그룹=center만 수정→밴드 재산출
+    ucl_modified    FLOAT,                          -- 분위수(KEEP*) 그룹 전용 — 경계 직접·부분 수정 (NULL=해당 없음)
+    lcl_modified    FLOAT,
     delta_pct       FLOAT,
     delta_sigma     FLOAT,                          -- 이동량 σ 단위 (2026-07-16 추가 — B4-3, 헌법 3-2 ALTER ADD): 재산정 시점 σ로 환산 저장(B 엔진 산출값), 사이클 누적 = Σ delta_sigma ≤ A3 1.0σ. delta_pct(%)는 그룹별 σ/center 환산율이 달라 사후 역산 불가(σ_ref 미보존·분위수 그룹은 σ 부재) — "트립미터에 km·마일 혼재" 문제
     trigger_type    VARCHAR(16)   NOT NULL DEFAULT 'incident',  -- incident / qual / periodic (정기 자동 리캘리브레이션 — 멘토 확인)
