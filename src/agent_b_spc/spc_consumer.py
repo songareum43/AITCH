@@ -600,8 +600,13 @@ class SpcConsumer:
     def _handle_correction(self, row: dict) -> bool:
         """승인된 limit correction을 control_limits에 적용 + 엔진 리로드.
 
-        반환 = 오프셋 커밋 여부. 성공·의도적 skip(recipe/correction_id 부재) → True(커밋),
-        apply 예외 → False(커밋 보류 → 재전달 재적용; `apply_approved` 멱등이라 안전) — ①(b).
+        반환 = 오프셋 커밋 여부. 성공·의도적 skip(recipe/correction_id 부재)·**APPLY_FAILED**
+        → True(커밋), apply **예외** → False(커밋 보류 → 재전달 재적용; `apply_approved` 멱등) — ①(b).
+
+        **수정승인 §7 — 적용여부(bool) 분기**: `apply_approved`가 False(APPLY_FAILED·no-op)면
+        **reload·firm 후속을 건너뛴다.** 안 그러면 firm 미적용인데 stale 관리선으로 후속(스냅샷·
+        Y·on_firm_established→NORMAL·verify)이 발화 → **잘못 졸업**. APPLY_FAILED status는 트랜잭션이
+        커밋하고 오프셋도 커밋(재시도 X — 영구 불량). DB 예외만 return False(rollback+재시도).
         """
         if row.get("correction_type") != "limit":  # recipe = 시뮬레이터 몫 → skip
             return True
@@ -612,17 +617,18 @@ class SpcConsumer:
         try:
             chamber, trigger = None, None
             with self.engine.begin() as conn:       # 한 트랜잭션 (commit=begin, apply "commit=호출자")
-                apply_approved(conn, cid)           # 관리선 갱신 + PROPOSED→APPROVED_APPLIED (멱등)
-                if self.provisional is not None:    # B6-3-c — firm 후속 게이트용(가한계 배선 시만)
+                applied = apply_approved(conn, cid)  # 적용됨(True)/APPLY_FAILED·no-op(False)
+                if applied and self.provisional is not None:  # firm 후속 게이트용(적용 성공 시만)
                     r = conn.execute(text(          # 챔버 + trigger_type(#4 오트리거 방지)
                         "SELECT chamber_id, trigger_type FROM limit_corrections "
                         "WHERE correction_id = :cid"), {"cid": cid}).mappings().first()
                     if r is not None:
                         chamber, trigger = r["chamber_id"], r["trigger_type"]
-            limits, _ = control_limits_loader.load(self.engine)   # ③ 커밋 후 전체 리로드
-            self.reload_limits(limits)              # whitelist는 startup-only (운영 중 불변)
-            self._maybe_firm_followup(chamber, trigger)   # B6-3-c 결정6 — incident·AWAITING만
-            return True
+            if applied:                             # 미적용(APPLY_FAILED)이면 reload·후속 skip(§7)
+                limits, _ = control_limits_loader.load(self.engine)   # ③ 커밋 후 전체 리로드
+                self.reload_limits(limits)          # whitelist는 startup-only (운영 중 불변)
+                self._maybe_firm_followup(chamber, trigger)   # B6-3-c 결정6 — incident·AWAITING만
+            return True                             # 성공·APPLY_FAILED 둘 다 커밋(재시도 X)
         except Exception:                           # noqa: BLE001 — 루프 생존 (헌법 6-2)
             logger.exception("correction 적용 실패 — 커밋 보류(재전달 재시도): %s", cid)
             return False
