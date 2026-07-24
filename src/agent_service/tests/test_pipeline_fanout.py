@@ -385,6 +385,33 @@ def test_allowed_knobs_extracts_c_codes() -> None:
     assert R.allowed_knobs(None) == set()  # 재료 없음 → 빈 집합
 
 
+def test_allowed_knobs_admits_named_knob_temp_target() -> None:
+    """[2단계] 명명 손잡이 temp_target(BL8) 은 C코드가 없어도 인정 — 화이트리스트 등재.
+    옛 이름 temp_setpoint·미확정·오타는 여전히 제외(정합성만 열고 안전장치 유지)."""
+    from src.agent_service.app.tools import recipe as R
+
+    km = [
+        {"knob_param": "C1(RF_Power_Set)"},
+        {"knob_param": "temp_target"},       # 명명 손잡이 → 인정
+        {"knob_param": "temp_setpoint"},     # 옛 이름 → 여전히 제외
+        {"knob_param": "미확정"},             # 제외
+        {"knob_param": "temp_targett"},       # 오타 → 제외(정확 일치만)
+    ]
+    assert R.allowed_knobs(km) == {"C1", "temp_target"}
+
+
+def test_knob_guard_admits_temp_target_report() -> None:
+    """[2단계] parameter_id=temp_target 인 튜닝안은 강등되지 않고 통과 — 온도 튜닝 출구 개방.
+    (언제 이 출구로 보낼지 = SHAP C17 온도/레짐 판정은 프롬프트/트리 소관·멘토 확인 대기.)"""
+    from src.agent_service.app.tools import recipe as R
+
+    km = [{"knob_param": "temp_target"}, {"knob_param": "C1(RF_Power_Set)"}]
+    r = R.RecipeOption(report_id="RCP-T", confidence=0.7, rationale="r", uncertainty="u",
+                       parameter_id="temp_target", value_proposed=250.0,
+                       hypothesis="process_condition_shift")
+    assert R.enforce_knob_guard(r, km).parameter_id == "temp_target"  # 강등 안 됨
+
+
 def test_knob_guard_demotes_non_knob_sensor() -> None:
     """[2단계] parameter_id 가 허용 손잡이(화이트리스트)에 없으면 강등 → regime_signal."""
     from src.agent_service.app.tools import recipe as R

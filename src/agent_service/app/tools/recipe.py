@@ -225,20 +225,29 @@ def enforce_delta_guard(report: RecipeOption, max_pct: float) -> RecipeOption:
 
 
 # --- 2단계: 손잡이 가드 — 튜닝 대상이 진짜 조정 가능한 손잡이인지 검문 (규칙4, 헌법 1-1) ----
-# LLM 이 낸 parameter_id 가 knob_map 의 실제 손잡이 C코드에 없으면 강등한다(=레짐 신호).
+# LLM 이 낸 parameter_id 가 knob_map 의 실제 손잡이에 없으면 강등한다(=레짐 신호).
 # **화이트리스트 방식**: 데이터 종류를 완전히 파악하지 못해 "확실한 손잡이"만 knob_map 에
-#   등재했으므로(현 C1·C4·C5·C48·C41), 목록에 없는 센서는 전부 튜닝 불가로 막는다 —
+#   등재했으므로(현 C1·C4·C5·C48·C41 + temp_target), 목록에 없는 센서는 전부 튜닝 불가로 막는다 —
 #   측정값(C17)·상태값(C12)·미등록·존재안함(C99)까지 다 걸러 안전측으로 판정한다.
 #   knob_map 확장(데이터 파악 진전) 시 허용 집합이 자동으로 넓어진다(별도 코드 수정 불요).
 _C_CODE_RE = re.compile(r"C\d+")
 
+# 명명 손잡이(C코드가 없는 정식 손잡이) 화이트리스트. temp 축은 setpoint 컬럼이 데이터 수집
+# 밖이라 C코드가 없지만, BL8(목표 지정형, 2026-07-11 PM 확정)으로 temp_target 을 조작한다
+# (recipe_applier.TEMP_TARGET_PARAM). C코드만 뽑으면 이게 걸러져 온도가 강등되므로 명시 등재.
+# ⚠️ **화이트리스트 정신 유지**: 여기 든 정확한 문자열만 통과. '미확정'·'temp_setpoint'(옛 이름)·
+#   오타는 여전히 막힌다. 새 명명 손잡이가 확정되면 이 집합에 추가한다.
+# ※ 별개 미결(멘토): "SHAP 상위가 C17 일 때 온도 튜닝이냐 레짐 에스컬이냐"의 판정 기준.
+#   이 가드는 "temp_target 을 손잡이로 인정"까지만(출구 개방) — 언제 그 출구로 보낼지는 프롬프트/트리 소관.
+_NAMED_KNOBS = frozenset({"temp_target"})
+
 
 def allowed_knobs(knob_map: list[dict[str, Any]] | None) -> set[str]:
-    """knob_map 카드들의 knob_param 에서 실제 손잡이 C코드만 추출한 집합.
+    """knob_map 카드들의 knob_param 에서 실제 손잡이(C코드 + 명명 손잡이)를 추출한 집합.
 
-    knob_param 은 형태가 섞여 있다: 'step_time(C41)' · ['C4(...)', 'C5(...)'] · '미확정' · 'temp_setpoint'.
-    여기서 C코드 패턴(C\\d+)만 뽑는다 → '미확정'·'temp_setpoint'(C코드 없음)는 자연히 제외되어
-    그 축 센서는 손잡이 집합에 안 들어간다(=튜닝 불가). knob_map 이 None/빈 값이면 빈 집합.
+    knob_param 은 형태가 섞여 있다: 'step_time(C41)' · ['C4(...)', 'C5(...)'] · '미확정' · 'temp_target'.
+    C코드 패턴(C\\d+)을 뽑고, 문자열 전체가 명명 손잡이 화이트리스트(_NAMED_KNOBS)면 그 이름도
+    더한다 → '미확정'·'temp_setpoint'(옛 이름)은 어느 쪽에도 안 걸려 제외(=튜닝 불가). None/빈 값이면 빈 집합.
     """
     knobs: set[str] = set()
     for card in knob_map or []:
@@ -247,6 +256,8 @@ def allowed_knobs(knob_map: list[dict[str, Any]] | None) -> set[str]:
         for item in items:
             if isinstance(item, str):
                 knobs.update(_C_CODE_RE.findall(item))
+                if item.strip() in _NAMED_KNOBS:
+                    knobs.add(item.strip())
     return knobs
 
 
