@@ -156,7 +156,7 @@ resource "aws_iam_instance_profile" "instance" {
 # ---- 보안 그룹 -------------------------------------------------------------
 resource "aws_security_group" "instance" {
   name        = "${var.name}-sg"
-  description = "LLM lab: SSH + Ollama/vLLM, restricted to allowed_cidr"
+  description = "LLM lab: SSH + Ollama/vLLM, restricted to allowed_cidrs"
   vpc_id      = data.aws_vpc.default.id
 
   dynamic "ingress" {
@@ -166,7 +166,7 @@ resource "aws_security_group" "instance" {
       from_port   = 22
       to_port     = 22
       protocol    = "tcp"
-      cidr_blocks = [var.allowed_cidr]
+      cidr_blocks = var.allowed_cidrs
     }
   }
 
@@ -177,12 +177,12 @@ resource "aws_security_group" "instance" {
       from_port   = 11434
       to_port     = 11434
       protocol    = "tcp"
-      cidr_blocks = [var.allowed_cidr]
+      cidr_blocks = var.allowed_cidrs
     }
   }
 
   # vLLM OpenAI 호환 API (serving_engine = vllm | both). Ollama와 동일하게 인증이 없으므로
-  # allowed_cidr(본인 IP/32) 밖으로 열지 말 것.
+  # allowed_cidrs(개인 IP/32 목록) 밖으로 열지 말 것.
   dynamic "ingress" {
     for_each = (var.expose_vllm_port && var.serving_engine != "ollama") ? [1] : []
     content {
@@ -190,7 +190,7 @@ resource "aws_security_group" "instance" {
       from_port   = var.vllm_port
       to_port     = var.vllm_port
       protocol    = "tcp"
-      cidr_blocks = [var.allowed_cidr]
+      cidr_blocks = var.allowed_cidrs
     }
   }
 
