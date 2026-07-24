@@ -126,7 +126,7 @@ def apply_approved(conn, correction_id: str) -> bool:
         ucl = center + current["k_sigma"] * sigma
         lcl = center - current["k_sigma"] * sigma
         extra_ok = sigma > 0                       # 원안 σ=0 퇴화 차단(§5-1)
-    else:                                          # quantile — ucl/lcl 직접·부분 수정, center/σ 승계
+    else:                                          # quantile(및 sigma 외 전부 — DB method CHECK 없어 여기 흡수) — ucl/lcl 직접·부분 수정, center/σ 승계
         center = proposed["center_after"]
         sigma = current["sigma"]
         ucl = _coalesce(proposed["ucl_modified"], proposed["ucl_after"])
