@@ -3,9 +3,9 @@
     "doc_id": "PK-TUNE-TEMP",
     "chunk_id": "PK-TUNE-TEMP#c0001",
     "kb_type": "process_knowledge",
-    "text": "튜닝 축[온도]. SHAP가 C17(히터/척 온도) 기여를 상위로 지목하면, 조정 손잡이(가변 para)는 temp setpoint(척/히터 온도 설정값) — 멘토 확인 1순위 손잡이. 근거: C17은 히터/척 온도이며 타겟 C65와 Y상관 -0.8(강한 음의 상관). SHAP 지목은 측정 센서 C17, 실제 조정은 온도 setpoint이며 드리프트 방향의 반대로 보정한다. [temp setpoint chuck temperature heater C17 온도 척 히터]",
-    "title": "튜닝 축[온도] — SHAP C17 → temp setpoint",
-    "source": "멘토 확인 · SHAP축→가변para 매핑표 (process_knowledge ③축 튜닝 지식)",
+    "text": "튜닝 축[온도]. SHAP가 C17(히터/척 온도) 기여를 상위로 지목하면, 조정 손잡이는 temp_target — 목표 운전점을 직접 지정하는 방식(BL8, 2026-07-11 채택). 온도 setpoint 컬럼이 데이터 수집 채널 밖이라 delta(±%) 기준점이 없어, 다른 축처럼 delta_pct로 돌리지 않고 value_current(현 정착 레벨)·value_proposed(목표 레벨) 쌍으로 목표를 지정한다. 시뮬은 C17 모니터 채널을 그 목표로 서보 근사 수렴(선형 램프)시킨다. C17 손잡이 금지 원칙과 비충돌: 조작 대상은 temp_target(물리 목표)이고 C17은 결과가 찍히는 모니터 채널일 뿐이다. 근거: C17은 히터/척 온도이며 타겟과 강한 음의 Y상관. 드리프트 방향의 반대로 목표를 보정한다. D6 ±3% 준용. [temp target 목표 지정 BL8 chuck temperature heater C17 온도 척 히터 서보 수렴]",
+    "title": "튜닝 축[온도] — SHAP C17 → temp_target(목표 지정형·BL8)",
+    "source": "멘토 확인 · SHAP축→가변para 매핑표 · BL8 목표 지정형 채택(2026-07-11) (process_knowledge ③축 튜닝 지식)",
     "section_page": null,
     "equipment": "RIE_Etcher",
     "sensor": "C17",
@@ -14,7 +14,7 @@
     "created_at": null,
     "sensor_name": "히터/척 온도 (SHAP 지목 측정)",
     "physical_meaning": null,
-    "cause_effect": "SHAP C17(온도) 기여 상위 → temp setpoint 조정 → C17 정상 운전점 복귀 → C65 예측 개선",
+    "cause_effect": "SHAP C17(온도) 기여 상위 → temp_target 목표 운전점 지정(value_current/proposed) → 시뮬 C17 서보 수렴 → 정상 운전점 복귀 → C65 예측 개선",
     "direction": null,
     "confidence_grade": "🔶",
     "related_step": null,
@@ -22,13 +22,12 @@
     "category": "recipe 손잡이(③축)",
     "unit": null,
     "related_sensors": [
-      "C17",
-      "C65"
+      "C17"
     ],
     "shap_axis": "온도",
-    "knob_param": "temp_setpoint",
+    "knob_param": "temp_target",
     "knob_priority": 1,
-    "basis_note": "C17=히터/척 온도, C65와 Y상관 -0.8. temp setpoint는 train_data에 확정 컬럼이 없어 손잡이 C코드 미확정(🔶) — SHAP는 측정 C17을 지목."
+    "basis_note": "C17=히터/척 온도, 타겟과 Y상관 -0.8(강한 음의 상관 — 서술 근거일 뿐 매칭 키 아님, C65는 related_sensors에서 제외). temp 축은 setpoint 컬럼이 수집 밖이라 C코드 손잡이가 없다 → delta 대신 목표 지정형(temp_target, BL8)으로 조작. 🔶 = C코드 손잡이 미대응이나 목표 지정으로 튜닝 가능(에스컬레이션 아님). 시뮬 반영 = recipe_applier TEMP_TARGET_PARAM."
   },
   {
     "doc_id": "PK-TUNE-GAS",

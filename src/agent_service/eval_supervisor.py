@@ -225,7 +225,7 @@ COLUMN_DOCS: dict[str, str] = {
     "tool_cards_n": "[tool] 근거카드 총 개수(3리포트 합). 0이면 카드 다 죽음 (sup_evidence_n 과 다른 것)",
     "tool_card_shapes": "[tool] 각 근거카드(evidence_cards)의 키 목록 (§5 형식 검증용)",
     "tool_fallbacks": "[tool] 3리포트 중 fallback(§6) 수. 0이 정상, >0 = tool LLM 파싱 실패",
-    "tool_reports": "[tool·중첩] 리포트 3종 요약 (option_type·confidence·rationale·uncertainty·escalate_reason·evidence_cards)",
+    "tool_reports": "[tool·중첩] 리포트 3종 요약 (option_type·confidence·rationale·uncertainty·escalate_reason·action·evidence_cards)",
 }
 
 
@@ -305,6 +305,8 @@ async def evaluate_one(alert, settings, backend, *, real: bool) -> dict[str, Any
                 "rationale": rp.rationale,
                 "uncertainty": rp.uncertainty,
                 "escalate_reason": rp.escalate_reason,
+                # manual 전용 — ③-C(변별 신호 없이 정비 제안) 분모 판정용. 다른 옵션엔 없다.
+                "action": getattr(rp, "action", None),
                 "evidence_cards": rp.model_dump(mode="json").get("evidence_cards"),
             }
             for rp in reports
