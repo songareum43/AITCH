@@ -22,7 +22,12 @@ limit_engine:
   shadow_eval_wafers: 30                # A5 소급 채점 창 — drift 재설정·상한 초과 승인 전환만 (Phase 2 신규 수립 제외·대기 없음, 11차 개정 2026-07-22)
   shadow_pass_missed_detection_max: 0   # A6
   shadow_pass_false_alarm_reduction_min_pct: 35.0  # A6 (M5 지표 동일)
-  seasoning_exclude_wafers: 10          # A7 PM 후 첫 N wafer 재산정 표본 제외
+  seasoning_exclude_wafers: 10          # A7 PM 후 첫 N wafer 재산정 표본 제외 (조용 판정)
+  seasoning_exclude_wafers_loud: 1000   # A7 v2 요란 판정 seasoning = Phase 1 광폭 기간 (합의안 A7 v2 PM확정, B6-3). 조용용 10과 별도 키(기존 스칼라 소비처 initial_limits 보호)
+  provisional_k: 5                      # B6-3 Phase 1 가한계 광폭 배수 (center ± provisional_k·σ_ref). 유효 시작값 — 1차 검증 완료(2026-07-22 sim: 좁은 C17 요란 -18σ 폭주 100→4 억제·재중심 밴드라 좁은센서 무관). ⚠️미탐 상한(최종값)은 W7 Scorecard 확정(C8 선례 값교체). 합의안 등재 = PM 후속
+  min_establishment_wafers: 500         # B6-3-b Phase 2 재수립 최소 정착 표본(하한 가드=대기 메커니즘, Review1). 잠정 rolling_window_n와 동일 — Kafka 누락 여유는 floor 검토(값 튜닝)
+  snapshot_min_n: 30                    # B6-3-b 리베이스(R5) 그룹별 최소 유효 표본 — 붕괴 그룹 skip(ZeroDiv/KeyError 가드, Review3). B5-2 스냅샷 관행 30
+  verify_forward_false_alarm_max_pct: 5.0  # B6-3-b verifying(V) 절대 오탐율 상한 — 새 firm 관리선 forward 채점(감소율 아님, 비교대상 없음). 잠정 5% — Scorecard 튜닝
   init_sample_rule: settled_after_reset # A8 리셋 이후 + C42=0 정착 구간 (B3-1 산출)
   recalc_interval_wafers: 500           # A9 정기 리캘리 발동 주기(텀블링) — rolling_window_n(표본 폭)과 별개 키. 코어 미사용·B5-1 호출 주기용 (B4-3)
   recalc_deadband_k_se: 2               # A10 dead band = k×SE(재산정 표본오차) — 이동량이 이내면 재설정 생략(무의미 이력·버전 증식 방지) (B4-3)
