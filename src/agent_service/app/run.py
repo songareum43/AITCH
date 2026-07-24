@@ -51,8 +51,16 @@ def _build_grouper():
     psycopg2 연결·params 는 그루퍼 규약을 그대로 따른다(main() 과 동일).
     """
     import os
+    import sys
+    from pathlib import Path
 
     import psycopg2
+
+    # orchestrator 는 src/ 아래 형제 패키지다. `python -m src.agent_service.app.run` 로 돌리면
+    # src/ 가 path 에 없어 `orchestrator` 를 못 찾는다 → src/ 를 넣어준다(테스트 conftest 와 동일).
+    src_dir = str(Path(__file__).resolve().parents[2])   # .../src (app→agent_service→src)
+    if src_dir not in sys.path:
+        sys.path.insert(0, src_dir)
 
     from orchestrator.incident_grouper import IncidentGrouper, load_params
 
