@@ -45,6 +45,7 @@ from src.agent_b_spc.seed_qual_snapshots import write_sensor_stats
 from src.agent_b_spc.shadow_eval import ShadowConfig, VerifyConfig
 from src.agent_b_spc.tttm_engine import TTTMEngine
 from src.agent_b_spc.tttm_writer import rollups_to_rows, write_comparisons
+from src.common.context_score.collector import NullCache   # B4-1 Step3a — 예측 캐시 플레이스홀더
 
 logger = logging.getLogger(__name__)
 
@@ -183,7 +184,8 @@ class SpcConsumer:
     """fdc.raw 구독 → 집계 → 팬아웃 서비스. consumer는 주입(테스트는 FakeConsumer)."""
 
     def __init__(self, *, consumer, engine=None, limits: dict | None = None, whitelist=None,
-                 nelson=None, tttm=None, collector=None, provisional=None, establish_cfg=None,
+                 nelson=None, tttm=None, collector=None, prediction_cache=None,
+                 provisional=None, establish_cfg=None,
                  requalified_live: bool = False,
                  idle_flush_sec: float | None = None, topic_raw: str = TOPIC_RAW,
                  topic_correction: str = TOPIC_CORRECTION, topic_agent: str = TOPIC_AGENT,
@@ -223,6 +225,9 @@ class SpcConsumer:
         self.nelson = nelson if nelson is not None else NelsonEngine(self.limits, self.whitelist)
         self.tttm = tttm if tttm is not None else TTTMEngine(self.limits, self.whitelist)
         self.collector = collector
+        # B4-1 Step3a — 예측 캐시 주입-or-생성(a1). 3a는 NullCache(항상 miss·예측축 0),
+        # 3b(A 캐시 착륙 후)가 PredictionCache.from_config()로 교체. collector에 per-call 주입(a2).
+        self.prediction_cache = prediction_cache or NullCache()
         self.idle_flush_sec = (idle_flush_sec if idle_flush_sec is not None
                                else load_idle_flush_sec())
         self.clock = clock
@@ -369,10 +374,10 @@ class SpcConsumer:
         """
         chamber_id = rows[-1]["chamber_id"]
         points = _aggregate_to_points(rows, self.limits)
-        spc_flags: list = []
+        violations: list = []                    # B4-1 Step3a — Nelson 원형 위반 누적(축약 spc_flags 아님)
         for p in points:
             try:
-                spc_flags += _to_spc_flags(self.nelson.feed(p))
+                violations += self.nelson.feed(p)   # score_spc가 current_value·관리선·rule_id 요구
             except Exception:                    # noqa: BLE001 — 엔진 격리
                 logger.exception("nelson feed 실패: %s", p.group_key)
             try:
@@ -388,13 +393,14 @@ class SpcConsumer:
         self._drive_provisional(chamber_id, rows[-1]["wafer_id"],
                                 rows[-1].get("pm_count"), points)
         if chamber_id in self._verify:               # firm 후 forward 오탐 tally(결정3)
-            self._tally_verify(chamber_id, bool(spc_flags))
-        if not spc_flags and not tttm_obj:
+            self._tally_verify(chamber_id, bool(violations))
+        if not violations and not tttm_obj:
             return
         wafer_id = rows[-1]["wafer_id"]
-        logger.info("판정 %s: nelson=%s tttm=%s", wafer_id, spc_flags, tttm_obj)
+        ts = _normalize_ts(min(r["timestamp"] for r in rows))   # wafer t0(위반 timestamp와 동일 기준·now() 아님)
+        logger.info("판정 %s: nelson=%s tttm=%s", wafer_id, _to_spc_flags(violations), tttm_obj)
         if self.collector is not None:           # ① 실시간 alert 먼저 (L4) → B4-1
-            self.collector((wafer_id, spc_flags, tttm_obj))
+            self.collector((wafer_id, chamber_id, ts, violations, tttm_obj))
         self._persist_tttm(tttm_obj)             # ② 이력 적재 마지막 (L4 — 내부 가드라 무조건 호출)
 
     # ── B6-3-c 가한계 라이브 배선 ──────────────────────────────────────

@@ -26,6 +26,7 @@
 ## 2\. 확정 결정 (구현 앵커)
 
 > 상태: 서브에이전트 코드대조 검토 반영본(2026\-07\-24) — blocker 4·반영 6건 처리. **doc\-sync 필요(PM)**\: ⓐ 설계 §5 예시2 총합 72→**62**(e2 v0 제외분) ⓑ config 배점 \= spc 절 **flat** 등재(`params.yaml:66` 합의 유지·별도 섹션 금지).
+> **Step 3 갱신(2026\-07\-24)**\: A Step2 예측 캐시(`prediction_cache`) 연동 결정 추가(아래 "예측 캐시 배선" · §3·§7·§8·§10) · **A 캐시 착륙 지연 → Step 3 2단계 분할(3a 지금·A무관 / 3b A착륙 후, §10)**.
 
 **먼저 정한 3 (계약을 바꾸는 것)**
 
@@ -39,6 +40,25 @@
 5. **배점 \= 설계 §4 가안 (e2 제외분) v0.** ⚠️ e2\=0이라 설계 §5 예시2 총합은 72가 아니라 **62**(15\+0\+15\+15\+17) — "72 재현" 아님. 게이트(≥31)는 유지(62≥31). 설계 예시 정정은 doc\-sync.
 6. **캡 없음 — 전역 0\~100 clip(combine)만.** `stream_cap` 키는 **v0 미등재**(`params.yaml:7` "null\=명시적 에러" 규약과 충돌·소비처 없음). 캡 개념은 튜닝 플랜에만.
 7. **is\_transient \= wafer 단위 bool**(위반 중 `sensor_window=='transient'` 존재 — 실제 리터럴, `initial_limits.py:185`).
+
+**예측 캐시 배선 결정 (Step 3 · A Step2 연동 — 2026\-07\-24)**
+
+collector(순수)는 `get`만 쓰지만, 캐시를 살리는 **consumer 배선 3종**이 Step 3 seam 파트에 얹힌다(§3·§7·§8·§10). 결정:
+
+- **(a1) 캐시 획득 \= 주입\-or\-생성.** consumer `__init__`에 `prediction_cache=None` 추가 — **3a: None→`NullCache()`(placeholder, `.get→None`), 3b: None→`PredictionCache.from_config()`**(A 착륙 후 교체). 기존 nelson/tttm/provisional 패턴 동일(테스트 fake 주입).
+- **(a2) collector 전달 \= consumer 단일 소유 → `build_joined`에 per\-call 주입**(§7 시그니처). 별도 공유 배선 없음.
+- **(b1) purge 트리거 \= 기존 `clock`/`_sweep_idle` 캐던스 재사용**(단일 poll 스레드 — 별도 타이머·스레드 X).
+- **(b2) purge 주기 \= 잠정 60s**(TTL 900의 1/15 · 실측 후 튜닝).
+- **(b3) purge 키 \= `spc.prediction_cache_purge_interval_sec`**(B절, `wafer_idle_flush_sec` 옆 — consumer 캐던스라 B 소유). `ttl_seconds`·`max_entries`는 A의 `prediction_cache:` 섹션 → **캐시 데이터\=A / 캐던스\=B**로 소유 분리.
+
+**크로스파트 확인 (스펙 참조·A와 병렬)**
+
+> ⚠️ **A 캐시 미착륙(검토 M\-1·M\-2, 2026\-07\-24)**\: 현 브랜치(`feat/common-contextscore`)에서 `prediction_cache.py`는 **아직 스텁**(`from_config`/`upsert`/`get`/`purge_expired` 미구현)이고 `prediction_cache:` config 섹션도 **부재**(grep 0건). 아래는 "A 확정·착륙 대기" — **3b 실배선은 A 캐시가 브랜치에 올라온 뒤**(3a 스펙·fake 테스트는 무관).
+
+- **(c) 캐시 인터페이스 계약(A 소유 메서드)** — B가 호출하는 `PredictionCache.from_config()`·`upsert(dict)`·`get(wafer_id)->dict|None`·`purge_expired()`의 **이름·시그니처·반환**을 A와 확정(A가 `evict`/`sweep` 등 다른 이름이면 배선 깨짐). `from_config`가 인자 없이 호출 가능한지(a3) 포함.
+- **(c') `fdc.prediction` 페이로드 키** — `predicted_c65·drift_score·anomaly_score·shap_top3·is_qual·wafer_id·ts` \= 계약 §2 준수·A 확인. B collector는 `is_qual`만 읽고 나머지 통과(A↔A 정합)라 스펙은 안 막으나 **3b 전 필수**.
+- **(d) 역직렬화 경계** — consumer \= JSON 디코드 \+ 실패 skip(6\-2) / 필드검증 \= `upsert`.
+- **(e) `ttl_seconds`(900)·`max_entries`(5000)** — 잠정치, A 섹션 신설 시 등재(소유 letter 미배정 → A와 확정)·실측 후 튜닝.
 
 * * *
 
@@ -60,12 +80,26 @@ self.collector((wafer_id, chamber_id, ts, violations, tttm_obj))
 ```
 
 - 이유: `score_spc`의 e3(위반크기)·e1(룰점) 계산에 `current_value`·`control_limit_upper/lower`·`rule_id`·`sensor_window`가 필요 — 축약형엔 없음.
-- **chamber\_id·ts를 seam으로 전달(\#1·③ 반영)**\: joined는 `chamber_id`·`ts`를 요구하는데 wafer\_id만으론 소스 부족. chamber\_id는 `rows[-1]`, ts는 wafer t0에서. (변경전 설계가 build\_joined 인자·chamber\_id 소스를 누락했던 결함 정정.)
-- **ts \= t0(첫 샘플, \#8 반영)**\: 위반 timestamp가 t0(\=`agg("C10","min")`, `nelson_engine.py:236`)라, seam ts도 **t0로 통일**(rows\[\-1\] 마지막 샘플 아님 — Incident 병합 이벤트시간 정렬 일관). `violations=[]`(TTTM 단독)일 때 `tttm_obj`엔 ts 없어(`chamber_rollup`) 소스 확보 겸함. `_normalize_ts`가 "Z"→"\+00:00" 변환하므로 결과는 "\+00:00"(UTC). **now() 아님.**
+- **chamber\_id·ts를 seam으로 전달(\#1·③ 반영)**\: joined는 `chamber_id`·`ts`를 요구하는데 wafer\_id만으론 소스 부족. chamber\_id는 `rows[-1]`, ts는 wafer t0에서.
+- **ts \= t0(첫 샘플, \#8 반영)**\: 위반 timestamp가 t0(\=`agg("C10","min")`, `nelson_engine.py:236`)라, seam ts도 **t0로 통일**(rows\[\-1\] 마지막 샘플 아님 — Incident 병합 이벤트시간 정렬 일관). `violations=[]`(TTTM 단독)일 때 `tttm_obj`엔 ts 없어(`chamber_rollup`) 소스 확보 겸함. `_normalize_ts`가 "Z"→"\+00:00" 변환이라 결과는 "\+00:00"(UTC). **now() 아님.**
 - `_process_wafer` 수정: `spc_flags += _to_spc_flags(...)` → `violations += self.nelson.feed(p)`.
 - **연쇄 수정(무회귀)**\: ⓐ `_tally_verify(chamber_id, bool(spc_flags))` → `bool(violations)` ⓑ `logger.info(... nelson=%s ...)` 인자 ⓒ `if not spc_flags and not tttm_obj:` → `violations`.
 - `_to_spc_flags`는 **삭제 금지** — Step 5 `fdc.alert`의 `spc_flags` 병렬 채널(헌법 3\-3 SHAP 독립)에서 재사용.
 - ⚠️ `test_spc_consumer.py` seam 페이로드 shape assert 갱신(tuple \= `(wafer_id, chamber_id, ts, violations, tttm_obj)`). **432 무회귀가 이 단위 합격선.**
+- **seam→`build_joined` 어댑터(검토 L\-2)**\: seam은 `self.collector((5-튜플))` **단일 인자**라, production collector는 튜플 언팩 \+ 캐시 주입 어댑터여야 함 — 예: consumer가 `collector = lambda p: sink(build_joined(*p, self.prediction_cache))`로 구성(테스트는 `collector=list.append` 유지). 현재 `main()`에 collector 미주입(`:720`)이라 **production 결선 신규**.
+
+**예측 캐시 배선 (Step2 A 연동 — §2 결정)**
+
+> **단계 분할(3a/3b · §10)**\: 아래 3종의 **실배선은 3b(A 캐시 착륙 후)**. **3a**(지금)에선 `self.prediction_cache`를 **NullCache**(`.get→None`)로 두어 seam·collector 어댑터만 배선(예측축 0·무크래시), **3b**가 NullCache→실 `from_config`로 교체 \+ 구독·purge 추가(spc\_consumer 2차 터치).
+
+seam 튜플은 **그대로**(캐시는 consumer가 소유·collector에 주입, 튜플에 안 실림). consumer에 추가할 **3종**\:
+
+- **① 인스턴스** — `__init__`에서 `self.prediction_cache = prediction_cache or PredictionCache.from_config()` (주입\-or\-생성, a1 · 3a는 `NullCache()`). 신규: `prediction_cache=None` param·`TOPIC_PREDICTION` 상수·`self._last_purge_at`(clock() 초기화)·purge interval 로드(`load_idle_flush_sec` 패턴).
+- **② 구독→upsert (예외 격리 \+ dispatch 위치 · 3b)** — subscribe 3토픽 → **4토픽**(`fdc.prediction` 추가). **⚠️ 분기 위치(검토 L\-3)**\: prediction dispatch는 `_valid`(raw 스키마 검사) **앞**에 둔다(correction/agent와 동일 `spc_consumer.py:266~273` 자리) — 뒤(`_dispatch`, `:292`)에 두면 prediction이 raw 필수필드 미충족으로 `skipped_invalid` **무음 드롭**됨. 처리: `if msg.topic()==TOPIC_PREDICTION: JSON 역직렬화 → cache.upsert(dict)`. **불량 메시지(`JSONDecodeError`·`wafer_id` 결측)는 `run()` 중단 없이 skip\+log\+continue**(6\-2). **`cache.upsert()`도 try\-except 격리**(nelson/tttm `feed` 패턴 — 캐시 예외가 루프 안 죽임).
+- **③ purge (monotonic 시계 · 3b)** — poll 루프에서 `_sweep_idle()` 옆에 `if clock()-self._last_purge_at >= purge_interval_sec: cache.purge_expired(); _last_purge_at=clock()` (b1·b2). **`clock` \= `time.monotonic`(기존 `__init__` 주입 — `time.time()` 아님. NTP 후행·시각 역행에도 주기 정상).**
+- collector 호출 시 `self.prediction_cache`를 `build_joined(...)`에 넘김(a2, 위 어댑터).
+
+> **검토 반영(2026\-07\-24)**\: ② 역직렬화·upsert 예외 격리 \+ **dispatch를 `_valid` 앞에**(L\-3) · ③ 시계\=monotonic · L\-2 어댑터 결선 명시. \*\*① `is_transient`\*\*는 grep 확인 `initial_limits.py:185` 유일값 소문자 `'transient'`(혼용 없음)라 **정확 일치 유지**(`'trans'`는 \#7 과거 버그값).
 
 * * *
 
@@ -130,6 +164,7 @@ joined = {
 - `build_joined(wafer_id, chamber_id, ts, violations, tttm_obj, prediction_cache) -> dict`\: §4 스키마 조립. (**chamber\_id·ts는 seam 전달** — \#1)
 - `prediction = prediction_cache.get(wafer_id)`(없으면 None) · `is_transient` 산출(`sensor_window=='transient'`) · `is_qual` 승계(**prediction 없거나 키 없으면 False**).
 - 순수(부작용 0) — 컨슈머가 seam에서 호출. `prediction_cache`는 **`get(wafer_id)` 인터페이스만** 의존 → A Step 2와 병렬(fake `{}.get`로 테스트).
+- **캐시 소유·주입(§2 결정)**\: consumer가 캐시 **단일 인스턴스 소유**(`from_config`, 주입\-or\-생성 a1) → `build_joined`에 **per\-call 주입**(a2). collector 자체는 `get`만·**무변경**(A Step2 캐시가 실물이 돼도 collector 코드 불변 — 인터페이스 일치).
 - **헌법 6\-1**\: 모든 함수 docstring · `print` 금지·`logging` 사용(결측 로그 포함) · 매직넘버는 cfg로.
 
 * * *
@@ -148,11 +183,13 @@ spc:
   context_score_tttm_critical_pts: 30
   context_score_reference_suspect_penalty: 20
   context_score_transient_discount: 0.5   # m1 — combine(공동) 소비
+  prediction_cache_purge_interval_sec: 60 # B4-1 Step3 — purge_expired 호출 주기(잠정, 실측 튜닝). consumer 캐던스=B절, wafer_idle_flush_sec 옆(b3)
 ```
 
 - **`stream_cap` 미등재**(결정6 — 전역 clip만·`params.yaml:7` null 규약 충돌 회피).
 - **σ 복원용 k\_sigma는 기존 `limit_engine.control_limit_k_sigma`(3.0) 재사용**(신규 키 없음, \#6).
 - `tttm_warning`(2.0)·`tttm_critical`(3.0) 임계는 **기존 spc 키 재사용**(중복 등재 금지). 신규는 `*_pts`만.
+- **`prediction_cache_purge_interval_sec`(잠정 60s)는 spc 절(B)** — consumer poll 캐던스라 `wafer_idle_flush_sec` 옆. **`ttl_seconds`(900)·`max_entries`(5000)는 A의 별도 `prediction_cache:` 섹션 — ⚠️ 현재 params에 부재(A 신설 대기·검토 M\-2)·top\-level 섹션이라 절별 조정권(A\~E) letter 미배정 → A와 확정.** 소유 분리(캐시 데이터\=A / 캐던스\=B).
 - 헌법 4\-3: flat 신규 키 추가 → `config_파라미터_합의안` doc\-sync(PM 티켓). `context_score_agent_min`(31)·`pred_weight`(null) 기존 유지.
 
 * * *
@@ -173,12 +210,16 @@ spc:
 
 ## 10\. 플랜 — 진행 순서
 
-1. config `context_score_*` **flat 키** 등재(가안) \+ 합의안 doc\-sync 티켓.
-2. `axes/score_spc.py`·`axes/score_tttm.py` \+ `test_axes.py` (순수·A 무관 — 즉시 검증).
-3. `collector.py` \+ `test`(fake 캐시).
-4. seam 변경(`spc_consumer.py`) \+ `test_spc_consumer.py` 갱신 → **432 무회귀**.
+> **Step 3 2단계 분할 (A 캐시 착륙 지연 → `spc_consumer` 2회 터치, 2026\-07\-24)**\: 3a \= A 무관·지금 / 3b \= A 캐시 착륙·확정 후.
+
+1. config `context_score_*` **flat 키** \+ `prediction_cache_purge_interval_sec`(잠정 60s) 등재(가안) \+ 합의안 doc\-sync 티켓.
+2. `axes/score_spc.py`·`axes/score_tttm.py` \+ `test_axes.py` (순수·A 무관). **✅ 완료(스펙 재구현·20 테스트 통과 2026\-07\-24).**
+3. **\[3a · 지금 · A 무관\]** `collector.py`(build\_joined, 순수) \+ `test`(fake 캐시). **\+ seam 변경**(`spc_consumer.py`\: spc\_flags→violations · chamber\_id/ts · collector 어댑터 L\-2) — 캐시는 **NullCache 플레이스홀더**(`.get→None` → 예측축 0·무크래시, `__init__`에 `prediction_cache` 속성만 자리잡음) \+ `test_spc_consumer.py` 갱신 → **432 무회귀**. *(spc\_consumer 1차 터치.)*
+4. **\[3b · A 캐시 착륙·확정 후\]** live 캐시 배선 3종 — `__init__` 기본값 **NullCache → 실 `PredictionCache.from_config()` 교체** · `fdc.prediction` 구독→upsert(`_valid` 앞) · purge 주기(monotonic) \+ `test_spc_consumer` 캐시 케이스 추가 → 432\+ 무회귀. *(spc\_consumer 2차 터치.)*
 5. 자체리뷰 → 서브에이전트 코드대조 검토 → 반영.
 6. combine·오케스트레이터 stub 뼈대는 A 합류 지점에 열어둠(주입식).
+
+> **3b 선결(A 캐시 착륙 대기)**\: 현 브랜치에 `prediction_cache.py`(from\_config·upsert·get·purge\_expired) \+ `prediction_cache:` config 섹션 **부재**(검토 M\-1·M\-2). 확인 항목 — (c) 캐시 인터페이스 계약(메서드 이름·시그니처·반환) · (c') `fdc.prediction` payload 키 · (a3) `from_config` 시그니처. **전부 A와 확정 후 3b 실배선.**
 
 * * *
 

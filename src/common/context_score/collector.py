@@ -41,3 +41,46 @@
 #   - 매직넘버(TTL 등) → params.yaml.
 #   - print 금지 → logging. docstring 필수.
 # =============================================================================
+from __future__ import annotations
+
+import logging
+
+logger = logging.getLogger(__name__)
+
+_TRANSIENT_WINDOW = "transient"   # is_transient 판정 리터럴 (initial_limits.py:185 유일값, #7)
+
+
+class NullCache:
+    """예측 캐시 플레이스홀더 (Step 3a) — 항상 miss(`get→None`).
+
+    A Step2 `PredictionCache`가 브랜치에 착륙하기 전(3b)까지 consumer가 주입하는 기본값.
+    `get` 인터페이스만 만족해 collector는 무크래시로 예측축 0 경로를 탄다(결정③·a1).
+    """
+
+    def get(self, wafer_id: str):
+        """항상 None(캐시 miss) — 예측 결측과 동일 취급."""
+        return None
+
+
+def build_joined(wafer_id: str, chamber_id: str, ts: str, violations: list,
+                 tttm_obj: dict | None, prediction_cache) -> dict:
+    """세 채널(SPC·TTTM·예측)을 wafer_id 1:1로 조인한 `joined` 이벤트 생성 (순수·부작용 0).
+
+    §4 스키마 조립. `chamber_id`·`ts`는 seam 전달(wafer t0 기준, rollup엔 ts 없음). 예측은
+    `prediction_cache.get(wafer_id)` — 결측(None)이면 대기 없이 진행하고 로그만 남긴다(결정③,
+    AE·pred 축 기여는 combine에서 0). `is_transient`는 위반 중 transient 윈도우 존재 여부,
+    `is_qual`은 예측에서 승계(예측 없거나 키 없으면 False). 점수 계산은 하지 않는다(오케스트레이터 몫).
+    """
+    prediction = prediction_cache.get(wafer_id)
+    if prediction is None:
+        logger.info("collector: wafer %s 예측 결측 — AE/pred 축 0으로 진행(대기 없음)", wafer_id)
+    return {
+        "wafer_id": wafer_id,
+        "chamber_id": chamber_id,
+        "ts": ts,
+        "violations": violations,
+        "tttm": tttm_obj,
+        "prediction": prediction,
+        "is_transient": any(v.get("sensor_window") == _TRANSIENT_WINDOW for v in violations),
+        "is_qual": bool(prediction.get("is_qual")) if prediction else False,
+    }

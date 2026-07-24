@@ -452,21 +452,22 @@ _TTTM_OBJ = {"reference": "fleet_median", "score": 3.4, "top_gap_sensor": "C11",
              "reference_suspect": False}
 
 
-def test_nelson_violations_become_spc_flags():
-    """계약 — Nelson 위반 → spc_flags [{sensor, rule}]."""
+def test_seam_emits_raw_violations_with_chamber_ts():
+    """계약(B4-1 Step3a) — seam은 원형 violations[] + chamber_id·ts(wafer t0)를 5-튜플로 emit."""
     c, collected = _fan(nelson=FakeNelson([_VIOL]))
     c._process_wafer(_wafer_rows(3))
-    wafer_id, spc_flags, _ = collected[0]
-    assert wafer_id == "W1"
-    assert {"sensor": "C11", "rule": "N1"} in spc_flags
+    wafer_id, chamber_id, ts, violations, _ = collected[0]
+    assert wafer_id == "W1" and chamber_id == "SIM_CH_1"
+    assert ts.endswith("+00:00")                    # wafer t0 정규화(now() 아님)
+    assert _VIOL in violations                       # 축약(_to_spc_flags) 아님 — Nelson 원형 dict
 
 
-def test_tttm_feed_return_is_not_mixed_into_spc_flags():
-    """H1 — TTTM feed 반환은 텔레메트리라 spc_flags에 섞이면 안 된다."""
+def test_tttm_feed_return_is_not_mixed_into_violations():
+    """H1 — TTTM feed 반환은 텔레메트리라 violations에 섞이면 안 된다."""
     c, collected = _fan(nelson=FakeNelson([]), tttm=FakeTTTM(rollup=_TTTM_OBJ))
     c._process_wafer(_wafer_rows(3))
-    _, spc_flags, tttm_obj = collected[0]
-    assert spc_flags == []                          # Nelson 위반 0 → 비어야 함
+    _, _, _, violations, tttm_obj = collected[0]
+    assert violations == []                          # Nelson 위반 0 → 비어야 함
     assert tttm_obj == _TTTM_OBJ                    # 판정은 chamber_rollup에서만
 
 
@@ -485,7 +486,7 @@ def test_nelson_failure_does_not_stop_tttm():
     c, collected = _fan(nelson=FakeNelson(boom=True), tttm=tttm)
     c._process_wafer(_wafer_rows(3))
     assert len(tttm.fed) == 2                       # TTTM은 정상 수급
-    assert collected[0][2] == _TTTM_OBJ
+    assert collected[0][4] == _TTTM_OBJ             # tttm_obj = 5-튜플 index 4
 
 
 def test_tttm_failure_does_not_stop_nelson():
@@ -494,7 +495,7 @@ def test_tttm_failure_does_not_stop_nelson():
     c, collected = _fan(nelson=nelson, tttm=FakeTTTM(boom=True))
     c._process_wafer(_wafer_rows(3))
     assert len(nelson.fed) == 2
-    assert collected[0][1]                          # spc_flags 정상 산출
+    assert collected[0][3]                          # violations 정상 산출(5-튜플 index 3)
 
 
 def test_no_findings_does_not_emit_to_collector():
@@ -567,8 +568,8 @@ def test_real_engines_end_to_end_nelson_fires():
                                  offset_factory=lambda t, p, o: [(t, p, o + 1)])
     holder["c"].run()
 
-    flags = [f for _, sf, _ in collected for f in sf]
-    assert {"sensor": "C11", "rule": "N1"} in flags
+    viols = [v for _, _, _, vs, _ in collected for v in vs]
+    assert any(v["sensor_id"] == "C11" and v["rule_id"] == "N1" for v in viols)
     assert fake.closed is True
 
 
@@ -633,8 +634,8 @@ def test_live_kafka_end_to_end_nelson_fires():
     c.request_stop()
     t.join(timeout=15)
 
-    flags = [f for _, sf, _ in collected for f in sf]
-    assert {"sensor": "C11", "rule": "N1"} in flags, f"수집 결과: {collected}"
+    viols = [v for _, _, _, vs, _ in collected for v in vs]
+    assert any(v["sensor_id"] == "C11" and v["rule_id"] == "N1" for v in viols), f"수집 결과: {collected}"
     assert c.stats["flushed"] >= 2               # W1 경계 flush + W2 tail/shutdown flush
 
 
