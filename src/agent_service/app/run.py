@@ -73,6 +73,9 @@ def _build_grouper():
 
 async def run_kafka(settings: Settings) -> dict[str, int]:
     """fdc.alert 실구독 → 그루퍼 → 파이프라인 → agent_reports. graceful shutdown 지원."""
+    from kafka import TopicPartition
+    from kafka.structs import OffsetAndMetadata
+
     from .source import iter_kafka_alerts, make_kafka_consumer
 
     stop = {"flag": False}
@@ -88,7 +91,7 @@ async def run_kafka(settings: Settings) -> dict[str, int]:
     consumer = make_kafka_consumer()
     consumed = grouped = briefs = 0
     try:
-        for alert, msg in iter_kafka_alerts(consumer, should_stop=lambda: stop["flag"]):
+        for alert, record in iter_kafka_alerts(consumer, should_stop=lambda: stop["flag"]):
             consumed += 1
             try:
                 if alert is not None:
@@ -102,8 +105,10 @@ async def run_kafka(settings: Settings) -> dict[str, int]:
                             briefs += 1
             except Exception as exc:  # noqa: BLE001 — 파이프라인 생존 우선(6-2)
                 logger.exception("alert 처리 실패 — 스킵: %s", exc)
-            # 처리 완료(성공/스킵) 후 오프셋 전진 — at-least-once (6-2·1-2)
-            consumer.commit(message=msg, asynchronous=False)
+            # 처리 완료(성공/스킵) 후 오프셋 전진 — at-least-once (6-2·1-2).
+            # kafka-python: 다음에 읽을 오프셋 = 현재+1 을 커밋한다.
+            tp = TopicPartition(record.topic, record.partition)
+            consumer.commit({tp: OffsetAndMetadata(record.offset + 1, None, -1)})
     finally:
         consumer.close()
         gconn.close()

@@ -26,33 +26,37 @@ from agent_service.app.schemas.report import (  # noqa: E402
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "alerts"
 
 
-# --- fake confluent_kafka Message/Consumer -------------------------------------
-class _Msg:
-    def __init__(self, value: bytes | None, *, err=None, offset=0):
-        self._v, self._err, self._off = value, err, offset
+# --- fake kafka-python ConsumerRecord/Consumer ---------------------------------
+class _Rec:
+    """kafka-python ConsumerRecord 대역 — value(bytes)·topic·partition·offset."""
 
-    def value(self):
-        return self._v
+    def __init__(self, value: bytes | None, *, topic="fdc.alert", partition=0, offset=0):
+        self.value, self.topic, self.partition, self.offset = value, topic, partition, offset
 
-    def error(self):
-        return self._err
 
-    def offset(self):
-        return self._off
+class _TP:
+    """poll() 반환 dict 의 키 대역 (TopicPartition)."""
+
+    def __init__(self, topic="fdc.alert", partition=0):
+        self.topic, self.partition = topic, partition
 
 
 class _Consumer:
-    """poll() 이 미리 넣은 메시지를 순서대로 돌려주고, 소진되면 None."""
+    """poll(timeout_ms) 이 미리 넣은 레코드를 한 배치로 돌려주고, 소진되면 빈 dict."""
 
-    def __init__(self, msgs):
-        self._msgs = list(msgs)
-        self.subscribed = None
+    def __init__(self, recs):
+        self._batches = [{_TP(): [r]} for r in recs]  # 레코드당 한 배치(순서 보존)
+        self.committed = []
 
-    def subscribe(self, topics):
-        self.subscribed = topics
+    def poll(self, timeout_ms=0):
+        return self._batches.pop(0) if self._batches else {}
 
-    def poll(self, _timeout):
-        return self._msgs.pop(0) if self._msgs else None
+    def commit(self, offsets):
+        self.committed.append(offsets)
+
+    @property
+    def _drained(self):
+        return not self._batches
 
 
 def _alert_bytes(name: str) -> bytes:
@@ -60,21 +64,19 @@ def _alert_bytes(name: str) -> bytes:
 
 
 def _drain(consumer, max_iter=50):
-    """iter_kafka_alerts 를 유한 횟수 돌려 (alert, msg) 리스트로 모은다."""
+    """iter_kafka_alerts 를 유한 횟수 돌려 (alert, record) 리스트로 모은다."""
     out = []
-    gen = S.iter_kafka_alerts(consumer, poll_timeout=0.0,
-                              should_stop=lambda: len(out) >= max_iter)
-    for alert, msg in gen:
-        out.append((alert, msg))
-        if not consumer._msgs:   # 큐 소진 후 한 번 더 돌면 poll=None 무한 → 여기서 끊는다
-            break
+    gen = S.iter_kafka_alerts(consumer, poll_timeout_ms=0,
+                              should_stop=lambda: len(out) >= max_iter or consumer._drained)
+    for alert, record in gen:
+        out.append((alert, record))
     return out
 
 
 # --- consumer 방출/스킵 --------------------------------------------------------
 def test_valid_alert_is_emitted_with_msg():
     """정상 alert → (AlertModel, msg) 방출. msg 는 오프셋 커밋용이라 항상 함께 온다."""
-    c = _Consumer([_Msg(_alert_bytes("02_baseline_aging_gate_edge.json"))])
+    c = _Consumer([_Rec(_alert_bytes("02_baseline_aging_gate_edge.json"))])
     out = _drain(c)
     assert len(out) == 1
     alert, msg = out[0]
@@ -84,7 +86,7 @@ def test_valid_alert_is_emitted_with_msg():
 
 def test_broken_alert_skips_but_still_yields_msg():
     """손상 메시지(스키마 위반)는 alert=None 이지만 msg 는 방출 — poison 이 오프셋을 막지 않게."""
-    c = _Consumer([_Msg(_alert_bytes("46_edge_BROKEN.json"))])
+    c = _Consumer([_Rec(_alert_bytes("46_edge_BROKEN.json"))])
     out = _drain(c)
     assert len(out) == 1
     alert, msg = out[0]
@@ -94,31 +96,28 @@ def test_broken_alert_skips_but_still_yields_msg():
 
 def test_malformed_json_skips_but_yields_msg():
     """JSON 자체가 깨져도 동일 — decode/파싱 실패는 alert=None + msg 방출."""
-    c = _Consumer([_Msg(b"{not json")])
+    c = _Consumer([_Rec(b"{not json")])
     out = _drain(c)
     assert out and out[0][0] is None and out[0][1] is not None
 
 
 def test_undecodable_bytes_skip():
     """UTF-8 디코드 실패도 스킵 경로."""
-    c = _Consumer([_Msg(b"\xff\xfe\x00")])
+    c = _Consumer([_Rec(b"\xff\xfe\x00")])
     out = _drain(c)
     assert out and out[0][0] is None
 
 
 def test_should_stop_ends_loop():
     """graceful shutdown — should_stop()=True 면 즉시 종료(6-2)."""
-    c = _Consumer([_Msg(_alert_bytes("02_baseline_aging_gate_edge.json"))])
-    got = list(S.iter_kafka_alerts(c, poll_timeout=0.0, should_stop=lambda: True))
+    c = _Consumer([_Rec(_alert_bytes("02_baseline_aging_gate_edge.json"))])
+    got = list(S.iter_kafka_alerts(c, poll_timeout_ms=0, should_stop=lambda: True))
     assert got == []
 
 
-def test_subscribe_targets_fdc_alert():
-    """구독 토픽은 fdc.alert 단일 채널(헌법 1-2)."""
-    c = _Consumer([])
-    list(S.iter_kafka_alerts(c, poll_timeout=0.0, should_stop=lambda: True))
-    # should_stop 즉시 True 라 poll 전에 끝나므로 subscribe 만 확인
-    assert c.subscribed == [S.KAFKA_TOPIC_ALERT] or c.subscribed is None
+def test_topic_is_fdc_alert_single_channel():
+    """구독 토픽은 fdc.alert 단일 채널(헌법 1-2) — kafka-python 은 생성 시 토픽 지정."""
+    assert S.KAFKA_TOPIC_ALERT == "fdc.alert"
 
 
 # --- Brief → agent_reports 매핑 ------------------------------------------------
