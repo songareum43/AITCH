@@ -281,6 +281,8 @@ Dashboard(GW): consumer-group-dashboard → fdc.prediction  (읽기 전용 링�
 }
 ```
 
+> **modify(수정 승인) 정본 규칙 (2026-07-23 — B5-1 수정승인 필드규칙 스펙 안ⓐ, PM 승인)**: 엔지니어 수정값의 **적용 정본은 `limit_corrections.center_modified / ucl_modified / lcl_modified`**다. 승인 워크플로가 이 컬럼들을 fdc.correction **발행 전에 커밋** 기입한다(순서 규약 — 뒤집히면 B가 원안을 적용하는 레이스). B `apply_approved`는 `COALESCE(수정값, 원안 *_after)`로 읽으며 원안은 불변(감사: AI 원안 vs 엔지니어 보정 병존). `value_proposed`는 **표시·감사용 정보성 필드**로, B는 적용에 사용하지 않는다. 구조 가드 실패 시 `limit_corrections.status='APPLY_FAILED'`(미적용·대시보드 노출·재입력 유도). recipe형 수정값의 DB 반영은 B5-4 후속.
+
 > 시뮬레이터 적용 규칙 (v4.5): (chamber×recipe×step×parameter) 스코프로 setpoint 이동 — `value_current/proposed` 있으면 절대 delta, 없으면 `delta_pct` 배율. **|delta_pct| > D6(±3%)는 수신 측에서도 거부** (무승인 초과 방어선 이중화). 적용 이력은 sim_events 기록 → Scorecard "튜닝 후 분포 정상화" 채점.
 
 ## 7. 🔄 [A → 워크플로] CT 트리거·결과 — `fdc.mlops`

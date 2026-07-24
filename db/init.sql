@@ -150,6 +150,9 @@ CREATE TABLE IF NOT EXISTS limit_corrections (
     center_after    FLOAT,
     ucl_after       FLOAT,
     lcl_after       FLOAT,
+    center_modified FLOAT,                          -- 수정 승인(modify) 엔지니어 보정값 (B5-1 필드규칙 안ⓐ 2026-07-23, 헌법 3-2 ALTER ADD): 원안(*_after) 불변, B apply는 COALESCE(수정,원안). sigma 그룹=center만 수정→밴드 재산출
+    ucl_modified    FLOAT,                          -- 분위수(KEEP*) 그룹 전용 — 경계 직접·부분 수정 (NULL=해당 없음)
+    lcl_modified    FLOAT,
     delta_pct       FLOAT,
     delta_sigma     FLOAT,                          -- 이동량 σ 단위 (2026-07-16 추가 — B4-3, 헌법 3-2 ALTER ADD): 재산정 시점 σ로 환산 저장(B 엔진 산출값), 사이클 누적 = Σ delta_sigma ≤ A3 1.0σ. delta_pct(%)는 그룹별 σ/center 환산율이 달라 사후 역산 불가(σ_ref 미보존·분위수 그룹은 σ 부재) — "트립미터에 km·마일 혼재" 문제
     trigger_type    VARCHAR(16)   NOT NULL DEFAULT 'incident',  -- incident / qual / periodic (정기 자동 리캘리브레이션 — 멘토 확인)
@@ -364,4 +367,38 @@ CREATE TABLE IF NOT EXISTS sim_events (
     ground_truth_type VARCHAR(32) NOT NULL,
     correct_action  VARCHAR(32),
     correct_disposition VARCHAR(16),
-    c65_effect      VARCHAR(16)   NOT NULL DEFAULT '
+    c65_effect      VARCHAR(16)   NOT NULL DEFAULT 'none',
+    created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
+);
+
+-- ═════════════════════════════════════════════════════════════════════════
+-- ⚠️ TEMP (B6-3-b, 로컬 전용) — y_thresholds: 챔버별 예측수율(C65) 임계 (P95/P99)
+--   상태: PM init.sql 공식 승인 대기(헌법 3-1/3-2). 제안 원본·사유 =
+--         src/agent_b_spc/limits/y_thresholds_ddl_proposal.sql
+--   공식 DDL 도착 시 이 블록을 교체(둘 다 제안 기반이라 diff ≈ 0). 팀 dev PR엔 미포함.
+-- ═════════════════════════════════════════════════════════════════════════
+CREATE TABLE IF NOT EXISTS y_thresholds (
+    id                 BIGSERIAL     PRIMARY KEY,
+    chamber_id         VARCHAR(32)   NOT NULL,
+    recipe_id          VARCHAR(16)   NOT NULL,
+    p95                FLOAT         NOT NULL,               -- C2 Qual 기준
+    p99                FLOAT         NOT NULL,               -- B9 crazy 기준
+    threshold_version  VARCHAR(16)   NOT NULL DEFAULT 'v1',
+    calc_window_n      SMALLINT,
+    label_corrected    BOOLEAN       NOT NULL DEFAULT FALSE, -- label-free 1차(FALSE)/라벨 보정(TRUE)
+    trigger_type       VARCHAR(16)   NOT NULL DEFAULT 'initial',  -- initial / incident(레짐 재수립)
+    is_active          BOOLEAN       NOT NULL DEFAULT TRUE,
+    effective_from     TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
+    created_at         TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
+    UNIQUE (chamber_id, recipe_id, threshold_version)
+);
+CREATE INDEX IF NOT EXISTS idx_y_thresholds_key
+    ON y_thresholds (chamber_id, recipe_id, is_active);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_y_thresholds_active_one
+    ON y_thresholds (chamber_id, recipe_id) WHERE is_active;
+-- ═════════════════════════════ TEMP 끝 ═══════════════════════════════════
+
+DO $$
+BEGIN
+    RAISE NOTICE '✅ FDC Platform DB v4.6 초기화 완료: 17개 테이블(+y_thresholds TEMP) + langgraph 스키마';
+END $$;
