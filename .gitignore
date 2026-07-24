@@ -50,6 +50,8 @@ desktop.ini
 
 # Logs
 *.log
+# 실행 로그 파생(.log.err 등) — `*.log` 가 못 잡던 것 (2026-07-16)
+*.log.*
 catboost_info/
 
 # Heavy temporary binaries
@@ -58,6 +60,8 @@ pandoc_bin/
 
 # 로컬 전용 보관 (저장소 제외 — 2026-07-03)
 _archive_local/
+# 정리 전 백업(*.pre_cleanup 등) — 26MB. `_archive_local/` 이 못 잡던 것 (2026-07-16)
+_archive/
 images/
 experiments/
 references/
@@ -84,6 +88,27 @@ frontend/dist/
 /mock_alerts_sample.jsonl
 frontend/node_modules/
 frontend/dist/
+
+# ── agent_service (R2R) RAG 재생성 캐시 — 커밋 제외 ──
+# 원본 매뉴얼 PDF (저작권/용량, ocr_extract.py로 재수집)
+src/agent_service/rag_kb/error_manual/raw_manuals/*.pdf
+# OCR 페이지 이미지 + 파일 해시 매니페스트 (재생성 가능)
+src/agent_service/rag_kb/error_manual/ocr_cache/
+# 임베딩 증분 매니페스트 (레코드별 텍스트 해시 — 재생성 가능)
+src/agent_service/rag_kb/_shared/embed_manifests/
+# Vision-LLM 크롤러 원본 (대용량·독점 — 드라이브에서 재다운로드)
+src/agent_service/script/vision_pipeline/source_pdfs/manuals/
+src/agent_service/script/vision_pipeline/source_pdfs/slides/
+src/agent_service/script/vision_pipeline/source_pdfs/slides_pdf/
+src/agent_service/script/vision_pipeline/vision_out_test/
+# RAG 소스 크롤러 산출물/내려받은 원본 (재생성 가능)
+src/agent_service/script/rag_sources/error_manual_db/
+src/agent_service/script/rag_sources/process_knowledge_db/
+# MinerU 파싱 산출물 (PDF→md/json, 파이프라인으로 재생성 가능 — vision_out_test 선례) 2026-07-16
+src/agent_service/script/mineru_pipeline/kb_parse/
+src/agent_service/script/mineru_pipeline/mineru_out/
+src/agent_service/script/mineru_pipeline/experiment/exp_out/
+
 frontend/.vite/
 # 대용량 합성 시딩 산출물 — 생성기(scripts/generate_synthetic_cases.py)로 재생성. C 전달은 파일 직접
 /cases_synthetic_v1.jsonl
@@ -93,10 +118,33 @@ frontend/.vite/
 /generate_synthetic_cases.py
 /PS *.txt
 /EDA_v2/
-/kb_5collections_overview_v1.xlsx
+# _v1 없는 파일명도 잡도록 (2026-07-16 — 인라인 주석은 gitignore 에서 패턴 일부로 먹히니 금지)
+/kb_5collections_overview*.xlsx
 
 frontend/src.bak-*/
 frontend/tsconfig.tsbuildinfo
 frontend/trav-dashboard/
 zz_ox_test/
-�鳻��_Ŭ��.html
+
+# lean-85 handoff — 로컬 전용/재현 대조 산출물 (커밋 제외 — 계획 §1: repo엔 결과 요약만)
+.ipynb_checkpoints/
+src/agent_a_mlops/lean85/lean85env/
+src/agent_a_mlops/lean85/models/
+src/agent_a_mlops/lean85/pm_log.json
+src/agent_a_mlops/lean85/core10_meta_wf.csv
+src/agent_a_mlops/lean85/v13_fdc_pool_wf_oof.csv.gz
+�鳻��_Ŭ��.html
+
+# Claude Code — 개인 로컬 설정 (팀 공유 대상 아님, 헌법 8장 CLAUDE.local.md와 동일 취지)
+.claude/settings.local.json
+
+# 평가 하네스 실행 결과 (실행마다 달라짐 — 리포트만 notes/ 에 남긴다)
+# 작업 노트 전체 — 팀 레포에 올리지 않는다 (2026-07-22)
+#   작업브리핑·학습노트·시작메모·멘토브리핑·벤치마크 원자료는 C 개인 작업 기록이고
+#   (헌법 8: 개인 메모는 git 미추적), origin(개인 fork)에만 둔다.
+#   ⚠ 팀에 전달할 내용은 notes/ 에 묻어두지 말고 **PR 본문·슬랙·docs/** 로 꺼낸다 —
+#     여기 있으면 upstream 에서 안 보인다.
+/src/agent_service/notes/
+
+# 실행 로그 (agent_service) — git 미추적
+/src/agent_service/logs/

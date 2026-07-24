@@ -1,0 +1,13 @@
+{
+  "total": 170,
+  "kb_type": "limit_change_log",
+  "linked_incident_ids": 170,
+  "by_trigger_type": {
+    "periodic": 117,
+    "incident": 53
+  },
+  "by_sensor": {
+    "C11": 137,
+    "C48": 33
+  }
+}

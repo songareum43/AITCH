@@ -1,0 +1,615 @@
+{
+ "_meta": {
+  "source": "데이터 사전 v3 (train_data.csv 컬럼 유추본)",
+  "equipment": "RIE_Etcher",
+  "confidence_legend": {
+   "confirmed": "✅ 확정",
+   "partial": "🔶 구조/성격 확정·물리명 일부 미상",
+   "undetermined": "❓ 확정 불가"
+  },
+  "note": "train_data.csv C코드 컬럼 유추 매핑. 룩업 전용 — 표 원본을 KB에 임베딩하지 말 것(센서 오검색 방지). process_knowledge 센서 카드는 process_knowledge_sensors.jsonl 참조."
+ },
+ "sensors": {
+  "C64": {
+   "name": "Wafer ID (기준키)",
+   "unit": null,
+   "category": "식별자·타겟",
+   "role": "id",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "웨이퍼 고유 식별키. 11,939 유니크. C38과 1:1 대응."
+  },
+  "C38": {
+   "name": "Wafer ID (중복)",
+   "unit": null,
+   "category": "식별자·타겟",
+   "role": "dup",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "C64와 1:1 완전 대응(양방향 nunique=1). 기준키는 C64 사용."
+  },
+  "C20": {
+   "name": "Lot ID (기준키)",
+   "unit": null,
+   "category": "식별자·타겟",
+   "role": "id",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "로트 식별키. 1,217개, wafer 내 상수."
+  },
+  "C21": {
+   "name": "Lot ID 계열 (상수, 실효 없음)",
+   "unit": null,
+   "category": "식별자·타겟",
+   "role": "const",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "전 행 단일값 — 변별력 없음."
+  },
+  "C22": {
+   "name": "Sub-Lot / 웨이퍼 그룹 코드",
+   "unit": null,
+   "category": "식별자·타겟",
+   "role": "id",
+   "confidence": "partial",
+   "related_step": null,
+   "note": "wafer 내 단일값 96.9%, Lot당 평균 1.8개 하위 그룹."
+  },
+  "C34": {
+   "name": "FOUP 슬롯 번호 (1~25)",
+   "unit": null,
+   "category": "식별자·타겟",
+   "role": "id",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "FOUP 25장 슬롯. C34=C35 전 행 동일."
+  },
+  "C35": {
+   "name": "FOUP 슬롯 번호 (중복 → C34)",
+   "unit": null,
+   "category": "식별자·타겟",
+   "role": "dup",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "C34와 동일."
+  },
+  "C65": {
+   "name": "Target (Y) — Defect Test 연속값",
+   "unit": null,
+   "category": "식별자·타겟",
+   "role": "target",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "예측 대상(Y). wafer 내 상수, 범위 503~1678. Defect Test 결과."
+  },
+  "C6": {
+   "name": "Recipe ID (기준키, 2종)",
+   "unit": null,
+   "category": "공정·시간",
+   "role": "id",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "레시피 식별키. Chamber 아님. C6_1은 2019-01-01부터 등장(레시피 전환). Step4 가스 설정이 C6에 따라 40→60, 71→50으로 바뀜."
+  },
+  "C7": {
+   "name": "Step 번호 {1,4,5,6,7}",
+   "unit": null,
+   "category": "공정·시간",
+   "role": "id",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "공정 스텝 번호. C7=C36 동일."
+  },
+  "C36": {
+   "name": "Step 번호 (중복 → C7)",
+   "unit": null,
+   "category": "공정·시간",
+   "role": "dup",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "C7과 동일."
+  },
+  "C10": {
+   "name": "데이터 취득 시각 (unix)",
+   "unit": "s",
+   "category": "공정·시간",
+   "role": "id",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "취득 시각(unix). 간격 mode 3.0초. C40은 datetime 표기."
+  },
+  "C40": {
+   "name": "취득 시각 문자열 (중복 → C10)",
+   "unit": null,
+   "category": "공정·시간",
+   "role": "dup",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "C10의 datetime 표기(nunique 동일)."
+  },
+  "C39": {
+   "name": "Step 시작 시각",
+   "unit": null,
+   "category": "공정·시간",
+   "role": "id",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "wafer 내 유니크 수 = step 수(평균 4.35)."
+  },
+  "C41": {
+   "name": "Step 내 경과 시간",
+   "unit": "s",
+   "category": "공정·시간",
+   "role": "measured",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "C41 = C10 − C39, 일치율 100%."
+  },
+  "C46": {
+   "name": "Step 내 측정 순번",
+   "unit": null,
+   "category": "공정·시간",
+   "role": "counter",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "step 내 diff 전부 +1(99.1%). 예외는 샘플 결측 구간."
+  },
+  "C14": {
+   "name": "장비 ID (1종)",
+   "unit": null,
+   "category": "공정·시간",
+   "role": "id",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "공식 정의. train은 단일 장비. C8·C51도 동일값(=C14)."
+  },
+  "C24": {
+   "name": "Chamber 구분 (train 단일)",
+   "unit": null,
+   "category": "공정·시간",
+   "role": "const",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "유니크 1종 — train은 단일 챔버."
+  },
+  "C23": {
+   "name": "서브 레시피 코드 (Recipe 하위 파라미터 세트)",
+   "unit": null,
+   "category": "공정·시간",
+   "role": "id",
+   "confidence": "partial",
+   "related_step": null,
+   "note": "C6_0에 24종·C6_1에 4종으로 종속. Lot/시간 캠페인 종속 아님(지속 중앙값 41일)."
+  },
+  "C30": {
+   "name": "Recipe 계열 (상수, 실효 없음)",
+   "unit": null,
+   "category": "공정·시간",
+   "role": "const",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "전 행 단일값."
+  },
+  "C33": {
+   "name": "PM 경과 카운터 (1~74) — 리셋 = PM 이벤트",
+   "unit": "cycle",
+   "category": "장비 상태·카운터",
+   "role": "counter",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "공식 'PM time 변수'. 시간순 단조 증가하다 1회 리셋(=PM). LOT 경계에서 +1. 리셋 시점이 PM 근접도(pm_proximity)의 기준. C33 리셋 후 소자 특성이 회복되는 경향 — PM 근접도 "
+  },
+  "C42": {
+   "name": "Step4 초기 안정화 플래그",
+   "unit": null,
+   "category": "장비 상태·카운터",
+   "role": "flag",
+   "confidence": "confirmed",
+   "related_step": "4",
+   "note": "Step4 순번 1~3(첫 9초) 100%=1, 4번째부터 0. 초기 안정화 구간 표시."
+  },
+  "C49": {
+   "name": "이산 4단계 음수 상태값 (0/-12/-23/-35, 등차 ≈ -11.5)",
+   "unit": null,
+   "category": "장비 상태·카운터",
+   "role": "state",
+   "confidence": "partial",
+   "related_step": null,
+   "note": "분포 0:66%/-12:34%/-23:0.7%/-35:0.01%. step·점화와 무관, wafer 단위 빈번 토글. 단계형 보정/상태 오프셋(물리명 미상)."
+  },
+  "C50": {
+   "name": "Step4 종료 구간 이벤트 카운트 (Endpoint 이벤트 후보)",
+   "unit": null,
+   "category": "장비 상태·카운터",
+   "role": "counter",
+   "confidence": "partial",
+   "related_step": "4",
+   "note": "Step4에서만 발생, 마지막 행에서 19.3%>0 vs 그 외 0.6% — 종료 시점 집중. C50>0 wafer의 C65(target)가 소폭 높음(993 vs 968). Endpoint 이벤트 후보."
+  },
+  "C1": {
+   "name": "RF Power 설정값",
+   "unit": "W",
+   "category": "RF·플라즈마",
+   "role": "setpoint",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "recipe·step별 이산 계단으로 완전 결정(step1·4=118/119, step5=100, step6=99, step7=0). -1은 OFF. RF 전력 '설정값'."
+  },
+  "C11": {
+   "name": "DC Self-Bias 전압 (Vdc)",
+   "unit": "V",
+   "category": "RF·플라즈마",
+   "role": "measured",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "점화 시퀀스 -1→-335(플라즈마 ON에서만). 정착 구간 corr(C11, C31)= -0.978(Vdc 크기 ∝ RF 전력). 비플라즈마 step에서 ≈0. 음수 수백 V는 Etch Vdc 전형. Vdc 이상은"
+  },
+  "C12": {
+   "name": "Vdc 연동 기준값 (step 단위 갱신)",
+   "unit": "V",
+   "category": "RF·플라즈마",
+   "role": "setpoint",
+   "confidence": "partial",
+   "related_step": null,
+   "note": "(wafer,step) 내 단일값 100%, step 경계에서 1회 갱신. wafer Vdc 피크(C11 min)와 corr 0.916. 구조 확정, 물리명(Vdc 목표/한계) 미상."
+  },
+  "C18": {
+   "name": "RF 매칭 과도 편차",
+   "unit": null,
+   "category": "RF·플라즈마",
+   "role": "measured",
+   "confidence": "confirmed",
+   "related_step": "4",
+   "note": "step4 순번별 mean 0.01→1.55→4.16→0.96→0.04 — 점화 직후(순번 2~4) 스파이크. 매칭 수렴 오차의 정의적 패턴. 값이 지속 크면 매칭 수렴 불량."
+  },
+  "C25": {
+   "name": "영점/베이스라인 드리프트 지표 (노후도 보조)",
+   "unit": null,
+   "category": "RF·플라즈마",
+   "role": "measured",
+   "confidence": "partial",
+   "related_step": null,
+   "note": "전 step 동일 분포(-0.055 부근, RF·공정 무관), 달력시간과 corr -0.30(69일 장기 드리프트) → 장비 노후도 보조 피처. 'DC Self-Bias' 가설 기각(스케일 3자리 작음)."
+  },
+  "C27": {
+   "name": "매칭 잔류 편차",
+   "unit": null,
+   "category": "RF·플라즈마",
+   "role": "measured",
+   "confidence": "partial",
+   "related_step": null,
+   "note": "점화 구간에서만 비영(47 등), 정착 후 소값. 매칭 오차 계열."
+  },
+  "C31": {
+   "name": "RF 출력 실측 후보 (Vdc와 -0.978 동행)",
+   "unit": null,
+   "category": "RF·플라즈마",
+   "role": "measured",
+   "confidence": "partial",
+   "related_step": "4",
+   "note": "Step4 전용, 점화 후 282→299 유지·step말 램프다운. corr(C31,C11)= -0.978. RF 전력 계열 유력하나 단위 미상(설정 118 vs 실측 166 — 전력/전압/원시 ADC 구분 불가)."
+  },
+  "C32": {
+   "name": "RF Reflected Power (반사 전력)",
+   "unit": null,
+   "category": "RF·플라즈마",
+   "role": "measured",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "점화 순간 median 290 → 정착 구간 99.4%에서 ≤3. '매칭 수렴 후 반사파≈0'은 물리적으로 강제되는 패턴. 반사 전력이 지속적으로 높으면 매칭 불량·플라즈마 불안정 신호."
+  },
+  "C54": {
+   "name": "RF Match Load/Tune 축 절대 위치 (A)",
+   "unit": null,
+   "category": "RF·플라즈마",
+   "role": "measured",
+   "confidence": "partial",
+   "related_step": null,
+   "note": "±대칭 이산값, 정착 구간 wafer당 평균 1.66개 위치로 준고정(위치값, 이동량 아님). C56과 쌍. Load/Tune 어느 축인지 구분 근거 없음."
+  },
+  "C56": {
+   "name": "RF Match Load/Tune 축 절대 위치 (B)",
+   "unit": null,
+   "category": "RF·플라즈마",
+   "role": "measured",
+   "confidence": "partial",
+   "related_step": null,
+   "note": "C54와 쌍을 이루는 매칭 축 절대 위치. 축 구분 미상."
+  },
+  "C61": {
+   "name": "RF 파형 음(-)측 피크 전압 후보 (Vmin 계열)",
+   "unit": "V",
+   "category": "RF·플라즈마",
+   "role": "measured",
+   "confidence": "partial",
+   "related_step": null,
+   "note": "점화 후 -29→-1261 단조 수렴 후 정착에서 |1090| 유지(반사파라면 0이어야 함). corr(C61,C32)=0.195로 Reflected 기각. C62(+1800)와 쌍 구조 → RF 파형 Vmin."
+  },
+  "C62": {
+   "name": "RF 전극 전압 (Vpp 계열)",
+   "unit": "V",
+   "category": "RF·플라즈마",
+   "role": "measured",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "wafer 99.4%에서 첫 샘플 음수(-3553)→정착 양수(+1800) 점화 반전. 전극 전압 점화 과도의 전형이 전수 재현."
+  },
+  "C63": {
+   "name": "설정 연동 미상 아날로그 (step별 이산 운전점 + step 내 상승 드리프트)",
+   "unit": null,
+   "category": "RF·플라즈마",
+   "role": "measured",
+   "confidence": "partial",
+   "related_step": null,
+   "note": "step별 운전점 계단(245/220/200/400/800, 2배 계열) + step4 내 190→224 완만 상승. 후보(Load Impedance·C17 온도) 전부 데이터로 기각 — 남은 후보 좁힐 신호 없음."
+  },
+  "C4": {
+   "name": "가스 유량 Setpoint A",
+   "unit": "sccm",
+   "category": "챔버환경·가스·온도",
+   "role": "setpoint",
+   "confidence": "confirmed",
+   "related_step": "4",
+   "note": "메인 Step4에서 recipe별 단일값: 40(C6_0)/60(C6_1). '항상 40 고정' 기각(recipe·step 함수, step1은 램프업)."
+  },
+  "C5": {
+   "name": "가스 유량 Setpoint B",
+   "unit": "sccm",
+   "category": "챔버환경·가스·온도",
+   "role": "setpoint",
+   "confidence": "confirmed",
+   "related_step": "4",
+   "note": "메인 Step4에서 recipe별 단일값: 71(C6_0)/50(C6_1). 설정값의 정의."
+  },
+  "C48": {
+   "name": "Main Gas Flow 설정값 (실측 반전)",
+   "unit": "sccm",
+   "category": "챔버환경·가스·온도",
+   "role": "setpoint",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "정착 구간 완전 고정(std=0) wafer 74.5% + recipe·step별 이산 레벨(235/1576/258). '정착 중 상수'=설정값. 팀 매핑(C16 설정/C48 실측)이 반대였음."
+  },
+  "C16": {
+   "name": "Main Gas Flow 변동 신호 (실측/과도)",
+   "unit": null,
+   "category": "챔버환경·가스·온도",
+   "role": "measured",
+   "confidence": "partial",
+   "related_step": null,
+   "note": "정착 구간 std median 948(레벨 1576 대비 대폭 요동) — 설정값일 수 없음(실측)."
+  },
+  "C15": {
+   "name": "Gas Flow A 실측",
+   "unit": null,
+   "category": "챔버환경·가스·온도",
+   "role": "measured",
+   "confidence": "partial",
+   "related_step": "4",
+   "note": "Step4에서만 164, 정착 구간 내 요동(std>0 wafer 66%) — 실측의 정의적 특징. 어떤 가스(A/B 실체)인지 불명."
+  },
+  "C17": {
+   "name": "히터/척 온도",
+   "unit": "°C",
+   "category": "챔버환경·가스·온도",
+   "role": "measured",
+   "confidence": "partial",
+   "related_step": null,
+   "note": "step 프로파일 107→248(가열)→감쇠, wafer 내 연속 상승 후 하강. 측정 지점(척/벽/배기) 불명."
+  },
+  "C9": {
+   "name": "온도 계열 (C17과 동일 열 거동)",
+   "unit": "°C",
+   "category": "챔버환경·가스·온도",
+   "role": "confirmed_temp",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "wafer 궤적 corr(C9,C17) median 0.866, 전 wafer 100%가 >0.7. C17과 사실상 동일 가열→유지→냉각. OES 발광강도 가설 기각. 다른 지점의 온도."
+  },
+  "C52": {
+   "name": "보조 온도 (독립 열원/주변부)",
+   "unit": null,
+   "category": "챔버환경·가스·온도",
+   "role": "measured",
+   "confidence": "partial",
+   "related_step": null,
+   "note": "2~153 저대역. C17과 corr 0.40에 그침 — 같은 열 이벤트에 약하게 반응하는 별개 지점."
+  },
+  "C58": {
+   "name": "He Backside 압력 후보",
+   "unit": "Torr",
+   "category": "챔버환경·가스·온도",
+   "role": "measured",
+   "confidence": "partial",
+   "related_step": null,
+   "note": "전 스텝 median 11.98~11.99 완전 동일 — 가스 유량이 스텝 간 7배 바뀌어도 불변이라 챔버 공정 압력 기각. He backside는 클램핑 내내 일정이 정상, 10.2~13.9는 He backside"
+  },
+  "C57": {
+   "name": "C58 제어 축 (밸브/유량 설정, 6~72 정수)",
+   "unit": null,
+   "category": "챔버환경·가스·온도",
+   "role": "setpoint",
+   "confidence": "partial",
+   "related_step": null,
+   "note": "스텝 완전 독립(median 11) + C58과 포화 곡선 관계 — 공정 파라미터 아니라 유틸리티(He backside) 제어값."
+  },
+  "C59": {
+   "name": "동일 물리량 2채널 교대 판독값 A (멀티플렉스)",
+   "unit": null,
+   "category": "챔버환경·가스·온도",
+   "role": "measured",
+   "confidence": "partial",
+   "related_step": null,
+   "note": "C60과 완전 상호배타(둘 다 대값 0.0%). C59 대값 32.9%/C60 29.2%/둘 다 소값 38.0%. 카운터·시간·압력·가스와 전부 무상관. 물리량 자체 미상. 모델링: '활성 채널 값 + 채널 플래그'"
+  },
+  "C60": {
+   "name": "동일 물리량 2채널 교대 판독값 B (멀티플렉스)",
+   "unit": null,
+   "category": "챔버환경·가스·온도",
+   "role": "measured",
+   "confidence": "partial",
+   "related_step": null,
+   "note": "C59와 쌍(상호배타). 대역(수십 vs 77만) 단위 정보 부재."
+  },
+  "C3": {
+   "name": "상수",
+   "unit": null,
+   "category": "Drop·기준키",
+   "role": "const",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "전 행 단일값 — drop 대상",
+   "status": "drop_constant"
+  },
+  "C8": {
+   "name": "장비 ID 중복 (=C14)",
+   "unit": null,
+   "category": "Drop·기준키",
+   "role": "const",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "C14와 동일값",
+   "status": "drop_constant"
+  },
+  "C19": {
+   "name": "상수",
+   "unit": null,
+   "category": "Drop·기준키",
+   "role": "const",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "전 행 단일값 — drop 대상",
+   "status": "drop_constant"
+  },
+  "C28": {
+   "name": "상수",
+   "unit": null,
+   "category": "Drop·기준키",
+   "role": "const",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "전 행 단일값 — drop 대상",
+   "status": "drop_constant"
+  },
+  "C29": {
+   "name": "상수",
+   "unit": null,
+   "category": "Drop·기준키",
+   "role": "const",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "전 행 단일값 — drop 대상",
+   "status": "drop_constant"
+  },
+  "C44": {
+   "name": "상수",
+   "unit": null,
+   "category": "Drop·기준키",
+   "role": "const",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "전 행 단일값 — drop 대상",
+   "status": "drop_constant"
+  },
+  "C45": {
+   "name": "상수",
+   "unit": null,
+   "category": "Drop·기준키",
+   "role": "const",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "전 행 단일값 — drop 대상",
+   "status": "drop_constant"
+  },
+  "C51": {
+   "name": "장비 ID 중복 (=C14)",
+   "unit": null,
+   "category": "Drop·기준키",
+   "role": "const",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "C14와 동일값",
+   "status": "drop_constant"
+  },
+  "C2": {
+   "name": "전체 NULL",
+   "unit": null,
+   "category": "Drop·기준키",
+   "role": "null",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "전 행 NULL — drop 대상",
+   "status": "drop_null"
+  },
+  "C13": {
+   "name": "전체 NULL",
+   "unit": null,
+   "category": "Drop·기준키",
+   "role": "null",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "전 행 NULL — drop 대상",
+   "status": "drop_null"
+  },
+  "C26": {
+   "name": "전체 NULL",
+   "unit": null,
+   "category": "Drop·기준키",
+   "role": "null",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "전 행 NULL — drop 대상",
+   "status": "drop_null"
+  },
+  "C37": {
+   "name": "전체 NULL",
+   "unit": null,
+   "category": "Drop·기준키",
+   "role": "null",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "전 행 NULL — drop 대상",
+   "status": "drop_null"
+  },
+  "C43": {
+   "name": "전체 NULL",
+   "unit": null,
+   "category": "Drop·기준키",
+   "role": "null",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "전 행 NULL — drop 대상",
+   "status": "drop_null"
+  },
+  "C47": {
+   "name": "전체 NULL",
+   "unit": null,
+   "category": "Drop·기준키",
+   "role": "null",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "전 행 NULL — drop 대상",
+   "status": "drop_null"
+  },
+  "C53": {
+   "name": "전체 NULL",
+   "unit": null,
+   "category": "Drop·기준키",
+   "role": "null",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "전 행 NULL — drop 대상",
+   "status": "drop_null"
+  },
+  "C55": {
+   "name": "전체 NULL",
+   "unit": null,
+   "category": "Drop·기준키",
+   "role": "null",
+   "confidence": "confirmed",
+   "related_step": null,
+   "note": "전 행 NULL — drop 대상",
+   "status": "drop_null"
+  }
+ }
+}

@@ -1,0 +1,423 @@
+"""Supervisor 판정 + 형식 가드 4종 (C5-3).
+
+정본 = docs/Agent_프롬프트_라이브러리_v1.md §4 + 부록 치트시트.
+
+가드가 tool 과 다른 점: 판정의 옳고 그름은 코드가 못 따진다. **형식 정합**만 본다 —
+가드 우회(실행 불가 옵션 선택) · verdict↔selected 어긋남 · 유령 인용 · 기각사유 누락.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO_ROOT / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from agent_service.app import supervisor as sup  # noqa: E402
+from agent_service.app.config import load_settings  # noqa: E402
+from agent_service.app.llm.client import MockBackend  # noqa: E402
+from agent_service.app.pipeline import handle_alert_with_brief  # noqa: E402
+from agent_service.app.schemas.alert import AlertModel  # noqa: E402
+from agent_service.app.schemas.report import (  # noqa: E402
+    NONE_EXECUTABLE,
+    LimitOption,
+    ManualOption,
+    RecipeOption,
+    SupervisorBrief,
+    WaferDisposition,
+    make_fallback_brief,
+)
+from test_pipeline_fanout import (  # noqa: E402
+    MOCK_BY_TYPE,
+    STUB_MANUAL_INPUTS,
+    STUB_RECIPE_INPUTS,
+    RoutingBackend,
+)
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "alerts"
+SETTINGS = load_settings()
+INCIDENT = "INC-20260713-SIMCH4-0028"
+
+
+def _alert(name: str = "28_equipment_fault_high.json") -> AlertModel:
+    return AlertModel.model_validate(json.loads((FIXTURES / name).read_text(encoding="utf-8")))
+
+
+def _reports(*, manual_action=None, limit_center=-302.4) -> list:
+    """테스트용 리포트 3종 — 조치 유무를 파라미터로 조절(가드 ① 검증용)."""
+    action = "Focus Ring 교체" if manual_action is None else manual_action
+    return [
+        RecipeOption(
+            report_id="RCP-20260713-SIMCH4-0028", confidence=0.4, rationale="r",
+            uncertainty="u", value_proposed=None, escalate_reason="손잡이 아님",
+        ),
+        LimitOption(
+            report_id="LIM-20260713-SIMCH4-0028", confidence=0.45, rationale="r",
+            uncertainty="u", center_after=limit_center,
+        ),
+        ManualOption(
+            report_id="MNT-20260713-SIMCH4-0028", confidence=0.79, rationale="r",
+            uncertainty="u", action=action,
+            escalate_reason=None if action else "KB 미커버",
+        ),
+    ]
+
+
+def _brief(**rec_over) -> SupervisorBrief:
+    """가드 입력용 Brief — supervisor_recommendation 만 바꿔가며 검증."""
+    base = dict(
+        selected="limit_option", verdict="baseline_aging", reason="이유",
+        evidence=["e1 [SPC]", "e2 [MODEL]", "e3 [CASE]"],
+        counter_evidence="반증", confidence=0.8,
+    )
+    base.update(rec_over)
+    return SupervisorBrief(
+        report_id="SUP-20260713-SIMCH4-0028", incident_id=INCIDENT,
+        chamber_id="SIM_CH_4", context_score=84,
+        parallel_options={
+            "recipe_option": {"report_id": "RCP-20260713-SIMCH4-0028", "confidence": 0.4},
+            "limit_option": {"report_id": "LIM-20260713-SIMCH4-0028", "confidence": 0.45},
+            "manual_option": {"report_id": "MNT-20260713-SIMCH4-0028", "confidence": 0.79},
+        },
+        supervisor_recommendation=base,
+    )
+
+
+# --- 가드 ①: 실행 불가 옵션 선택 차단 (가드 우회 방지) -------------------------
+def test_executable_guard_blocks_unactionable_option() -> None:
+    """조치가 비어 있는 옵션을 selected 로 고르면 무효화 — tool 가드 우회 차단.
+
+    verdict 는 건드리지 않는다: 진단("낡았다")과 실행("지금 적용 가능한가")은 다른 질문.
+    """
+    out = sup.enforce_executable_guard(_brief(), _reports(limit_center=None))
+    # null 이 아니라 sentinel — "고를 게 없다"(의도)와 "안 채웠다"(LLM 누락)를 가른다 (2026-07-22)
+    assert out.supervisor_recommendation.selected == NONE_EXECUTABLE
+    assert out.supervisor_recommendation.verdict == "baseline_aging"  # 진단 유지
+    assert "실행 가능한 조치가 없다" in out.supervisor_recommendation.reason
+
+
+def test_executable_guard_allows_actionable_option() -> None:
+    """조치가 실려 있으면 통과."""
+    out = sup.enforce_executable_guard(_brief(), _reports())
+    assert out.supervisor_recommendation.selected == "limit_option"
+
+
+def test_executable_guard_allows_approval_transfer_case() -> None:
+    """A2 '승인 전환'은 escalate_reason 이 있어도 **수치가 유지**되므로 선택 가능하다.
+
+    자동 적용만 막힌 것이지 조치가 없는 게 아니다 — 승인하면 적용된다(합의안 A2).
+    가드가 문자열이 아니라 '수치 유무'를 보는 이유.
+    """
+    reports = _reports()
+    reports[1] = reports[1].model_copy(
+        update={"escalate_reason": "자동 적용 한계 초과 — 승인 전환 필요"}
+    )
+    out = sup.enforce_executable_guard(_brief(), reports)
+    assert out.supervisor_recommendation.selected == "limit_option"
+
+
+def test_has_actionable_proposal_per_option_type() -> None:
+    """옵션마다 '조치'의 자리가 다르다 — recipe=value_proposed / limit=center_after / manual=action."""
+    r, lim, man = _reports()
+    assert sup.has_actionable_proposal(r) is False   # value_proposed None
+    assert sup.has_actionable_proposal(lim) is True  # center_after 有
+    assert sup.has_actionable_proposal(man) is True  # action 有
+
+
+# --- 가드 ②: verdict ↔ selected 정합 -------------------------------------------
+def test_verdict_option_guard_blocks_mismatch() -> None:
+    """baseline_aging 인데 manual_option 을 고르면 선택 무효화 (VERDICT_TO_OPTION 대조)."""
+    out = sup.enforce_verdict_option_guard(_brief(selected="manual_option"))
+    assert out.supervisor_recommendation.selected == NONE_EXECUTABLE
+    assert "정합 불일치" in out.supervisor_recommendation.reason
+
+
+def test_verdict_option_guard_allows_match() -> None:
+    """대응이 맞으면 통과."""
+    for verdict, opt in (
+        ("equipment_fault", "manual_option"),
+        ("process_shift", "recipe_option"),
+        ("baseline_aging", "limit_option"),
+    ):
+        out = sup.enforce_verdict_option_guard(_brief(verdict=verdict, selected=opt))
+        assert out.supervisor_recommendation.selected == opt
+
+
+def test_verdict_option_guard_allows_none_selected() -> None:
+    """'고를 것 없음'은 항상 허용 — 진단은 섰지만 실행 불가한 경우가 정당하게 존재한다.
+
+    null(LLM 누락)이든 sentinel(의도)이든 정합을 따질 대상이 아니므로 그대로 통과시킨다.
+    """
+    for sel in (None, NONE_EXECUTABLE):
+        out = sup.enforce_verdict_option_guard(_brief(verdict="escalate", selected=sel))
+        assert out.supervisor_recommendation.selected == sel
+
+
+# --- 가드 ③: 유령 인용 ----------------------------------------------------------
+def test_citation_guard_masks_unknown_id() -> None:
+    """실존하지 않는 사례 ID 인용은 [미확인 인용] 으로 마스킹 — 거짓 권위 제거."""
+    brief = _brief(evidence=["근거1 [SPC]", "근거2 [MODEL]", "유사 사례 [CASE-9999]"])
+    out = sup.enforce_citation_guard(brief, _reports(), _alert(), [{"case_id": "CASE-0077"}])
+    assert "[미확인 인용: CASE-9999]" in out.supervisor_recommendation.evidence[2]
+    assert len(out.supervisor_recommendation.evidence) == 3  # 개수 유지(스키마 3개 고정)
+    # 반증에도 사유를 병기 — 엔지니어가 "이 근거는 못 믿는다"를 알 수 있게
+    assert "실존하지 않는 인용" in out.supervisor_recommendation.counter_evidence
+    assert "CASE-9999" in out.supervisor_recommendation.counter_evidence
+
+
+def test_citation_guard_passes_real_id() -> None:
+    """실존 ID 는 그대로 둔다."""
+    brief = _brief(evidence=["근거1 [SPC]", "근거2 [MODEL]", "사례 [CASE-0077]"])
+    out = sup.enforce_citation_guard(brief, _reports(), _alert(), [{"case_id": "CASE-0077"}])
+    assert out.supervisor_recommendation.evidence[2] == "사례 [CASE-0077]"
+
+
+def test_citation_guard_skips_case_ids_without_cases() -> None:
+    """cases 가 없으면 사례 ID 를 검증할 근거가 없다 → 강등하지 않는다 (오탐 방지)."""
+    brief = _brief(evidence=["근거1 [SPC]", "근거2 [MODEL]", "사례 [CASE-9999]"])
+    out = sup.enforce_citation_guard(brief, _reports(), _alert(), cases=None)
+    assert "미확인" not in out.supervisor_recommendation.evidence[2]
+
+
+def test_citation_guard_catches_fake_report_id() -> None:
+    """리포트 ID 는 cases 없이도 검증 가능하다 — 우리가 발행한 ID 라서."""
+    brief = _brief(evidence=["근거1 [SPC]", "근거2 [MODEL]", "리포트 LIM-9999-XXXX-0001 참조"])
+    out = sup.enforce_citation_guard(brief, _reports(), _alert(), cases=None)
+    assert "[미확인 인용: LIM-9999-XXXX-0001]" in out.supervisor_recommendation.evidence[2]
+
+
+# --- 가드 ④: 기각 사유 누락 ------------------------------------------------------
+def test_rejection_reason_guard_fills_missing() -> None:
+    """선택 안 한 옵션에 기각 사유가 없으면 '미기재' 표지 — 사유를 창작하지 않는다(§0)."""
+    out = sup.enforce_rejection_reason_guard(_brief(selected="limit_option"))
+    assert out.parallel_options["recipe_option"].rejected_because == sup._NO_REASON
+    assert out.parallel_options["manual_option"].rejected_because == sup._NO_REASON
+    assert out.parallel_options["limit_option"].rejected_because is None  # 선택된 건 제외
+
+
+# --- fallback (§6) ---------------------------------------------------------------
+# --- 가드 ⑤: 근거 없는 SCRAP 강등 (되돌릴 수 없는 조치 — fail-safe) -------------
+def _brief_scrap(reason: str = "예측 초과 + anomaly 동반 [MODEL]") -> SupervisorBrief:
+    """SCRAP 을 권고한 Brief (가드 ⑤ 입력)."""
+    return _brief(verdict="equipment_fault", selected="manual_option").model_copy(
+        update={"wafer_disposition": WaferDisposition(
+            recommendation="SCRAP", reason=reason, held_wafers=["C64_1019"])}
+    )
+
+
+def test_scrap_guard_downgrades_when_prediction_below_threshold() -> None:
+    """예측이 B9 임계(1572) 미만인데 SCRAP → HOLD 강등.
+
+    2026-07-21 Round4 실측 재현: predicted_c65 1210 인데 LLM 이 '임계 초과 추정'이라며 SCRAP.
+    """
+    alert = _alert("22_equipment_fault_gate_edge.json")  # predicted_c65 = 1210
+    out = sup.enforce_scrap_guard(_brief_scrap(), alert, SETTINGS)
+    assert out.wafer_disposition.recommendation == "HOLD"
+    assert "SCRAP 조건 미충족" in (out.wafer_disposition.reason or "")
+    assert "B9 임계" in (out.wafer_disposition.reason or "")
+
+
+def test_scrap_guard_flags_missing_anomaly() -> None:
+    """alert 계약(PredictionContext)에 anomaly_score 가 없으므로 '미확인'으로 강등된다(B 미결)."""
+    out = sup.enforce_scrap_guard(_brief_scrap(), _alert(), SETTINGS)
+    assert out.wafer_disposition.recommendation == "HOLD"
+    assert "anomaly 미확인" in (out.wafer_disposition.reason or "")
+
+
+def test_scrap_guard_keeps_original_reason_text() -> None:
+    """원래 사유를 지우지 않고 가드 사유를 덧붙인다(감사 추적)."""
+    out = sup.enforce_scrap_guard(_brief_scrap("원래 사유"), _alert(), SETTINGS)
+    assert "원래 사유" in (out.wafer_disposition.reason or "")
+
+
+def test_scrap_guard_leaves_non_scrap_untouched() -> None:
+    """HOLD·RELEASE 권고는 건드리지 않는다 (가드는 SCRAP 만 본다)."""
+    b = _brief().model_copy(
+        update={"wafer_disposition": WaferDisposition(recommendation="HOLD", reason="원문")}
+    )
+    out = sup.enforce_scrap_guard(b, _alert(), SETTINGS)
+    assert out.wafer_disposition.recommendation == "HOLD"
+    assert out.wafer_disposition.reason == "원문"
+
+
+def test_fallback_brief_escalates_without_inventing_verdict() -> None:
+    """파싱 실패 시 판정을 창작하지 않고 escalate — 근거 없는 판정이 승인 큐에 뜨면 안 된다."""
+    b = make_fallback_brief(_alert(), INCIDENT)
+    assert b.supervisor_recommendation.verdict == "escalate"
+    assert b.supervisor_recommendation.selected == NONE_EXECUTABLE  # 침묵 대신 명시
+    assert b.supervisor_recommendation.confidence == 0.0
+    assert b.approval_status == "PENDING"
+    assert b.wafer_disposition.recommendation == "HOLD"
+
+
+# --- 관통 (C5-3 DoD: Brief 1건 생성) ----------------------------------------------
+SUP_JSON = json.dumps(
+    {
+        "report_id": "SUP-LLM이-지어낸-값",
+        "incident_id": "INC-지어낸값",
+        "chamber_id": "SIM_CH_9",
+        # 게이트(31) 아래 값을 일부러 넣는다 — 이 값이 새어나가면 "게이트를 통과한 알람인데
+        # Brief 에는 게이트 미만 점수"라는 모순이 화면에 뜬다. 모의는 적대적이어야 구멍을 잡는다.
+        "context_score": 11,
+        "suspected_root_causes": ["C32 단발 급변 [SPC]"],
+        "parallel_options": {
+            "recipe_option": {
+                "report_id": "RCP-20260713-SIMCH4-0028", "action": "없음",
+                "feasibility": "N/A", "confidence": 0.4, "rejected_because": "손잡이 축 아님",
+            },
+            "limit_option": {
+                "report_id": "LIM-20260713-SIMCH4-0028", "action": "재설정",
+                "feasibility": "HIGH", "confidence": 0.45, "rejected_because": "추세 근거 약함",
+            },
+            "manual_option": {
+                "report_id": "MNT-20260713-SIMCH4-0028", "action": "Focus Ring 교체",
+                "feasibility": "LOW", "confidence": 0.79,
+            },
+        },
+        "supervisor_recommendation": {
+            "decision_frame": "4지선다", "selected": "manual_option",
+            "verdict": "equipment_fault", "reason": "장비 이상 — Focus Ring 교체 권고.",
+            "evidence": ["N1 CRITICAL 급변 [SPC]", "anomaly 동반 [MODEL]", "매뉴얼 증상 일치 [KB]"],
+            "counter_evidence": "추세 성분도 일부 존재", "confidence": 0.79,
+        },
+        "wafer_disposition": {
+            "held_wafers": [], "recommendation": "HOLD", "reason": "예측 초과 [MODEL]",
+        },
+        "approval_status": "PENDING",
+    },
+    ensure_ascii=False,
+)
+
+
+def _run_brief(alert: AlertModel, sup_json: str = SUP_JSON):
+    backend = RoutingBackend(MOCK_BY_TYPE, responses=[sup_json])
+    return asyncio.run(
+        handle_alert_with_brief(
+            alert, SETTINGS, backend=backend,
+            recipe_inputs=STUB_RECIPE_INPUTS, manual_inputs=STUB_MANUAL_INPUTS,
+            incident_id=INCIDENT,
+        )
+    )
+
+
+def test_escalate_null_is_normalized_to_sentinel() -> None:
+    """verdict=escalate 인데 LLM 이 selected 를 비우면 코드가 sentinel 로 채운다.
+
+    **정상 Brief 는 selected 가 절대 null 이 아니다** — 그래야 남은 null 이
+    "LLM 이 칸을 건너뛴 것"이라는 단일한 뜻을 갖는다(소비자가 코드로 진단 가능).
+    비워두면 '의도'와 '누락'이 화면에서 똑같이 빈칸이라 사람이 구분을 포기한다.
+    """
+    sup_json = json.loads(SUP_JSON)
+    sup_json["supervisor_recommendation"]["verdict"] = "escalate"
+    sup_json["supervisor_recommendation"]["selected"] = None
+    _, brief = _run_brief(_alert(), json.dumps(sup_json, ensure_ascii=False))
+    assert brief.supervisor_recommendation.selected == NONE_EXECUTABLE
+
+
+def test_non_escalate_null_is_left_as_signal() -> None:
+    """verdict 가 escalate 가 아닌데 null 이면 **일부러 두지 않는다** — 그게 이상 신호다.
+
+    고를 옵션이 있는 판정인데 선택이 비었다는 건 LLM 이 건너뛴 것이다. sentinel 로 덮으면
+    '의도적으로 없음'으로 위장돼 영영 안 드러난다.
+    """
+    sup_json = json.loads(SUP_JSON)
+    sup_json["supervisor_recommendation"]["verdict"] = "baseline_aging"
+    sup_json["supervisor_recommendation"]["selected"] = None
+    _, brief = _run_brief(_alert(), json.dumps(sup_json, ensure_ascii=False))
+    assert brief.supervisor_recommendation.selected is None      # 신호로 남는다
+    assert brief.supervisor_recommendation.verdict == "baseline_aging"
+
+
+def test_pipeline_yields_three_reports_and_one_brief() -> None:
+    """C5-3 DoD — alert 1건 → 리포트 3건 → Brief 1건 (헌법 1-4 통합)."""
+    reports, brief = _run_brief(_alert())
+    assert len(reports) == 3
+    assert brief is not None
+    assert brief.incident_id == INCIDENT
+    assert brief.approval_status == "PENDING"
+
+
+def test_brief_report_id_is_stamped_not_llm_value() -> None:
+    """LLM 이 지어낸 report_id·incident_id 는 버리고 우리가 스탬프한다 (6-4·결정성)."""
+    _, brief = _run_brief(_alert())
+    assert brief.report_id == "SUP-20260713-SIMCH4-0028"
+    assert "지어낸" not in brief.report_id
+    assert brief.incident_id == INCIDENT
+    # chamber_id 는 alert 에서 승계 — LLM 이 SIM_CH_9 라고 우겨도 무시한다.
+    # 틀린 챔버가 실리면 엔지니어가 엉뚱한 설비를 연다(헌법 1-4: Incident 는 챔버 1개).
+    assert brief.chamber_id == "SIM_CH_4"
+    # context_score 도 마찬가지 — **B 가 계산한 게이트 점수**다(B7). LLM 이 11 이라고 써도
+    # alert 값으로 덮는다. S3 승인 큐·S4 가 이 숫자를 렌더하므로, 새어나가면 엔지니어가
+    # 보는 점수가 alert 과 어긋난다(§0 수치 원칙 — 입력 값만 인용).
+    assert brief.context_score == _alert().context_score
+
+
+def test_gate_closed_yields_no_brief() -> None:
+    """게이트 미통과면 리포트도 Brief 도 없다 — Supervisor 를 아예 안 부른다(B7)."""
+    backend = MockBackend([])  # 호출되면 RuntimeError
+    reports, brief = asyncio.run(
+        handle_alert_with_brief(
+            _alert("01_baseline_aging_below_gate.json"), SETTINGS, backend=backend
+        )
+    )
+    assert reports == [] and brief is None
+    assert backend.calls == []
+
+
+def test_brief_falls_back_when_llm_unparseable() -> None:
+    """Supervisor 응답이 계속 깨져도 파이프라인은 산다 — escalate fallback (§6·헌법 6-3)."""
+    backend = RoutingBackend(MOCK_BY_TYPE, responses=["깨진 JSON"] * 3)
+    _, brief = asyncio.run(
+        handle_alert_with_brief(
+            _alert(), SETTINGS, backend=backend,
+            recipe_inputs=STUB_RECIPE_INPUTS, manual_inputs=STUB_MANUAL_INPUTS,
+            incident_id=INCIDENT,
+        )
+    )
+    assert brief.supervisor_recommendation.verdict == "escalate"
+    assert brief.report_id == "SUP-20260713-SIMCH4-0028"
+
+
+def test_summarize_report_drops_evidence_cards() -> None:
+    """Brief 입력은 요약 — evidence_cards 등 무거운 필드는 싣지 않는다(payload 크기)."""
+    s = sup.summarize_report(_reports()[1])
+    assert "evidence_cards" not in s
+    assert s["report_id"] == "LIM-20260713-SIMCH4-0028"
+    assert s["center_after"] == -302.4
+
+
+def test_citation_guard_accepts_ids_from_all_evidence_sources() -> None:
+    """정답지는 **tool 에 들어간 모든 근거 재료**여야 한다 (2026-07-20 실측 오탐 11건).
+
+    cases 만 정답지로 쓰면 knob_map·KB 문서의 실존 ID(PK-…/EM-…)가 유령으로 오탐된다.
+    """
+    brief = _brief(evidence=[
+        "손잡이 매핑 [PK-TUNE-PLASMA]", "매뉴얼 증상 [EM-042]", "사례 [CASE-0077]",
+    ])
+    out = sup.enforce_citation_guard(
+        brief, _reports(), _alert(),
+        evidence_sources=[
+            [{"case_id": "CASE-0077"}],          # cases
+            [{"doc_id": "EM-042"}],              # manual_hits
+            [{"doc_id": "PK-TUNE-PLASMA"}],      # knob_map
+        ],
+    )
+    for e in out.supervisor_recommendation.evidence:
+        assert "미확인 인용" not in e
+
+
+def test_citation_guard_still_catches_ghost_among_real_sources() -> None:
+    """재료를 다 줘도 **없는 ID 는 여전히 잡는다** — 가드가 무력화되면 안 된다."""
+    brief = _brief(evidence=[
+        "근거1 [SPC]", "매뉴얼 [EM-042]", "사례 [CASE-9999]",  # CASE-9999 는 없음
+    ])
+    out = sup.enforce_citation_guard(
+        brief, _reports(), _alert(),
+        evidence_sources=[[{"case_id": "CASE-0077"}], [{"doc_id": "EM-042"}]],
+    )
+    assert "[미확인 인용: CASE-9999]" in out.supervisor_recommendation.evidence[2]
+    assert "[EM-042]" in out.supervisor_recommendation.evidence[1]  # 실존은 그대로
