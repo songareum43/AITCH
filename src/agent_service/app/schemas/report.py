@@ -311,14 +311,54 @@ class SupervisorRecommendation(BaseModel):
     confidence: float = Field(..., ge=0.0, le=1.0)
 
 
+# 처분 3종. HOLD = 원위치(인터락 기본값 — db wafer_dispositions.status DEFAULT 'HOLD'),
+# RELEASE = 다음 공정으로 흘림, SCRAP = 폐기(Etch 는 rework 불가 — 되돌릴 수 없음).
+DispositionVerdict = Literal["SCRAP", "RELEASE", "HOLD"]
+
+
+class WaferVerdict(BaseModel):
+    """wafer 1장의 처분 판정 — **판정은 wafer별 개별**(기획서 v4.5 §4-3).
+
+    HOLD 는 의심 윈도우 단위로 잡되 SCRAP/RELEASE 는 장마다 다르다. §4-3 이 그 정밀도를
+    이 기능의 존재 이유로 든다: *"wafer당 $15k~22k — 25장 중 3장만 버릴지 결정하는 정밀도가
+    곧 비용 절감"*. 윈도우 전체에 판정 하나를 주면 22장을 함께 버리는 설계가 된다.
+
+    **코드가 채운다 — LLM 아님.** 판정이 수치 비교(predicted_c65 vs B9)뿐이라 LLM 이 나을
+    게 없고, 되돌릴 수 없는 결정이라 창작 여지를 주면 안 된다. 실측 근거 2건:
+      · LLM 이 계약에 없는 `anomaly_score 3.6` 을 지어내 SCRAP 을 정당화 (가드⑤ 신설 사유)
+      · LLM 이 `tttm.score 2.3` 을 anomaly_score 로 오인 인용 (fewshot3, 2026-07-24)
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    wafer_id: str
+    recommendation: DispositionVerdict
+    reason: str = Field(..., description="수치 인용 정형 문구 — 코드가 조립(감사 추적·재현성)")
+    # 조회 실패 시 None. 값이 없으면 판정하지 말고 HOLD(원위치)로 두는 것이 규칙 —
+    # limit 규칙6("recalc null 이면 창작 금지")과 같은 취지.
+    predicted_c65: Optional[float] = Field(default=None, description="판정 근거 — A 예측 API 인용")
+    anomaly_score: Optional[float] = Field(default=None, description="이중 확인 축 — 미제공 시 None")
+
+
 class WaferDisposition(BaseModel):
-    """wafer 처분 권고 — SCRAP 은 rework 불가라 단정 금지(§3 규칙3·헌법 1-1)."""
+    """wafer 처분 권고 — SCRAP 은 rework 불가라 단정 금지(§3 규칙3·헌법 1-1).
+
+    2026-07-24: `per_wafer` 신설. 기존 3필드는 **이름·타입 불변 + 추가만**이라 헌법 2-2
+    정합이며, 기존 소비자(PM 승인 게이트·S6 화면·계약 §6)가 깨지지 않는다.
+      · held_wafers    = 의심 윈도우 전개 — HOLD 대상 전체 (윈도우 단위)
+      · recommendation = 요약. per_wafer 중 **가장 무거운 판정**을 코드가 파생 (화면 한 줄용)
+      · reason         = LLM 이 쓰는 한 줄 요약 (사람이 읽는 것)
+      · per_wafer      = 장별 판정 + 수치 근거 (감사 추적)
+    """
 
     model_config = ConfigDict(extra="ignore")
 
     held_wafers: list[str] = Field(default_factory=list, description="HOLD 중인 wafer_id")
-    recommendation: Optional[Literal["SCRAP", "RELEASE", "HOLD"]] = None
+    recommendation: Optional[DispositionVerdict] = None
     reason: Optional[str] = None
+    per_wafer: list[WaferVerdict] = Field(
+        default_factory=list, description="wafer별 개별 판정 (§4-3) — 코드가 채움"
+    )
 
 
 class SupervisorBrief(BaseModel):
