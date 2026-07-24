@@ -8,6 +8,7 @@
 
 # 바이너리 — EOL 정규화·diff 대상에서 제외
 *.joblib  binary
+*.pkl     binary
 *.pth     binary
 *.pt      binary
 *.gz      binary

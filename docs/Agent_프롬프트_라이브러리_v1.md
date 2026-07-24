@@ -3,6 +3,7 @@
 > 작성: PM 윤준호, 2026-07-11 (Fable 선행 산출물). **인수: 팀원 C (신은비)** — `src/agent_service/` 편입 시점부터 소유권·개정권은 C에게 이관 (헌법 3-1). 이 문서는 초판 재료.
 > 근거 문서: API Contract §5·§6 (리포트 3종·Brief 스키마), 헌법 6-3 (JSON 강제·재시도 2회·fallback), config D3·D5·D10·D13 (재시도·사례없음 정책·temperature 0.15·vLLM guided_json), 사이클_정의 F16 (손잡이 원칙), 7/10 확정 (C4·C5 손잡이 등재 / C12 매핑 금지 / KEEP\* 분위수 / predicted_c65 심각도 가중), 7/11 확정 (파워 손잡이 = C1(C31 아님 — 실측) / temp·pressure setpoint 수집 밖 → 에스컬).
 > 사용 방식: 각 프롬프트는 vLLM guided decoding(D13)과 병용 — 스키마는 토큰 레벨로 강제하되, 프롬프트에도 JSON 지시+예시를 중복 탑재한다 (이중 방어 — 헌법 6-3).
+> **개정 (2026-07-22, 섀도 재정의 — config A5 11차와 정합)**: 섀도 평가 = **drift 재설정 전용·소급 채점** (Phase 2 신규 수립 미적용 — 비교 프레임 부재). §2 shadow_eval 주석·counter_evidence 예시의 사후 감시 표현을 reopen(B6)으로 교체.
 
 ---
 
@@ -120,7 +121,8 @@
 
 [입력]
 - alert: fdc.alert 원문
-- recalc: B 실력치 엔진 산출 (correction_id, method: sigma|quantile, center/ucl/lcl before·after, delta_sigma, 섀도 평가 결과) ← 수치의 유일한 소스
+- recalc: B 실력치 엔진 산출 (correction_id, method: sigma|quantile, center/ucl/lcl before·after, delta_sigma, 섀도 평가 결과
+  — 섀도 = 직전 이력 30장 소급 채점, drift 재설정 전용. Phase 2 신규 수립 건에는 shadow_eval 없음(A5 11차, 2026-07-22)) ← 수치의 유일한 소스
   ※ correction_id 는 B 가 채번한 값이다. 지어내지 말 것 — 코드가 recalc 값 그대로 덮어쓴다.
     (포맷 LIM-<YYYYMMDD>-<CHAMBER>-<SEQ> — B 확인 2026-07-21. 단 C 는 검증·가공하지 않고 받은 값 그대로 싣는다)
 - cases: 유사 사례
@@ -351,7 +353,7 @@ STEP 2. 판정 확정 전 — 아래 '절대 금지'를 마지막으로 점검�
       "TTTM 갭 0.8% — 이웃 챔버와 분포 자체는 정상 [SPC]",
       "유사 상황 3건 모두 재설정으로 종결, 재발 없음 [CASE-0077 외]"
     ],
-    "counter_evidence": "이동 속도가 과거 사례보다 빠름 — 초기 열화의 전조일 가능성. 재설정 후 30 wafer 섀도 감시로 방어",
+    "counter_evidence": "이동 속도가 과거 사례보다 빠름 — 초기 열화의 전조일 가능성. 재설정 후 30 wafer reopen 감시(B6)로 방어",
     "confidence": 0.88
   },
   "wafer_disposition": {"held_wafers": [], "recommendation": "RELEASE", "reason": "예측 정상 범위 + anomaly 없음 [MODEL]"},

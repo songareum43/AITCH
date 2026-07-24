@@ -33,7 +33,7 @@ def _brief(**over):
                              "sensor": "C11", "limit_version_current": "v3",
                              "center_proposed": -64.2,
                              "evidence": ["N3 추세·급변 없음 [SPC]", "TTTM 0.8% [SPC]"],
-                             "counter_evidence": "이동 속도 빠름 — 섀도 30 wafer"},
+                             "counter_evidence": "이동 속도 빠름 — 적용 후 30 wafer reopen 감시"},
             "manual_option": {"report_id": "MNT-20260722-SIMCH3-001", "action": "-",
                               "confidence": 0.42, "rejected_because": "급변·anomaly 부재"},
         },

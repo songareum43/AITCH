@@ -153,7 +153,7 @@ export const incidentsAll: Incident[] = [
   },
   {
     id: "INC-20260712-CH3-007", chamber: "CH3", sev: "critical",
-    title: "C11 실력치 +4.1% 재설정 — 섀도 검증 중", alarms: 5, ageMin: 2870,
+    title: "C11 실력치 +4.1% 재설정 — 적용 후 감시 중", alarms: 5, ageMin: 2870,
     status: "verifying", owner: { name: "이", color: "#2fc9a7" }, score: 81,
   },
 ];
@@ -352,7 +352,7 @@ export const notifications: NotifItem[] = [
   { at: "3m", kind: "sla", text: "CRITICAL SLA 초과 — C11 기준선 노후", sub: "REOPEN 후 30분 경과 · 재승인 대기", ref: "INC-20260713-CH3-001" },
   { at: "8m", kind: "incident", text: "신규 Incident — RF 반사파 급등 (CH3)", sub: "critical 즉시 게이트 · 리포트 수합 중", ref: "INC-20260714-CH3-002" },
   { at: "23m", kind: "reopen", text: "REOPEN — 실력치 재설정 권고", sub: "반려 → 재분석 완료", ref: "INC-20260713-CH3-001" },
-  { at: "1h", kind: "verifying", text: "섀도 검증 진행 — C11 +4.1% 재설정", sub: "23/30 wafer · 가성알람 −62% · 미탐 0", ref: null },
+  { at: "1h", kind: "verifying", text: "적용 후 감시(reopen 창) — C11 +4.1% 재설정", sub: "23/30 wafer · 재발 0 · 소급 채점 오탐 −62%·미탐 0 (승인 근거)", ref: null },
   { at: "6m", kind: "incident", text: "신규 Incident — Qual 요란·가한계 진입 (CH4)", sub: "score 38 · 자동 게이트 · REGIME", ref: "INC-20260714-CH4-001" },
 ];
 
@@ -381,14 +381,14 @@ export interface ActionItem {
   status: "applied" | "verifying" | "confirmed";
   /** 핵심 효과 지표 (검증 결과) */
   metric: string;
-  /** 섀도/검증 진행 wafer (done, total) — 없으면 바 미표시 */
+  /** 적용 후 감시(reopen 창)/검증 진행 wafer (done, total) — 없으면 바 미표시. 섀도(소급 채점)는 승인 전 근거라 진행바 없음 */
   progress?: [number, number];
 }
 export const actions: ActionItem[] = [
   {
     id: "LIM-20260714-CH3-002", type: "LIM", title: "C11 실력치 +4.1% 재설정",
     chamber: "CH3", at: "10:24", status: "verifying",
-    metric: "가성알람 -62% · 미탐 0", progress: [23, 30],
+    metric: "재발 0 · 소급 채점 오탐 -62%·미탐 0", progress: [23, 30],
   },
   {
     id: "RCP-20260713-CH2-001", type: "RCP", title: "C1 RF Power -1.3% 튜닝",
@@ -427,7 +427,7 @@ export const copilot = {
 
 export const site = {
   fab: "FAB A", org: "SK HYNIX", cycle: "CYCLE 424", tool: "ETCH-01",
-  versions: "LGBM v1 · AE v1",
+  versions: "XGB v2 · AE v3",
 };
 
 export const fmtAge = (m: number): string =>

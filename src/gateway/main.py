@@ -180,6 +180,144 @@ def approvals_decide(incident_id: str, body: dict = Body(...)) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# P5-4 — S1 실배선 (fdc.prediction → REST 초기 이력 + SSE append)
+# 코어는 gateway/prediction_feed.py (fastapi 무의존) — 여기는 라우트만.
+# ---------------------------------------------------------------------------
+from .prediction_feed import PredictionFeed  # noqa: E402
+
+_feed = PredictionFeed()
+
+
+@app.on_event("startup")
+def _start_prediction_feed() -> None:
+    """fdc.prediction 소비 스레드 기동 — Kafka 미가용이어도 gateway는 산다 (백오프 재시도)."""
+    try:
+        _feed.start()
+        log.info("✅ fdc.prediction 피드 기동 (consumer-group-dashboard)")
+    except Exception as e:                               # noqa: BLE001
+        log.warning(f"prediction 피드 미기동: {e}")
+
+
+@app.on_event("shutdown")
+def _stop_prediction_feed() -> None:
+    """소비 스레드 graceful 종료 (헌법 6-2)."""
+    _feed.stop()
+
+
+@app.get("/predictions/recent")
+def predictions_recent(n: int = 40, chamber: str | None = None) -> dict:
+    """S1 초기 이력 — 최근 예측 n건 (최신 우선) + 피드 상태."""
+    return {"status": _feed.status(), "items": _feed.recent(n, chamber)}
+
+
+async def _prediction_sse():
+    """SSE 제너레이터 — 접속 시점 이후 신규만 push (이력은 REST가 담당)."""
+    cursor = _feed.head_seq()
+    while True:
+        items = _feed.since(cursor)
+        if items:
+            cursor = items[-1]["_seq"]
+            for it in items:
+                yield f"event: prediction\ndata: {json.dumps(it, ensure_ascii=False)}\n\n"
+        else:
+            yield ": keep-alive\n\n"                     # 프록시 idle 타임아웃 방지
+        await asyncio.sleep(1.0)
+
+
+@app.get("/predictions/stream")
+async def predictions_stream() -> StreamingResponse:
+    """S1 append 채널 — wafer 예측 1건 = 이벤트 1건 (useLiveFdc의 wafer 클럭)."""
+    return StreamingResponse(_prediction_sse(), media_type="text/event-stream")
+
+
+# ---------------------------------------------------------------------------
+# P6-1 선행 (2026-07-22, B6-3-c 요청 — 주간 당김) — 레짐 이벤트 2종 발행 경로
+# 계약 §8-B QualVerdictConfirmed · §8-C ChamberRequalified. 빌더는 orchestrator/
+# regime_events.py (무의존). S7 화면(P6-2)이 추후 이 엔드포인트를 호출 — 그 전까지는
+# curl/수동 호출로 실발행 가능 (B 소비자 배선 테스트용). quals 영속화·R9 그래프
+# 정식 연결은 P6-1 본체에서.
+# ---------------------------------------------------------------------------
+from ..orchestrator.regime_events import (RequalOnceGuard,  # noqa: E402
+                                          build_chamber_requalified,
+                                          build_qual_verdict)
+
+_regime = {"emit": None}
+_requal_guard = RequalOnceGuard()
+
+
+@app.on_event("startup")
+def _wire_regime_emitter() -> None:
+    """레짐 이벤트 전용 emit 훅 — 승인 게이트(DB)와 독립으로 Kafka만 있으면 실발행.
+
+    Kafka 미가용 시 로그 스텁 폴백 (게이트웨이 생존 — 시연 안전망 패턴).
+    """
+    import os
+    try:
+        from ..orchestrator.events import build_producer, make_kafka_emit
+        producer = build_producer(os.getenv("KAFKA_BOOTSTRAP", "localhost:9092"))
+        _regime["emit"] = make_kafka_emit(producer)
+        _regime["producer"] = producer
+        log.info("✅ 레짐 이벤트 emitter 배선 (fdc.agent)")
+    except Exception as e:                               # noqa: BLE001
+        def _stub(event_type: str, payload: dict) -> None:
+            log.info(f"[emit-stub] {event_type} ({payload.get('incident_id') or payload.get('qual_id')})")
+        _regime["emit"] = _stub
+        log.warning(f"레짐 emitter 스텁 폴백 (Kafka 미가용): {e}")
+
+
+@app.on_event("shutdown")
+def _flush_regime_emitter() -> None:
+    """미전송 레짐 이벤트 flush (유실 방지 — 헌법 6-2)."""
+    p = _regime.get("producer")
+    if p is not None:
+        try:
+            p.flush(5)
+        except Exception:                                # noqa: BLE001
+            pass
+
+
+@app.post("/qual/verdict")
+def qual_verdict(body: dict = Body(...)) -> dict:
+    """조용/요란 판정 확정 → QualVerdictConfirmed 발행 (§8-B — S7 확정 백엔드 선행).
+
+    body: {qual_id, chamber_id, verdict(loud|quiet), pm_count, approved_by, incident_id?}
+    loud면 incident_id 필수 (레짐 전환 Incident — 신규 결정 10).
+    """
+    try:
+        payload = build_qual_verdict(
+            qual_id=body.get("qual_id", ""), chamber_id=body.get("chamber_id", ""),
+            verdict=body.get("verdict", ""), pm_count=body.get("pm_count", 0),
+            approved_by=body.get("approved_by", ""), incident_id=body.get("incident_id"))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    _regime["emit"]("QualVerdictConfirmed", payload)
+    log.info(f"📢 QualVerdictConfirmed — {payload['chamber_id']} {payload['verdict']} ({payload['qual_id']})")
+    return {"emitted": "QualVerdictConfirmed", **payload}
+
+
+@app.post("/requalify/{incident_id}")
+def requalify(incident_id: str, body: dict = Body(...)) -> dict:
+    """재인증 완료 → ChamberRequalified 1회 발행 (§8-C — R9 완료 경계).
+
+    body: {chamber_id, qual_id, pm_count, corrections_applied[], limit_version, approved_by}
+    멱등: incident_id당 1회 (재호출 409). P6-1에서 R9 그래프 resume 뒤로 정식 이관.
+    """
+    if not _requal_guard.check_and_mark(incident_id):
+        raise HTTPException(status_code=409, detail=f"이미 발행됨 — Incident당 1회 (멱등): {incident_id}")
+    try:
+        payload = build_chamber_requalified(
+            incident_id=incident_id, chamber_id=body.get("chamber_id", ""),
+            qual_id=body.get("qual_id", ""), pm_count=body.get("pm_count", 0),
+            corrections_applied=body.get("corrections_applied", []),
+            limit_version=body.get("limit_version", ""), approved_by=body.get("approved_by", ""))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    _regime["emit"]("ChamberRequalified", payload)
+    log.info(f"📢 ChamberRequalified — {payload['chamber_id']} ({incident_id}, firm {len(payload['corrections_applied'])}건)")
+    return {"emitted": "ChamberRequalified", **payload}
+
+
+# ---------------------------------------------------------------------------
 # P6-3 — S11 시뮬레이터 실배선 (RUN 버튼 = CLI와 동일 효과)
 # 코어는 gateway/simulator_runner.py (fastapi 무의존) — 여기는 라우트만.
 # ---------------------------------------------------------------------------
@@ -224,3 +362,14 @@ def simulator_run(sid: str, body: dict = Body(default={})) -> dict:
 def simulator_stop() -> dict:
     """실행 중지 (terminate — 데모 허용 범위, 헌법 6-2 주석 참조)."""
     return _runner.stop()
+
+
+# ---------------------------------------------------------------------------
+# #37 오너 편입 (2026-07-23, PM) — A 초안 이력 라우터 (wafer_predictions read-only)
+# /predictions 네임스페이스: 실시간 계열 = 위 P5-4(recent·stream — 링버퍼),
+# 이력 계열 = predictions_router(""·/chambers/summary·/wafer/{wafer_id} — DB).
+# 파라미터 경로는 /wafer/ 아래로 격리 — 등록 순서와 무관하게 recent·stream 과 충돌 없음.
+# ---------------------------------------------------------------------------
+from .predictions_router import router as predictions_router  # noqa: E402
+
+app.include_router(predictions_router)
