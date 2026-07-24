@@ -737,14 +737,18 @@ def test_raw_message_does_not_reach_correction_handler():
 
 # ── B5-1a-L2: _handle_correction (correction_id gate·apply·reload·(b)커밋) ──
 
-def _corr_consumer(monkeypatch, *, apply_side_effect=None, new_limits=None):
-    """_handle_correction 검증용 — apply_approved·loader를 mock한 SpcConsumer."""
+def _corr_consumer(monkeypatch, *, apply_side_effect=None, apply_result=True, new_limits=None):
+    """_handle_correction 검증용 — apply_approved·loader를 mock한 SpcConsumer.
+
+    `apply_result` = apply_approved 반환(bool) mock — True=적용됨 / False=APPLY_FAILED·no-op.
+    """
     apply_calls, load_calls = [], []
 
     def fake_apply(conn, cid):
         apply_calls.append((conn, cid))
         if apply_side_effect:
             apply_side_effect()
+        return apply_result
 
     def fake_load(engine):
         load_calls.append(engine)
@@ -801,6 +805,15 @@ def test_correction_reload_only_after_apply(monkeypatch):
     c, _, load_calls = _corr_consumer(monkeypatch, apply_side_effect=boom)
     c._handle_correction(_corr())
     assert load_calls == []                         # apply 실패 → 리로드 미실행
+
+
+def test_correction_apply_failed_skips_reload_and_commits(monkeypatch):
+    """수정승인 §7 — apply_approved=False(APPLY_FAILED) → reload·firm 후속 skip, 커밋(True·재시도X)."""
+    c, apply_calls, load_calls = _corr_consumer(monkeypatch, apply_result=False)
+    ok = c._handle_correction(_corr(correction_id="LIM-X-1"))
+    assert ok is True                               # 커밋(APPLY_FAILED status는 txn서 기록됨·재시도 X)
+    assert len(apply_calls) == 1                    # 시도는 함
+    assert load_calls == []                         # ★ 미적용이라 reload 안 함(stale 관리선 방지)
 
 
 def test_correction_uses_transaction(monkeypatch):
@@ -1497,7 +1510,7 @@ def test_c_e2e_loud_to_firm_reestablish():
         limits, _ = control_limits_loader.load(engine)
         c = sc.SpcConsumer(consumer=FakeConsumer([]), engine=engine, limits=limits,
                            whitelist=set(limits), tttm=TTTMEngine(limits, set(limits)),
-                           establish_cfg=_ecfg(2, 2, 2, min_group_n=2, snapshot_min_n=2))
+                           establish_cfg=_ecfg(2, 6, 4, min_group_n=2, snapshot_min_n=3))
         prov = ProvisionalMode(_pcfg(2), limits=limits, writer=ProvisionalWriter(engine),
                                reload_fn=lambda: c.reload_limits(control_limits_loader.load(engine)[0]),
                                tttm=c.tttm, persist=None)
@@ -1518,8 +1531,9 @@ def test_c_e2e_loud_to_firm_reestablish():
         assert prov_active == "provisional"
 
         # ② 정착 → PHASE2 신호 → 관리선 제안(PROPOSED)
-        for i in range(2, 6):
-            c._drive_provisional(ch, f"W{i}", 4, _pt(f"W{i}", 105.0))
+        #    산포 있는 값(반복 distinct — 트림 견딤)이라야 establish σ>0 → apply 가드 통과.
+        for i in range(2, 11):
+            c._drive_provisional(ch, f"W{i}", 4, _pt(f"W{i}", 100.0 + 3.0 * (i % 5)))
         assert c.get_phase(ch) == Phase.AWAITING_PHASE2
         with engine.connect() as conn:
             cid = conn.execute(_text(
@@ -1844,6 +1858,9 @@ def test_b63d_m3_full_scenario_b_slice():
                     "INSERT INTO wafer_predictions (wafer_id,chamber_id,recipe_id,predicted_c65) "
                     "VALUES (:w,:ch,'C6_0',:p)"), {"w": f"P{i}", "ch": ch, "p": 1100.0 + i})
         c, prov = _e2e_agent_consumer(engine, [], requalified_live=True, sl=3)  # seasoning_loud=3
+        # 정착 표본 창을 넓혀(rolling 6·min_est 4) 신호 시점에 산포 있는 ≥4장 확보 →
+        # establish σ>0(피드 前 오버라이드라 버퍼 deque가 새 maxlen으로 생성).
+        c.establish_cfg = _ecfg(3, 6, 4, min_group_n=2, snapshot_min_n=3)
 
         def _pt(w, v=100.0):
             return [_Point(gk, w, "2026-07-20T01:00:00+00:00", float(v), 0, "v1")]
@@ -1871,8 +1888,9 @@ def test_b63d_m3_full_scenario_b_slice():
         assert len(c._backward.get(ch, [])) == 0               # ✔ CP3: 과도 미축적
 
         # ── 4단계: 정착 완료 → PHASE2_SIGNAL + 버퍼 축적 + 관리선 제안(PROPOSED) ──
-        for i in range(3, 7):                                  # W3(신호)·W4·W5·W6
-            c._drive_provisional(ch, f"W{i}", 4, _pt(f"W{i}", 105.0))
+        #    산포 있는 값(반복 distinct — 트림 견딤)이라야 establish σ>0 → apply 가드 통과.
+        for i in range(3, 10):                                 # 신호는 min_est=4번째 정착 wafer
+            c._drive_provisional(ch, f"W{i}", 4, _pt(f"W{i}", 100.0 + 3.0 * (i % 5)))
         assert c.get_phase(ch) == Phase.AWAITING_PHASE2        # ✔ CP4a: 신호 1회
         assert len(c._backward[ch]) > 0                        # ✔ CP4b: 정착 버퍼 축적
         with engine.connect() as conn:
