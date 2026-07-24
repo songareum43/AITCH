@@ -1593,3 +1593,170 @@ def _collections_deque_of(n):
     from collections import deque
     return deque(WaferSample(post_pm_count=1000 + i, values={_GKC: 100.0 + i})
                  for i in range(n))
+
+
+# ── c mock 이벤트 관통 검증 (QualVerdictConfirmed·ChamberRequalified via Kafka) ──
+
+from src.agent_b_spc import agent_mock
+
+
+def test_c_requalified_live_disables_correction_fallback():
+    """모드: requalified_live=True면 correction-apply fallback OFF(ChamberRequalified가 구동)."""
+    prov = _prov3(2)
+    prov.on_pm("SIM_CH_1", 5)
+    prov.on_qual_verdict("SIM_CH_1", "loud")
+    prov._state["SIM_CH_1"]["phase"] = Phase.AWAITING_PHASE2
+    c, _ = _make([], provisional=prov, establish_cfg=_ecfg(2), requalified_live=True)
+    c._maybe_firm_followup("SIM_CH_1", "incident")     # fallback 시도
+    assert "SIM_CH_1" not in c._verify                 # 후속 미실행(이벤트 대기)
+    assert c.get_phase("SIM_CH_1") == Phase.AWAITING_PHASE2
+
+
+def _e2e_agent_consumer(engine, msgs, *, requalified_live=False, sl=2):
+    """실 seam 컨슈머 + provisional, msgs를 poll 루프로 관통시키는 조립."""
+    limits, _ = control_limits_loader.load(engine)
+    holder = {}
+    fake = FakeConsumer(msgs, on_exhausted=lambda: holder["c"].request_stop())
+    c = sc.SpcConsumer(consumer=fake, engine=engine, limits=limits, whitelist=set(limits),
+                       tttm=TTTMEngine(limits, set(limits)), requalified_live=requalified_live,
+                       establish_cfg=_ecfg(sl, sl, 2, min_group_n=2, snapshot_min_n=2))
+    prov = ProvisionalMode(_pcfg(sl), limits=limits, writer=ProvisionalWriter(engine),
+                           reload_fn=lambda: c.reload_limits(control_limits_loader.load(engine)[0]),
+                           tttm=c.tttm, persist=None)
+    c.provisional = prov
+    holder["c"] = c
+    return c, prov
+
+
+def _e2e_seed_firm(engine, ch, ver="v1", tt="initial"):
+    with engine.begin() as conn:
+        conn.execute(_text(
+            "INSERT INTO control_limits (chamber_id,recipe_id,step,sensor_window,sensor_id,"
+            "limit_version,method,center,sigma,ucl,lcl,k_sigma,q_low,q_high,trigger_type,is_active) "
+            "VALUES (:ch,'C6_0',4,'settled','C11',:v,'sigma',100,5,115,85,3,NULL,NULL,:tt,true)"),
+            {"ch": ch, "v": ver, "tt": tt})
+
+
+@pytest.mark.skipif(not _e2e_db_available(), reason="DB/스키마 미반영 — skip")
+def test_c_e2e_qual_verdict_via_kafka_enters_provisional():
+    """mock QualVerdictConfirmed을 fdc.agent로 흘려 → c가 가한계 진입 구동(poll 루프 관통)."""
+    engine, ch = _make_engine(), _E2E_CH
+    _e2e_clean(engine)
+    try:
+        _e2e_seed_firm(engine, ch)
+        msg = FakeMsg(agent_mock.qual_verdict_confirmed(ch, "loud"), topic="fdc.agent", offset=1)
+        c, prov = _e2e_agent_consumer(engine, [msg])
+        prov.on_pm(ch, 4)                              # PHASE_0 (raw PM 상당 — raw 배선은 c-2)
+        c.run()                                        # ← fdc.agent QVC 관통
+        assert c.get_phase(ch) == Phase.PHASE_1        # 가한계 구동됨
+        with engine.connect() as conn:
+            tt = conn.execute(_text(
+                "SELECT trigger_type FROM control_limits WHERE chamber_id=:ch AND is_active"),
+                {"ch": ch}).scalar()
+        assert tt == "provisional"                     # 광폭 관리선 적재
+    finally:
+        _e2e_clean(engine)
+        engine.dispose()
+
+
+@pytest.mark.skipif(not _e2e_db_available(), reason="DB/스키마 미반영 — skip")
+def test_c_e2e_requalified_via_kafka_reestablishes():
+    """mock ChamberRequalified을 fdc.agent로 흘려 → c가 재수립 후속 구동(스냅샷·Y·복귀)."""
+    engine, ch, gk = _make_engine(), _E2E_CH, _E2E_GK
+    _e2e_clean(engine)
+    try:
+        _e2e_seed_firm(engine, ch, ver="v2", tt="incident")   # firm 재수립 적용된 상태 가정
+        with engine.begin() as conn:
+            for i in range(40):
+                conn.execute(_text(
+                    "INSERT INTO wafer_predictions (wafer_id,chamber_id,recipe_id,predicted_c65) "
+                    "VALUES (:w,:ch,'C6_0',:p)"), {"w": f"P{i}", "ch": ch, "p": 1100.0 + i})
+        msg = FakeMsg(agent_mock.chamber_requalified(ch), topic="fdc.agent", offset=2)
+        c, prov = _e2e_agent_consumer(engine, [msg], requalified_live=True)
+        # 재수립 완료 직전 상태(AWAITING + 정착 버퍼) 구성
+        prov._state[ch] = {"phase": Phase.AWAITING_PHASE2, "post_pm_count": 0, "verdict": "loud",
+                           "boundary": 2, "last_pm_count": 4, "last_wafer_id": None}
+        prov._provisional.add(ch)
+        from collections import deque as _dq
+        c._backward[ch] = _dq(WaferSample(post_pm_count=1000 + i, values={gk: 105.0})
+                              for i in range(3))               # 상수(소표본 트림 엣지 회피)
+        c.run()                                        # ← fdc.agent ChamberRequalified 관통
+        assert c.get_phase(ch) == Phase.NORMAL         # 복귀 구동됨(on_firm_established)
+        assert ch in c._verify                         # verify tally 시작
+        with engine.connect() as conn:
+            snap = conn.execute(_text(
+                "SELECT count(*) FROM qual_snapshots WHERE chamber_id=:ch AND is_active"),
+                {"ch": ch}).scalar()
+            yrow = conn.execute(_text(
+                "SELECT count(*) FROM y_thresholds WHERE chamber_id=:ch AND is_active"),
+                {"ch": ch}).scalar()
+        assert snap == 1 and yrow == 1                 # 스냅샷·Y 재계산 적재
+    finally:
+        _e2e_clean(engine)
+        engine.dispose()
+
+
+# ── c 실 Kafka 브로커 관통 (mock QualVerdictConfirmed 발행 → 실 Consumer → 가한계) ──
+
+def _clean_chamber(engine, ch):
+    with engine.begin() as conn:
+        for tbl in ("control_limits", "limit_corrections", "qual_snapshots",
+                    "y_thresholds", "wafer_predictions"):
+            conn.execute(_text(f"DELETE FROM {tbl} WHERE chamber_id=:ch"), {"ch": ch})
+
+
+@pytest.mark.skipif(not (_kafka_available() and _e2e_db_available()),
+                    reason="Kafka 브로커/DB 미접속 — 통합테스트 skip")
+def test_c_live_kafka_qual_verdict_drives_provisional():
+    """실 브로커: mock QualVerdictConfirmed 발행 → 실 Consumer 구독 → c 가한계 진입(관통).
+
+    FakeConsumer가 못 잡는 것: 실 Consumer/Message API·JSON 왕복·3토픽 구독에서 fdc.agent
+    라우팅·수동 커밋이 실제로 동작하는지.
+    """
+    import threading
+    import time as _time
+
+    from confluent_kafka import Producer
+
+    bootstrap = sc._bootstrap()
+    agent_topic = f"test.fdc.agent.c.{_time.time_ns()}"
+    group = f"test-spc-agent-{_time.time_ns()}"
+    ch = "LIVE_CH_C"
+    engine = _make_engine()
+    _clean_chamber(engine, ch)
+    try:
+        _e2e_seed_firm(engine, ch)                     # firm 관리선(광폭 write가 deactivate할 대상)
+        limits, _ = control_limits_loader.load(engine)
+        consumer = sc.make_consumer(bootstrap, group=group, auto_offset_reset="earliest")
+        c = sc.SpcConsumer(consumer=consumer, engine=engine, limits=limits, whitelist=set(limits),
+                           tttm=TTTMEngine(limits, set(limits)), establish_cfg=_ecfg(2),
+                           idle_flush_sec=3.0, topic_raw=f"test.raw.{_time.time_ns()}",
+                           topic_correction=f"test.corr.{_time.time_ns()}", topic_agent=agent_topic)
+        prov = ProvisionalMode(_pcfg(2), limits=limits, writer=ProvisionalWriter(engine),
+                               reload_fn=lambda: c.reload_limits(control_limits_loader.load(engine)[0]),
+                               tttm=c.tttm, persist=None)
+        c.provisional = prov
+        prov.on_pm(ch, 4)                              # PHASE_0 (raw PM 상당)
+
+        producer = Producer({"bootstrap.servers": bootstrap})
+        producer.produce(agent_topic, key=ch.encode(),
+                         value=json.dumps(agent_mock.qual_verdict_confirmed(ch, "loud")).encode())
+        producer.flush(10)
+
+        t = threading.Thread(target=c.run, daemon=True)
+        t.start()
+        deadline = _time.time() + 45
+        while c.get_phase(ch) != Phase.PHASE_1 and _time.time() < deadline:
+            _time.sleep(0.3)
+        c.request_stop()
+        t.join(timeout=15)
+
+        assert c.get_phase(ch) == Phase.PHASE_1        # 실 이벤트로 가한계 구동
+        with engine.connect() as conn:
+            tt = conn.execute(_text(
+                "SELECT trigger_type FROM control_limits WHERE chamber_id=:ch AND is_active"),
+                {"ch": ch}).scalar()
+        assert tt == "provisional"
+    finally:
+        _clean_chamber(engine, ch)
+        engine.dispose()

@@ -184,6 +184,7 @@ class SpcConsumer:
 
     def __init__(self, *, consumer, engine=None, limits: dict | None = None, whitelist=None,
                  nelson=None, tttm=None, collector=None, provisional=None, establish_cfg=None,
+                 requalified_live: bool = False,
                  idle_flush_sec: float | None = None, topic_raw: str = TOPIC_RAW,
                  topic_correction: str = TOPIC_CORRECTION, topic_agent: str = TOPIC_AGENT,
                  clock=time.monotonic, offset_factory=_default_offset_factory) -> None:
@@ -202,6 +203,9 @@ class SpcConsumer:
         self.topic_correction = topic_correction
         self.topic_agent = topic_agent
         self.provisional = provisional          # B6-3-c — 가한계 상태머신(a). None이면 순수 D0-2
+        # ChamberRequalified 발행 모드(결정6): True면 이벤트가 firm 후속 구동·correction fallback OFF
+        # (전 그룹 후 1회 → 조기 fleet 재참여 없음). False(기본)면 발행 전이라 correction-apply fallback.
+        self._requalified_live = requalified_live
         self.establish_cfg = establish_cfg or (  # b 산출 파라미터(select·establish·rebase·Y)
             EstablishConfig.load() if provisional is not None else None)
         # 가한계 라이브 상태(결정2 ⓓ 파생·결정3 인메모리 버퍼) — chamber별
@@ -470,50 +474,23 @@ class SpcConsumer:
         return [float(v) for v in vals if v is not None]
 
     def _maybe_firm_followup(self, chamber: str, trigger_type: str | None) -> None:
-        """firm 재수립 correction 적용 후 챔버 후속 1회(결정6) — **incident·AWAITING_PHASE2 게이트**.
+        """firm correction 적용 후 후속 — **fallback 경로**(ChamberRequalified 미발행 시, 결정6).
 
-        관리선 firm 적재·provisional deactivate는 apply가 이미 함. 여기서 파생 재계산(C-2):
-        스냅샷 리베이스·Y-임계(wafer_predictions read) write + TTTM 복귀(on_firm_established)
-        + verify forward tally 시작. on_firm_established가 NORMAL 전환 → 잔여 group correction은
-        게이트 차단(챔버당 1회·비멱등 Y write 중복 방지). `trigger_type='incident'` 확인으로
-        정기·수동 correction 오트리거를 막는다(#4).
+        `_requalified_live=True`면 ChamberRequalified가 후속을 구동하므로 여기선 no-op(이중 실행
+        방지·전 그룹 후 1회 정확성). False(발행 전)면 `trigger_type='incident'` correction을 완료
+        경계로 삼아 후속 구동(#4 오트리거 방지). 실제 후속은 `_run_firm_followup` 공용.
 
-        ⚠️ **알려진 fallback 한계(실 ChamberRequalified 발행 전)**: (1) 다중 group correction이
-        여러 fdc.correction으로 오면 첫 건이 후속을 돌리고 on_firm_established→NORMAL로 나머지를
-        차단하나, **crash-mid-후속 + 재시작** 시 `derive_restore_state`가 잔여 PROPOSED로 AWAITING을
-        재파생해 재전달 건이 후속 재실행→Y 중복 버전 가능(비멱등). (2) 재시작으로 backward 버퍼가
-        비면(결정2 ⓓ 수용) sample=None이라 스냅샷·Y는 스킵(관리선 firm은 이미 적재). 둘 다
-        **전 그룹 후 1회 발행되는 실 ChamberRequalified가 근본 해결** — PM 발행 후 이 fallback 제거.
+        ⚠️ **fallback 한계**: 다중 group correction 중 첫 건이 후속·NORMAL 전환 → crash-mid-후속
+        재시작 시 잔여 PROPOSED로 AWAITING 재파생돼 Y 중복 가능(비멱등). 실 ChamberRequalified
+        (전 그룹 후 1회)가 근본 해결 → PM 발행 후 `_requalified_live=True`로 fallback 제거.
         """
         if self.provisional is None or chamber is None:
             return
+        if self._requalified_live:                            # 이벤트가 구동 → fallback OFF
+            return
         if trigger_type != "incident":                        # #4 — firm 재수립 correction만
             return
-        if self.provisional.get_phase(chamber) is not Phase.AWAITING_PHASE2:
-            return                                            # firm 재수립 아님·이미 처리
-        sample = select_establishment_sample(
-            list(self._backward.get(chamber, [])), self.establish_cfg)
-        if sample:
-            with self.engine.begin() as conn:
-                stats = rebase_snapshot(chamber, sample, self.limits, self.establish_cfg)
-                if stats:
-                    sid = f"QUAL-{chamber}-firm-{datetime.now(timezone.utc):%Y%m%d%H%M%S}"
-                    write_sensor_stats(conn, chamber, stats,
-                                       qual_id="regime-reestablish", snapshot_id=sid)
-                recipe = next(iter(sample))[1]                # group_key = (ch,recipe,step,win,sn)
-                y = compute_y_threshold(chamber, recipe,
-                                        self._read_recent_predictions(conn, chamber), self.establish_cfg)
-                if y is not None:
-                    write_y_threshold(conn, y)
-        else:                                                 # #2 — 재시작 등으로 버퍼 유실 시 정확 로깅
-            logger.warning("firm 후속: backward 버퍼 부족(재시작?) — 스냅샷·Y 스킵(firm 관리선은 적재됨): %s",
-                           chamber)
-        self.provisional.on_firm_established(chamber)         # TTTM 복귀·NORMAL (a 훅)
-        self._verify[chamber] = [0, 0]                        # forward tally 시작(seen, flagged)
-        self._backward.pop(chamber, None)
-        self._phase2_pending.discard(chamber)
-        logger.info("firm 재수립 후속: %s (스냅샷·Y=%s, verify forward %d장 tally 시작)",
-                    chamber, "기록" if sample else "스킵", self._verify_n)
+        self._run_firm_followup(chamber)
 
     def _tally_verify(self, chamber: str, flagged: bool) -> None:
         """firm 후 forward 오탐 tally(결정3 라이브) — N장 채워지면 절대 오탐율 판정·정리."""
@@ -552,12 +529,49 @@ class SpcConsumer:
             self._on_chamber_requalified(chamber)             # firm 후속(아래)
 
     def _on_chamber_requalified(self, chamber: str) -> None:
-        """재수립 완료(ChamberRequalified) 후속 — firm apply 배선(c-5)에서 구현.
+        """재수립 완료(ChamberRequalified) → firm 후속 구동(결정6 primary 경로).
 
-        현재는 경계만: 실제 후속(on_firm_established·rebase·Y write·verify 시작)은 firm
-        correction 유입 경로에서 처리한다(결정6). 이벤트 미발행 구간엔 fallback 게이트가 대체.
+        오케스트레이터가 **전 그룹 firm 적용 후 1회** 발행하는 완료 신호. 이게 후속(스냅샷·Y·
+        TTTM 복귀·verify)을 돌린다 — correction-apply fallback보다 정확(조기 fleet 재참여 없음).
+        `_requalified_live=True`일 때만 의미(fallback OFF). phase 게이트로 멱등(재전달 안전).
         """
-        logger.debug("ChamberRequalified 수신: %s (후속=firm apply 경로)", chamber)
+        if chamber is not None:
+            self._run_firm_followup(chamber)
+
+    def _run_firm_followup(self, chamber: str) -> None:
+        """firm 재수립 후속 블록(공용) — AWAITING_PHASE2 게이트·챔버당 1회.
+
+        스냅샷 리베이스·Y-임계(wafer_predictions read) write + TTTM 복귀(on_firm_established)
+        + verify forward tally 시작. on_firm_established가 NORMAL 전환 → 재호출·잔여 correction은
+        게이트 차단(비멱등 Y write 중복 방지). ChamberRequalified 경로·correction fallback 공유.
+        """
+        if self.provisional is None:
+            return
+        if self.provisional.get_phase(chamber) is not Phase.AWAITING_PHASE2:
+            return                                            # 재수립 아님·이미 처리
+        sample = select_establishment_sample(
+            list(self._backward.get(chamber, [])), self.establish_cfg)
+        if sample:
+            with self.engine.begin() as conn:
+                stats = rebase_snapshot(chamber, sample, self.limits, self.establish_cfg)
+                if stats:
+                    sid = f"QUAL-{chamber}-firm-{datetime.now(timezone.utc):%Y%m%d%H%M%S}"
+                    write_sensor_stats(conn, chamber, stats,
+                                       qual_id="regime-reestablish", snapshot_id=sid)
+                recipe = next(iter(sample))[1]                # group_key = (ch,recipe,step,win,sn)
+                y = compute_y_threshold(chamber, recipe,
+                                        self._read_recent_predictions(conn, chamber), self.establish_cfg)
+                if y is not None:
+                    write_y_threshold(conn, y)
+        else:                                                 # 재시작 등 버퍼 유실 — 정확 로깅(#2)
+            logger.warning("firm 후속: backward 버퍼 부족(재시작?) — 스냅샷·Y 스킵(firm 관리선은 적재됨): %s",
+                           chamber)
+        self.provisional.on_firm_established(chamber)         # TTTM 복귀·NORMAL (a 훅)
+        self._verify[chamber] = [0, 0]                        # forward tally 시작(seen, flagged)
+        self._backward.pop(chamber, None)
+        self._phase2_pending.discard(chamber)
+        logger.info("firm 재수립 후속: %s (스냅샷·Y=%s, verify forward %d장 tally 시작)",
+                    chamber, "기록" if sample else "스킵", self._verify_n)
 
     def _persist_tttm(self, tttm_obj: dict | None) -> None:
         """TTTM rollup을 tttm_comparisons에 라이브 적재 (best-effort — B4-2 라이브 배선).
@@ -701,8 +715,10 @@ def main() -> None:
     load_dotenv()
     engine = make_engine()                          # M2 — load()·SpcConsumer 양쪽에 공유
     limits, whitelist = control_limits_loader.load(engine)
+    # ChamberRequalified 발행 활성화 토글(데모/오케스트레이터 발행 시 true) — 결정6 모드
+    requalified_live = os.environ.get("SPC_REQUALIFIED_LIVE", "false").lower() == "true"
     consumer = SpcConsumer(consumer=make_consumer(_bootstrap()), engine=engine,
-                           limits=limits, whitelist=whitelist)
+                           limits=limits, whitelist=whitelist, requalified_live=requalified_live)
     consumer.provisional = _build_provisional(consumer, engine, limits)  # B6-3-c 배선
     consumer.establish_cfg = EstablishConfig.load()
     consumer.run()
