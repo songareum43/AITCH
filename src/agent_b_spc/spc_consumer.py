@@ -18,16 +18,31 @@ import logging
 import os
 import signal
 import time
-from datetime import datetime
+from collections import deque
+from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
 from dotenv import load_dotenv
+from sqlalchemy import text
 
 from src.agent_b_spc import control_limits_loader
 from src.agent_b_spc.approval_apply import apply_approved
 from src.agent_b_spc.config_util import _key, _section
+from src.agent_b_spc.establish_engine import (
+    EstablishConfig,
+    WaferSample,
+    compute_y_threshold,
+    establish_group,
+    rebase_snapshot,
+    select_establishment_sample,
+    write_y_threshold,
+)
 from src.agent_b_spc.nelson_engine import NelsonEngine, Point
+from src.agent_b_spc.provisional_mode import Phase
+from src.agent_b_spc.recalc_writer import record_proposed
+from src.agent_b_spc.seed_qual_snapshots import write_sensor_stats
+from src.agent_b_spc.shadow_eval import ShadowConfig, VerifyConfig
 from src.agent_b_spc.tttm_engine import TTTMEngine
 from src.agent_b_spc.tttm_writer import rollups_to_rows, write_comparisons
 
@@ -36,6 +51,7 @@ logger = logging.getLogger(__name__)
 CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "params.yaml"
 TOPIC_RAW = "fdc.raw"
 TOPIC_CORRECTION = "fdc.correction"            # B5-1a 라이브 — 승인된 limit 재설정 유입
+TOPIC_AGENT = "fdc.agent"                      # B6-3-c — QualVerdictConfirmed·ChamberRequalified 구독
 CONSUMER_GROUP = "consumer-group-spc"          # 헌법 6-4
 POLL_TIMEOUT_SEC = 1.0
 
@@ -167,9 +183,9 @@ class SpcConsumer:
     """fdc.raw 구독 → 집계 → 팬아웃 서비스. consumer는 주입(테스트는 FakeConsumer)."""
 
     def __init__(self, *, consumer, engine=None, limits: dict | None = None, whitelist=None,
-                 nelson=None, tttm=None, collector=None,
+                 nelson=None, tttm=None, collector=None, provisional=None, establish_cfg=None,
                  idle_flush_sec: float | None = None, topic_raw: str = TOPIC_RAW,
-                 topic_correction: str = TOPIC_CORRECTION,
+                 topic_correction: str = TOPIC_CORRECTION, topic_agent: str = TOPIC_AGENT,
                  clock=time.monotonic, offset_factory=_default_offset_factory) -> None:
         """Kafka consumer를 주입받는다. 실제 구동은 `make_consumer()` 산출물을 넘긴다.
 
@@ -184,6 +200,20 @@ class SpcConsumer:
         self.engine = engine                    # M2 — apply_approved·loader용 (correction 경로)
         self.topic_raw = topic_raw
         self.topic_correction = topic_correction
+        self.topic_agent = topic_agent
+        self.provisional = provisional          # B6-3-c — 가한계 상태머신(a). None이면 순수 D0-2
+        self.establish_cfg = establish_cfg or (  # b 산출 파라미터(select·establish·rebase·Y)
+            EstablishConfig.load() if provisional is not None else None)
+        # 가한계 라이브 상태(결정2 ⓓ 파생·결정3 인메모리 버퍼) — chamber별
+        self._prov_pm: dict[str, int] = {}      # 직전 관측 pm_count(PM↑ 감지)
+        self._post_pm: dict[str, int] = {}      # PM 이후 wafer 카운터(버퍼 인덱싱)
+        self._last_wafer: dict[str, str] = {}   # 재전달 dedup(a.on_wafer 정합) — 중복 카운트 방지
+        self._backward: dict[str, deque] = {}   # 정착 backward 버퍼(WaferSample, provisional 챔버)
+        self._phase2_pending: set[str] = set()  # PHASE2_SIGNAL 후 제안 재시도 대상
+        self._verify: dict[str, list] = {}      # firm 후 forward tally: chamber → [seen, flagged]
+        # verify 합격선·창(결정3 라이브 tally) — provisional 늦은 바인딩(main·테스트) 대비 무조건 로드
+        self._verify_max_pct = VerifyConfig.load().false_alarm_max_pct
+        self._verify_n = ShadowConfig.load().n_wafers
         self.limits = limits or {}
         self.whitelist = set(whitelist) if whitelist is not None else set(self.limits)
         self.nelson = nelson if nelson is not None else NelsonEngine(self.limits, self.whitelist)
@@ -215,7 +245,8 @@ class SpcConsumer:
         """메인 루프 — poll → 역직렬화 → 검증 → 토픽 디스패치. 종료 시 close."""
         self._install_signals()
         self._running = True
-        self.consumer.subscribe([self.topic_raw, self.topic_correction])   # B5-1a — 2토픽
+        self.consumer.subscribe(                                            # B6-3-c — 3토픽
+            [self.topic_raw, self.topic_correction, self.topic_agent])
         try:
             while self._running:
                 msg = self.consumer.poll(POLL_TIMEOUT_SEC)
@@ -231,6 +262,10 @@ class SpcConsumer:
                 if msg.topic() == self.topic_correction:   # C1 — correction은 raw _valid 우회
                     if self._handle_correction(row):       # ①(b) True=커밋(성공·skip)
                         self._commit_msg(msg)              #        False=보류(재전달 재시도)
+                    continue
+                if msg.topic() == self.topic_agent:        # B6-3-c — fdc.agent 이벤트
+                    self._handle_agent(row)                # 멱등(phase 가드)이라 항상 커밋
+                    self._commit_msg(msg)
                     continue
                 if not _valid(row):                        # raw만 raw 스키마 검증 (C1)
                     self.stats["skipped_invalid"] += 1
@@ -345,6 +380,11 @@ class SpcConsumer:
         except Exception:                        # noqa: BLE001
             logger.exception("tttm chamber_rollup 실패: %s", chamber_id)
             tttm_obj = None
+        # ⓐ 가한계 상태머신 구동 (B6-3-c) — 매 wafer, 판정 유무와 무관(카운터·버퍼 유실 방지)
+        self._drive_provisional(chamber_id, rows[-1]["wafer_id"],
+                                rows[-1].get("pm_count"), points)
+        if chamber_id in self._verify:               # firm 후 forward 오탐 tally(결정3)
+            self._tally_verify(chamber_id, bool(spc_flags))
         if not spc_flags and not tttm_obj:
             return
         wafer_id = rows[-1]["wafer_id"]
@@ -352,6 +392,172 @@ class SpcConsumer:
         if self.collector is not None:           # ① 실시간 alert 먼저 (L4) → B4-1
             self.collector((wafer_id, spc_flags, tttm_obj))
         self._persist_tttm(tttm_obj)             # ② 이력 적재 마지막 (L4 — 내부 가드라 무조건 호출)
+
+    # ── B6-3-c 가한계 라이브 배선 ──────────────────────────────────────
+    def _drive_provisional(self, chamber: str, wafer_id: str, pm_count, points: list) -> None:
+        """가한계 상태머신 구동 — PM↑ 감지·on_wafer·정착 backward 버퍼. 미주입=no-op.
+
+        **on_pm은 pm_count↑ 감지 시에만** 호출한다 — on_pm 첫 호출이 곧 PHASE_0 전이라(멱등
+        진입), 매 wafer 호출하면 정상 챔버가 오진입한다. 첫 관측은 베이스라인(호출 X). 정착
+        버퍼는 **post_pm_count > seasoning_loud(과도 제외)** 만·`rolling_window_n` 바운드(결정3
+        인메모리). PHASE2_SIGNAL은 pending 표시(실 제안=`_try_phase2_proposal`, firm apply 배선).
+        """
+        if self.provisional is None or pm_count is None:
+            return
+        prev = self._prov_pm.get(chamber)
+        if prev is None:
+            self._prov_pm[chamber] = pm_count                 # 베이스라인(on_pm 미호출)
+        elif pm_count > prev:                                 # 진짜 PM 이벤트
+            self._prov_pm[chamber] = pm_count
+            self.provisional.on_pm(chamber, pm_count)         # → PHASE_0(억제)
+            self._backward[chamber] = deque(maxlen=self.establish_cfg.rolling_window_n)
+            self._post_pm[chamber] = 0
+            self._last_wafer.pop(chamber, None)               # PM 리셋 시 dedup 마커도 리셋
+        signal = self.provisional.on_wafer(chamber, wafer_id, points)
+        # 재전달 dedup(#3) — a.on_wafer는 자체 dedup하나 c 카운터·버퍼는 별도라 여기서 방어
+        if (self.provisional.get_phase(chamber) is not Phase.NORMAL
+                and wafer_id != self._last_wafer.get(chamber)):
+            self._last_wafer[chamber] = wafer_id
+            self._post_pm[chamber] = self._post_pm.get(chamber, 0) + 1
+            if self._post_pm[chamber] > self.establish_cfg.seasoning_loud:   # 과도 제외
+                buf = self._backward.setdefault(
+                    chamber, deque(maxlen=self.establish_cfg.rolling_window_n))
+                buf.append(WaferSample(post_pm_count=self._post_pm[chamber],
+                                       values={p.group_key: p.value for p in points}))
+        if signal is not None:
+            self._phase2_pending.add(chamber)                 # 제안 재시도 대상
+        if chamber in self._phase2_pending:                   # 표본 충분해지면 제안(Review1 재시도)
+            self._try_phase2_proposal(chamber)
+
+    def _try_phase2_proposal(self, chamber: str) -> None:
+        """PHASE2_SIGNAL 후 정착 표본 충분해지면 **firm 관리선만** 제안(record_proposed) — C-2.
+
+        스냅샷·Y는 승인 대상 아닌 파생 참조라 apply 시점 재계산(firm 후속). 표본 부족이면 대기
+        (다음 wafer 재시도, Review1). 1회 제안 후 pending 해제(승인 대기). engine 미주입=skip.
+        """
+        if self.engine is None:
+            return
+        sample = select_establishment_sample(
+            list(self._backward.get(chamber, [])), self.establish_cfg)
+        if sample is None:
+            return                                            # 버퍼 부족 → 대기
+        proposed = False
+        with self.engine.begin() as conn:
+            for gk, vals in sample.items():
+                cur = self.limits.get(gk)
+                if cur is None:
+                    continue
+                proposal = establish_group(gk, vals, cur, self.establish_cfg)
+                if proposal.decision == "needs_approval":     # 신규수립=항상 승인(무상한)
+                    record_proposed(conn, proposal)
+                    proposed = True
+        # #6 — 충분 표본으로 시도했으면 재시도 종료(전 그룹 no_change라도 무한 재시도 방지)
+        self._phase2_pending.discard(chamber)
+        if proposed:
+            logger.info("Phase 2 재수립 제안 기록(관리선): %s", chamber)
+        else:
+            logger.warning("Phase 2 재수립 제안 0건(전 그룹 no_change/current 부재) — 재시도 종료: %s",
+                           chamber)
+
+    _RECENT_PREDS = text(
+        "SELECT predicted_c65 FROM wafer_predictions WHERE chamber_id = :ch "
+        "ORDER BY created_at DESC, id DESC LIMIT :n")
+
+    def _read_recent_predictions(self, conn, chamber: str) -> list:
+        """Y-임계용 최근 예측분포 — `wafer_predictions` 최근 N행 read (C-2 ⓑ, 누수 안전 과거값)."""
+        vals = conn.execute(self._RECENT_PREDS,
+                            {"ch": chamber, "n": self.establish_cfg.rolling_window_n}).scalars().all()
+        return [float(v) for v in vals if v is not None]
+
+    def _maybe_firm_followup(self, chamber: str, trigger_type: str | None) -> None:
+        """firm 재수립 correction 적용 후 챔버 후속 1회(결정6) — **incident·AWAITING_PHASE2 게이트**.
+
+        관리선 firm 적재·provisional deactivate는 apply가 이미 함. 여기서 파생 재계산(C-2):
+        스냅샷 리베이스·Y-임계(wafer_predictions read) write + TTTM 복귀(on_firm_established)
+        + verify forward tally 시작. on_firm_established가 NORMAL 전환 → 잔여 group correction은
+        게이트 차단(챔버당 1회·비멱등 Y write 중복 방지). `trigger_type='incident'` 확인으로
+        정기·수동 correction 오트리거를 막는다(#4).
+
+        ⚠️ **알려진 fallback 한계(실 ChamberRequalified 발행 전)**: (1) 다중 group correction이
+        여러 fdc.correction으로 오면 첫 건이 후속을 돌리고 on_firm_established→NORMAL로 나머지를
+        차단하나, **crash-mid-후속 + 재시작** 시 `derive_restore_state`가 잔여 PROPOSED로 AWAITING을
+        재파생해 재전달 건이 후속 재실행→Y 중복 버전 가능(비멱등). (2) 재시작으로 backward 버퍼가
+        비면(결정2 ⓓ 수용) sample=None이라 스냅샷·Y는 스킵(관리선 firm은 이미 적재). 둘 다
+        **전 그룹 후 1회 발행되는 실 ChamberRequalified가 근본 해결** — PM 발행 후 이 fallback 제거.
+        """
+        if self.provisional is None or chamber is None:
+            return
+        if trigger_type != "incident":                        # #4 — firm 재수립 correction만
+            return
+        if self.provisional.get_phase(chamber) is not Phase.AWAITING_PHASE2:
+            return                                            # firm 재수립 아님·이미 처리
+        sample = select_establishment_sample(
+            list(self._backward.get(chamber, [])), self.establish_cfg)
+        if sample:
+            with self.engine.begin() as conn:
+                stats = rebase_snapshot(chamber, sample, self.limits, self.establish_cfg)
+                if stats:
+                    sid = f"QUAL-{chamber}-firm-{datetime.now(timezone.utc):%Y%m%d%H%M%S}"
+                    write_sensor_stats(conn, chamber, stats,
+                                       qual_id="regime-reestablish", snapshot_id=sid)
+                recipe = next(iter(sample))[1]                # group_key = (ch,recipe,step,win,sn)
+                y = compute_y_threshold(chamber, recipe,
+                                        self._read_recent_predictions(conn, chamber), self.establish_cfg)
+                if y is not None:
+                    write_y_threshold(conn, y)
+        else:                                                 # #2 — 재시작 등으로 버퍼 유실 시 정확 로깅
+            logger.warning("firm 후속: backward 버퍼 부족(재시작?) — 스냅샷·Y 스킵(firm 관리선은 적재됨): %s",
+                           chamber)
+        self.provisional.on_firm_established(chamber)         # TTTM 복귀·NORMAL (a 훅)
+        self._verify[chamber] = [0, 0]                        # forward tally 시작(seen, flagged)
+        self._backward.pop(chamber, None)
+        self._phase2_pending.discard(chamber)
+        logger.info("firm 재수립 후속: %s (스냅샷·Y=%s, verify forward %d장 tally 시작)",
+                    chamber, "기록" if sample else "스킵", self._verify_n)
+
+    def _tally_verify(self, chamber: str, flagged: bool) -> None:
+        """firm 후 forward 오탐 tally(결정3 라이브) — N장 채워지면 절대 오탐율 판정·정리."""
+        t = self._verify[chamber]
+        t[0] += 1
+        if flagged:
+            t[1] += 1
+        if t[0] >= self._verify_n:
+            pct = t[1] / t[0] * 100.0
+            verdict = "PASS" if pct <= self._verify_max_pct else "FAIL"
+            logger.info("verify forward %s: %d/%d 위반(%.1f%%, 상한 %.1f) → %s",
+                        chamber, t[1], t[0], pct, self._verify_max_pct, verdict)
+            del self._verify[chamber]
+
+    def _handle_agent(self, row: dict) -> None:
+        """fdc.agent 이벤트 라우팅(B6-3-c 결정4) — 계약 §8-B 스키마, 얇은 파서 경계로 정제.
+
+        `QualVerdictConfirmed`(verdict enum 'loud'/'quiet')→가한계 전환, `ChamberRequalified`
+        →firm 후속(c-5). 그 외(Brief 등)는 event_type 필터로 무시(§8-B 관례). 발행 미구현
+        구간엔 dev mock이 이 스키마로 주입한다. on_qual_verdict는 phase 가드로 멱등(재전달 안전).
+        """
+        if self.provisional is None:
+            return
+        event_type = row.get("event_type")
+        chamber = row.get("chamber_id")
+        if event_type == "QualVerdictConfirmed":
+            verdict = row.get("verdict")
+            if chamber is None or verdict not in ("loud", "quiet"):   # 계약 enum 정제
+                logger.warning("QualVerdictConfirmed 스키마 오류 — skip: %r", row)
+                return
+            self.provisional.on_qual_verdict(chamber, verdict)
+        elif event_type == "ChamberRequalified":
+            if chamber is None:
+                logger.warning("ChamberRequalified chamber_id 부재 — skip")
+                return
+            self._on_chamber_requalified(chamber)             # firm 후속(아래)
+
+    def _on_chamber_requalified(self, chamber: str) -> None:
+        """재수립 완료(ChamberRequalified) 후속 — firm apply 배선(c-5)에서 구현.
+
+        현재는 경계만: 실제 후속(on_firm_established·rebase·Y write·verify 시작)은 firm
+        correction 유입 경로에서 처리한다(결정6). 이벤트 미발행 구간엔 fallback 게이트가 대체.
+        """
+        logger.debug("ChamberRequalified 수신: %s (후속=firm apply 경로)", chamber)
 
     def _persist_tttm(self, tttm_obj: dict | None) -> None:
         """TTTM rollup을 tttm_comparisons에 라이브 적재 (best-effort — B4-2 라이브 배선).
@@ -390,10 +596,18 @@ class SpcConsumer:
             logger.warning("correction_id 부재 — skip (PM 페이로드 대기)")
             return True                             # skip: 커밋(재시도 X — 무한루프 방지)
         try:
+            chamber, trigger = None, None
             with self.engine.begin() as conn:       # 한 트랜잭션 (commit=begin, apply "commit=호출자")
                 apply_approved(conn, cid)           # 관리선 갱신 + PROPOSED→APPROVED_APPLIED (멱등)
+                if self.provisional is not None:    # B6-3-c — firm 후속 게이트용(가한계 배선 시만)
+                    r = conn.execute(text(          # 챔버 + trigger_type(#4 오트리거 방지)
+                        "SELECT chamber_id, trigger_type FROM limit_corrections "
+                        "WHERE correction_id = :cid"), {"cid": cid}).mappings().first()
+                    if r is not None:
+                        chamber, trigger = r["chamber_id"], r["trigger_type"]
             limits, _ = control_limits_loader.load(self.engine)   # ③ 커밋 후 전체 리로드
             self.reload_limits(limits)              # whitelist는 startup-only (운영 중 불변)
+            self._maybe_firm_followup(chamber, trigger)   # B6-3-c 결정6 — incident·AWAITING만
             return True
         except Exception:                           # noqa: BLE001 — 루프 생존 (헌법 6-2)
             logger.exception("correction 적용 실패 — 커밋 보류(재전달 재시도): %s", cid)
@@ -408,6 +622,16 @@ class SpcConsumer:
         self.consumer.commit(
             offsets=self.offset_factory(msg.topic(), msg.partition(), msg.offset()),
             asynchronous=False)
+
+    def get_phase(self, chamber: str) -> Phase:
+        """챔버 가한계 단계 — **B4-1 억제 게이트 입력**(B6-3-c 결정5). provisional 미주입=NORMAL.
+
+        c는 위반을 기록만 하고 alert 억제 집행은 B4-1이 이 phase를 읽어 수행한다(헌법 1-2 —
+        fdc.alert 발행권=B4-1). Phase 0=억제, Phase 1=광폭(위반 자체 감소로 부분 보호).
+        """
+        if self.provisional is None:
+            return Phase.NORMAL
+        return self.provisional.get_phase(chamber)
 
     def reload_limits(self, limits: dict) -> None:
         """관리선 리로드 seam — B4-3 재산정·B5-1a 승인으로 운영 중 바뀐다.
@@ -449,8 +673,27 @@ def make_consumer(bootstrap: str, group: str = CONSUMER_GROUP,
     })
 
 
+def _build_provisional(consumer, engine, limits):
+    """실 seam으로 ProvisionalMode 조립 (B6-3-c) + 재시작 복구(결정2 ⓓ).
+
+    writer=ProvisionalWriter(DB) · reload_fn=컨슈머 리로드(late binding) · tttm=컨슈머 엔진 ·
+    persist=None(무저장). 시작 시 control_limits(provisional 활성)에서 phase 복구.
+    """
+    from src.agent_b_spc.provisional_mode import ProvisionalConfig, ProvisionalMode
+    from src.agent_b_spc.provisional_seams import ProvisionalWriter, derive_restore_state
+
+    prov_cfg = ProvisionalConfig.load()
+    prov = ProvisionalMode(
+        prov_cfg, limits=limits, writer=ProvisionalWriter(engine),
+        reload_fn=lambda: consumer.reload_limits(control_limits_loader.load(engine)[0]),
+        tttm=consumer.tttm, persist=None)
+    with engine.connect() as conn:                  # 재시작 복구 (ⓓ 파생)
+        prov.restore(derive_restore_state(conn, prov_cfg.seasoning_loud))
+    return prov
+
+
 def main() -> None:
-    """서비스 진입점 — 관리선 로드 1회 → 엔진 2종 → fdc.raw 구독 루프 (§4 startup)."""
+    """서비스 진입점 — 관리선 로드 1회 → 엔진 → 가한계 조립 → 3토픽 구독 루프 (§4 startup)."""
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     from src.agent_b_spc.seed_control_limits import make_engine
@@ -458,8 +701,11 @@ def main() -> None:
     load_dotenv()
     engine = make_engine()                          # M2 — load()·SpcConsumer 양쪽에 공유
     limits, whitelist = control_limits_loader.load(engine)
-    SpcConsumer(consumer=make_consumer(_bootstrap()), engine=engine,
-                limits=limits, whitelist=whitelist).run()
+    consumer = SpcConsumer(consumer=make_consumer(_bootstrap()), engine=engine,
+                           limits=limits, whitelist=whitelist)
+    consumer.provisional = _build_provisional(consumer, engine, limits)  # B6-3-c 배선
+    consumer.establish_cfg = EstablishConfig.load()
+    consumer.run()
 
 
 if __name__ == "__main__":

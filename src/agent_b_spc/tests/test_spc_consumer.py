@@ -668,10 +668,10 @@ class _FakeTxn:
 
 
 def test_subscribes_both_raw_and_correction():
-    """§12-3 — 구독 확장: fdc.raw + fdc.correction 둘 다."""
+    """§12-3 + B6-3-c — 구독 확장: fdc.raw + fdc.correction + fdc.agent 3토픽."""
     c, fake = _make([])
     c.run()
-    assert fake.subscribed == [sc.TOPIC_RAW, sc.TOPIC_CORRECTION]
+    assert fake.subscribed == [sc.TOPIC_RAW, sc.TOPIC_CORRECTION, sc.TOPIC_AGENT]
 
 
 def test_engine_is_stored_for_apply():
@@ -1157,3 +1157,439 @@ def test_persist_tttm_appends_across_calls():
         with engine.begin() as conn:
             conn.execute(text("DELETE FROM tttm_comparisons WHERE chamber_id=:ch"), {"ch": ch})
         engine.dispose()
+
+
+# ═══════════════ B6-3-c: 가한계 라이브 배선 ═══════════════
+#
+# a(ProvisionalMode)·b(establish) 순수 코어를 컨슈머에 배선. seam(writer·tttm·reload)은
+# fake 주입, ProvisionalMode는 실물(순수 코어). 이벤트는 mock(QualVerdictConfirmed 등).
+
+from src.agent_b_spc.provisional_mode import ProvisionalMode, ProvisionalConfig, Phase
+
+
+class _FakeTTTM:
+    """set_excluded seam만 — c는 union 전달, TTTM 제외 반영."""
+
+    def __init__(self):
+        self.excluded: set = set()
+
+    def set_excluded(self, s):
+        self.excluded = set(s)
+
+
+class _FakeProvWriter:
+    """write_provisional seam — provisional 관리선 write 캡처(무DB)."""
+
+    def __init__(self):
+        self.writes: list = []
+
+    def write_provisional(self, rows):
+        self.writes.append(rows)
+
+
+def _prov(tttm=None, writer=None, reloads=None):
+    """실 ProvisionalMode + fake seam. reloads=호출 카운터 list."""
+    cfg = ProvisionalConfig.load()
+    return ProvisionalMode(cfg, writer=writer or _FakeProvWriter(),
+                           reload_fn=(lambda: reloads.append(1)) if reloads is not None else (lambda: None),
+                           tttm=tttm or _FakeTTTM(), persist=None)
+
+
+def test_c_subscribes_three_topics():
+    """c는 fdc.raw·fdc.correction·fdc.agent 3토픽 구독."""
+    c, fake = _make([], provisional=_prov())
+    c.run()
+    assert set(fake.subscribed) == {"fdc.raw", "fdc.correction", "fdc.agent"}
+
+
+def test_c_get_phase_delegates_to_provisional():
+    """get_phase는 ProvisionalMode에 위임 (B4-1 억제 게이트 입력)."""
+    prov = _prov()
+    c, _ = _make([], provisional=prov)
+    assert c.get_phase("SIM_CH_1") == Phase.NORMAL      # 미지 챔버
+    prov.on_pm("SIM_CH_1", 5)                            # → PHASE_0
+    assert c.get_phase("SIM_CH_1") == Phase.PHASE_0
+
+
+def test_c_get_phase_normal_without_provisional():
+    """provisional 미주입(순수 D0-2)이면 항상 NORMAL — 억제 없음."""
+    c, _ = _make([])
+    assert c.get_phase("SIM_CH_1") == Phase.NORMAL
+
+
+# ── c-2: fdc.raw 배선 (on_pm↑·on_wafer·backward 버퍼) ─────────────────
+
+import dataclasses as _dc
+
+from src.agent_b_spc.establish_engine import EstablishConfig, WaferSample
+from src.agent_b_spc.nelson_engine import Point as _Point
+
+_GKC = ("SIM_CH_1", "C6_0", 4, "settled", "C11")
+
+
+def _pcfg(seasoning_loud=2):
+    return ProvisionalConfig(provisional_k=5.0, seasoning_quiet=1,
+                             seasoning_loud=seasoning_loud, k_sigma=3.0)
+
+
+def _ecfg(seasoning_loud=2, rolling_window_n=3, min_establishment_wafers=2,
+          min_group_n=None, snapshot_min_n=None):
+    kw = dict(seasoning_loud=seasoning_loud, rolling_window_n=rolling_window_n,
+              min_establishment_wafers=min_establishment_wafers)
+    if min_group_n is not None:
+        kw["min_group_n"] = min_group_n
+    if snapshot_min_n is not None:
+        kw["snapshot_min_n"] = snapshot_min_n
+    return _dc.replace(EstablishConfig.load(), **kw)
+
+
+def _pts(val, wafer, gk=_GKC):
+    return [_Point(gk, wafer, "2026-07-20T01:00:00+00:00", float(val), 0, "v1")]
+
+
+def _prov2(sl=2):
+    return ProvisionalMode(_pcfg(sl), writer=_FakeProvWriter(),
+                           reload_fn=lambda: None, tttm=_FakeTTTM(), persist=None)
+
+
+def _cons_prov(sl=2, rw=3, mew=2):
+    prov = _prov2(sl)
+    c, _ = _make([], provisional=prov, establish_cfg=_ecfg(sl, rw, mew))
+    return c, prov
+
+
+def test_c_first_wafer_is_baseline_not_pm():
+    """첫 wafer는 베이스라인(on_pm 미호출) — 정상 챔버가 PHASE_0 오진입 안 함."""
+    c, prov = _cons_prov()
+    c._drive_provisional("SIM_CH_1", "W0", 3, _pts(100, "W0"))
+    assert c.get_phase("SIM_CH_1") == Phase.NORMAL       # 베이스라인만
+
+
+def test_c_pm_increase_enters_phase0():
+    """pm_count↑ 감지 → on_pm → PHASE_0."""
+    c, prov = _cons_prov()
+    c._drive_provisional("SIM_CH_1", "W0", 3, _pts(100, "W0"))   # 베이스라인
+    c._drive_provisional("SIM_CH_1", "W1", 4, _pts(100, "W1"))   # PM↑
+    assert c.get_phase("SIM_CH_1") == Phase.PHASE_0
+
+
+def test_c_backward_buffers_only_settled():
+    """정착 버퍼는 post_pm_count > seasoning_loud(과도 제외)만."""
+    c, prov = _cons_prov(sl=2, rw=10)
+    c._drive_provisional("SIM_CH_1", "W0", 3, _pts(100, "W0"))   # 베이스라인
+    c._drive_provisional("SIM_CH_1", "W1", 4, _pts(100, "W1"))   # PM↑ → PHASE_0
+    prov.on_qual_verdict("SIM_CH_1", "loud")                     # → PHASE_1
+    # post_pm: W1=1, 이후 W2..W6 = 2..6. seasoning_loud=2 → post_pm>2(=3,4,5,6)만 버퍼
+    for i in range(2, 7):
+        c._drive_provisional("SIM_CH_1", f"W{i}", 4, _pts(100 + i, f"W{i}"))
+    buf = c._backward["SIM_CH_1"]
+    ppcs = [w.post_pm_count for w in buf]
+    assert min(ppcs) > 2                                         # 과도(≤2) 제외
+    assert all(isinstance(w, WaferSample) for w in buf)
+
+
+def test_c_backward_buffer_bounded_to_window():
+    """버퍼는 rolling_window_n으로 바운드 (인메모리 결정3)."""
+    c, prov = _cons_prov(sl=1, rw=3)
+    c._drive_provisional("SIM_CH_1", "W0", 3, _pts(100, "W0"))
+    c._drive_provisional("SIM_CH_1", "W1", 4, _pts(100, "W1"))
+    prov.on_qual_verdict("SIM_CH_1", "loud")
+    for i in range(2, 12):                                       # 많이 유입
+        c._drive_provisional("SIM_CH_1", f"W{i}", 4, _pts(100, f"W{i}"))
+    assert len(c._backward["SIM_CH_1"]) == 3                     # maxlen=rw
+
+
+def test_c_new_pm_resets_buffer():
+    """새 PM(pm_count↑) → 버퍼 리셋 (직전 레짐 값 오염 방지)."""
+    c, prov = _cons_prov(sl=1, rw=10)
+    c._drive_provisional("SIM_CH_1", "W0", 3, _pts(100, "W0"))
+    c._drive_provisional("SIM_CH_1", "W1", 4, _pts(100, "W1"))
+    prov.on_qual_verdict("SIM_CH_1", "loud")
+    for i in range(2, 6):
+        c._drive_provisional("SIM_CH_1", f"W{i}", 4, _pts(100, f"W{i}"))
+    assert len(c._backward["SIM_CH_1"]) > 0
+    c._drive_provisional("SIM_CH_1", "WN", 5, _pts(200, "WN"))   # 새 PM
+    assert len(c._backward["SIM_CH_1"]) == 0                     # 리셋
+
+
+def test_c_phase2_signal_marks_pending():
+    """정착 경계 도달 → PHASE2_SIGNAL → 제안 pending 표시(Task5 재시도 대상)."""
+    c, prov = _cons_prov(sl=2, rw=10)
+    c._drive_provisional("SIM_CH_1", "W0", 3, _pts(100, "W0"))
+    c._drive_provisional("SIM_CH_1", "W1", 4, _pts(100, "W1"))
+    prov.on_qual_verdict("SIM_CH_1", "loud")
+    for i in range(2, 5):                                        # post_pm 2,3 → boundary 2 도달
+        c._drive_provisional("SIM_CH_1", f"W{i}", 4, _pts(100, f"W{i}"))
+    assert "SIM_CH_1" in c._phase2_pending
+    assert c.get_phase("SIM_CH_1") == Phase.AWAITING_PHASE2
+
+
+# ── c-3: fdc.agent 배선 (QualVerdictConfirmed → on_qual_verdict) ──────
+
+_LIMC = {_GKC: {"center": 100.0, "sigma": 5.0, "ucl": 115.0, "lcl": 85.0,
+                "method": "sigma", "limit_version": "v1"}}
+
+
+def _prov3(sl=2):
+    return ProvisionalMode(_pcfg(sl), limits=dict(_LIMC), writer=_FakeProvWriter(),
+                           reload_fn=lambda: None, tttm=_FakeTTTM(), persist=None)
+
+
+def _cons3(sl=2):
+    prov = _prov3(sl)
+    c, fake = _make([], provisional=prov, establish_cfg=_ecfg(sl))
+    return c, prov, fake
+
+
+def _qvc(chamber="SIM_CH_1", verdict="loud"):
+    return {"event_type": "QualVerdictConfirmed", "chamber_id": chamber, "verdict": verdict}
+
+
+def test_c_agent_loud_verdict_enters_phase1():
+    """QualVerdictConfirmed loud → on_qual_verdict → PHASE_1 광폭."""
+    c, prov, _ = _cons3()
+    prov.on_pm("SIM_CH_1", 5)                          # PHASE_0
+    c._handle_agent(_qvc(verdict="loud"))
+    assert c.get_phase("SIM_CH_1") == Phase.PHASE_1
+
+
+def test_c_agent_quiet_verdict_returns_normal():
+    """QualVerdictConfirmed quiet → NORMAL 복귀(provisional 미진입)."""
+    c, prov, _ = _cons3()
+    prov.on_pm("SIM_CH_1", 5)
+    c._handle_agent(_qvc(verdict="quiet"))
+    assert c.get_phase("SIM_CH_1") == Phase.NORMAL
+
+
+def test_c_agent_malformed_verdict_skipped():
+    """verdict enum 밖(대문자·오타 등) → skip, 전이·크래시 없음(얇은 파서 경계)."""
+    c, prov, _ = _cons3()
+    prov.on_pm("SIM_CH_1", 5)
+    c._handle_agent({"event_type": "QualVerdictConfirmed", "chamber_id": "SIM_CH_1",
+                     "verdict": "LOUD"})               # 대문자 — 계약 위반
+    assert c.get_phase("SIM_CH_1") == Phase.PHASE_0    # 무전이
+
+
+def test_c_agent_missing_chamber_skipped():
+    """chamber_id 부재 → skip(크래시 없음)."""
+    c, prov, _ = _cons3()
+    c._handle_agent({"event_type": "QualVerdictConfirmed", "verdict": "loud"})   # 크래시 안 나면 통과
+
+
+def test_c_agent_unknown_event_ignored():
+    """QualVerdictConfirmed·ChamberRequalified 외 이벤트(Brief 등) → 무시."""
+    c, prov, _ = _cons3()
+    prov.on_pm("SIM_CH_1", 5)
+    c._handle_agent({"event_type": "SupervisorBrief", "chamber_id": "SIM_CH_1"})
+    assert c.get_phase("SIM_CH_1") == Phase.PHASE_0    # 무전이
+
+
+def test_c_agent_via_run_loop_commits():
+    """run 루프: fdc.agent 메시지 처리 후 오프셋 커밋(at-least-once)."""
+    prov = _prov3(2)
+    prov.on_pm("SIM_CH_1", 5)                          # PHASE_0
+    msg = FakeMsg(_qvc(verdict="loud"), topic="fdc.agent", offset=7)
+    c, fake = _make([msg], provisional=prov, establish_cfg=_ecfg(2))
+    c.run()
+    assert c.get_phase("SIM_CH_1") == Phase.PHASE_1    # 배선 관통
+    assert len(fake.committed) == 1                     # 커밋됨
+
+
+# ── c-5: firm apply 확장 (제안·firm 후속 게이트·verify tally) ─────────
+
+def test_c_verify_tally_accumulates_then_clears():
+    """verify forward tally — N장 미만은 누적, N 도달 시 판정·정리."""
+    c, prov = _cons_prov()
+    c._verify_n = 4
+    c._verify_max_pct = 30.0
+    c._verify["SIM_CH_1"] = [0, 0]
+    for f in (True, False, False):                     # 3장(<4) 누적
+        c._tally_verify("SIM_CH_1", f)
+    assert c._verify["SIM_CH_1"] == [3, 1]             # seen=3, flagged=1
+    c._tally_verify("SIM_CH_1", False)                 # 4장째 → N 도달
+    assert "SIM_CH_1" not in c._verify                 # 판정 후 정리
+
+
+def test_c_verify_tally_counts_only_flagged():
+    """flagged=False 위주면 오탐율 낮음 — tally는 위반 wafer만 센다."""
+    c, prov = _cons_prov()
+    c._verify_n = 2
+    c._verify_max_pct = 5.0
+    c._verify["SIM_CH_1"] = [0, 0]
+    c._tally_verify("SIM_CH_1", False)
+    assert c._verify["SIM_CH_1"][1] == 0               # 무위반
+
+
+def test_c_firm_followup_skips_when_not_awaiting():
+    """firm 후속은 AWAITING_PHASE2에서만 — PHASE_0/PHASE_1이면 no-op(잔여 group correction 차단)."""
+    c, prov = _cons_prov()
+    prov.on_pm("SIM_CH_1", 5)                          # PHASE_0
+    c._maybe_firm_followup("SIM_CH_1", "incident")     # DB 진입 전 게이트 반환(PHASE_0)
+    assert "SIM_CH_1" not in c._verify                 # 후속 미실행
+
+
+def test_c_firm_followup_noop_without_provisional():
+    """provisional 미주입(순수 D0-2)이면 firm 후속 no-op."""
+    c, _ = _make([])
+    c._maybe_firm_followup("SIM_CH_1", "incident")     # 크래시 없으면 통과
+
+
+# ── c-6: E2E (요란→가한계→정착→제안→firm apply→후속→복귀) 실 DB skipif ──
+
+import os as _os
+
+from dotenv import load_dotenv as _load_dotenv
+from sqlalchemy import create_engine as _create_engine, text as _text
+
+from src.agent_b_spc import control_limits_loader
+from src.agent_b_spc.seed_control_limits import make_engine as _make_engine
+from src.agent_b_spc.provisional_seams import ProvisionalWriter
+from src.agent_b_spc.tttm_engine import TTTMEngine
+
+
+def _e2e_db_available() -> bool:
+    try:
+        _load_dotenv()
+        url = _os.environ.get("DATABASE_URL")
+        if not url:
+            return False
+        probe = _create_engine(url, connect_args={"connect_timeout": 3})
+        try:
+            with probe.connect() as c:
+                return c.execute(_text(
+                    "SELECT count(*) FROM information_schema.tables "
+                    "WHERE table_name='y_thresholds'")).scalar() == 1
+        finally:
+            probe.dispose()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+_E2E_CH = "TEST_CH_E2E_C"
+_E2E_GK = (_E2E_CH, "C6_0", 4, "settled", "C11")
+
+
+def _e2e_clean(engine):
+    with engine.begin() as conn:
+        for tbl in ("control_limits", "limit_corrections", "qual_snapshots",
+                    "y_thresholds", "wafer_predictions"):
+            conn.execute(_text(f"DELETE FROM {tbl} WHERE chamber_id=:ch"), {"ch": _E2E_CH})
+
+
+@pytest.mark.skipif(not _e2e_db_available(), reason="DB/스키마 미반영 — skip")
+def test_c_e2e_loud_to_firm_reestablish():
+    """가한계 전 수명주기 관통 — provisional write→제안→firm apply→스냅샷·Y·복귀."""
+    engine = _make_engine()
+    ch, gk = _E2E_CH, _E2E_GK
+    _e2e_clean(engine)
+    try:
+        with engine.begin() as conn:               # firm v1 + 예측분포 시드
+            conn.execute(_text(
+                "INSERT INTO control_limits (chamber_id,recipe_id,step,sensor_window,sensor_id,"
+                "limit_version,method,center,sigma,ucl,lcl,k_sigma,q_low,q_high,trigger_type,is_active) "
+                "VALUES (:ch,'C6_0',4,'settled','C11','v1','sigma',100,5,115,85,3,NULL,NULL,'initial',true)"),
+                {"ch": ch})
+            for i in range(40):
+                conn.execute(_text(
+                    "INSERT INTO wafer_predictions (wafer_id,chamber_id,recipe_id,predicted_c65) "
+                    "VALUES (:w,:ch,'C6_0',:p)"), {"w": f"P{i}", "ch": ch, "p": 1100.0 + i})
+
+        limits, _ = control_limits_loader.load(engine)
+        c = sc.SpcConsumer(consumer=FakeConsumer([]), engine=engine, limits=limits,
+                           whitelist=set(limits), tttm=TTTMEngine(limits, set(limits)),
+                           establish_cfg=_ecfg(2, 2, 2, min_group_n=2, snapshot_min_n=2))
+        prov = ProvisionalMode(_pcfg(2), limits=limits, writer=ProvisionalWriter(engine),
+                               reload_fn=lambda: c.reload_limits(control_limits_loader.load(engine)[0]),
+                               tttm=c.tttm, persist=None)
+        c.provisional = prov
+
+        def _pt(w, v=100.0):
+            return [_Point(gk, w, "2026-07-20T01:00:00+00:00", float(v), 0, "v1")]
+
+        # ① 요란 진입 → provisional 광폭
+        c._drive_provisional(ch, "W0", 3, _pt("W0"))       # 베이스라인
+        c._drive_provisional(ch, "W1", 4, _pt("W1"))       # PM↑ → PHASE_0
+        prov.on_qual_verdict(ch, "loud")                    # → PHASE_1 (provisional write·commit)
+        assert c.get_phase(ch) == Phase.PHASE_1
+        with engine.connect() as conn:
+            prov_active = conn.execute(_text(
+                "SELECT trigger_type FROM control_limits WHERE chamber_id=:ch AND is_active"),
+                {"ch": ch}).scalar()
+        assert prov_active == "provisional"
+
+        # ② 정착 → PHASE2 신호 → 관리선 제안(PROPOSED)
+        for i in range(2, 6):
+            c._drive_provisional(ch, f"W{i}", 4, _pt(f"W{i}", 105.0))
+        assert c.get_phase(ch) == Phase.AWAITING_PHASE2
+        with engine.connect() as conn:
+            cid = conn.execute(_text(
+                "SELECT correction_id FROM limit_corrections WHERE chamber_id=:ch "
+                "AND trigger_type='incident' AND status='PROPOSED' ORDER BY id DESC LIMIT 1"),
+                {"ch": ch}).scalar()
+        assert cid is not None                              # 재수립 제안 기록됨
+
+        # ③ 승인 firm 유입 → apply + 후속(스냅샷·Y·복귀)
+        assert c._handle_correction({"correction_type": "limit", "correction_id": cid}) is True
+        assert c.get_phase(ch) == Phase.NORMAL              # on_firm_established 복귀
+        assert ch in c._verify                              # verify forward tally 시작
+        with engine.connect() as conn:
+            firm = conn.execute(_text(
+                "SELECT trigger_type FROM control_limits WHERE chamber_id=:ch AND is_active"),
+                {"ch": ch}).scalar()
+            snap = conn.execute(_text(
+                "SELECT count(*) FROM qual_snapshots WHERE chamber_id=:ch AND is_active"),
+                {"ch": ch}).scalar()
+            yrow = conn.execute(_text(
+                "SELECT count(*) FROM y_thresholds WHERE chamber_id=:ch AND is_active"),
+                {"ch": ch}).scalar()
+        assert firm == "incident"                           # firm 재수립 적재(provisional deactivate)
+        assert snap == 1                                    # 스냅샷 리베이스
+        assert yrow == 1                                    # Y-임계 write
+    finally:
+        _e2e_clean(engine)
+        engine.dispose()
+
+
+# ── c 검토 반영 (서브에이전트 🟠#3·#4·#6) ─────────────────────────────
+
+def test_c_buffer_dedups_redelivered_wafer():
+    """#3 — 재전달(같은 wafer_id) 시 _post_pm·버퍼 중복 카운트 안 함(a.on_wafer 정합)."""
+    c, prov = _cons_prov(sl=1, rw=10)
+    c._drive_provisional("SIM_CH_1", "W0", 3, _pts(100, "W0"))
+    c._drive_provisional("SIM_CH_1", "W1", 4, _pts(100, "W1"))
+    prov.on_qual_verdict("SIM_CH_1", "loud")
+    c._drive_provisional("SIM_CH_1", "W2", 4, _pts(105, "W2"))   # 정착 1장
+    n1 = len(c._backward["SIM_CH_1"])
+    c._drive_provisional("SIM_CH_1", "W2", 4, _pts(105, "W2"))   # 같은 wafer 재전달
+    assert len(c._backward["SIM_CH_1"]) == n1                    # 중복 미적재
+
+
+def test_c_firm_followup_requires_incident_trigger():
+    """#4 — AWAITING이라도 trigger_type≠incident correction엔 firm 후속 안 함(오트리거 방지)."""
+    c, prov = _cons_prov()
+    # 강제로 AWAITING 상태 구성
+    prov.on_pm("SIM_CH_1", 5)
+    prov.on_qual_verdict("SIM_CH_1", "loud")
+    prov._state["SIM_CH_1"]["phase"] = Phase.AWAITING_PHASE2
+    c._maybe_firm_followup("SIM_CH_1", "periodic")              # 정기 correction
+    assert "SIM_CH_1" not in c._verify                          # 후속 미실행
+    assert c.get_phase("SIM_CH_1") == Phase.AWAITING_PHASE2     # 무전이
+
+
+def test_c_proposal_discards_pending_after_sufficient_sample():
+    """#6 — 충분 표본으로 제안 시도하면(전 그룹 no_change라도) pending 종료(무한 재시도 방지)."""
+    # min_group_n 크게 → establish_group 전부 no_change(소표본)
+    prov = _prov2(2)
+    ecfg = _dc.replace(EstablishConfig.load(), seasoning_loud=2, rolling_window_n=10,
+                       min_establishment_wafers=2, min_group_n=9999)
+    c, _ = _make([], provisional=prov, establish_cfg=ecfg, engine=FakeEngine())
+    c._phase2_pending.add("SIM_CH_1")
+    c._backward["SIM_CH_1"] = _collections_deque_of(3)          # 정착 3장(≥2)
+    c._try_phase2_proposal("SIM_CH_1")
+    assert "SIM_CH_1" not in c._phase2_pending                  # 재시도 종료
+
+
+def _collections_deque_of(n):
+    from collections import deque
+    return deque(WaferSample(post_pm_count=1000 + i, values={_GKC: 100.0 + i})
+                 for i in range(n))
