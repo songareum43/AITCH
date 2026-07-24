@@ -115,6 +115,10 @@ lean85:
   model_search_glob: "models/c65_predictor/*/lean85_*"  # consumer 기동 시 최신 stamp 자동 선택 (타입-우선 구조 4-1). env LEAN85_MODEL_DIR로 직접 지정 가능
   model_store_dir: "models/c65_predictor/v2_lean85"     # 재학습 산출물 저장 위치(REPO_ROOT 상대). 재학습마다 lean85_<stamp>_<tag>/ 신규 (4-1). champion 승격·v버전 bump는 수동
 
+# --- C-3. anomaly AE (A 김민지) — ae_v3 실연동 (AE_실연동_구현계획_v1 · 헌법 4-1·6-4) ---
+anomaly_ae:
+  bundle_search_glob: "models/anomaly_ae/ae_*"   # 최신 버전 폴더 자동 선택 (models/ 버전 디렉토리 규칙·헌법 4-1). 경로 하드코딩 금지 — consumer가 이 glob으로 번들 로드.
+
 # --- D. Agent / LLM (C 신은비) --------------------------------------------------
 agent:
   rag_top_k: 5                          # D1 (필터 후)
