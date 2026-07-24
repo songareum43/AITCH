@@ -7,8 +7,9 @@ import numpy as np
 import pandas as pd
 
 import logging
-logging.basicConfig(level=logging.INFO, format="%(message)s")  # EDA 결과 stdout 출력 (헌법 6-1: print→logging)
 log = logging.getLogger(__name__)
+if __name__ == "__main__":                      # import 시 루트 로거 전역 오염 방지 (PR#49 리뷰)
+    logging.basicConfig(level=logging.INFO, format="%(message)s")  # EDA 결과 stdout (헌법 6-1: print→logging)
 
 df = pd.read_csv("Data/문제1(하)/train_data.csv",
                  usecols=["C64", "C6", "C7", "C42", "C10", "C33", "C11", "C12", "C65"])
