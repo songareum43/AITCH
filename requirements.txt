@@ -38,6 +38,14 @@ faiss-cpu>=1.7
 langchain>=0.1
 langchain-community>=0.0.20
 sentence-transformers>=2.3
+qdrant-client>=1.10             # Qdrant 클라이언트 — hybrid query_points/RRF fusion API 필요(>=1.10)
+FlagEmbedding>=1.2              # BAAI/bge-m3 hybrid(dense+sparse lexical weights) 임베딩 — kb_schema.yaml mode=hybrid
+
+# --- 문서 추출 / 크롤링 (agent_service RAG KB 구축) ---
+pytesseract>=0.3.10            # 스캔 매뉴얼 OCR (poppler pdftoppm + tesseract 바이너리 필요)
+Pillow>=10.0                    # 페이지 이미지 처리 (OCR·Vision-LLM 크롤러)
+beautifulsoup4>=4.12            # 웹 소스 크롤러 HTML 파싱
+requests>=2.31                  # HTTP (웹 크롤러 · Ollama Vision-LLM 호출)
 
 # --- LLM (팀원 C, D) ---
 openai>=1.10
