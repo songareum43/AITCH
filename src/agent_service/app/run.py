@@ -115,8 +115,13 @@ async def run_kafka(settings: Settings) -> dict[str, int]:
                 logger.exception("alert 처리 실패 — 스킵: %s", exc)
             # 처리 완료(성공/스킵) 후 오프셋 전진 — at-least-once (6-2·1-2).
             # kafka-python: 다음에 읽을 오프셋 = 현재+1 을 커밋한다.
+            # 커밋 실패(그룹 리밸런스로 쫓겨남 등)는 삼킨다 — 다음 poll 에서 재조인하고,
+            # 미커밋분은 at-least-once 로 재전달돼 그루퍼가 idempotent 스킵한다(무중단, 6-2).
             tp = TopicPartition(record.topic, record.partition)
-            consumer.commit({tp: OffsetAndMetadata(record.offset + 1, None, -1)})
+            try:
+                consumer.commit({tp: OffsetAndMetadata(record.offset + 1, None, -1)})
+            except Exception as exc:  # noqa: BLE001 — 커밋 실패로 루프가 죽지 않게
+                logger.warning("오프셋 커밋 실패(다음 poll 재조인·재전달 흡수): %s", exc)
     finally:
         consumer.close()
         gconn.close()

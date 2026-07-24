@@ -70,12 +70,19 @@ def iter_replay_alerts(fixtures_dir: Path = FIXTURES_DIR) -> Iterator[AlertModel
             yield alert
 
 
+# 한 alert 처리 = 그루퍼 + LLM 리포트 3종 + Supervisor + 적재 → 초 단위(ollama 는 더). poll 이
+# 한 번에 여러 건을 가져와 그걸 다 처리한 뒤 다음 poll 을 부르면, 그 간격이 max_poll_interval 을
+# 넘겨 consumer 가 그룹에서 쫓겨난다(CommitFailedError, 2026-07-24 실측). 방어 2겹:
+#   ① max_poll_records=1 — poll 당 1건만 → 처리 간격을 한 alert 로 제한
+#   ② max_poll_interval_ms 를 넉넉히 — 느린 LLM(특히 slow-path)도 쫓겨나지 않게
+_MAX_POLL_INTERVAL_MS = int(os.environ.get("KAFKA_MAX_POLL_INTERVAL_MS", "600000"))  # 10분
+
+
 def make_kafka_consumer():
     """fdc.alert 구독용 kafka-python KafkaConsumer. 지연 import — kafka 모드에서만 필요.
 
     수동 커밋(enable_auto_commit=False) + earliest — at-least-once. 재전달돼도 그루퍼가
-    alert_id UNIQUE 로 idempotent 스킵하므로 안전(1-2). consumer_timeout 을 짧게 둬 poll 이
-    블로킹되지 않게 한다(should_stop 을 주기적으로 확인해 graceful shutdown 가능).
+    alert_id UNIQUE 로 idempotent 스킵하므로 안전(1-2).
     """
     from kafka import KafkaConsumer  # 지연 import (replay 모드는 미설치여도 됨)
 
@@ -85,6 +92,8 @@ def make_kafka_consumer():
         group_id=KAFKA_CONSUMER_GROUP,
         auto_offset_reset="earliest",
         enable_auto_commit=False,
+        max_poll_records=1,                          # ① 처리 간격 = 한 alert (위 주석)
+        max_poll_interval_ms=_MAX_POLL_INTERVAL_MS,  # ② 느린 LLM 여유
     )
 
 
