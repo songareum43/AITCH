@@ -64,6 +64,25 @@ spc:
   context_score_pred_weight: null       # B7 후속 [TODO — B4-1 착수 시 B 확정] predicted_c65 심각도 가중치.
                                         #   단독 알람 불가·센서 알람에만 가산 + 가한계 Phase 0~1 구간 가중 0 (2026-07-10 확정).
                                         #   ※ B 제안의 별도 context_score: 섹션 대신 spc 내 등재 — context_score_agent_min(B7)과 나란히 (섹션 통일)
+  context_score_weights:                # B4-1 Context Score 축 배점 (설계 §4 가안 v0 → B 확정, 2026-07-24). ※ PM 합의안 문서 등재 요청 예정(헌법 4-3, non-blocking)
+    rule_base:                          #   룰 기본점 — 축 내 max 대표점(그룹핑 A1: 룰 점수 합산 금지)
+      N1: 10                            #     단발
+      N2: 12
+      N3: 15                            #     추세
+      N4: 12
+      N5: 12                            #     N5~N8: 가안 "10~15" 중 12로 확정
+      N6: 12
+      N7: 12
+      N8: 12
+    persistence_rules: [N2, N3, N4, N5, N6, N7, N8]  # 지속성 보너스 대상(run 룰 — N1 단발 제외)
+    persistence_bonus: 10               #   연속 윈도우 유지(run 룰) 발동 시 +10
+    size_per_sigma: 5                   #   위반 크기 — 초과 1σ당 +5 (N1 계열)
+    sigma_k: 3.0                        #   σ 유도 상수 (sigma 그룹 밴드=±kσ → σ=(ucl−lcl)/2k)
+    tttm_warning_threshold: 2.0         #   TTTM score warning 경계
+    tttm_critical_threshold: 3.0        #   TTTM score critical 경계
+    tttm_warning_points: 15
+    tttm_critical_points: 30
+    tttm_reference_suspect_penalty: -20 #   reference_suspect=true 기준(fleet) 오염 감점
 
 incident:                               # PM 권한
   merge_window_wafers: 20               # B5 같은 chamber 병합 창
