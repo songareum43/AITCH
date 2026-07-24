@@ -1823,3 +1823,151 @@ def test_c_e2e_requalified_live_full_flow_fallback_silent():
     finally:
         _e2e_clean(engine)
         engine.dispose()
+
+
+# ═══════════════ B6-3-d: M3 통합 검증 (B 슬라이스, 요란 재인증) ═══════════════
+#
+# 검증 플랜(B6-3-d) 7단계 체크포인트 관통 + 네거티브/엣지. 이벤트=mock(agent_mock),
+# raw/correction=real 경로. Kafka 라우팅은 c 관통 테스트가 별도 증명, 여기선 단계별 동작·
+# 크로스파트 핸드오프(받을 것·줄 것) 검증에 집중.
+
+@pytest.mark.skipif(not _e2e_db_available(), reason="DB/스키마 미반영 — skip")
+def test_b63d_m3_full_scenario_b_slice():
+    """B6-3-d — 요란 재인증 7단계 관통(요란→가한계→정착→제안→firm→복귀→verify)."""
+    engine, ch, gk = _make_engine(), _E2E_CH, _E2E_GK
+    _e2e_clean(engine)
+    try:
+        _e2e_seed_firm(engine, ch)
+        with engine.begin() as conn:
+            for i in range(40):
+                conn.execute(_text(
+                    "INSERT INTO wafer_predictions (wafer_id,chamber_id,recipe_id,predicted_c65) "
+                    "VALUES (:w,:ch,'C6_0',:p)"), {"w": f"P{i}", "ch": ch, "p": 1100.0 + i})
+        c, prov = _e2e_agent_consumer(engine, [], requalified_live=True, sl=3)  # seasoning_loud=3
+
+        def _pt(w, v=100.0):
+            return [_Point(gk, w, "2026-07-20T01:00:00+00:00", float(v), 0, "v1")]
+
+        def _active_tt():
+            with engine.connect() as conn:
+                return conn.execute(_text(
+                    "SELECT trigger_type FROM control_limits WHERE chamber_id=:ch AND is_active"),
+                    {"ch": ch}).scalar()
+
+        # ── 1단계: 요란 PM → PHASE_0 억제 ──
+        c._drive_provisional(ch, "W0", 3, _pt("W0"))            # 베이스라인
+        c._drive_provisional(ch, "W1", 4, _pt("W1"))           # PM↑
+        assert c.get_phase(ch) == Phase.PHASE_0                # ✔ CP1: 억제 진입
+
+        # ── 2단계: Qual 요란 판정 → PHASE_1 광폭 + TTTM 제외 ──
+        c._handle_agent(agent_mock.qual_verdict_confirmed(ch, "loud"))
+        assert c.get_phase(ch) == Phase.PHASE_1                # ✔ CP2: 광폭 전환
+        assert _active_tt() == "provisional"                   # ✔ provisional 관리선 적재
+        assert ch in c.tttm.excluded                           # ✔ TTTM fleet 제외
+
+        # ── 3단계: 정착 진행 → post_pm↑, 과도라 버퍼 아직 비어 ──
+        c._drive_provisional(ch, "W2", 4, _pt("W2", 105.0))    # post_pm=2 (≤seasoning_loud 3)
+        assert c.get_phase(ch) == Phase.PHASE_1                # 아직 정착 전
+        assert len(c._backward.get(ch, [])) == 0               # ✔ CP3: 과도 미축적
+
+        # ── 4단계: 정착 완료 → PHASE2_SIGNAL + 버퍼 축적 + 관리선 제안(PROPOSED) ──
+        for i in range(3, 7):                                  # W3(신호)·W4·W5·W6
+            c._drive_provisional(ch, f"W{i}", 4, _pt(f"W{i}", 105.0))
+        assert c.get_phase(ch) == Phase.AWAITING_PHASE2        # ✔ CP4a: 신호 1회
+        assert len(c._backward[ch]) > 0                        # ✔ CP4b: 정착 버퍼 축적
+        with engine.connect() as conn:
+            cid = conn.execute(_text(
+                "SELECT correction_id FROM limit_corrections WHERE chamber_id=:ch "
+                "AND trigger_type='incident' AND status='PROPOSED' ORDER BY id DESC LIMIT 1"),
+                {"ch": ch}).scalar()
+        assert cid is not None                                 # ✔ CP4c: 관리선만 PROPOSED
+
+        # ── 5단계: 승인 firm 적용 → 관리선만(스냅샷·Y는 6단계 후속) ──
+        assert c._handle_correction({"correction_type": "limit", "correction_id": cid}) is True
+        assert _active_tt() == "incident"                      # ✔ CP5: firm 신 버전 적용
+        assert c.get_phase(ch) == Phase.AWAITING_PHASE2        #   후속은 아직(requalified_live 침묵)
+        assert ch not in c._verify
+
+        # ── 6단계: 재수립 완료(ChamberRequalified) → 후속·복귀 ──
+        c._handle_agent(agent_mock.chamber_requalified(ch))
+        assert c.get_phase(ch) == Phase.NORMAL                 # ✔ CP6a: 정상 복귀
+        assert ch not in c.tttm.excluded                       # ✔ CP6b: TTTM fleet 재참여
+        assert ch in c._verify                                 # ✔ CP6c: verify 시작
+        with engine.connect() as conn:
+            snap = conn.execute(_text(
+                "SELECT count(*) FROM qual_snapshots WHERE chamber_id=:ch AND is_active"),
+                {"ch": ch}).scalar()
+            yrow = conn.execute(_text(
+                "SELECT count(*) FROM y_thresholds WHERE chamber_id=:ch AND is_active"),
+                {"ch": ch}).scalar()
+        assert snap == 1 and yrow == 1                         # ✔ CP6d: 스냅샷·Y 재계산 write
+
+        # ── 7단계: verify forward N장 오탐율 채점 ──
+        c._verify_n, c._verify_max_pct = 3, 50.0
+        for f in (False, False, False):                        # 0% ≤ 50 → PASS
+            c._tally_verify(ch, f)
+        assert ch not in c._verify                             # ✔ CP7: 판정 완료(정리)
+    finally:
+        _e2e_clean(engine)
+        engine.dispose()
+
+
+@pytest.mark.skipif(not _e2e_db_available(), reason="DB/스키마 미반영 — skip")
+def test_b63d_negative_r9_rejection_holds_provisional():
+    """네거티브 — R9 반려(firm correction 미유입) → AWAITING holding·광폭 유지(졸업 안 함)."""
+    engine, ch, gk = _make_engine(), _E2E_CH, _E2E_GK
+    _e2e_clean(engine)
+    try:
+        _e2e_seed_firm(engine, ch)
+        c, prov = _e2e_agent_consumer(engine, [], requalified_live=True, sl=3)
+
+        def _pt(w, v=100.0):
+            return [_Point(gk, w, "2026-07-20T01:00:00+00:00", float(v), 0, "v1")]
+
+        c._drive_provisional(ch, "W0", 3, _pt("W0"))
+        c._drive_provisional(ch, "W1", 4, _pt("W1"))
+        c._handle_agent(agent_mock.qual_verdict_confirmed(ch, "loud"))
+        for i in range(2, 8):
+            c._drive_provisional(ch, f"W{i}", 4, _pt(f"W{i}", 105.0))
+        assert c.get_phase(ch) == Phase.AWAITING_PHASE2        # 제안됨
+        # R9 반려 = firm correction 안 옴 · ChamberRequalified 안 옴 → 추가 wafer 유입해도
+        for i in range(8, 12):
+            c._drive_provisional(ch, f"W{i}", 4, _pt(f"W{i}", 105.0))
+        assert c.get_phase(ch) == Phase.AWAITING_PHASE2        # ✔ holding(재신호·졸업 없음)
+        assert ch in c.tttm.excluded                           # ✔ 광폭·제외 유지(보호 지속)
+        with engine.connect() as conn:
+            tt = conn.execute(_text(
+                "SELECT trigger_type FROM control_limits WHERE chamber_id=:ch AND is_active"),
+                {"ch": ch}).scalar()
+        assert tt == "provisional"                             # ✔ firm 미졸업
+    finally:
+        _e2e_clean(engine)
+        engine.dispose()
+
+
+@pytest.mark.skipif(not _e2e_db_available(), reason="DB/스키마 미반영 — skip")
+def test_b63d_edge_restart_empty_buffer_skips_snapshot_y():
+    """엣지 — AWAITING 중 재시작(버퍼 유실) → 후속서 스냅샷·Y skip, firm 관리선은 유지·복귀(알려진 한계)."""
+    engine, ch, gk = _make_engine(), _E2E_CH, _E2E_GK
+    _e2e_clean(engine)
+    try:
+        _e2e_seed_firm(engine, ch, ver="v2", tt="incident")   # firm 적용된 상태(재시작 후)
+        c, prov = _e2e_agent_consumer(engine, [], requalified_live=True, sl=3)
+        # 재시작 복구: AWAITING인데 backward 버퍼는 비어 있음(인메모리 유실 — 결정2 ⓓ)
+        prov._state[ch] = {"phase": Phase.AWAITING_PHASE2, "post_pm_count": 0, "verdict": "loud",
+                           "boundary": 3, "last_pm_count": 4, "last_wafer_id": None}
+        prov._provisional.add(ch)
+        # 버퍼 없음(c._backward 비어 있음)
+        c._handle_agent(agent_mock.chamber_requalified(ch))
+        assert c.get_phase(ch) == Phase.NORMAL                 # ✔ 복귀는 함(on_firm_established)
+        with engine.connect() as conn:
+            snap = conn.execute(_text(
+                "SELECT count(*) FROM qual_snapshots WHERE chamber_id=:ch"), {"ch": ch}).scalar()
+            firm = conn.execute(_text(
+                "SELECT trigger_type FROM control_limits WHERE chamber_id=:ch AND is_active"),
+                {"ch": ch}).scalar()
+        assert snap == 0                                       # ✔ 스냅샷 skip(버퍼 없음)
+        assert firm == "incident"                              # ✔ firm 관리선은 유지
+    finally:
+        _e2e_clean(engine)
+        engine.dispose()
