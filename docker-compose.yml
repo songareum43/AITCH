@@ -64,11 +64,10 @@ services:
       kafka:
         condition: service_healthy
     entrypoint: ["/bin/bash", "-c"]
+    # 2026-07-24 수리(M2 리허설): YAML 폴딩(>)은 "더 들여쓴 줄"의 개행을 보존한다 —
+    # 연속줄이 별도 bash 명령으로 실행돼 `--create: command not found`. 한 줄로 통합 + fdc.mlops 추가(§0).
     command: >
-      "for t in fdc.raw fdc.prediction fdc.alert fdc.correction fdc.actual fdc.agent; do
-         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9093
-           --create --if-not-exists --topic $$t --partitions 1 --replication-factor 1;
-       done && echo '✅ fdc.* 6토픽 준비 완료'"
+      "for t in fdc.raw fdc.prediction fdc.alert fdc.correction fdc.actual fdc.agent fdc.mlops; do /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9093 --create --if-not-exists --topic $$t --partitions 1 --replication-factor 1; done && echo '✅ fdc.* 7토픽 준비 완료'"
     restart: "no"
 
   # ---------------------------------------------------------------------------
