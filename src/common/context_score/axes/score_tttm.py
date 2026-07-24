@@ -1,20 +1,36 @@
 # =============================================================================
-# axes/score_tttm.py   —  [담당: B]  Step4  · TTTM 축 순수 서브함수
+# axes/score_tttm.py   —  [담당: B]  Step4  · TTTM 축 순수 서브함수 (그룹핑 A2)
 # =============================================================================
-# 역할: TTTM chamber_rollup 을 받아 TTTM 기여 점수(float)를 산출한다.
+# 스펙: Docs/spec/B4-1_Step3-4_collector_score_스펙플랜.md §6.
+# 역할: TTTM chamber_rollup → TTTM 기여 점수(raw float·부작용 0).
 #
-# [입력]  joined["tttm"]  — chamber_rollup dict
-#          {score, top_gap_sensor, reference_suspect, ...}  (계획서 §4-①)
+# [산식]  A2 = e4 − e5  (같은 산식 앞뒷면 → net)
+#   e4 : score(=|gap_σ|) ≥ critical(3.0) → critical_pts(30) / ≥ warning(2.0) → warning_pts(15) / 그 외 0
+#   e5 : reference_suspect=true → reference_suspect_penalty(20) 감점
+#   반환 A2 = e4 − e5  (음수 허용 — 참조 오염이 총점을 끌어내림. 전역 clip은 combine)
 #
-# [점수 구성 요소]  (계획서 §2 다이어그램 주석)
-#   - score 가점              : rollup score 를 기여로 반영
-#   - reference_suspect 감점  : 기준(reference) 의심 시 신뢰도 하향
-#
-# [시그니처 원칙]  (계획서 §4-②)
-#   def score_tttm(tttm: dict, cfg) -> float   # 순수·부작용 0
-#
-# [규칙]
-#   - 이탈 판정 상세는 Docs/TTTM_이탈판정_정리_v1.md 준수.
-#   - 가점·감점 계수 등 매직넘버 금지 → params.yaml.
-#   - 센서 C코드 원칙 (6-4). docstring 필수. print 금지 → logging.
+# [규칙] 임계(warning 2.0·critical 3.0)는 기존 spc 키 재사용 · 매직넘버 cfg · 순수 · print 금지.
 # =============================================================================
+from __future__ import annotations
+
+from src.common.context_score.config import ContextScoreConfig
+
+
+def score_tttm(tttm: dict | None, cfg: ContextScoreConfig) -> float:
+    """TTTM chamber_rollup → TTTM 축 raw 기여 (순수·부작용 0).
+
+    e4(밴드 가점) − e5(reference_suspect 감점)의 net. 감점이 가점보다 크면 음수가 될 수 있고
+    (참조 오염 신호가 총점을 끌어내림), 전역 0~100 clip·floor는 combine(공동)이 책임진다.
+    rollup 결측(None·빈 dict, warmup 미충전)은 0.
+    """
+    if not tttm:
+        return 0.0
+    score = tttm.get("score") or 0.0
+    if score >= cfg.tttm_critical:
+        e4 = cfg.tttm_critical_pts
+    elif score >= cfg.tttm_warning:
+        e4 = cfg.tttm_warning_pts
+    else:
+        e4 = 0.0
+    e5 = cfg.reference_suspect_penalty if tttm.get("reference_suspect") else 0.0
+    return e4 - e5

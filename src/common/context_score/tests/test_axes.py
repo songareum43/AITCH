@@ -1,19 +1,164 @@
-# =============================================================================
-# tests/test_axes.py   —  축별 순수 서브함수 단위 테스트
-# =============================================================================
-# 대상: score_spc · score_tttm · score_ae · score_pred (axes/)
-#
-# [검증 포인트(가이드)]
-#   - 순수성: 같은 입력 → 같은 float 출력, 부작용 0.
-#   - 시그니처: score_xxx(payload, cfg) -> float (계획서 §4-②).
-#   - 경계값:
-#       · score_ae/score_pred → prediction 결측(None) 시 0.0 (★③).
-#       · score_pred → Phase0~1 에서 가중 0.
-#       · score_spc → 위반 없음 시 0, 이탈폭 클수록 점수 증가(단조).
-#       · score_tttm → reference_suspect 감점 반영.
-#   - 매직넘버는 params.yaml 에서 온 cfg 로 주입해 테스트(하드코딩 금지).
-#
-# [규칙]
-#   - 실제 Kafka/DB 불필요 (순수 함수). 픽스처로 joined 부분 dict 만 주입.
-#   - 센서는 C코드 그대로 사용 (6-4).
-# =============================================================================
+"""축별 순수 서브함수 단위 테스트 (B 담당: score_spc · score_tttm).
+
+스펙: Docs/spec/B4-1_Step3-4_collector_score_스펙플랜.md §5·§6·§9.
+순수 함수라 Kafka/DB 불필요 — joined 부분 dict + cfg 주입(매직넘버 하드코딩 금지, §4-②).
+배점은 설계 §4 가안을 B가 확정한 값(params `spc.context_score_*` flat)이며 테스트는 값 독립.
+
+핵심 계약(스펙 결정): e2 지속성 = v0 보류(0) · 축은 raw 기여(clip·할인은 combine) ·
+score_spc = 스트림별 (e1 max + e3) → 스트림 간 max · score_tttm = e4 − e5(음수 허용).
+"""
+from __future__ import annotations
+
+import copy
+
+import pytest
+
+from src.common.context_score.config import ContextScoreConfig
+from src.common.context_score.axes.score_spc import score_spc
+from src.common.context_score.axes.score_tttm import score_tttm
+
+
+def _cfg(**over) -> ContextScoreConfig:
+    """테스트용 cfg — 계산 검증 쉬운 정수 배점(실 params와 무관)."""
+    base = dict(
+        rule_base={"N1": 10.0, "N2": 12.0, "N3": 15.0, "N4": 12.0,
+                   "N5": 12.0, "N6": 12.0, "N7": 12.0, "N8": 12.0},
+        size_per_sigma=5.0,
+        persistence_bonus=10.0,          # v0 미사용(선등재 키) — score_spc는 안 씀
+        tttm_warning=2.0,
+        tttm_critical=3.0,
+        tttm_warning_pts=15.0,
+        tttm_critical_pts=30.0,
+        reference_suspect_penalty=20.0,
+        transient_discount=0.5,          # combine 소비(축은 안 씀)
+        k_sigma=3.0,
+    )
+    base.update(over)
+    return ContextScoreConfig(**base)
+
+
+def _v(rule_id, current_value, ucl=110.0, lcl=90.0,
+       chamber_id="SIM_CH_1", recipe_id="C6_0", step=4, sensor_window="settled", sensor_id="C11"):
+    """Nelson 위반 dict 최소본 (nelson_engine _make_violation 정합 — score_spc가 읽는 키)."""
+    return {"rule_id": rule_id, "current_value": current_value,
+            "control_limit_upper": ucl, "control_limit_lower": lcl,
+            "chamber_id": chamber_id, "recipe_id": recipe_id, "step": step,
+            "sensor_window": sensor_window, "sensor_id": sensor_id}
+
+
+# ── score_tttm (§6) ─────────────────────────────────────────────────────────
+
+def test_score_tttm_none_zero():
+    assert score_tttm(None, _cfg()) == 0.0
+
+
+def test_score_tttm_empty_dict_zero():
+    assert score_tttm({}, _cfg()) == 0.0
+
+
+def test_score_tttm_warning_band():
+    """warning(2.0) ≤ score < critical → +15."""
+    assert score_tttm({"score": 2.3, "reference_suspect": False}, _cfg()) == 15.0
+
+
+def test_score_tttm_critical_band():
+    """score ≥ critical(3.0) → +30."""
+    assert score_tttm({"score": 3.1, "reference_suspect": False}, _cfg()) == 30.0
+
+
+def test_score_tttm_below_warning_zero():
+    assert score_tttm({"score": 1.5, "reference_suspect": False}, _cfg()) == 0.0
+
+
+def test_score_tttm_reference_suspect_net():
+    """critical + suspect → e4(30) − e5(20) = 10 (net, A2)."""
+    assert score_tttm({"score": 3.5, "reference_suspect": True}, _cfg()) == 10.0
+
+
+def test_score_tttm_net_can_be_negative():
+    """warning + suspect → 15 − 20 = −5 (음수 허용 — clip은 combine, 스펙 §6·§9)."""
+    assert score_tttm({"score": 2.3, "reference_suspect": True}, _cfg()) == -5.0
+
+
+# ── score_spc (§5) ──────────────────────────────────────────────────────────
+
+def test_score_spc_empty_zero():
+    assert score_spc([], _cfg()) == 0.0
+
+
+def test_score_spc_n1_base_plus_size_no_persistence():
+    """N1(ucl110·current115, σ=(110−90)/6=3.333·초과5→1.5σ): e1 10 + e3(1.5×5)=7.5 = 17.5.
+    지속성(e2)은 v0 보류라 가산 없음 (스펙 결정1)."""
+    assert score_spc([_v("N1", 115.0)], _cfg()) == pytest.approx(17.5)
+
+
+def test_score_spc_run_rule_no_persistence_bonus():
+    """N2(run 룰)·밴드 내(100): e1 12 + e3 0 = 12. persistence_bonus 미사용(스펙 결정1)."""
+    assert score_spc([_v("N2", 100.0)], _cfg()) == pytest.approx(12.0)
+
+
+def test_score_spc_stream_internal_max_not_sum():
+    """동일 스트림 N1+N3 → e1 = max(10,15) = 15 (합산 25 아님, 그룹핑 A1). 밴드 내→e3 0."""
+    assert score_spc([_v("N1", 100.0), _v("N3", 100.0)], _cfg()) == pytest.approx(15.0)
+
+
+def test_score_spc_cross_stream_max_no_modifier_mixing():
+    """다른 센서 스트림 — 스트림별 점수의 max (modifier가 스트림 넘나들면 안 됨).
+    C11: N1 초과10(σ3.333→3σ→e3 15)+e1 10 = 25. C15: N3 밴드내 = e1 15. → max(25,15)=25."""
+    vs = [_v("N1", 120.0, sensor_id="C11"), _v("N3", 100.0, sensor_id="C15")]
+    assert score_spc(vs, _cfg()) == pytest.approx(25.0)
+
+
+def test_score_spc_sigma_guard_degenerate_band():
+    """퇴화 밴드(ucl==lcl→σ=0): e3=0(ZeroDivision 없음)·e1 유지(σ-무관 룰 발행). N1 → 10."""
+    assert score_spc([_v("N1", 115.0, ucl=100.0, lcl=100.0)], _cfg()) == pytest.approx(10.0)
+
+
+def test_score_spc_quantile_band_monotone():
+    """분위수(비대칭 q-컷) 그룹도 밴드폭 대비라 단조 — 초과 클수록 점수↑."""
+    small = score_spc([_v("N3", 130.0, ucl=125.0, lcl=80.0)], _cfg())
+    large = score_spc([_v("N3", 140.0, ucl=125.0, lcl=80.0)], _cfg())
+    assert large > small
+
+
+def test_score_spc_lower_exceedance_symmetric():
+    """하한 이탈 대칭 (lcl90·current85 초과5 = 상한 115와 동일)."""
+    assert score_spc([_v("N1", 85.0)], _cfg()) == pytest.approx(score_spc([_v("N1", 115.0)], _cfg()))
+
+
+def test_score_spc_unknown_rule_base_zero():
+    """미등록 rule_id → 기본점 0(경고)·크래시 없음. 밴드 내면 0."""
+    assert score_spc([_v("N9_TYPO", 100.0)], _cfg()) == pytest.approx(0.0)
+
+
+def test_score_spc_pure():
+    """순수성 — 결정성 + 입력 dict 무변이(deepcopy 비교, 부작용 0)."""
+    vs = [_v("N1", 115.0), _v("N3", 100.0)]
+    before = copy.deepcopy(vs)
+    r1 = score_spc(vs, _cfg())
+    r2 = score_spc(vs, _cfg())
+    assert r1 == r2                      # 결정성
+    assert vs == before                  # 입력 불변(in-place 변이 없음)
+
+
+def test_design_example2_b_axes_sum():
+    """설계 §5 예시2 — N3 + TTTM 2.3: score_spc(N3 밴드내=15) + score_tttm(15) = B축 30 (스펙 §9)."""
+    cfg = _cfg()
+    assert score_spc([_v("N3", 100.0)], cfg) + score_tttm({"score": 2.3}, cfg) == pytest.approx(30.0)
+
+
+# ── ContextScoreConfig.load (실 params·doc-code sync) ────────────────────────
+
+def test_config_load_reads_flat_params_and_reuses_keys():
+    """실 params flat 키 로드 + k_sigma·tttm 임계 기존 키 재사용 확인(스펙 §8)."""
+    cfg = ContextScoreConfig.load()
+    assert cfg.rule_base["N1"] == 10.0 and cfg.rule_base["N3"] == 15.0
+    assert cfg.reference_suspect_penalty == 20.0
+    assert cfg.k_sigma == 3.0            # limit_engine.control_limit_k_sigma 재사용
+    assert cfg.tttm_warning == 2.0 and cfg.tttm_critical == 3.0   # 기존 spc 키 재사용
+
+
+def test_axes_run_with_loaded_config():
+    cfg = ContextScoreConfig.load()
+    assert score_spc([_v("N1", 115.0)], cfg) == pytest.approx(17.5)
+    assert score_tttm({"score": 3.5, "reference_suspect": True}, cfg) == 10.0

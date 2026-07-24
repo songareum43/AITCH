@@ -64,6 +64,15 @@ spc:
   context_score_pred_weight: null       # B7 후속 [TODO — B4-1 착수 시 B 확정] predicted_c65 심각도 가중치.
                                         #   단독 알람 불가·센서 알람에만 가산 + 가한계 Phase 0~1 구간 가중 0 (2026-07-10 확정).
                                         #   ※ B 제안의 별도 context_score: 섹션 대신 spc 내 등재 — context_score_agent_min(B7)과 나란히 (섹션 통일)
+  # --- B4-1 Context Score 배점 가안 v0 (설계 §4 → B 확정, 2026-07-24 · flat 등재 spec §8). ※ 합의안 doc sync PM 대기(4-3, non-blocking) ---
+  #   σ 유도 k_sigma·밴드 임계(tttm_warning 2.0·tttm_critical 3.0)는 신규 키 없이 기존 키 재사용.
+  context_score_rule_base: {N1: 10, N2: 12, N3: 15, N4: 12, N5: 12, N6: 12, N7: 12, N8: 12}  # e1 룰 기본점(축 내 max·합산금지). N5~N8 가안 "10~15" 중 12 확정
+  context_score_size_per_sigma: 5        # e3 위반 크기 — 초과 1σ당 가산
+  context_score_persistence_bonus: 10    # e2 지속성 — v0 미사용(선등재 키, 무상태 판정불가·Step6 엔진 episode 후)
+  context_score_tttm_warning_pts: 15     # e4 TTTM warning 밴드 가점
+  context_score_tttm_critical_pts: 30    # e4 TTTM critical 밴드 가점
+  context_score_reference_suspect_penalty: 20  # e5 reference_suspect 감점(net = e4 − e5)
+  context_score_transient_discount: 0.5  # m1 과도(C42) 할인 — combine(공동) 소비
 
 incident:                               # PM 권한
   merge_window_wafers: 20               # B5 같은 chamber 병합 창

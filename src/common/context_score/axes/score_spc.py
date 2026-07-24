@@ -1,25 +1,71 @@
 # =============================================================================
-# axes/score_spc.py   —  [담당: B]  Step4  · SPC 축 순수 서브함수
+# axes/score_spc.py   —  [담당: B]  Step4  · SPC 축 순수 서브함수 (그룹핑 A1)
 # =============================================================================
-# 역할: Nelson 위반 리스트(violations)를 받아 SPC 기여 점수(float)를 산출한다.
+# 스펙: Docs/spec/B4-1_Step3-4_collector_score_스펙플랜.md §5.
+# 역할: Nelson 위반 리스트(joined["violations"]) → SPC 기여 점수(raw float·부작용 0).
 #
-# [입력]  joined["violations"]  — Nelson 위반 dict 전체 리스트
-#          (각 dict: current_value·관리선·sensor_window 포함, 계획서 §4-①)
+# [산식]  스트림(챔버×recipe×step×window×센서)별 A1 집계 → 스트림 간 max
+#   e1 = max(rule_base[rule_id])          # 룰 점수 합산 금지 — 대표 룰 1개(이중계상 방지)
+#   e3 = size_per_sigma × max(초과σ)      # 위반 크기. σ=(UCL−LCL)/2k. σ≤0이면 e3=0(e1 유지)
+#   e2 = 0                                # 지속성 v0 보류(무상태론 연속유지 판정 불가·N3가 보상)
+#   stream_score = e1 + e3  (캡 없음 — 전역 clip은 combine)
+#   score_spc = max(stream_score)         # 위반 0 → 0.0
 #
-# [점수 구성 요소]  (계획서 §2 다이어그램 주석)
-#   - 룰 기본점        : rule_id 별 기본 가중
-#   - 지속성(persistence): 위반이 이어진 정도
-#   - 위반 크기         : 관리선 대비 current_value 이탈폭
-#
-# [시그니처 원칙]  (계획서 §4-②)
-#   def score_spc(violations: list, cfg) -> float   # 순수·부작용 0
-#
-# [규칙]
-#   - SHAP 독립 채널 원칙 (3-3): 룰 로직이 SHAP 기여도 순위를 수정/재정렬하지
-#     않는다. Nelson 위반 센서는 별도 채널(spc_flags)로 병렬 제공.
-#   - 센서는 C코드 그대로 사용, 발표용 이름 하드코딩 금지 (6-4).
-#   - 룰별 가중·임계값 등 매직넘버 금지 → params.yaml 키 (근거: config 합의안).
-#   - 예외 그룹(KEEP* / 분위수 관리선, 헌법 1-1 예외2)은 관리선 계산 주체(엔진)
-#     책임. 이 함수는 넘어온 관리선 값을 신뢰해 이탈폭만 계산.
-#   - docstring 필수. print 금지 → logging.
+# [규칙] raw 기여(clip·과도할인·타축은 combine) · 매직넘버 cfg · 센서 C코드(6-4) · 순수 · print 금지.
 # =============================================================================
+from __future__ import annotations
+
+import logging
+
+from src.common.context_score.config import ContextScoreConfig
+
+logger = logging.getLogger(__name__)
+
+
+def _stream_key(v: dict) -> tuple:
+    """스트림 식별 = (챔버×recipe×step×sensor_window×센서) — control_limits 유니크 키(넬슨 §1)."""
+    return (v.get("chamber_id"), v.get("recipe_id"), v.get("step"),
+            v.get("sensor_window"), v.get("sensor_id"))
+
+
+def _exceedance_sigma(v: dict, cfg: ContextScoreConfig) -> float:
+    """관리선 초과폭을 σ 단위로 (상·하한 대칭·밴드 내 0). σ=(UCL−LCL)/2k 유도.
+
+    위반 dict엔 σ가 없어 sigma 그룹 밴드(center±kσ)에서 유도한다. **σ 가드(스펙 §5①)**:
+    UCL−LCL ≤ 0(퇴화·flat)이면 0 반환(ZeroDivision 회피) — 호출부에서 e3만 0이 되고 e1은 유지.
+    분위수 그룹은 밴드가 σ 기반이 아니나 밴드폭 대비라 단조성은 유지(엔진 sigma_ref 동일 한계).
+    """
+    ucl, lcl, cur = v["control_limit_upper"], v["control_limit_lower"], v["current_value"]
+    band = ucl - lcl
+    if band <= 0:
+        return 0.0
+    sigma = band / (2.0 * cfg.k_sigma)
+    exceed = max(cur - ucl, lcl - cur, 0.0)
+    return exceed / sigma
+
+
+def _stream_score(vs: list, cfg: ContextScoreConfig) -> float:
+    """단일 스트림 위반들 → e1(대표 룰점) + e3(최대 초과σ×배점). e2=0(v0 보류)."""
+    for v in vs:                                    # 미등록 rule_id는 0점 — 조용히 삼키지 말고 경고
+        if v["rule_id"] not in cfg.rule_base:
+            logger.warning("score_spc: 미등록 rule_id=%s → 기본점 0 (params rule_base 확인)", v["rule_id"])
+    e1 = max(cfg.rule_base.get(v["rule_id"], 0.0) for v in vs)
+    e3 = cfg.size_per_sigma * max(_exceedance_sigma(v, cfg) for v in vs)
+    return e1 + e3                                  # e2(지속성) = 0 (스펙 결정1)
+
+
+def score_spc(violations: list, cfg: ContextScoreConfig) -> float:
+    """Nelson 위반 리스트 → SPC 축 raw 기여 (순수·부작용 0).
+
+    스트림(챔버×recipe×step×window×센서)별로 A1 집계(대표 룰점 + 크기)한 뒤 **스트림 간 max**.
+    violations는 한 wafer의 멀티 센서 위반 전체라, flat 집계하면 한 센서 modifier가 다른 센서
+    대표점에 붙어 가짜 super-event(이중계상 §0)가 된다 → 반드시 스트림별. 스트림 간 결합은
+    보수적(오탐 억제) max를 naive 기본값으로(정교화 Step 6). 위반 없으면 0.
+    (축 **간** 결합·clip·과도 할인은 combine 담당 — 여기는 SPC 단일 축 raw.)
+    """
+    if not violations:
+        return 0.0
+    streams: dict[tuple, list] = {}
+    for v in violations:
+        streams.setdefault(_stream_key(v), []).append(v)
+    return max(_stream_score(vs, cfg) for vs in streams.values())
