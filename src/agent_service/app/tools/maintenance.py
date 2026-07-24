@@ -68,6 +68,10 @@ SYSTEM_PROMPT = (
    manual_hits와 cases가 모두 비어 있으면 action=null + escalate_reason에 "KB 미커버"를 쓴다.
 2. "진짜 장비 이상"의 전형 신호를 근거에 명시: N1/CRITICAL 급변, anomaly_score 동반 상승, 단일 챔버 국한,
    물리 신호(파워·온도·압력 계열) 이상. 추세 룰만 있고 급변·anomaly가 없으면 정비 근거 부족을 명시한다.
+2-1. **사례의 결말은 정비 근거가 아니다** — "유사 사례가 정비로 종결됨"은 참고일 뿐 급변 관문을
+   대체하지 못한다(§4 트리 STEP 2 ⛔와 동일 취지). 매뉴얼 항목 존재와 같은 이유로 변별력이 없다:
+   노후·공정 이탈 건에서도 사례는 정비로 끝나 있기 때문이다. 급변·anomaly가 없는데 사례만
+   근거로 정비를 제안하지 않는다.
 3. crazy wafer(HOLD) 동반 시 wafer 처분 의견을 disposition_note에 쓴다 — 스크랩은 rework 불가이므로
    "예측+anomaly 이중 확인" 없이 SCRAP을 단정하지 않는다 (승인은 어차피 엔지니어 몫).
 4. downtime은 매뉴얼·사례의 값만 인용. 없으면 null + "매뉴얼에 다운타임 정보 없음".
