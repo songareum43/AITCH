@@ -1760,3 +1760,66 @@ def test_c_live_kafka_qual_verdict_drives_provisional():
     finally:
         _clean_chamber(engine, ch)
         engine.dispose()
+
+
+@pytest.mark.skipif(not _e2e_db_available(), reason="DB/스키마 미반영 — skip")
+def test_c_e2e_requalified_live_full_flow_fallback_silent():
+    """결합: requalified_live=True 전 흐름 — correction 적용 시 fallback 침묵, ChamberRequalified만 후속 구동.
+
+    요란→가한계→정착→제안→firm correction 적용(후속 안 돎, AWAITING 유지)→ChamberRequalified→후속(복귀).
+    fallback을 타는지 이벤트를 타는지 한 테스트로 판별한다.
+    """
+    engine, ch, gk = _make_engine(), _E2E_CH, _E2E_GK
+    _e2e_clean(engine)
+    try:
+        _e2e_seed_firm(engine, ch)                     # firm v1
+        with engine.begin() as conn:
+            for i in range(40):
+                conn.execute(_text(
+                    "INSERT INTO wafer_predictions (wafer_id,chamber_id,recipe_id,predicted_c65) "
+                    "VALUES (:w,:ch,'C6_0',:p)"), {"w": f"P{i}", "ch": ch, "p": 1100.0 + i})
+        c, prov = _e2e_agent_consumer(engine, [], requalified_live=True)   # ★ fallback OFF 모드
+
+        def _pt(w, v=100.0):
+            return [_Point(gk, w, "2026-07-20T01:00:00+00:00", float(v), 0, "v1")]
+
+        # ① 요란 진입
+        c._drive_provisional(ch, "W0", 3, _pt("W0"))
+        c._drive_provisional(ch, "W1", 4, _pt("W1"))
+        prov.on_qual_verdict(ch, "loud")
+        # ② 정착 → 제안(PROPOSED)
+        for i in range(2, 6):
+            c._drive_provisional(ch, f"W{i}", 4, _pt(f"W{i}", 105.0))
+        assert c.get_phase(ch) == Phase.AWAITING_PHASE2
+        with engine.connect() as conn:
+            cid = conn.execute(_text(
+                "SELECT correction_id FROM limit_corrections WHERE chamber_id=:ch "
+                "AND trigger_type='incident' AND status='PROPOSED' ORDER BY id DESC LIMIT 1"),
+                {"ch": ch}).scalar()
+        assert cid is not None
+
+        # ③ firm correction 적용 — requalified_live=True라 fallback 침묵(후속 X)
+        assert c._handle_correction({"correction_type": "limit", "correction_id": cid}) is True
+        assert c.get_phase(ch) == Phase.AWAITING_PHASE2   # ★ 아직 복귀 안 함(fallback 안 탐)
+        assert ch not in c._verify                        # ★ 후속 미실행(verify 미시작)
+        with engine.connect() as conn:
+            snap0 = conn.execute(_text(
+                "SELECT count(*) FROM qual_snapshots WHERE chamber_id=:ch AND is_active"),
+                {"ch": ch}).scalar()
+        assert snap0 == 0                                 # ★ 스냅샷도 아직 없음
+
+        # ④ ChamberRequalified → 이제서야 후속 구동(복귀)
+        c._handle_agent(agent_mock.chamber_requalified(ch))
+        assert c.get_phase(ch) == Phase.NORMAL            # ★ 이벤트가 복귀 구동
+        assert ch in c._verify                            # verify tally 시작
+        with engine.connect() as conn:
+            snap = conn.execute(_text(
+                "SELECT count(*) FROM qual_snapshots WHERE chamber_id=:ch AND is_active"),
+                {"ch": ch}).scalar()
+            yrow = conn.execute(_text(
+                "SELECT count(*) FROM y_thresholds WHERE chamber_id=:ch AND is_active"),
+                {"ch": ch}).scalar()
+        assert snap == 1 and yrow == 1                    # 이벤트 후속에서 재계산 적재
+    finally:
+        _e2e_clean(engine)
+        engine.dispose()
