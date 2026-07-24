@@ -156,6 +156,8 @@ Dashboard(GW): consumer-group-dashboard → fdc.prediction  (읽기 전용 링�
 
 > **`spc_flags`는 SHAP과 독립 채널** — SHAP 순위에 룰 개입 금지 (헌법 3-3). 변경 금지 필드: wafer_id, predicted_c65, drift_score, shap_top3
 
+> **`drift_score`·`anomaly_score` 산출 (2026-07-24 실값 전환 — A3-3)**: `LEAN85_AE_MODE=live` 시 AE 번들(`models/anomaly_ae/ae_v1` · z16_rev3_seg1/calib_v1)의 실추론값으로 발행한다. `anomaly_score` = `ae_score` [0,1] (**0.2 = Qual/알람 참조 임계** — `qual.pass_ae_max`·`ct.ae_anomaly_threshold`와 동일값). `drift_score` = `ae_drift_score` [0,1] (per-chamber EWMA · 0.2 알람선 정규화). ⚠ **1단계는 스키마 불변·의미 변경**(더미 난수 → 실분포) — 소비자 B·Dashboard 공지 필수. AE 미가동/실패 시 더미 난수 폴백(안전망 — 파이프라인 생존, 헌법 6-2). 확장필드(`ae_raw`·`ae_top_channels`·`ae_model_version`·`ae_calib_version`·`transient_context`)는 2단계 — 계약 §2-2 승인 후 `AE_PUBLISH_EXT=1`로만 발행.
+
 #### 신규 필드 (2026-07-23 추가 — 헌법 2-2, 소비자 B·Dashboard 리뷰 대상)
 
 | 필드 | 타입 | 발행 조건 | 사유 |
