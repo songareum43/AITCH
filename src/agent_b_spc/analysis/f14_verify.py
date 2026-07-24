@@ -10,6 +10,10 @@
 import numpy as np
 import pandas as pd
 
+import logging
+logging.basicConfig(level=logging.INFO, format="%(message)s")  # EDA 결과 stdout 출력 (헌법 6-1: print→logging)
+log = logging.getLogger(__name__)
+
 df = pd.read_csv("Data/문제1(하)/train_data.csv",
                  usecols=["C64", "C6", "C7", "C42", "C10", "C33", "C11", "C12", "C65"])
 df = df.sort_values("C10").reset_index(drop=True)
@@ -42,11 +46,11 @@ for st in [5, 6, 7]:
     # D가 C12에 좌우되나(step4처럼 무관하면 잔차 무의미)
     d_vs_c12 = corr(gw["C11"], gw["C12"])
 
-    print(f"--- step{st}  (n={len(gw)}, post={gw['is_post'].sum()}) ---")
-    print(f"  corr(D,C65)  전체={full:+.3f}  post단일레짐={within:+.3f}  추세제거(차분)={detr:+.3f}")
-    print(f"  C65 고유값수={n_c65}  |  corr(C11,C12)={d_vs_c12:+.3f}  |  "
+    log.info(f"--- step{st}  (n={len(gw)}, post={gw['is_post'].sum()}) ---")
+    log.info(f"  corr(D,C65)  전체={full:+.3f}  post단일레짐={within:+.3f}  추세제거(차분)={detr:+.3f}")
+    log.info(f"  C65 고유값수={n_c65}  |  corr(C11,C12)={d_vs_c12:+.3f}  |  "
           f"D 평균={gw['D'].mean():.2f} std={gw['D'].std():.2f}")
     # C65와 t0(시간) 각각의 상관 — 둘 다 시간 드리프트면 가짜
-    print(f"  corr(D,순서)={corr(np.arange(len(gw)),gw['D']):+.3f}  "
+    log.info(f"  corr(D,순서)={corr(np.arange(len(gw)),gw['D']):+.3f}  "
           f"corr(C65,순서)={corr(np.arange(len(gw)),gw['C65']):+.3f}")
-    print()
+    log.info("")

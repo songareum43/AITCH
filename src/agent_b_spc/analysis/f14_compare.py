@@ -6,6 +6,10 @@
 import numpy as np
 import pandas as pd
 
+import logging
+logging.basicConfig(level=logging.INFO, format="%(message)s")  # EDA 결과 stdout 출력 (헌법 6-1: print→logging)
+log = logging.getLogger(__name__)
+
 df = pd.read_csv("Data/문제1(하)/train_data.csv",
                  usecols=["C64", "C6", "C7", "C42", "C10", "C33", "C11", "C12", "C65"])
 df = df.sort_values("C10").reset_index(drop=True)
@@ -27,8 +31,8 @@ def skew(x):
     x = x - x.mean(); m2 = (x**2).mean(); m3 = (x**3).mean()
     return m3 / m2**1.5 if m2 > 0 else 0.0
 
-print("=== C6_0 step4 정착 (wafer 요약) — C11 vs D_VDC_RES ===")
-print(f"{'지표':22s} {'C11(정착평균)':>16s} {'D_VDC_RES':>16s}")
+log.info("=== C6_0 step4 정착 (wafer 요약) — C11 vs D_VDC_RES ===")
+log.info(f"{'지표':22s} {'C11(정착평균)':>16s} {'D_VDC_RES':>16s}")
 for name, col in [("std", None), ("CV(std/|mean|)", None), ("skew", None),
                   ("|corr(C65)|", None), ("PM반응(σ단위)", None)]:
     vals = {}
@@ -46,16 +50,16 @@ for name, col in [("std", None), ("CV(std/|mean|)", None), ("skew", None),
             pre = wf.loc[~wf["is_post"], c]; post = wf.loc[wf["is_post"], c]
             pooled = np.sqrt((pre.var() + post.var()) / 2)
             vals[c] = abs(post.mean() - pre.mean()) / pooled if pooled > 0 else 0
-    print(f"{name:22s} {vals['C11']:>16.4f} {vals['D_VDC_RES']:>16.4f}")
+    log.info(f"{name:22s} {vals['C11']:>16.4f} {vals['D_VDC_RES']:>16.4f}")
 
-print()
-print("=== C12(기준값)가 실제로 변하나 — 변해야 잔차가 의미 ===")
-print(f"C12 std={wf['C12'].std():.2f}, C11 std={wf['C11'].std():.2f}, "
+log.info("")
+log.info("=== C12(기준값)가 실제로 변하나 — 변해야 잔차가 의미 ===")
+log.info(f"C12 std={wf['C12'].std():.2f}, C11 std={wf['C11'].std():.2f}, "
       f"corr(C11,C12)={np.corrcoef(wf['C11'],wf['C12'])[0,1]:.3f}")
-print(f"→ C11이 C12를 따라가면 잔차(D_VDC_RES)가 '순수 이탈'을 분리. corr 높을수록 잔차의 가치↑")
+log.info(f"→ C11이 C12를 따라가면 잔차(D_VDC_RES)가 '순수 이탈'을 분리. corr 높을수록 잔차의 가치↑")
 
-print()
-print("=== 참고: 전 step C6_0 정착에서 두 피처 corr(C65) (감시 커버리지) ===")
+log.info("")
+log.info("=== 참고: 전 step C6_0 정착에서 두 피처 corr(C65) (감시 커버리지) ===")
 for st in [1, 4, 5, 6, 7]:
     g = df[(df["C7"] == st) & (df["C42"] == 0) & (df["C6"] == "C6_0")]
     gw = g.groupby("C64").agg(C11=("C11", "mean"), D=("D_VDC_RES", "mean"),
@@ -64,4 +68,4 @@ for st in [1, 4, 5, 6, 7]:
         continue
     c11c = abs(np.corrcoef(gw["C11"], gw["C65"])[0, 1])
     dc = abs(np.corrcoef(gw["D"], gw["C65"])[0, 1])
-    print(f"  step{st}: |corr(C65)| C11={c11c:.3f} / D_VDC_RES={dc:.3f}")
+    log.info(f"  step{st}: |corr(C65)| C11={c11c:.3f} / D_VDC_RES={dc:.3f}")
