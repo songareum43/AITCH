@@ -74,6 +74,11 @@ spc:
   context_score_reference_suspect_penalty: 20  # e5 reference_suspect 감점(net = e4 − e5)
   context_score_transient_discount: 0.5  # m1 과도(C42) 할인 — combine(공동) 소비
 
+prediction_cache:                       # B4-1 Step2 예측 캐시 (A 김민지) — 신규 등재 2026-07-24
+  ttl_seconds: 900                      # 항목 유효기간(초). null=만료 없음. 잠정 15분 —
+                                        #   wafer 완료~조인 지연 여유. 실측 캐던스로 튜닝(non-blocking).
+  max_entries: 5000                     # 보관 항목 상한. null=무제한. 초과 시 최오래 ts부터 제거(용량 가드).
+
 incident:                               # PM 권한
   merge_window_wafers: 20               # B5 같은 chamber 병합 창
   reopen_window_wafers: 30              # B6 verifying 내 동일 센서·룰 재발
