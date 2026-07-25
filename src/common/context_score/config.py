@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 
 import yaml
 
@@ -34,6 +35,11 @@ class ContextScoreConfig:
     reference_suspect_penalty: float        # reference_suspect=true 감점(양수 — e4에서 뺀다)
     transient_discount: float               # m1 — combine(공동)이 소비(과도 ×0.5). 축은 안 씀
     k_sigma: float                          # σ 유도 상수 (기존 limit_engine.control_limit_k_sigma 재사용)
+    # --- e8 예측 축 (score_pred) — 기본값 = 축 비활성(null). B 확정 전 기여 0 (기획서 §3.2) ---
+    pred_weight: Optional[float] = None     # context_score_pred_weight (null=축 비활성)
+    pred_p95_scale: Optional[float] = None  # gap 정규화 스케일. pred_weight set 시 필수
+    pred_w_cap: Optional[float] = None      # 방향 가중 상한(포화). pred_weight set 시 필수
+    pred_gated_phases: tuple = ("phase_0", "phase_1")  # 가중 0 처리 Phase value
 
     @classmethod
     def load(cls, path=CONFIG_PATH) -> "ContextScoreConfig":
@@ -43,6 +49,10 @@ class ContextScoreConfig:
         spc = _section(cfg, "spc", path)
         le = _section(cfg, "limit_engine", path)
         rb = _key(spc, "context_score_rule_base", "spc", path)
+        pred_w = _key(spc, "context_score_pred_weight", "spc", path)          # null 허용(축 비활성)
+        pred_scale = _key(spc, "context_score_pred_p95_scale", "spc", path)   # null 허용
+        pred_cap = _key(spc, "context_score_pred_w_cap", "spc", path)         # null 허용
+        gated = _key(spc, "context_score_pred_gated_phases", "spc", path)
         return cls(
             rule_base={str(k): float(v) for k, v in rb.items()},
             size_per_sigma=float(_key(spc, "context_score_size_per_sigma", "spc", path)),
@@ -55,4 +65,8 @@ class ContextScoreConfig:
                 _key(spc, "context_score_reference_suspect_penalty", "spc", path)),
             transient_discount=float(_key(spc, "context_score_transient_discount", "spc", path)),
             k_sigma=float(_key(le, "control_limit_k_sigma", "limit_engine", path)),   # 재사용
+            pred_weight=None if pred_w is None else float(pred_w),
+            pred_p95_scale=None if pred_scale is None else float(pred_scale),
+            pred_w_cap=None if pred_cap is None else float(pred_cap),
+            pred_gated_phases=tuple(str(p) for p in gated),
         )

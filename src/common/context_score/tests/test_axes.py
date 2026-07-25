@@ -16,6 +16,7 @@ import pytest
 from src.common.context_score.config import ContextScoreConfig
 from src.common.context_score.axes.score_spc import score_spc
 from src.common.context_score.axes.score_tttm import score_tttm
+from src.common.context_score.axes.score_pred import score_pred
 
 
 def _cfg(**over) -> ContextScoreConfig:
@@ -162,3 +163,85 @@ def test_axes_run_with_loaded_config():
     cfg = ContextScoreConfig.load()
     assert score_spc([_v("N1", 115.0)], cfg) == pytest.approx(17.5)
     assert score_tttm({"score": 3.5, "reference_suspect": True}, cfg) == 10.0
+
+
+# ── score_pred (e8 예측 P95 방향 가중항 · A) ─────────────────────────────────
+# p95_threshold·phase 는 오케스트레이터 주입 런타임 키(계약 필드 아님, 기획서 §3).
+
+def _cfg_pred(**over) -> ContextScoreConfig:
+    """pred 축 활성 cfg (B 확정 가정치). 검증 쉬운 정수."""
+    return _cfg(pred_weight=10.0, pred_p95_scale=100.0, pred_w_cap=3.0, **over)
+
+
+def test_score_pred_none_and_empty_zero():
+    assert score_pred(None, _cfg_pred()) == 0.0
+    assert score_pred({}, _cfg_pred()) == 0.0
+
+
+def test_score_pred_missing_predicted_zero():
+    assert score_pred({"p95_threshold": 1500.0}, _cfg_pred()) == 0.0
+
+
+def test_score_pred_weight_null_axis_disabled():
+    """pred_weight=null(기본) → 축 비활성 → 0 (B 확정 전)."""
+    assert score_pred({"predicted_c65": 9999.0, "p95_threshold": 1000.0}, _cfg()) == 0.0
+
+
+def test_score_pred_phase_gate_0_and_1_zero():
+    for ph in ("phase_0", "phase_1"):
+        assert score_pred({"predicted_c65": 1600.0, "p95_threshold": 1500.0, "phase": ph},
+                          _cfg_pred()) == 0.0
+
+
+def test_score_pred_phase_enum_value_gated():
+    class _P:  # provisional Phase enum 흉내 (.value)
+        value = "phase_1"
+    assert score_pred({"predicted_c65": 1600.0, "p95_threshold": 1500.0, "phase": _P()},
+                      _cfg_pred()) == 0.0
+
+
+def test_score_pred_normal_phase_passes_gate():
+    # gap=100 → 100/100=1.0 → ×10 = 10.0
+    assert score_pred({"predicted_c65": 1600.0, "p95_threshold": 1500.0, "phase": "normal"},
+                      _cfg_pred()) == pytest.approx(10.0)
+
+
+def test_score_pred_missing_p95_threshold_zero():
+    assert score_pred({"predicted_c65": 1600.0, "phase": "normal"}, _cfg_pred()) == 0.0
+
+
+def test_score_pred_below_p95_zero():
+    assert score_pred({"predicted_c65": 1450.0, "p95_threshold": 1500.0}, _cfg_pred()) == 0.0
+
+
+def test_score_pred_proportional_below_cap():
+    # gap=60 → 0.6 → ×10 = 6.0
+    assert score_pred({"predicted_c65": 1560.0, "p95_threshold": 1500.0},
+                      _cfg_pred()) == pytest.approx(6.0)
+
+
+def test_score_pred_saturates_at_w_cap():
+    # gap=400 → 4.0 clip w_cap 3 → ×10 = 30.0
+    assert score_pred({"predicted_c65": 1900.0, "p95_threshold": 1500.0},
+                      _cfg_pred()) == pytest.approx(30.0)
+
+
+def test_score_pred_misconfig_raises():
+    """pred_weight set 인데 scale/w_cap null → 명시적 에러 (6-1)."""
+    bad = _cfg(pred_weight=10.0)   # scale/w_cap 여전히 None
+    with pytest.raises(ValueError):
+        score_pred({"predicted_c65": 1600.0, "p95_threshold": 1500.0}, bad)
+
+
+def test_score_pred_pure_no_side_effects():
+    p = {"predicted_c65": 1700.0, "p95_threshold": 1500.0}
+    snap = copy.deepcopy(p)
+    r1 = score_pred(p, _cfg_pred())
+    r2 = score_pred(p, _cfg_pred())
+    assert r1 == r2 and p == snap
+
+
+def test_score_pred_ignores_actual_c65_leakage():
+    """누수 가드 — 실측 C65 유사 키가 있어도 무시, predicted_c65만 사용 (1-3)."""
+    p = {"predicted_c65": 1450.0, "actual_c65": 9999.0, "c65": 9999.0, "p95_threshold": 1500.0}
+    assert score_pred(p, _cfg_pred()) == 0.0   # predicted 1450 ≤ P95 → 0 (actual 무시)
