@@ -153,7 +153,7 @@ def test_subscribes_raw_topic():
 
 def test_unknown_topic_is_ignored():
     """디스패치 뼈대 — 미등록 토픽은 조용히 무시(핸들러 미호출)."""
-    c, _ = _make([FakeMsg(_row(), topic="fdc.prediction")])
+    c, _ = _make([FakeMsg(_row(), topic="fdc.other")])   # 실제 미등록 토픽(fdc.prediction은 이제 handled)
     c.run()
     assert c.stats["handled"] == 0
 
@@ -514,6 +514,79 @@ def test_flush_drives_fanout_end_to_end():
     assert len(collected) == 1 and collected[0][0] == "W1"
 
 
+# ── B4-1 Step3b — 예측 캐시 배선 (구독→upsert · purge · 정규화 collector) ──────
+class FakePredictionCache:
+    """예측 캐시 fake — upsert/purge/get 호출 관측 (3b 배선 검증용)."""
+
+    def __init__(self, boom_upsert=False):
+        self.upserts: list = []
+        self.purge_calls = 0
+        self.boom_upsert = boom_upsert
+
+    def upsert(self, msg):
+        if self.boom_upsert:
+            raise RuntimeError("boom")
+        self.upserts.append(msg)
+        return True
+
+    def purge_expired(self):
+        self.purge_calls += 1
+        return 0
+
+    def get(self, wafer_id):
+        return None
+
+
+def _pred_consumer(cache, msgs=(), clock=None):
+    """예측 캐시 주입 컨슈머 (from_config 기본값 우회)."""
+    holder = {}
+    fake = FakeConsumer(list(msgs), on_exhausted=lambda: holder["c"].request_stop())
+    c = sc.SpcConsumer(consumer=fake, prediction_cache=cache, clock=clock or FakeClock(),
+                       limits=_limits(_GK_C11, _GK_DVDC), nelson=FakeNelson(), tttm=FakeTTTM(),
+                       idle_flush_sec=30.0, offset_factory=lambda t, p, o: [(t, p, o + 1)])
+    holder["c"] = c
+    return c, fake
+
+
+def test_handle_prediction_upserts_to_cache():
+    """fdc.prediction row → 예측 캐시 upsert."""
+    cache = FakePredictionCache()
+    c, _ = _pred_consumer(cache)
+    c._handle_prediction({"wafer_id": "W1", "predicted_c65": 1200.0})
+    assert cache.upserts == [{"wafer_id": "W1", "predicted_c65": 1200.0}]
+
+
+def test_handle_prediction_upsert_exception_isolated():
+    """캐시 upsert 예외가 루프를 못 죽인다 (헌법 6-2) — raise 없이 삼킴."""
+    cache = FakePredictionCache(boom_upsert=True)
+    c, _ = _pred_consumer(cache)
+    c._handle_prediction({"wafer_id": "W1"})     # 예외 전파 안 됨(정상 반환)
+
+
+def test_maybe_purge_on_monotonic_interval():
+    """purge 캐던스 — 인터벌 경과 시만 purge_expired(monotonic clock 기준)."""
+    clock = FakeClock()
+    cache = FakePredictionCache()
+    c, _ = _pred_consumer(cache, clock=clock)
+    c._purge_interval_sec = 60.0
+    c._last_purge_at = clock()
+    c._maybe_purge()                             # 경과 0 < 60 → skip
+    assert cache.purge_calls == 0
+    clock.t += 61
+    c._maybe_purge()                             # 경과 61 ≥ 60 → purge
+    assert cache.purge_calls == 1
+
+
+def test_run_subscribes_prediction_and_dispatches_before_valid():
+    """run() — fdc.prediction 4번째 구독 + _valid 우회 upsert(raw 필수필드 없어도)."""
+    cache = FakePredictionCache()
+    pred = FakeMsg({"wafer_id": "W1", "predicted_c65": 1200.0}, topic="fdc.prediction")
+    c, fake = _pred_consumer(cache, msgs=[pred])
+    c.run()
+    assert "fdc.prediction" in fake.subscribed          # 4토픽 구독
+    assert cache.upserts == [{"wafer_id": "W1", "predicted_c65": 1200.0}]  # _valid 우회 upsert
+
+
 def test_reload_limits_seam_updates_engines():
     """결정 5 — 리로드 seam. 실제 fdc.correction 구독 트리거는 B5-1a 이월."""
     nelson, tttm = FakeNelson(), FakeTTTM()
@@ -669,10 +742,10 @@ class _FakeTxn:
 
 
 def test_subscribes_both_raw_and_correction():
-    """§12-3 + B6-3-c — 구독 확장: fdc.raw + fdc.correction + fdc.agent 3토픽."""
+    """§12-3 + B6-3-c + B4-1 Step3b — 구독: raw + correction + agent + prediction 4토픽."""
     c, fake = _make([])
     c.run()
-    assert fake.subscribed == [sc.TOPIC_RAW, sc.TOPIC_CORRECTION, sc.TOPIC_AGENT]
+    assert fake.subscribed == [sc.TOPIC_RAW, sc.TOPIC_CORRECTION, sc.TOPIC_AGENT, sc.TOPIC_PREDICTION]
 
 
 def test_engine_is_stored_for_apply():
@@ -1196,11 +1269,11 @@ def _prov(tttm=None, writer=None, reloads=None):
                            tttm=tttm or _FakeTTTM(), persist=None)
 
 
-def test_c_subscribes_three_topics():
-    """c는 fdc.raw·fdc.correction·fdc.agent 3토픽 구독."""
+def test_c_subscribes_four_topics():
+    """구독 4토픽 — fdc.raw·fdc.correction·fdc.agent·fdc.prediction(B4-1 Step3b)."""
     c, fake = _make([], provisional=_prov())
     c.run()
-    assert set(fake.subscribed) == {"fdc.raw", "fdc.correction", "fdc.agent"}
+    assert set(fake.subscribed) == {"fdc.raw", "fdc.correction", "fdc.agent", "fdc.prediction"}
 
 
 def test_c_get_phase_delegates_to_provisional():

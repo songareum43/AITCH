@@ -5,7 +5,7 @@ prediction_cache는 `get(wafer_id)` 인터페이스만 의존 → fake(dict/Null
 """
 from __future__ import annotations
 
-from src.common.context_score.collector import build_joined, NullCache
+from src.common.context_score.collector import build_joined, NullCache, _normalize_prediction
 
 
 def _v(sensor_window="settled", sensor_id="C11"):
@@ -33,18 +33,32 @@ def test_prediction_absent_none_and_qual_false():
     assert j["prediction"] is None and j["is_qual"] is False
 
 
-def test_prediction_present_injected_and_qual_inherited():
-    """캐시 hit → prediction 승계·is_qual True 승계."""
-    cache = {"W1": {"predicted_c65": 1200.0, "is_qual": True}}
+def test_prediction_normalized_to_contract_names_and_qual_inherited():
+    """캐시 hit → A 축약키를 §2 계약명으로 정규화((f))·is_qual True 승계.
+
+    A get()은 축약키({pred, drift, anomaly, shap, is_qual, ts})를 준다 →
+    joined["prediction"]엔 계약명({predicted_c65, drift_score, ...})으로 담긴다.
+    """
+    cache = {"W1": {"pred": 1200.0, "drift": 0.5, "anomaly": 2.1,
+                    "shap": [["C11", 0.9]], "is_qual": True, "ts": 123.0}}
     j = _joined(cache=cache)
-    assert j["prediction"] == {"predicted_c65": 1200.0, "is_qual": True}
+    assert j["prediction"] == {"predicted_c65": 1200.0, "drift_score": 0.5,
+                               "anomaly_score": 2.1, "shap_top3": [["C11", 0.9]],
+                               "is_qual": True, "ts": 123.0}
     assert j["is_qual"] is True
 
 
-def test_is_qual_false_when_key_missing():
-    """prediction에 is_qual 키 없으면 False(승계 실패 안전)."""
-    j = _joined(cache={"W1": {"predicted_c65": 1200.0}})
-    assert j["is_qual"] is False
+def test_prediction_missing_short_keys_map_to_none():
+    """A entry에 일부 축약키 없으면 계약명 값 None (is_qual 없음→승계 False)."""
+    j = _joined(cache={"W1": {"pred": 1200.0}})
+    assert j["prediction"]["predicted_c65"] == 1200.0
+    assert j["prediction"]["drift_score"] is None
+    assert j["prediction"]["is_qual"] is None and j["is_qual"] is False
+
+
+def test_normalize_prediction_none_passthrough():
+    """raw None(결측) → None (매핑 대상 없음)."""
+    assert _normalize_prediction(None) is None
 
 
 def test_is_transient_true_on_transient_window():

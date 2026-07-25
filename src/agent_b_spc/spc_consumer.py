@@ -45,7 +45,7 @@ from src.agent_b_spc.seed_qual_snapshots import write_sensor_stats
 from src.agent_b_spc.shadow_eval import ShadowConfig, VerifyConfig
 from src.agent_b_spc.tttm_engine import TTTMEngine
 from src.agent_b_spc.tttm_writer import rollups_to_rows, write_comparisons
-from src.common.context_score.collector import NullCache   # B4-1 Step3a — 예측 캐시 플레이스홀더
+from src.common.context_score.prediction_cache import PredictionCache   # B4-1 Step3b — 예측 캐시(A)
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +53,7 @@ CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "params.yaml"
 TOPIC_RAW = "fdc.raw"
 TOPIC_CORRECTION = "fdc.correction"            # B5-1a 라이브 — 승인된 limit 재설정 유입
 TOPIC_AGENT = "fdc.agent"                      # B6-3-c — QualVerdictConfirmed·ChamberRequalified 구독
+TOPIC_PREDICTION = "fdc.prediction"            # B4-1 Step3b — A 예측 구독 → 캐시 upsert
 CONSUMER_GROUP = "consumer-group-spc"          # 헌법 6-4
 POLL_TIMEOUT_SEC = 1.0
 
@@ -72,6 +73,12 @@ def load_idle_flush_sec(path: Path = CONFIG_PATH) -> float:
         cfg = yaml.safe_load(f) or {}
     spc = _section(cfg, "spc", path)
     return float(_key(spc, "wafer_idle_flush_sec", "spc", path))
+
+
+def _load_params_dict(path: Path = CONFIG_PATH) -> dict:
+    """params.yaml 전체 dict — PredictionCache.from_config(cfg 요구)·purge interval 공용 (B4-1 Step3b)."""
+    with open(path, encoding="utf-8") as f:
+        return yaml.safe_load(f) or {}
 
 
 def _default_offset_factory(topic: str, partition: int, offset: int) -> list:
@@ -189,6 +196,7 @@ class SpcConsumer:
                  requalified_live: bool = False,
                  idle_flush_sec: float | None = None, topic_raw: str = TOPIC_RAW,
                  topic_correction: str = TOPIC_CORRECTION, topic_agent: str = TOPIC_AGENT,
+                 topic_prediction: str = TOPIC_PREDICTION,
                  clock=time.monotonic, offset_factory=_default_offset_factory) -> None:
         """Kafka consumer를 주입받는다. 실제 구동은 `make_consumer()` 산출물을 넘긴다.
 
@@ -204,6 +212,7 @@ class SpcConsumer:
         self.topic_raw = topic_raw
         self.topic_correction = topic_correction
         self.topic_agent = topic_agent
+        self.topic_prediction = topic_prediction
         self.provisional = provisional          # B6-3-c — 가한계 상태머신(a). None이면 순수 D0-2
         # ChamberRequalified 발행 모드(결정6): True면 이벤트가 firm 후속 구동·correction fallback OFF
         # (전 그룹 후 1회 → 조기 fleet 재참여 없음). False(기본)면 발행 전이라 correction-apply fallback.
@@ -225,9 +234,15 @@ class SpcConsumer:
         self.nelson = nelson if nelson is not None else NelsonEngine(self.limits, self.whitelist)
         self.tttm = tttm if tttm is not None else TTTMEngine(self.limits, self.whitelist)
         self.collector = collector
-        # B4-1 Step3a — 예측 캐시 주입-or-생성(a1). 3a는 NullCache(항상 miss·예측축 0),
-        # 3b(A 캐시 착륙 후)가 PredictionCache.from_config()로 교체. collector에 per-call 주입(a2).
-        self.prediction_cache = prediction_cache or NullCache()
+        # B4-1 Step3b — 예측 캐시 주입-or-생성(a1·a3). 미주입 시 실 캐시 from_config(cfg 요구).
+        #   ⚠️ 캐시 clock=time.time(wall) — TTL은 메시지 ts(wall-clock)와 비교하므로 self.clock
+        #   (monotonic) 주입 금지. purge '호출 주기'만 monotonic(아래 _last_purge_at).
+        _params = _load_params_dict()
+        self.prediction_cache = (prediction_cache if prediction_cache is not None
+                                 else PredictionCache.from_config(_params, clock=time.time))
+        self._purge_interval_sec = float(_key(_section(_params, "spc", CONFIG_PATH),
+                                              "prediction_cache_purge_interval_sec", "spc", CONFIG_PATH))
+        self._last_purge_at = clock()           # monotonic — purge 캐던스 기준(b1·b2). self.clock 대입 前이라 param 사용
         self.idle_flush_sec = (idle_flush_sec if idle_flush_sec is not None
                                else load_idle_flush_sec())
         self.clock = clock
@@ -254,12 +269,13 @@ class SpcConsumer:
         """메인 루프 — poll → 역직렬화 → 검증 → 토픽 디스패치. 종료 시 close."""
         self._install_signals()
         self._running = True
-        self.consumer.subscribe(                                            # B6-3-c — 3토픽
-            [self.topic_raw, self.topic_correction, self.topic_agent])
+        self.consumer.subscribe(                                            # B4-1 Step3b — 4토픽
+            [self.topic_raw, self.topic_correction, self.topic_agent, self.topic_prediction])
         try:
             while self._running:
                 msg = self.consumer.poll(POLL_TIMEOUT_SEC)
                 self._sweep_idle()               # tail 상시 점검 (결정 2)
+                self._maybe_purge()              # B4-1 Step3b — 예측 캐시 만료 회수(캐던스)
                 if msg is None:
                     continue
                 if msg.error():
@@ -276,6 +292,10 @@ class SpcConsumer:
                     self._handle_agent(row)                # 멱등(phase 가드)이라 항상 커밋
                     self._commit_msg(msg)
                     continue
+                if msg.topic() == self.topic_prediction:   # B4-1 Step3b — 예측 upsert (raw _valid 우회, L-3)
+                    self._handle_prediction(row)           # 예외 격리라 항상 커밋
+                    self._commit_msg(msg)
+                    continue
                 if not _valid(row):                        # raw만 raw 스키마 검증 (C1)
                     self.stats["skipped_invalid"] += 1
                     continue
@@ -283,6 +303,32 @@ class SpcConsumer:
         finally:
             self._flush_all()                    # 남은 버퍼 유실 방지 (헌법 6-2)
             self.consumer.close()
+
+    # ── B4-1 Step3b 예측 캐시 배선 ──────────────────────────────────
+    def _handle_prediction(self, row: dict) -> None:
+        """fdc.prediction(역직렬화 dict) → 예측 캐시 upsert. 예외 격리(캐시 오류가 루프 못 죽임, 6-2).
+
+        wafer_id 결측·순서역전 등 필드 검증은 캐시 `upsert`가 담당(skip+로그). 캐시 자체 예외만
+        여기서 삼킨다(nelson/tttm feed 격리와 동일 패턴).
+        """
+        try:
+            self.prediction_cache.upsert(row)
+        except Exception:                          # noqa: BLE001 — 캐시 예외 격리
+            logger.exception("prediction upsert 실패 — skip")
+
+    def _maybe_purge(self) -> None:
+        """예측 캐시 만료 회수 — monotonic 캐던스(`_purge_interval_sec` 경과 시만). 예외 격리.
+
+        `get`은 조회 시점 lazy 만료라, 미조인(stranded) 예측을 주기적으로 적극 회수한다.
+        clock=monotonic(주입)이라 NTP 후행·시각 역행에도 주기가 안정적(b1·b2).
+        """
+        if self.clock() - self._last_purge_at < self._purge_interval_sec:
+            return
+        try:
+            self.prediction_cache.purge_expired()
+        except Exception:                          # noqa: BLE001
+            logger.exception("prediction 캐시 purge 실패")
+        self._last_purge_at = self.clock()
 
     # ── 처리 ────────────────────────────────────────────────────────
     def _deserialize(self, msg) -> dict | None:

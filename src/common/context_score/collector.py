@@ -49,6 +49,25 @@ logger = logging.getLogger(__name__)
 
 _TRANSIENT_WINDOW = "transient"   # is_transient 판정 리터럴 (initial_limits.py:185 유일값, #7)
 
+# A PredictionCache.get() 축약키 → fdc.prediction §2 계약명 (스펙 §2 (f) 정규화).
+#   A 캐시 내부 키는 "계약 고정 대상 아님"(가변)이라, 공유 인터페이스 joined["prediction"]엔
+#   안정적 계약명으로 담아 하류(B9·alert·A축)가 A 내부 리네임에 커플링되지 않게 한다.
+_PREDICTION_KEY_MAP = {
+    "pred": "predicted_c65",
+    "drift": "drift_score",
+    "anomaly": "anomaly_score",
+    "shap": "shap_top3",
+    "is_qual": "is_qual",
+    "ts": "ts",
+}
+
+
+def _normalize_prediction(raw: dict | None) -> dict | None:
+    """A get() 축약키 dict → §2 계약명 dict ((f)). 결측(None)은 None. 없는 키는 값 None."""
+    if raw is None:
+        return None
+    return {contract: raw.get(short) for short, contract in _PREDICTION_KEY_MAP.items()}
+
 
 class NullCache:
     """예측 캐시 플레이스홀더 (Step 3a) — 항상 miss(`get→None`).
@@ -71,7 +90,7 @@ def build_joined(wafer_id: str, chamber_id: str, ts: str, violations: list,
     AE·pred 축 기여는 combine에서 0). `is_transient`는 위반 중 transient 윈도우 존재 여부,
     `is_qual`은 예측에서 승계(예측 없거나 키 없으면 False). 점수 계산은 하지 않는다(오케스트레이터 몫).
     """
-    prediction = prediction_cache.get(wafer_id)
+    prediction = _normalize_prediction(prediction_cache.get(wafer_id))   # A 축약키 → §2 계약명 (f)
     if prediction is None:
         logger.info("collector: wafer %s 예측 결측 — AE/pred 축 0으로 진행(대기 없음)", wafer_id)
     return {

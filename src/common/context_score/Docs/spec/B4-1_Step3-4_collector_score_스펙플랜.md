@@ -53,12 +53,13 @@ collector(순수)는 `get`만 쓰지만, 캐시를 살리는 **consumer 배선 3
 
 **크로스파트 확인 (스펙 참조·A와 병렬)**
 
-> ⚠️ **A 캐시 미착륙(검토 M\-1·M\-2, 2026\-07\-24)**\: 현 브랜치(`feat/common-contextscore`)에서 `prediction_cache.py`는 **아직 스텁**(`from_config`/`upsert`/`get`/`purge_expired` 미구현)이고 `prediction_cache:` config 섹션도 **부재**(grep 0건). 아래는 "A 확정·착륙 대기" — **3b 실배선은 A 캐시가 브랜치에 올라온 뒤**(3a 스펙·fake 테스트는 무관).
+> ✅ **A 캐시 착륙 완료(2026-07-25, `29462cb`)**\: `prediction_cache.py` 실구현(`from_config`/`upsert`/`get`/`purge_expired`) + `prediction_cache:` config 섹션(`ttl_seconds 900`·`max_entries 5000`) 등재. 아래 (c)~(f)는 **대조 결과·반영본** — **3b 실배선 착수 가능**(3a는 이미 머지, collector에 (f) 정규화만 추가).
 
-- **(c) 캐시 인터페이스 계약(A 소유 메서드)** — B가 호출하는 `PredictionCache.from_config()`·`upsert(dict)`·`get(wafer_id)->dict|None`·`purge_expired()`의 **이름·시그니처·반환**을 A와 확정(A가 `evict`/`sweep` 등 다른 이름이면 배선 깨짐). `from_config`가 인자 없이 호출 가능한지(a3) 포함.
-- **(c') `fdc.prediction` 페이로드 키** — `predicted_c65·drift_score·anomaly_score·shap_top3·is_qual·wafer_id·ts` \= 계약 §2 준수·A 확인. B collector는 `is_qual`만 읽고 나머지 통과(A↔A 정합)라 스펙은 안 막으나 **3b 전 필수**.
-- **(d) 역직렬화 경계** — consumer \= JSON 디코드 \+ 실패 skip(6\-2) / 필드검증 \= `upsert`.
-- **(e) `ttl_seconds`(900)·`max_entries`(5000)** — 잠정치, A 섹션 신설 시 등재(소유 letter 미배정 → A와 확정)·실측 후 튜닝.
+- **(c) 캐시 인터페이스 계약 — ✅ A 착륙 대조 완료(2026-07-25, `29462cb`)**: `upsert(dict)->bool`·`get(wafer_id)->dict|None`·`purge_expired()->int` **이름·반환 일치**. 두 곳 차이 → 아래 반영: **(a3) `from_config`는 무인자 아님 = `from_config(cfg: dict)`**(params 전체 dict 요구, `cfg.get("prediction_cache")`) → consumer가 params 로드해 전달. **`get()` 반환은 축약키 `{pred, drift, anomaly, shap, is_qual, ts}`**(원본 페이로드명 아님 · A 코드가 "계약 고정 대상 아님"=가변으로 명시) → **collector가 §2 계약명으로 정규화**(아래 (f)).
+- **(c') `fdc.prediction` 페이로드 키** — A `upsert`가 읽는 원본 키 `wafer_id·predicted_c65·drift_score·shap_top3·anomaly_score·is_qual`(+ts/timestamp) = 계약 §2 준수 확인. 단 **캐시 `get()` 반환은 축약**(위 (c))이라 하류는 (f) 정규화 후 계약명으로 읽음.
+- **(d) 역직렬화 경계** — consumer \= JSON 디코드 \+ 실패 skip(6\-2) / 필드검증·순서역전 방어 \= A `upsert`.
+- **(e) `ttl_seconds`(900)·`max_entries`(5000)** — ✅ A `prediction_cache:` 섹션 신설·등재 완료(2026-07-25). top-level 섹션(조정권 A)·실측 후 튜닝.
+- **(f) 예측 dict 네이밍 정규화 (신규 결정 2026-07-25)** — `joined["prediction"]`은 **A(score_ae/pred)·B(B9·alert) 공유 인터페이스**. A `get()` 축약키를 그대로 흘리면 하류가 A 내부명(가변)에 커플링 → **collector가 A get() → §2 계약명으로 매핑**(`pred→predicted_c65`·`drift→drift_score`·`anomaly→anomaly_score`·`shap→shap_top3`, `is_qual`·`ts` 유지). **필드 확장은 불요**(A entry에 하류 필요값 전부 존재 — B9 predicted_c65·anomaly_score 포함) — **네이밍만** 정규화. ⚠️ **A score_ae/pred도 계약명 읽기 = A 확정 필요**(공유 계약).
 
 * * *
 
@@ -94,7 +95,7 @@ self.collector((wafer_id, chamber_id, ts, violations, tttm_obj))
 
 seam 튜플은 **그대로**(캐시는 consumer가 소유·collector에 주입, 튜플에 안 실림). consumer에 추가할 **3종**\:
 
-- **① 인스턴스** — `__init__`에서 `self.prediction_cache = prediction_cache or PredictionCache.from_config()` (주입\-or\-생성, a1 · 3a는 `NullCache()`). 신규: `prediction_cache=None` param·`TOPIC_PREDICTION` 상수·`self._last_purge_at`(clock() 초기화)·purge interval 로드(`load_idle_flush_sec` 패턴).
+- **① 인스턴스** — `__init__`에서 `self.prediction_cache = prediction_cache or PredictionCache.from_config(cfg)` (**a3 정정: A from_config는 cfg=params dict 요구** — consumer가 yaml 로드해 전달 · 주입\-or\-생성, a1 · 3a는 `NullCache()`). 신규: `prediction_cache=None` param·`TOPIC_PREDICTION` 상수·`self._last_purge_at`(clock() 초기화)·purge interval 로드(`load_idle_flush_sec` 패턴).
 - **② 구독→upsert (예외 격리 \+ dispatch 위치 · 3b)** — subscribe 3토픽 → **4토픽**(`fdc.prediction` 추가). **⚠️ 분기 위치(검토 L\-3)**\: prediction dispatch는 `_valid`(raw 스키마 검사) **앞**에 둔다(correction/agent와 동일 `spc_consumer.py:266~273` 자리) — 뒤(`_dispatch`, `:292`)에 두면 prediction이 raw 필수필드 미충족으로 `skipped_invalid` **무음 드롭**됨. 처리: `if msg.topic()==TOPIC_PREDICTION: JSON 역직렬화 → cache.upsert(dict)`. **불량 메시지(`JSONDecodeError`·`wafer_id` 결측)는 `run()` 중단 없이 skip\+log\+continue**(6\-2). **`cache.upsert()`도 try\-except 격리**(nelson/tttm `feed` 패턴 — 캐시 예외가 루프 안 죽임).
 - **③ purge (monotonic 시계 · 3b)** — poll 루프에서 `_sweep_idle()` 옆에 `if clock()-self._last_purge_at >= purge_interval_sec: cache.purge_expired(); _last_purge_at=clock()` (b1·b2). **`clock` \= `time.monotonic`(기존 `__init__` 주입 — `time.time()` 아님. NTP 후행·시각 역행에도 주기 정상).**
 - collector 호출 시 `self.prediction_cache`를 `build_joined(...)`에 넘김(a2, 위 어댑터).
@@ -112,7 +113,7 @@ joined = {
   "ts":           str,           # wafer t0 이벤트시간(seam 전달·"+00:00") — 위반 timestamp와 동일 기준·TTTM 단독도 확보·now() 아님
   "violations":   list[dict],    # Nelson 원형(_make_violation) — 없으면 []
   "tttm":         dict | None,   # chamber_rollup(score·top_gap_sensor·reference_suspect·...)
-  "prediction":   dict | None,   # A prediction_cache.get(wafer_id) — 결측 시 None
+  "prediction":   dict | None,   # collector가 A get() 축약키를 §2 계약명으로 정규화 {predicted_c65, drift_score, anomaly_score, shap_top3, is_qual, ts} — 결측 시 None ((f))
   "is_transient": bool,          # violations 중 sensor_window=='transient' 존재(#7)
   "is_qual":      bool,          # prediction.is_qual 승계 — 없거나 키 없으면 False
 }
@@ -162,7 +163,7 @@ joined = {
 ## 7\. collector 뼈대 (Step 3)
 
 - `build_joined(wafer_id, chamber_id, ts, violations, tttm_obj, prediction_cache) -> dict`\: §4 스키마 조립. (**chamber\_id·ts는 seam 전달** — \#1)
-- `prediction = prediction_cache.get(wafer_id)`(없으면 None) · `is_transient` 산출(`sensor_window=='transient'`) · `is_qual` 승계(**prediction 없거나 키 없으면 False**).
+- `raw = prediction_cache.get(wafer_id)`(없으면 None) → **§2 계약명 정규화**(`_normalize_prediction`: `pred→predicted_c65`·`drift→drift_score`·`anomaly→anomaly_score`·`shap→shap_top3`, `is_qual`·`ts` 유지 · raw None이면 None, (f)) → `joined["prediction"]`. · `is_transient` 산출(`sensor_window=='transient'`) · `is_qual` 승계(**prediction 없거나 키 없으면 False**).
 - 순수(부작용 0) — 컨슈머가 seam에서 호출. `prediction_cache`는 **`get(wafer_id)` 인터페이스만** 의존 → A Step 2와 병렬(fake `{}.get`로 테스트).
 - **캐시 소유·주입(§2 결정)**\: consumer가 캐시 **단일 인스턴스 소유**(`from_config`, 주입\-or\-생성 a1) → `build_joined`에 **per\-call 주입**(a2). collector 자체는 `get`만·**무변경**(A Step2 캐시가 실물이 돼도 collector 코드 불변 — 인터페이스 일치).
 - **헌법 6\-1**\: 모든 함수 docstring · `print` 금지·`logging` 사용(결측 로그 포함) · 매직넘버는 cfg로.
@@ -215,11 +216,12 @@ spc:
 1. config `context_score_*` **flat 키** \+ `prediction_cache_purge_interval_sec`(잠정 60s) 등재(가안) \+ 합의안 doc\-sync 티켓.
 2. `axes/score_spc.py`·`axes/score_tttm.py` \+ `test_axes.py` (순수·A 무관). **✅ 완료(스펙 재구현·20 테스트 통과 2026\-07\-24).**
 3. **\[3a · 지금 · A 무관\]** `collector.py`(build\_joined, 순수) \+ `test`(fake 캐시). **\+ seam 변경**(`spc_consumer.py`\: spc\_flags→violations · chamber\_id/ts · collector 어댑터 L\-2) — 캐시는 **NullCache 플레이스홀더**(`.get→None` → 예측축 0·무크래시, `__init__`에 `prediction_cache` 속성만 자리잡음) \+ `test_spc_consumer.py` 갱신 → **432 무회귀**. *(spc\_consumer 1차 터치.)*
-4. **\[3b · A 캐시 착륙·확정 후\]** live 캐시 배선 3종 — `__init__` 기본값 **NullCache → 실 `PredictionCache.from_config()` 교체** · `fdc.prediction` 구독→upsert(`_valid` 앞) · purge 주기(monotonic) \+ `test_spc_consumer` 캐시 케이스 추가 → 432\+ 무회귀. *(spc\_consumer 2차 터치.)*
+4. **\[3b · A 캐시 착륙·확정 후\]** ✅ **구현 완료(2026-07-26)** — live 캐시 배선 3종: `__init__` 기본값 **NullCache → 실 `PredictionCache.from_config(cfg)` 교체** · `fdc.prediction` 구독→upsert(`_valid` 앞) · purge 주기(monotonic) \+ `test_spc_consumer` 캐시 케이스 → 465 passed(432 무회귀). *(spc\_consumer 2차 터치.)*
+   > ⚠️ **Step5 선결(검토 F1, 2026-07-26)**\: 3b는 캐시를 **채우기만**(upsert) 하고 **read(get)는 production collector 어댑터=Step5**다. **A 발행기가 Step5 前에 라이브**면, 예측이 upsert되나 아무도 `get()` 안 해 캐시 A `_read` 미갱신 → **wafer마다 "미조인 만료" WARNING 폭주**. → **Step5에서 `collector = lambda p: sink(build_joined(*p, self.prediction_cache))` 어댑터 결선(§3 L-2)을 A 발행 라이브 前에** 넣거나, 그때까지 `fdc.prediction` 구독 보류. (스펙상 reader=Step5라 회귀 아님 — 위험 표면화만.)
 5. 자체리뷰 → 서브에이전트 코드대조 검토 → 반영.
 6. combine·오케스트레이터 stub 뼈대는 A 합류 지점에 열어둠(주입식).
 
-> **3b 선결(A 캐시 착륙 대기)**\: 현 브랜치에 `prediction_cache.py`(from\_config·upsert·get·purge\_expired) \+ `prediction_cache:` config 섹션 **부재**(검토 M\-1·M\-2). 확인 항목 — (c) 캐시 인터페이스 계약(메서드 이름·시그니처·반환) · (c') `fdc.prediction` payload 키 · (a3) `from_config` 시그니처. **전부 A와 확정 후 3b 실배선.**
+> **3b 선결 — ✅ A 캐시 착륙·대조 완료(2026-07-25)**\: (c) 인터페이스 대조 완료(upsert/get/purge 일치) · (a3) `from_config(cfg)` 인자 요구 확정 · (c') payload 키 §2 준수 · **(f) get 축약키 → 계약명 정규화 결정**. 남은 A 확정 = **(f) A score_ae/pred가 계약명(`predicted_c65`…)을 읽는지**(공유 인터페이스). collector엔 `_normalize_prediction`만 추가.
 
 * * *
 
