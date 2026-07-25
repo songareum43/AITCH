@@ -22,6 +22,7 @@ import re
 from typing import Any, Optional
 
 from .config import Settings
+from .disposition import apply_disposition
 from .llm.client import LlmBackend, generate_structured
 from .schemas.alert import AlertModel
 from .schemas.report import (
@@ -372,50 +373,10 @@ def enforce_rejection_reason_guard(brief: SupervisorBrief) -> SupervisorBrief:
     return brief.model_copy(update={"parallel_options": {**brief.parallel_options, **updates}})
 
 
-def enforce_scrap_guard(
-    brief: SupervisorBrief, alert: AlertModel, settings: Settings
-) -> SupervisorBrief:
-    """가드 ⑤: 근거 없는 SCRAP 권고를 HOLD 로 강등한다 (§3 규칙3 · 헌법 1-1).
-
-    **SCRAP 은 되돌릴 수 없다.** §3 규칙3 은 "예측 초과 + anomaly 동반이 **모두**" 있을 때만
-    SCRAP 을 허용하고 아니면 HOLD 를 유지하라고 정한다. 그런데 Brief 의 `wafer_disposition`
-    에는 tool 리포트와 달리 **숫자 가드가 없어** LLM 이 수치를 창작해 SCRAP 을 정당화한 사례가
-    실측됐다 (2026-07-21 Round4):
-        · predicted_c65 1210 < B9 임계 1572 인데 "임계 초과 추정" 이라고 서술
-        · `anomaly_score 3.6` / `84` 인용 — **alert 계약(PredictionContext)에 그 필드가 없다**
-
-    ⚠️ 다른 가드와 반대로 **판정 근거가 없으면 통과가 아니라 강등**한다.
-       되돌릴 수 없는 물리 조치이므로 fail-safe 가 맞다("미탐>오탐"은 *함부로 버리지 말라*는 뜻).
-       anomaly_score 가 alert 에 실리면(B 미결) 그때 정상 SCRAP 이 통과한다.
-    """
-    wd = brief.wafer_disposition
-    if wd.recommendation != "SCRAP":
-        return brief
-
-    threshold = float(settings.require("spc.crazy_wafer.predicted_c65_threshold"))
-    pc = alert.prediction_context
-    predicted = getattr(pc, "predicted_c65", None) if pc else None
-    anomaly = getattr(pc, "anomaly_score", None) if pc else None  # 계약 미도착(B 미결)
-
-    over = predicted is not None and predicted > threshold
-    if over and anomaly is not None:
-        return brief  # 두 조건 모두 충족 — SCRAP 유지
-
-    why: list[str] = []
-    if not over:
-        why.append(f"예측 {predicted} ≤ B9 임계 {threshold:g}")
-    if anomaly is None:
-        why.append("anomaly 미확인(alert 미제공)")
-    note = f"[가드] SCRAP 조건 미충족({' · '.join(why)}) — §3 규칙3 에 따라 HOLD 로 강등."
-    logger.warning("스크랩 가드: brief=%s SCRAP→HOLD (%s)", brief.report_id, "; ".join(why))
-    return brief.model_copy(
-        update={
-            "wafer_disposition": wd.model_copy(
-                update={"recommendation": "HOLD",
-                        "reason": f"{wd.reason or ''} / {note}".strip(" /")}
-            )
-        }
-    )
+# [은퇴 2026-07-24] 구 가드⑤ enforce_scrap_guard — LLM 이 낸 SCRAP 을 근거(예측 초과+anomaly)
+# 없으면 HOLD 로 강등하던 사후 검문. wafer 처분을 **코드가 판정**(apply_disposition)하게 되면서
+# LLM 이 처분을 안 내므로 검문 대상이 사라졌다(PM 승인). 이중 확인(예측 초과+anomaly)은
+# decide_wafer 가 처음부터 수행한다 — 강등이 아니라 판정 자체가 그 규칙을 지킨다.
 
 
 async def run(
@@ -429,6 +390,7 @@ async def run(
     merged_alert_count: int = 1,
     cases: list[dict] | None = None,
     evidence_sources: list[list[dict] | None] | None = None,
+    predictions: dict[str, dict] | None = None,
 ) -> SupervisorBrief:
     """리포트 3종 → Brief 1건 (헌법 1-4 통합). LLM 실호출 + 형식 가드 4종.
 
@@ -472,20 +434,23 @@ async def run(
         }
     )
 
-    # 가드 5종. 순서 = 실행가능 → 정합 → 인용 → 기각사유 → 스크랩:
+    # 형식 가드 4종. 순서 = 실행가능 → 정합 → 인용 → 기각사유:
     #   ① 실행 불가 옵션 선택을 먼저 무효화하고(선택이 바뀜)
     #   ② 남은 선택이 verdict 와 맞는지 보고
     #   ③ 근거의 유령 인용을 표시하고
     #   ④ 최종 selected 기준으로 기각 사유 누락을 채운다(①②가 selected 를 바꾸므로 마지막)
-    #   ⑤ **되돌릴 수 없는 SCRAP** 은 근거(예측 초과+anomaly) 없으면 HOLD 로 강등 — ①~④와 달리
-    #      형식이 아니라 **물리 안전**을 막는 가드다(§3 규칙3·헌법 1-1).
     brief = enforce_executable_guard(brief, reports)
     brief = enforce_verdict_option_guard(brief)
     brief = enforce_citation_guard(
         brief, reports, alert, cases, evidence_sources=evidence_sources
     )
     brief = enforce_rejection_reason_guard(brief)
-    brief = enforce_scrap_guard(brief, alert, settings)  # ⑤ 되돌릴 수 없는 SCRAP 은 fail-safe
+
+    # wafer 처분 = **코드가 판정**(C6-1, PM 승인 2026-07-24). LLM 의 wafer_disposition 은 요약 한 줄
+    # (reason)만 남기고, recommendation·per_wafer 는 수치 비교로 덮어쓴다. 되돌릴 수 없는 결정에
+    # 창작 여지를 주지 않는다(LLM 이 없는 anomaly 3.6 을 지어낸 실측이 근거 — 구 가드⑤ 사유).
+    # ⚠️ predictions=None(A 예측 API 미연동)이면 전 wafer HOLD — 안전 폴백. A 연동 시 값 주입.
+    brief = apply_disposition(brief, alert, predictions, settings)
 
     # 최종 정규화 — **정상 Brief 는 selected 가 null 이 아니다.**
     # verdict=escalate 는 애초에 고를 옵션이 없다(헌법 1-4 "모두 아닌가"). LLM 은 그 자리를

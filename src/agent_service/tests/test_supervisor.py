@@ -200,48 +200,10 @@ def test_rejection_reason_guard_fills_missing() -> None:
 
 
 # --- fallback (§6) ---------------------------------------------------------------
-# --- 가드 ⑤: 근거 없는 SCRAP 강등 (되돌릴 수 없는 조치 — fail-safe) -------------
-def _brief_scrap(reason: str = "예측 초과 + anomaly 동반 [MODEL]") -> SupervisorBrief:
-    """SCRAP 을 권고한 Brief (가드 ⑤ 입력)."""
-    return _brief(verdict="equipment_fault", selected="manual_option").model_copy(
-        update={"wafer_disposition": WaferDisposition(
-            recommendation="SCRAP", reason=reason, held_wafers=["C64_1019"])}
-    )
-
-
-def test_scrap_guard_downgrades_when_prediction_below_threshold() -> None:
-    """예측이 B9 임계(1572) 미만인데 SCRAP → HOLD 강등.
-
-    2026-07-21 Round4 실측 재현: predicted_c65 1210 인데 LLM 이 '임계 초과 추정'이라며 SCRAP.
-    """
-    alert = _alert("22_equipment_fault_gate_edge.json")  # predicted_c65 = 1210
-    out = sup.enforce_scrap_guard(_brief_scrap(), alert, SETTINGS)
-    assert out.wafer_disposition.recommendation == "HOLD"
-    assert "SCRAP 조건 미충족" in (out.wafer_disposition.reason or "")
-    assert "B9 임계" in (out.wafer_disposition.reason or "")
-
-
-def test_scrap_guard_flags_missing_anomaly() -> None:
-    """alert 계약(PredictionContext)에 anomaly_score 가 없으므로 '미확인'으로 강등된다(B 미결)."""
-    out = sup.enforce_scrap_guard(_brief_scrap(), _alert(), SETTINGS)
-    assert out.wafer_disposition.recommendation == "HOLD"
-    assert "anomaly 미확인" in (out.wafer_disposition.reason or "")
-
-
-def test_scrap_guard_keeps_original_reason_text() -> None:
-    """원래 사유를 지우지 않고 가드 사유를 덧붙인다(감사 추적)."""
-    out = sup.enforce_scrap_guard(_brief_scrap("원래 사유"), _alert(), SETTINGS)
-    assert "원래 사유" in (out.wafer_disposition.reason or "")
-
-
-def test_scrap_guard_leaves_non_scrap_untouched() -> None:
-    """HOLD·RELEASE 권고는 건드리지 않는다 (가드는 SCRAP 만 본다)."""
-    b = _brief().model_copy(
-        update={"wafer_disposition": WaferDisposition(recommendation="HOLD", reason="원문")}
-    )
-    out = sup.enforce_scrap_guard(b, _alert(), SETTINGS)
-    assert out.wafer_disposition.recommendation == "HOLD"
-    assert out.wafer_disposition.reason == "원문"
+# --- 구 가드⑤(enforce_scrap_guard) 은퇴 2026-07-24 ------------------------------
+# wafer 처분을 코드가 판정(apply_disposition, C6-1)하게 되며 LLM 의 SCRAP 을 사후 강등하던
+# 가드⑤가 제거됐다. 이중 확인(예측 초과+anomaly)은 이제 decide_wafer 가 처음부터 수행한다 —
+# 판정·배선 커버리지는 test_disposition.py. 관련 4개 테스트는 함께 은퇴.
 
 
 def test_fallback_brief_escalates_without_inventing_verdict() -> None:
@@ -330,6 +292,20 @@ def test_non_escalate_null_is_left_as_signal() -> None:
     _, brief = _run_brief(_alert(), json.dumps(sup_json, ensure_ascii=False))
     assert brief.supervisor_recommendation.selected is None      # 신호로 남는다
     assert brief.supervisor_recommendation.verdict == "baseline_aging"
+
+
+def test_brief_disposition_is_code_decided() -> None:
+    """C6-1 배선 — Supervisor 통과 후 wafer_disposition 이 **코드 판정**으로 채워진다.
+
+    predictions 미주입(A 예측 API 미연동)이므로 전 wafer HOLD(안전 폴백)이고, per_wafer 가
+    코드에 의해 채워져 있어야 한다(구 가드⑤ 은퇴 → apply_disposition 배선 확인).
+    """
+    _, brief = _run_brief(_alert())
+    wd = brief.wafer_disposition
+    assert wd.per_wafer, "per_wafer 가 채워져야 한다(코드 판정 배선)"
+    assert wd.recommendation == "HOLD"                       # predictions=None → 안전 폴백
+    assert all(v.recommendation == "HOLD" for v in wd.per_wafer)
+    assert all(v.predicted_c65 is None for v in wd.per_wafer)  # 조회 없음 = 창작 안 함
 
 
 def test_pipeline_yields_three_reports_and_one_brief() -> None:
