@@ -11,9 +11,16 @@ from src.agent_b_spc import provisional_mode as pm
 from src.agent_b_spc.provisional_mode import Phase, ProvisionalConfig, ProvisionalMode
 
 
-def _cfg(provisional_k=5.0, seasoning_quiet=10, seasoning_loud=1000, k_sigma=3.0):
+def _cfg(provisional_k=5.0, seasoning_quiet=10, seasoning_loud=1000, k_sigma=3.0,
+         settle_window_wafers=200, settle_consecutive_m=2, settle_min_wafers=600,
+         settle_block_min_fill=0.5, deadband_k_se=2.0):
     return ProvisionalConfig(provisional_k=provisional_k, seasoning_quiet=seasoning_quiet,
-                             seasoning_loud=seasoning_loud, k_sigma=k_sigma)
+                             seasoning_loud=seasoning_loud, k_sigma=k_sigma,
+                             settle_window_wafers=settle_window_wafers,
+                             settle_consecutive_m=settle_consecutive_m,
+                             settle_min_wafers=settle_min_wafers,
+                             settle_block_min_fill=settle_block_min_fill,
+                             deadband_k_se=deadband_k_se)
 
 
 # ── Pass 1: config · Phase enum · 골격 ──────────────────────────────
@@ -448,3 +455,111 @@ def test_full_lifecycle_pm_to_phase2_signal():
     sig = p.on_wafer("SIM_CH_1", "W2", [])                   # post=3 → 경계
     assert isinstance(sig, pm.Phase2Signal) and sig.chamber == "SIM_CH_1"
     assert p.get_phase("SIM_CH_1") == Phase.AWAITING_PHASE2
+
+
+# ── B6-3-e: Phase 1 정착 σ 수렴 판정 ─────────────────────────────────
+def _smode(whitelist=frozenset({_GK_S}), limits=None, **cfg_over):
+    """정착 판정용 ProvisionalMode — 작은 W, whitelist 주입. _enter_loud로 PHASE_1 진입."""
+    p = ProvisionalMode(_cfg(**cfg_over), limits=limits or _limits(),
+                        writer=_FakeWriter(), tttm=_FakeTTTM(),
+                        reload_fn=lambda: None, whitelist=set(whitelist))
+    return p
+
+
+def _feed(p, n, value=100.0, gk=_GK_S, ch="SIM_CH_1", start=0):
+    """n장 유입 — 첫 신호 반환(신호 후 phase 전이라 이후 None)."""
+    for i in range(start, start + n):
+        v = value(i) if callable(value) else value
+        pts = [_Pt(gk, v)] if gk is not None else []
+        sig = p.on_wafer(ch, f"W{i}", pts)
+        if sig is not None:
+            return sig
+    return None
+
+
+def test_settle_converged_early():
+    """상수 유입 → M연속 수렴 → 조기 정착(converged=True·settled_at=floor 12)."""
+    p = _smode(settle_window_wafers=4, settle_consecutive_m=2, settle_min_wafers=0)
+    _enter_loud(p)                                  # PHASE_1 + firm σ_ref 스냅샷
+    sig = _feed(p, 20, value=100.0)                 # 블록 4·8·12 → streak 0·1·2
+    assert sig is not None and sig.converged is True and sig.settled_at == 12
+    assert p.get_phase("SIM_CH_1") == Phase.AWAITING_PHASE2
+
+
+def test_settle_fallback_uncoverged():
+    """블록마다 큰 이동(Δ≥band) → streak 리셋 → 미수렴 → 상한 폴백(converged=False·settled_at=boundary)."""
+    p = _smode(settle_window_wafers=4, settle_consecutive_m=2, settle_min_wafers=0,
+               seasoning_loud=12)                   # boundary=12
+    _enter_loud(p)
+    sig = _feed(p, 12, value=lambda i: 100.0 if (i // 4) % 2 == 0 else 500.0)  # 블록 교대
+    assert sig is not None and sig.converged is False and sig.settled_at == 12
+
+
+def test_settle_min_fill_defer():
+    """블록 유효표본 n<W×min_fill → 유예(eval_ok False)·미정착."""
+    p = _smode(settle_window_wafers=4, settle_consecutive_m=2, settle_min_wafers=0,
+               settle_block_min_fill=0.5)           # min_n=2
+    _enter_loud(p)
+    p.on_wafer("SIM_CH_1", "W0", [_Pt(_GK_S, 100.0)])   # 1점만
+    for i in range(1, 4):
+        p.on_wafer("SIM_CH_1", f"W{i}", [])          # 나머지 결측 → 블록 n=1<2
+    assert p._settle_eval_ok["SIM_CH_1"].get(_GK_S) is False
+
+
+def test_settle_sigma_ref_degenerate_defer():
+    """firm σ_ref≤EPS(퇴화) → 유예(0 나눗셈 회피)·미정착."""
+    degen = {_GK_S: {"center": 100.0, "sigma": 0.0, "ucl": 100.0, "lcl": 100.0,
+                     "method": "sigma", "limit_version": "v1"}}
+    p = _smode(settle_window_wafers=4, settle_min_wafers=0, limits=degen)
+    _enter_loud(p)
+    _feed(p, 12, value=100.0)
+    assert p._settle_eval_ok["SIM_CH_1"].get(_GK_S) is False
+    assert p.get_phase("SIM_CH_1") == Phase.PHASE_1   # 미정착(폴백 전)
+
+
+def test_settle_floor_gates_early():
+    """streak≥M이어도 post_pm<floor면 정착 안 함(하한 가드)."""
+    p = _smode(settle_window_wafers=4, settle_consecutive_m=2, settle_min_wafers=100)  # floor=100
+    _enter_loud(p)
+    sig = _feed(p, 20, value=100.0)                  # streak 2 도달(post 12)이나 floor 100 미달
+    assert sig is None and p.get_phase("SIM_CH_1") == Phase.PHASE_1
+
+
+def test_settle_defer_after_streak_blocks_settle():
+    """streak≥M 후 유예 블록 → eval_ok False → 동시충족 배제(#4, 조기 정착 방지)."""
+    p = _smode(settle_window_wafers=4, settle_consecutive_m=2, settle_min_wafers=100)  # floor 높여 조기 정착 차단
+    _enter_loud(p)
+    _feed(p, 12, value=100.0)                        # streak 2·eval_ok True
+    assert p._settle_streak["SIM_CH_1"][_GK_S] >= 2
+    for i in range(12, 16):
+        p.on_wafer("SIM_CH_1", f"W{i}", [])          # 결측 블록 → 유예
+    assert p._settle_eval_ok["SIM_CH_1"][_GK_S] is False
+    assert p._is_settled("SIM_CH_1") is False         # streak 유지돼도 eval_ok False라 미정착
+
+
+def test_settle_whitelist_excludes_nontarget():
+    """whitelist 밖 그룹(_GK_Q)은 판정 대상 아님 — 그 값이 정착을 막지 않음."""
+    p = _smode(whitelist={_GK_S}, settle_window_wafers=4, settle_consecutive_m=2, settle_min_wafers=0)
+    _enter_loud(p)
+    # _GK_S는 상수 수렴 / _GK_Q는 매 wafer 튀는 값(대상 아니라 무영향)
+    for i in range(20):
+        sig = p.on_wafer("SIM_CH_1", f"W{i}", [_Pt(_GK_S, 100.0), _Pt(_GK_Q, float(i * 99))])
+        if sig is not None:
+            break
+    assert sig is not None and sig.converged is True   # _GK_Q 튐 무관 정착
+
+
+def test_restore_rederives_settle_sigma_ref():
+    """재시작 restore — 주입 firm σ_ref 재적재(광폭 아님·리뷰3#2)."""
+    p = _smode()
+    st = {"SIM_CH_1": {"phase": Phase.PHASE_1, "post_pm_count": 300,
+                       "verdict": "loud", "boundary": 1000, "last_pm_count": 5}}
+    p.restore(st, settle_sigma_ref={"SIM_CH_1": {_GK_S: 12.5}})
+    assert p._settle_sigma_ref["SIM_CH_1"][_GK_S] == 12.5
+    assert p.get_phase("SIM_CH_1") == Phase.PHASE_1
+
+
+def test_phase2signal_new_fields_default():
+    """Phase2Signal 필드 추가 무회귀 — settled_at·converged 기본값."""
+    s = pm.Phase2Signal("SIM_CH_1")
+    assert s.settled_at == 0 and s.converged is False

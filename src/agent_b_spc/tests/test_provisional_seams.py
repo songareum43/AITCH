@@ -116,3 +116,37 @@ def test_derive_restore_state_excludes_firm_chambers():
             assert _CH not in state
         finally:
             trans.rollback()
+
+
+# ── B6-3-e ①: firm σ_ref 재파생 (재시작 광폭 오염 방어) ──────────────────────
+def test_derive_settle_sigma_ref_from_inactive_firm():
+    """비활성 firm-baseline(σ=5)에서 σ_ref 재파생 — active 광폭(σ=15) 아님."""
+    engine = make_engine()
+    with engine.connect() as conn:
+        trans = conn.begin()
+        try:
+            base = {"ch": _CH, "rc": "C6_0", "st": 4, "win": "settled", "sn": "C11",
+                    "m": "sigma", "c": 100.0, "k": K, "ql": None, "qh": None}
+            conn.execute(_INS_CL, {**base, "ver": "v1", "sg": 5.0, "u": 115.0, "l": 85.0,
+                                   "tt": "initial", "a": False})       # firm(비활성)
+            conn.execute(_INS_CL, {**base, "ver": "v2", "sg": 15.0, "u": 145.0, "l": 55.0,
+                                   "tt": "provisional", "a": True})    # 광폭(active)
+            out = ps.derive_settle_sigma_ref(conn, [_CH], k_sigma=K)
+            assert out[_CH][_GK] == 5.0                                # firm σ(광폭 15 아님)
+        finally:
+            trans.rollback()
+
+
+def test_derive_settle_sigma_ref_empty_when_no_firm():
+    """firm-baseline 없음(provisional만) → 빈 dict(유예→폴백 안전)."""
+    engine = make_engine()
+    with engine.connect() as conn:
+        trans = conn.begin()
+        try:
+            conn.execute(_INS_CL, {"ch": _CH, "rc": "C6_0", "st": 4, "win": "settled",
+                                   "sn": "C11", "ver": "v1", "m": "sigma", "c": 100.0,
+                                   "sg": 15.0, "u": 145.0, "l": 55.0, "k": K, "ql": None,
+                                   "qh": None, "tt": "provisional", "a": True})
+            assert ps.derive_settle_sigma_ref(conn, [_CH], k_sigma=K) == {}
+        finally:
+            trans.rollback()
