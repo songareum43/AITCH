@@ -469,7 +469,8 @@ class SpcConsumer:
                     continue
                 proposal = establish_group(gk, vals, cur, self.establish_cfg)
                 if proposal.decision == "needs_approval":     # 신규수립=항상 승인(무상한)
-                    record_proposed(conn, proposal)
+                    record_proposed(conn, proposal,           # B6-3-e — 미수렴 폴백 플래그 영속(승인자 경고)
+                                    settle_converged=self._converged.get(chamber))
                     proposed = True
         # #6 — 충분 표본으로 시도했으면 재시도 종료(전 그룹 no_change라도 무한 재시도 방지)
         self._phase2_pending.discard(chamber)
