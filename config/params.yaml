@@ -30,7 +30,12 @@ limit_engine:
   verify_forward_false_alarm_max_pct: 5.0  # B6-3-b verifying(V) 절대 오탐율 상한 — 새 firm 관리선 forward 채점(감소율 아님, 비교대상 없음). 잠정 5% — Scorecard 튜닝
   init_sample_rule: settled_after_reset # A8 리셋 이후 + C42=0 정착 구간 (B3-1 산출)
   recalc_interval_wafers: 500           # A9 정기 리캘리 발동 주기(텀블링) — rolling_window_n(표본 폭)과 별개 키. 코어 미사용·B5-1 호출 주기용 (B4-3)
-  recalc_deadband_k_se: 2               # A10 dead band = k×SE(재산정 표본오차) — 이동량이 이내면 재설정 생략(무의미 이력·버전 증식 방지) (B4-3)
+  recalc_deadband_k_se: 2               # A10 dead band = k×SE(재산정 표본오차) — 이동량이 이내면 재설정 생략(무의미 이력·버전 증식 방지) (B4-3). B6-3-e: ProvisionalConfig가 deadband_k_se 속성으로 재사용(정착 판정 밴드 계수)
+  # --- B6-3-e Phase 1 정착 판정 데이터기반화 (2026-07-26 · σ 수렴 판정. ⚠️신규·실측대기 W7) ---
+  settle_window_wafers: 200             # W — 비중첩 블록 길이(그리드 {175,200,250}). PM 추천
+  settle_consecutive_m: 2               # M — Δ<band 연속 충족 횟수(정착 확정). PM 추천
+  settle_min_wafers: 600                # 정착 유효 하한 = max(이 값, (M+1)×W). 조기 종료 방어
+  settle_block_min_fill: 0.5            # 블록 평가 최소 유효표본 비율(n≥W×이 값). TTTM tttm_window_min_fill 선례
 
 # --- B. SPC / TTTM / Incident (B — Incident 항목은 PM) -------------------------
 spc:
