@@ -61,6 +61,13 @@ class ProvisionalWriter:
 _PROVISIONAL_CHAMBERS = text(
     "SELECT DISTINCT chamber_id FROM control_limits "
     "WHERE trigger_type = 'provisional' AND is_active")
+# B6-3-e ① — firm-baseline = 비활성·비-provisional 행 (그룹별 최신). provisional write가
+#   비활성화한 직전 firm 행. ORDER BY effective_from → 마지막이 최신.
+_FIRM_BASELINE_ROWS = text(
+    "SELECT recipe_id, step, sensor_window, sensor_id, method, center, sigma, ucl, lcl "
+    "FROM control_limits "
+    "WHERE chamber_id = :ch AND NOT is_active AND trigger_type != 'provisional' "
+    "ORDER BY effective_from, id")
 _HAS_PROPOSED_ESTABLISH = text(
     "SELECT count(*) FROM limit_corrections "
     "WHERE chamber_id = :ch AND trigger_type = 'incident' AND status = 'PROPOSED'")
@@ -83,3 +90,25 @@ def derive_restore_state(conn, seasoning_loud: int) -> dict:
                      "boundary": seasoning_loud, "last_pm_count": None, "last_wafer_id": None}
         logger.info("가한계 복구: chamber=%s → %s (post_pm_count 리셋 — ⓓ)", ch, phase.value)
     return state
+
+
+def derive_settle_sigma_ref(conn, chambers, k_sigma: float) -> dict:
+    """재시작 복구용 firm σ_ref 재파생 (B6-3-e ①) — 비활성 firm-baseline 행에서.
+
+    Phase 1 중 재시작 시 active=광폭 provisional이라 `sigma_ref_of(active)`=넓은 σ →
+    밴드가 넓어져 **가짜 converged=True** 위험(오염 baseline에 firm 수립). provisional write가
+    비활성화한 **직전 firm 행**(trigger_type!='provisional' 중 그룹별 최신)에서 σ_ref를 재파생해
+    `restore(settle_sigma_ref=)`에 주입한다(별도 영속 없는 파생 모델). `chambers`=PHASE_1
+    (정착 대기)만 — AWAITING_PHASE2는 이미 정착·판정 종료라 불요. 반환 `{chamber: {gk: σ_ref}}`.
+    """
+    from src.agent_b_spc.recalc_engine import sigma_ref_of
+
+    out: dict = {}
+    for ch in chambers:
+        latest: dict = {}
+        for r in conn.execute(_FIRM_BASELINE_ROWS, {"ch": ch}).mappings():
+            gk = (ch, r["recipe_id"], r["step"], r["sensor_window"], r["sensor_id"])
+            latest[gk] = dict(r)                 # ORDER BY effective_from → 마지막이 최신
+        if latest:
+            out[ch] = {gk: sigma_ref_of(r, k_sigma) for gk, r in latest.items()}
+    return out
