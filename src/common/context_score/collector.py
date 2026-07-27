@@ -52,6 +52,9 @@ _TRANSIENT_WINDOW = "transient"   # is_transient 판정 리터럴 (initial_limit
 # A PredictionCache.get() 축약키 → fdc.prediction §2 계약명 (스펙 §2 (f) 정규화).
 #   A 캐시 내부 키는 "계약 고정 대상 아님"(가변)이라, 공유 인터페이스 joined["prediction"]엔
 #   안정적 계약명으로 담아 하류(B9·alert·A축)가 A 내부 리네임에 커플링되지 않게 한다.
+#   눈금 참고(값 해석은 안 하지만 하류 계약): drift_score = ae_drift_score(EWMA [0,1]) ·
+#   anomaly_score = ae_score(ECDF 캘리 [0,1], 0.2=VAL P98.5) — D1 확정 2026-07-28
+#   (Docs/score_ae_z발행_전환_변경점검_v1.md). 밴드 매핑은 axes/score_ae.py 책임.
 _PREDICTION_KEY_MAP = {
     "pred": "predicted_c65",
     "drift": "drift_score",

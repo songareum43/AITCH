@@ -60,6 +60,8 @@ _FIELD_PRED = "predicted_c65"
 _FIELD_DRIFT = "drift_score"
 _FIELD_SHAP = "shap_top3"
 # 캐시 스키마상 함께 보관하는 부가 필드(계약 고정 대상 아님).
+# anomaly_score = ae_score (ECDF 캘리 [0,1] · 0.2=VAL P98.5=Qual 임계) — D1 확정 2026-07-28,
+#   Docs/score_ae_z발행_전환_변경점검_v1.md. 캐시는 값을 해석하지 않고 그대로 보관·반환한다.
 _FIELD_ANOMALY = "anomaly_score"
 _FIELD_IS_QUAL = "is_qual"
 # 메시지가 자체 타임스탬프를 실어 보낼 때 허용하는 키(순서 역전 방어용). 없으면 수신시각.

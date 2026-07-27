@@ -35,11 +35,36 @@ class ContextScoreConfig:
     reference_suspect_penalty: float        # reference_suspect=true 감점(양수 — e4에서 뺀다)
     transient_discount: float               # m1 — combine(공동)이 소비(과도 ×0.5). 축은 안 씀
     k_sigma: float                          # σ 유도 상수 (기존 limit_engine.control_limit_k_sigma 재사용)
+    # --- e6·e7 AE 축 (score_ae) — D1 확정 2026-07-28: anomaly 입력 = ae_score([0,1] 캘리) ---
+    #   z 경로 미채택 근거·실측은 Docs/score_ae_z발행_전환_변경점검_v1.md §8·§9.
+    ae_band_edges: tuple = ()               # e6 anomaly 밴드 경계(오름차순, `>=` 포함). calib 앵커 눈금
+    ae_band_pts: tuple = ()                 # e6 밴드별 가점. edges와 길이 동일(불일치 = 오설정)
+    ae_drift_lo: float = 0.0                # e7 drift 하단 경계(`>` 초과 시 발화)
+    ae_drift_hi: float = 0.0                # e7 drift 상단 경계
+    ae_pts_drift_lo: float = 0.0            # e7 lo 밴드 가점
+    ae_pts_drift_hi: float = 0.0            # e7 hi 밴드 가점
+    ae_aggregate: str = "max"               # A3 그룹 내 집계 — max 고정(v0). 합산 금지(이중계상 +72% 실측)
     # --- e8 예측 축 (score_pred) — 기본값 = 축 비활성(null). B 확정 전 기여 0 (기획서 §3.2) ---
     pred_weight: Optional[float] = None     # context_score_pred_weight (null=축 비활성)
     pred_p95_scale: Optional[float] = None  # gap 정규화 스케일. pred_weight set 시 필수
     pred_w_cap: Optional[float] = None      # 방향 가중 상한(포화). pred_weight set 시 필수
     pred_gated_phases: tuple = ("phase_0", "phase_1")  # 가중 0 처리 Phase value
+
+    def __post_init__(self) -> None:
+        """AE 밴드 정합 검증 — 길이 일치·오름차순. 오설정은 기동 시점에 명시적 실패(헌법 6-1)."""
+        if len(self.ae_band_edges) != len(self.ae_band_pts):
+            raise ValueError(
+                "context_score_ae_band_edges 와 _band_pts 의 길이가 다릅니다: "
+                f"{len(self.ae_band_edges)} vs {len(self.ae_band_pts)}"
+            )
+        if list(self.ae_band_edges) != sorted(self.ae_band_edges):
+            raise ValueError(
+                f"context_score_ae_band_edges 는 오름차순이어야 합니다: {self.ae_band_edges}"
+            )
+        if self.ae_drift_lo > self.ae_drift_hi:
+            raise ValueError(
+                f"ae_drift_lo({self.ae_drift_lo}) 가 ae_drift_hi({self.ae_drift_hi}) 보다 큽니다"
+            )
 
     @classmethod
     def load(cls, path=CONFIG_PATH) -> "ContextScoreConfig":
@@ -65,6 +90,13 @@ class ContextScoreConfig:
                 _key(spc, "context_score_reference_suspect_penalty", "spc", path)),
             transient_discount=float(_key(spc, "context_score_transient_discount", "spc", path)),
             k_sigma=float(_key(le, "control_limit_k_sigma", "limit_engine", path)),   # 재사용
+            ae_band_edges=tuple(float(e) for e in _key(spc, "context_score_ae_band_edges", "spc", path)),
+            ae_band_pts=tuple(float(p) for p in _key(spc, "context_score_ae_band_pts", "spc", path)),
+            ae_drift_lo=float(_key(spc, "context_score_ae_drift_lo", "spc", path)),
+            ae_drift_hi=float(_key(spc, "context_score_ae_drift_hi", "spc", path)),
+            ae_pts_drift_lo=float(_key(spc, "context_score_ae_pts_drift_lo", "spc", path)),
+            ae_pts_drift_hi=float(_key(spc, "context_score_ae_pts_drift_hi", "spc", path)),
+            ae_aggregate=str(_key(spc, "context_score_ae_aggregate", "spc", path)),
             pred_weight=None if pred_w is None else float(pred_w),
             pred_p95_scale=None if pred_scale is None else float(pred_scale),
             pred_w_cap=None if pred_cap is None else float(pred_cap),

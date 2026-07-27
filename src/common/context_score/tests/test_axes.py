@@ -17,6 +17,7 @@ from src.common.context_score.config import ContextScoreConfig
 from src.common.context_score.axes.score_spc import score_spc
 from src.common.context_score.axes.score_tttm import score_tttm
 from src.common.context_score.axes.score_pred import score_pred
+from src.common.context_score.axes.score_ae import score_ae
 
 
 def _cfg(**over) -> ContextScoreConfig:
@@ -258,3 +259,159 @@ def test_score_spc_missing_rule_id_no_crash():
     """rule_id 결측도 무크래시 — 기본점 0(미등록 취급)."""
     v = {"current_value": 100.0, "control_limit_upper": 110.0, "control_limit_lower": 90.0}
     assert score_spc([v], _cfg()) == pytest.approx(0.0)
+
+
+# ── score_ae (A3 — 변경점검 v2 §4-4) ────────────────────────────────────────
+# D1 확정: anomaly_score = ae_score([0,1] ECDF 캘리). z 경로 미채택(§8 실측 근거).
+# 밴드 경계는 `>=` 포함(calib "0.2 = P98.5 = 상위 1.5% 이상" 정의 정합),
+# drift 경계는 `>` 초과. 두 채널은 단일 ae_raw 파생이라 max 집계(합산 금지).
+
+def _cfg_ae(**over) -> ContextScoreConfig:
+    """AE 축 테스트용 cfg — params 가안값과 동일한 밴드/배점."""
+    return _cfg(ae_band_edges=(0.2, 0.5, 1.0), ae_band_pts=(10.0, 20.0, 30.0),
+                ae_drift_lo=0.3, ae_drift_hi=0.7,
+                ae_pts_drift_lo=10.0, ae_pts_drift_hi=20.0, ae_aggregate="max", **over)
+
+
+def _p(anomaly=None, drift=None, **extra):
+    """prediction 최소본 (계약명 키 — collector _normalize_prediction 정합)."""
+    return {"anomaly_score": anomaly, "drift_score": drift, **extra}
+
+
+# --- 결측 (★③) ---
+def test_score_ae_none_zero():
+    assert score_ae(None, _cfg_ae()) == 0.0
+
+
+def test_score_ae_empty_dict_zero():
+    assert score_ae({}, _cfg_ae()) == 0.0
+
+
+def test_score_ae_both_channels_missing_zero():
+    """키는 있으나 None — 정상 결측이라 조용히 0 (WARNING 아님)."""
+    assert score_ae(_p(), _cfg_ae()) == 0.0
+
+
+def test_score_ae_missing_keys_no_crash():
+    """계약 키 자체가 없어도 KeyError 없이 0 — wafer 전체 alert 안 죽음."""
+    assert score_ae({"predicted_c65": 1500.0}, _cfg_ae()) == 0.0
+
+
+# --- e6 anomaly 밴드 경계 (`>=`) ---
+def test_score_ae_anomaly_below_first_band():
+    assert score_ae(_p(anomaly=0.19), _cfg_ae()) == pytest.approx(0.0)
+
+
+def test_score_ae_anomaly_band_edge_inclusive():
+    """경계값 0.2는 발화 — calib 정의(P98.5 '이상')와 방향 일치."""
+    assert score_ae(_p(anomaly=0.2), _cfg_ae()) == pytest.approx(10.0)
+
+
+def test_score_ae_anomaly_mid_band():
+    assert score_ae(_p(anomaly=0.5), _cfg_ae()) == pytest.approx(20.0)
+
+
+def test_score_ae_anomaly_top_band_clip():
+    """ae_score는 P99.9에서 1.0 클립 — 그 이상 심각도는 같은 밴드(설계상 수용, §3-b4)."""
+    assert score_ae(_p(anomaly=1.0), _cfg_ae()) == pytest.approx(30.0)
+
+
+def test_score_ae_anomaly_zero_no_fire():
+    assert score_ae(_p(anomaly=0.0), _cfg_ae()) == pytest.approx(0.0)
+
+
+# --- e7 drift 밴드 경계 (`>`) ---
+def test_score_ae_drift_at_lo_edge_not_fire():
+    """drift는 초과(`>`) 기준 — 경계값 0.3은 미발화."""
+    assert score_ae(_p(drift=0.3), _cfg_ae()) == pytest.approx(0.0)
+
+
+def test_score_ae_drift_lo_band():
+    assert score_ae(_p(drift=0.31), _cfg_ae()) == pytest.approx(10.0)
+
+
+def test_score_ae_drift_at_hi_edge_stays_lo():
+    assert score_ae(_p(drift=0.7), _cfg_ae()) == pytest.approx(10.0)
+
+
+def test_score_ae_drift_hi_band():
+    assert score_ae(_p(drift=0.71), _cfg_ae()) == pytest.approx(20.0)
+
+
+def test_score_ae_drift_saturated():
+    """실측상 drift는 한 번 1.0에 닿으면 고착(11,006장) — 상단 밴드 유지."""
+    assert score_ae(_p(drift=1.0), _cfg_ae()) == pytest.approx(20.0)
+
+
+# --- A3 집계: max (합산 금지) ---
+def test_score_ae_aggregate_is_max_not_sum():
+    """동시 발화 → max(30, 20) = 30. 합산(50)이면 이중계상 — 단일 ae_raw 파생이라 금지."""
+    assert score_ae(_p(anomaly=1.0, drift=0.9), _cfg_ae()) == pytest.approx(30.0)
+
+
+def test_score_ae_aggregate_drift_dominant():
+    """drift만 큰 경우(느린 드리프트 — 실측 1,149장) drift가 축을 대표."""
+    assert score_ae(_p(anomaly=0.1, drift=0.9), _cfg_ae()) == pytest.approx(20.0)
+
+
+def test_score_ae_aggregate_anomaly_dominant():
+    """순간 스파이크(실측 81장: C64_5367 = score 1.0인데 drift 0.0)."""
+    assert score_ae(_p(anomaly=1.0, drift=0.0), _cfg_ae()) == pytest.approx(30.0)
+
+
+# --- 계약 위반 입력 (0 + WARNING) ---
+@pytest.mark.parametrize("bad", [-0.1, 1.5, float("nan"), float("inf"), "oops", True])
+def test_score_ae_contract_violation_zero(bad):
+    """범위 밖·NaN·inf·비수치·bool → 채널 0. NaN이 비교를 전부 False로 만들어 침묵 통과하는 것 차단."""
+    assert score_ae(_p(anomaly=bad), _cfg_ae()) == pytest.approx(0.0)
+    assert score_ae(_p(drift=bad), _cfg_ae()) == pytest.approx(0.0)
+
+
+def test_score_ae_contract_violation_logs_warning(caplog):
+    """정상 결측과 달리 계약 위반은 WARNING으로 표면화 (조용한 통과 금지, 6-1)."""
+    with caplog.at_level("WARNING"):
+        score_ae(_p(anomaly=float("nan")), _cfg_ae())
+    assert any("anomaly_score" in r.getMessage() for r in caplog.records)
+
+
+def test_score_ae_normal_missing_logs_nothing(caplog):
+    """예측 미도달(None)은 흔한 상황 — 로그 소음 금지."""
+    with caplog.at_level("WARNING"):
+        score_ae(_p(), _cfg_ae())
+    assert not caplog.records
+
+
+def test_score_ae_one_channel_violation_other_still_scores():
+    """한 채널이 오염돼도 다른 채널은 정상 채점 — 전체 침묵 방지."""
+    assert score_ae(_p(anomaly=float("nan"), drift=0.9), _cfg_ae()) == pytest.approx(20.0)
+
+
+# --- 순수성·누수 ---
+def test_score_ae_pure_no_side_effects():
+    p = _p(anomaly=0.6, drift=0.5)
+    snap = copy.deepcopy(p)
+    r1 = score_ae(p, _cfg_ae())
+    r2 = score_ae(p, _cfg_ae())
+    assert r1 == r2 and p == snap
+
+
+def test_score_ae_ignores_c65_leakage():
+    """누수 가드(1-3) — 예측·실측 C65가 있어도 AE 축은 두 채널만 본다."""
+    p = _p(anomaly=0.1, drift=0.1, predicted_c65=9999.0, actual_c65=9999.0)
+    assert score_ae(p, _cfg_ae()) == pytest.approx(0.0)
+
+
+# --- cfg 오설정 (기동 시점 명시적 실패) ---
+def test_cfg_ae_band_length_mismatch_raises():
+    with pytest.raises(ValueError, match="길이"):
+        _cfg(ae_band_edges=(0.2, 0.5), ae_band_pts=(10.0,))
+
+
+def test_cfg_ae_band_edges_not_sorted_raises():
+    with pytest.raises(ValueError, match="오름차순"):
+        _cfg(ae_band_edges=(0.5, 0.2), ae_band_pts=(10.0, 20.0))
+
+
+def test_cfg_ae_drift_bounds_inverted_raises():
+    with pytest.raises(ValueError, match="ae_drift_lo"):
+        _cfg(ae_drift_lo=0.9, ae_drift_hi=0.3)
