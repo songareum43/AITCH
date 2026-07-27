@@ -57,7 +57,7 @@ python -m src.agent_service.benchmarks.compare_serving_engines \
 
 ```bash
 cd src/agent_service/infra/llm-ec2-experiment
-cp terraform.tfvars.example terraform.tfvars   # 값 채우기 (버킷, allowed_cidr=본인IP/32)
+cp terraform.tfvars.example terraform.tfvars   # 값 채우기 (버킷, allowed_cidrs=[본인IP/32, ...])
 
 terraform init
 terraform plan
@@ -128,9 +128,12 @@ aws ssm start-session --target $(terraform output -raw instance_id) --region ap-
 
 ## 정리 (깔끔한 destroy)
 
-```bash
-terraform destroy
+```powershell
+./teardown_llm.ps1     # 권장 — destroy + .env 를 로컬 Ollama 로 복귀 (idempotent)
 ```
+`terraform destroy` 만 하면 `.env` 의 `AGENT_LLM_BASE_URL` 이 **죽은 EC2 IP를 계속 가리킨다**.
+다음 실행이 거기로 붙어 실패하므로, 정리는 헬퍼로 한다(이미 내려가 있으면 조용히 끝난다).
+
 - 스팟 요청은 `one-time` + `terminate` → 잔여 요청/좀비 인스턴스 없음.
 - 루트 EBS는 종료 시 삭제, 별도 볼륨 없음.
 - IAM 역할/프로필/SG 전부 TF 소유 → 함께 삭제.
@@ -141,5 +144,8 @@ terraform destroy
 - 실험이 끝나면 반드시 `destroy` 또는 콘솔에서 종료. 방치 시 GPU 인스턴스는 비용이 크다.
 
 ## 보안
-- `allowed_cidr`는 반드시 `본인IP/32`로. `0.0.0.0/0`로 11434를 여는 것은 금지(Ollama는 인증이 없다).
+- `allowed_cidrs`는 **개인 IP/32 목록**이다. 둘 이상이 같은 박스에 붙어야 하면(예: 본인 + PM 테스트)
+  한 줄씩 추가한다. `0.0.0.0/0`은 변수 validation 이 거부한다 — Ollama·vLLM 은 인증이 없다.
+- 유동 IP라 **띄울 때마다 확인**할 것: `(Invoke-RestMethod https://checkip.amazonaws.com).Trim()`.
+  IP가 바뀌면 접속만 안 될 뿐 인스턴스는 살아서 과금되므로, "안 붙는다" 싶으면 여기부터 본다.
 - IMDSv2 강제, IAM은 해당 버킷 read-only + SSM 최소 권한.

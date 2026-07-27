@@ -32,6 +32,25 @@ logger = logging.getLogger(__name__)
 
 name = "limit"
 
+# --- few-shot 정답 사례 (라이브러리 §2 — 문서가 단일 소스, 개정 시 문서 먼저) --------
+# 방향 = **확신**(2026-07-23 fewshot3 진단): baseline_aging 44%가 최약, 오답 대부분이 escalate 로
+#   도망(limit 이 너무 물러섬 — recalc stub 로 confidence 구조적 저하). 그래서 "노후 신호가 명확하면
+#   escalate 말고 재설정으로 **확정**하라"를 가르친다. 단 대조쌍 유지(급변은 노후 아님 — 물러섬).
+# 값은 학습용 가공치.
+FEWSHOT_EXAMPLES = """
+[학습 예시 — 판단 보정] 아래는 "입력 상황 → 올바른 리포트"다. 수치를 베끼지 말고 **언제 재설정로 확정하고 언제 물러서는지**를 배워라.
+
+# 예시 A — 기준선 노후 신호 명확 → escalate 말고 재설정으로 **확정**
+입력 요지: 위반이 전부 N3 추세 · 급변/anomaly 없음 · PM 후 1,240장 경과 · TTTM 갭 낮음(분포 자체는 정상) · recalc delta_sigma=0.31(상한 0.5σ 이내)
+올바른 출력: {"method":"sigma","delta_sigma":0.31,"delta_pct":null,"shadow_eval":{"false_alarm_reduction_pct":41.0,"missed_detection":0},"rationale":"① 위반 전부 추세 N3·급변 부재 [SPC] ② PM 후 1,240장 — 정상 상태 이동의 전형 시점 [SPC] ③ 1회 이동 0.31σ (상한 0.5σ 이내) [SPC] ④ TTTM 갭 낮음 — 분포 자체는 정상(노후의 신호) [SPC]","escalate_reason":null,"confidence":0.85}
+
+# 예시 B — 급변·anomaly 동반 → 물러섬(노후 아님)
+입력 요지: N1/CRITICAL 급변 + anomaly_score 동반 상승 · 단일 챔버 국한 · PM 직후(경과 짧음)
+올바른 출력: {"method":"sigma","center_after":null,"delta_sigma":null,"delta_pct":null,"rationale":"① 급변(N1/CRITICAL)+anomaly 동반 — 정상 상태의 완만한 이동이 아님 [SPC] ② PM 직후로 노후 시점도 아님 [SPC] ③ 기준선을 넓히면 진짜 이상을 관리선 안에 숨긴다 — 재설정 대상 아님","escalate_reason":"급변·anomaly 동반 — 기준선 노후가 아니라 장비/공정 이상 의심. 재설정 대상 아님.","confidence":0.3}
+
+⚠️ 핵심: 노후 신호(추세 N3 + PM 경과 + TTTM 갭 낮음)가 **명확하면 escalate 로 넘기지 말고 재설정으로 확정하라** — recalc 섀도가 stub 이어도 그 패턴 근거로 confidence 를 준다(패턴이 곧 근거). 반대로 급변·anomaly 면 노후가 아니니 물러선다.
+"""
+
 # --- 역할 프롬프트 (라이브러리 §2 — 문서가 단일 소스, 개정 시 문서 먼저) ------------
 SYSTEM_PROMPT = (
     """[역할] 기준선(실력치) 노후에 대한 재설정안 리포트를 작성한다.
@@ -62,6 +81,10 @@ SYSTEM_PROMPT = (
 6. recalc 가 null 이면 재설정 수치를 창작하지 말고 escalate_reason 에 사유를 쓴다.
 7. limit_version 은 쓰지 마라 — 코드가 alert 에서 승계한다 (지어내면 B 가 엉뚱한 관리선을 대체한다).
 """
+    # ⚠️ few-shot 배선 OFF (2026-07-23, fewshot2 리그레션): recipe 와 함께 켰더니 시스템 전체가
+    #   과잉 escalate 로 쏠림(baseline_aging 9→15 동반 변화). maintenance 단독 baseline(fewshot3)
+    #   확인 후 recipe 와 분리해 하나씩 재투입. 상수는 아래 보존.
+    # + FEWSHOT_EXAMPLES
     + EVIDENCE_CARD_RULES
     + "\n[JSON 스키마로만 응답]"
 )

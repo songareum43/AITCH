@@ -57,7 +57,8 @@ def fetch_pending(conn) -> list:
         cur.execute(
             """
             SELECT ar.incident_id, i.chamber_id, ar.request_type, ar.selected_option,
-                   ar.requested_at, i.priority_score, i.severity_max
+                   ar.requested_at, i.priority_score, i.severity_max,
+                   ar.original_value
               FROM approval_records ar
               JOIN incidents i ON i.incident_id = ar.incident_id
              WHERE ar.status = 'PENDING'

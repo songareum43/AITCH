@@ -1,21 +1,89 @@
-import { useMemo, useState } from "react";
-import { briefs, incidentsAll, markerProposal, type Incident } from "../../mock/fdc";
-import { APPROVER, modifyGuard, postDecision, type DecisionPayload, type GateResult } from "../../live/api";
+import { useEffect, useMemo, useState } from "react";
+import { briefs, incidentsAll, markerProposal, type Brief, type Incident } from "../../mock/fdc";
+import { APPROVER, fetchPending, modifyGuard, postDecision, type DecisionPayload, type GateResult } from "../../live/api";
 
 /** S4 승인 센터 — TypeBot형 가로 선택지 체인 (정의서 v1.6: 쓰기(resume)는 이 체인에서만) */
 const VERDICT_COLOR: Record<string, string> = {
   equipment_fault: "var(--pink)", process_shift: "var(--mint)",
   baseline_aging: "var(--blue)", escalate: "var(--alarm)",
 };
+const VERDICT_KO: Record<string, string> = {
+  equipment_fault: "진짜 장비 이상", process_shift: "공정 조건 이탈",
+  baseline_aging: "기준선 노후", escalate: "에스컬레이션",
+};
+/** 실 PENDING 행 + Brief 원문(original_value) — 목업 카드 앞에 병합 (P5-2b, 2026-07-24) */
+type LiveInc = Incident & { live?: boolean; ov?: any };
 
 export default function ApprovalsScreen({ initialId }: { initialId: string | null }) {
-  const open = useMemo(
-    () => incidentsAll.filter((i) => ["pending", "analyzing", "reopen"].includes(i.status)),
-    [],
+  // P5-2b — 진짜 PENDING 병합: 5초 폴링, 실카드는 목업 앞에 (목업 유지 = 시연 안전망)
+  const [liveRows, setLiveRows] = useState<any[]>([]);
+  const refreshPending = async () => {
+    const rows = await fetchPending();
+    if (rows) setLiveRows(rows as any[]);
+  };
+  useEffect(() => {
+    refreshPending();
+    const t = setInterval(refreshPending, 5000);
+    return () => clearInterval(t);
+  }, []);
+
+  const liveIncidents = useMemo<LiveInc[]>(() => liveRows.map((r) => {
+    const ov = r.original_value ?? {};
+    const sup = ov?.brief?.supervisor_recommendation ?? {};
+    const ageMin = r.requested_at
+      ? Math.max(0, Math.round((Date.now() - new Date(r.requested_at).getTime()) / 60000)) : 0;
+    return {
+      id: r.incident_id,
+      chamber: String(r.chamber_id ?? "").replace(/^SIM_?CH_?/, "CH") || "—",
+      sev: String(r.severity_max ?? "").toUpperCase() === "CRITICAL" ? "critical" : "warning",
+      title: sup.reason
+        ?? (ov.verdict ? `${VERDICT_KO[ov.verdict] ?? ov.verdict} — 승인 대기`
+                       : `승인 대기 · ${r.selected_option ?? "리포트 수합 중"}`),
+      alarms: 0, ageMin, status: "pending" as const, owner: null,
+      score: Math.round(ov?.context_score ?? ov?.brief?.context_score ?? r.priority_score ?? 0),  // 표시=Context Score (priority는 정렬용)
+      live: true, ov,
+    } as LiveInc;
+  }), [liveRows]);
+
+  const open = useMemo<LiveInc[]>(
+    () => [...liveIncidents,
+           ...incidentsAll.filter((i) => ["pending", "analyzing", "reopen"].includes(i.status))],
+    [liveIncidents],
   );
   const [selId, setSelId] = useState(initialId ?? open[0]?.id ?? "");
-  const inc: Incident | undefined = open.find((i) => i.id === selId);
-  const brief = briefs[selId];
+  const inc: LiveInc | undefined = open.find((i) => i.id === selId);
+
+  // 실 Brief — original_value의 Brief 원문에서 변환 (없으면 목업 briefs 폴백)
+  const liveBrief: Brief | undefined = useMemo(() => {
+    const raw = inc?.ov?.brief;
+    const ov = inc?.ov;
+    if (!raw?.supervisor_recommendation) return undefined;
+    const sup = raw.supervisor_recommendation ?? {};
+    const po = raw.parallel_options ?? {};
+    const pick = (k: string) => po[`${k}_option`] ?? {};
+    const selKeyRaw = String(sup.selected ?? ov?.selected_option ?? "").replace("_option", "");
+    const selKey = (["recipe", "limit", "manual"].includes(selKeyRaw) ? selKeyRaw : "limit") as Brief["recommended"];
+    const selOpt = pick(selKey);
+    const T: Record<string, string> = { limit: "실력치 재설정", recipe: "Recipe 튜닝", manual: "정비" };
+    const v = String(ov?.verdict ?? sup.verdict ?? "baseline_aging");
+    return {
+      verdict: v as Brief["verdict"],
+      verdictKo: VERDICT_KO[v] ?? v,
+      reason: sup.reason ?? "—",
+      confidence: Number(sup.confidence ?? 0),
+      evidence: (selOpt.evidence ?? sup.evidence ?? []).slice(0, 3),
+      counter: selOpt.counter_evidence ?? sup.counter_evidence ?? "—",
+      recommended: selKey,
+      options: (["limit", "recipe", "manual"] as const).map((k) => ({
+        key: k, title: T[k], action: pick(k).action ?? "-",
+        feasibility: pick(k).confidence != null ? `conf ${Number(pick(k).confidence).toFixed(2)}` : "—",
+        confidence: Number(pick(k).confidence ?? 0),
+        rejected: pick(k).rejected_because,
+      })),
+      dispo: { held: 0, rec: "RELEASE", reason: "—" },
+    };
+  }, [inc]);
+  const brief = liveBrief ?? briefs[selId];
   // SYSTEM 제안 트랙 (프라이어 마커 개정 — 모델 갱신 원칙 4호 준용, 승인 경유)
   const isProposal = selId === markerProposal.id;
   const P = markerProposal;
@@ -42,9 +110,11 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
     const payload: DecisionPayload = { action: decision as DecisionPayload["action"], ...APPROVER };
     if (decision === "modify") payload.modified_value = modVal.trim();
     if (decision === "reject") { payload.reason = reason.trim(); payload.reanalyze = reanalyze; }
-    setGate(await postDecision(selId, payload));
+    const g = await postDecision(selId, payload);
+    setGate(g);
     setDone(true);
     setBusy(false);
+    if (g.live) refreshPending();   // 실승인 성공 → PENDING 해소분 즉시 반영 (카드 소멸)
   };
 
   return (
@@ -64,7 +134,8 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
             <button key={i.id} className={"cinc" + (i.id === selId ? " on" : "")} onClick={() => pick(i.id)}>
               <span className={"qtick " + (i.sev === "critical" ? "crit" : "warn")} />
               <span className="tt">{i.title}</span>
-              <span className="ss num">{i.chamber} · score {i.score}{i.regime ? " · REGIME" : ""}</span>
+              <span className="ss num">{i.chamber} · score {i.score}
+                {(i as LiveInc).live ? " · ● LIVE" : ""}{i.regime ? " · REGIME" : ""}</span>
             </button>
           ))}
           {/* SYSTEM 제안 — 자동 개정 금지, 승인 경유 (원칙 4호). 원장 임계 충족 시 자동 생성 */}
