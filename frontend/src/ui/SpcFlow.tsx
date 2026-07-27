@@ -10,6 +10,9 @@ const AXIS_Y = yOf(0);
 // 차트 블록(0~X_MAX)을 카드 중앙에 — 남는 여백을 좌우로 균등 분배
 const PAD_L = (W - X_MAX) / 2;
 
+// F2 마커 색 — 승인(관리선 갱신) 이벤트. 위반(핑크)·측정(파랑)과 구분되는 앰버
+const MARKER = "#e8a33d";
+
 function smoothPath(p: [number, number][]): string {
   if (p.length < 2) return "";
   let d = `M ${p[0][0]},${p[0][1]}`;
@@ -28,7 +31,8 @@ function smoothPath(p: [number, number][]): string {
 const halo = { paintOrder: "stroke" as const, stroke: "var(--card)", strokeWidth: 3 };
 
 /** AURA 플로우 문법 SPC 차트 — 주시 센서 기본 + 센서 칩 전환.
- *  파랑=측정 σ(append-only, 과거 동결), 핑크 점선=UCL +3σ, 핑크 해치=Nelson 위반 구간 */
+ *  파랑=측정 σ(append-only, 과거 동결), 핑크 점선=UCL +3σ, 핑크 해치=Nelson 위반 구간.
+ *  W6-①: raw 실피드 센서는 RAW 배지 + F3 관리선 버전 칩 + F2 승인 마커(앰버 수직선). */
 export default function SpcFlow({ v, onExpand }: { v: LiveChamberView; onExpand?: () => void }) {
   const ch = v.ch;
   const watch = watchOf(ch);
@@ -59,6 +63,10 @@ export default function SpcFlow({ v, onExpand }: { v: LiveChamberView; onExpand?
         eng: data.headEng ?? "—",
       }
     : undefined;
+
+  // 관리선 y — σ 매핑에서 파생 (곡선과 같은 자로 잰다). W6-①: 양측(UCL·LCL) 표시
+  const uclY = yOf(3);
+  const lclY = yOf(-3);
 
   return (
     <div className="card flow">
@@ -96,6 +104,11 @@ export default function SpcFlow({ v, onExpand }: { v: LiveChamberView; onExpand?
           <span className="lgi"><i className="swf" />MEASURED σ</span>
           <span className="lgi"><i className="swd" />UCL +3σ</span>
           <span className="lgi"><i className="sww" />NELSON WINDOW</span>
+          {data.real && (
+            <span className="lgi" style={{ color: MARKER }} title="fdc.raw 실데이터 곡선 (settled 평균 · 현행 관리선 σ)">
+              ● RAW
+            </span>
+          )}
         </div>
         {onExpand && (
           <button className="ex exabs" aria-label="센서 상세 (S2)" title="센서 상세 — SPC Charts" onClick={onExpand}>
@@ -148,15 +161,28 @@ export default function SpcFlow({ v, onExpand }: { v: LiveChamberView; onExpand?
           <text x="5" y={AXIS_Y + 11} fill="var(--faint)" fontSize="8.5" fontFamily="monospace" style={halo}>0σ</text>
           <text x={X_MAX} y={AXIS_Y + 11} textAnchor="end" fill="var(--faint)" fontSize="8.5" fontFamily="monospace" style={halo}>WAFER →</text>
 
-          <line x1="0" y1={ch.ucl} x2={X_MAX} y2={ch.ucl} stroke="var(--pink)" strokeWidth="1.6" strokeDasharray="6 5" />
+          <line x1="0" y1={uclY} x2={X_MAX} y2={uclY} stroke="var(--pink)" strokeWidth="1.6" strokeDasharray="6 5" />
           <path d={bl} fill="none" stroke="var(--trace)" strokeWidth="2.6" strokeLinecap="round" />
-          <text x="8" y={ch.ucl - 5} fill="var(--pink)" fontSize="9" fontWeight="600" fontFamily="monospace" style={halo}>UCL +3σ</text>
+          <text x="8" y={uclY - 5} fill="var(--pink)" fontSize="9" fontWeight="600" fontFamily="monospace" style={halo}>UCL +3σ</text>
           {/* UCL 선 바로 아래 — 공학단위 임계치 */}
           {data.uclEng && (
-            <text x="8" y={ch.ucl + 13} fill="var(--pink)" fontSize="8.5" fontWeight="600" fontFamily="monospace" style={halo}>
+            <text x="8" y={uclY + 13} fill="var(--pink)" fontSize="8.5" fontWeight="600" fontFamily="monospace" style={halo}>
               {data.uclEng}
             </text>
           )}
+          {/* LCL −3σ — 관리선은 양측 (W6-①: 음수 σ 실데이터 대응) */}
+          <line x1="0" y1={lclY} x2={X_MAX} y2={lclY} stroke="var(--pink)" strokeWidth="1.2" strokeDasharray="6 5" opacity=".75" />
+          <text x="8" y={lclY + 12} fill="var(--pink)" fontSize="9" fontWeight="600" fontFamily="monospace" style={halo}>LCL -3σ</text>
+
+          {/* F2 — 승인(관리선 갱신) 마커: 승인 순간의 wafer 위치에 앰버 수직선 + 버전 라벨 */}
+          {(data.markers ?? []).map((m) => (
+            <g key={`${m.x}-${m.label}`}>
+              <line x1={m.x} y1="14" x2={m.x} y2={H - 2} stroke={MARKER} strokeWidth="1.6" strokeDasharray="2 3" />
+              <text x={m.x + 4} y="22" fill={MARKER} fontSize="8.5" fontWeight="600" fontFamily="monospace" style={halo}>
+                LIMIT {m.label}
+              </text>
+            </g>
+          ))}
 
           {peak ? (
             <circle cx={peak.x} cy={peak.y} r="5" fill="var(--card)" stroke="var(--trace)" strokeWidth="3" />
@@ -169,7 +195,7 @@ export default function SpcFlow({ v, onExpand }: { v: LiveChamberView; onExpand?
         </svg>
       </div>
       <div className="ftarget num" style={{ textAlign: "right", padding: "0 18px 12px" }}>
-        {sel} · {spcSuffix} · LIMIT {ch.limitVer}
+        {sel} · {spcSuffix} · LIMIT {data.limitVer ?? ch.limitVer}{data.real ? " · RAW LIVE" : ""}
       </div>
     </div>
   );

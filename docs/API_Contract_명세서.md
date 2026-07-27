@@ -77,6 +77,7 @@ fdc.actual        ← 시뮬레이터 발행 (label_delay 경과 후) · A, A-si
 팀원 C: consumer-group-agent        → fdc.alert  (통합 Agent Service 1개 — 내부에서 tool 3종 병렬 실행, v4.5)
 PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드)
 Dashboard(GW): consumer-group-dashboard → fdc.prediction  (읽기 전용 링버퍼 — S1 실배선 P5-4. 무커밋·earliest 재생: 재기동 시 토픽 재생 후 최근 N만 유지. 스키마 소비만 — 필드 변경 없음, 2026-07-22 등재)
+Dashboard(GW): consumer-group-dashboard-raw → fdc.raw  (읽기 전용 링버퍼 — S1 센서 실곡선 W6-①. wafer 단위 settled 집계 → 현행 관리선 σ 환산(대표 스텝 **고정** 규칙: PREFER 4 → 없으면 최소 스텝. wafer마다 재선택 안 함 — 스텝 혼합 방지. 대표 스텝 표본 없으면 sig 생략·eng only). 무커밋·latest: raw는 row 물량이 커서 재생 없이 접속 이후만 소비 — 재기동 시 이력 리셋(대시보드 최근 창 특성). 스키마 소비만 — 필드 변경 없음, 2026-07-27 등재)
 ```
 
 > v4.2의 "C와 D가 다른 Consumer Group" 규칙은 폐기 — 통합 Agent Service가 한 번 수신해 내부에서 **논리적 Agent(tool) 3종(Recipe·실력치·정비 — v4.5)**을 병렬 실행한다 (헌법 1-2의 병렬성은 서비스 내부에서 보장. ~~2종~~은 v4.4 잔재).
