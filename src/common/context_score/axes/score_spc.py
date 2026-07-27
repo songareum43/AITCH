@@ -21,6 +21,9 @@ from src.common.context_score.config import ContextScoreConfig
 
 logger = logging.getLogger(__name__)
 
+# 부록B 3-2 — 미등록 rule_id 최초 1회만 warning(이후 debug). 로그 전용 캐시라 반환값은 순수 불변.
+_WARNED_UNKNOWN_RULES: set = set()
+
 
 def _stream_key(v: dict) -> tuple:
     """스트림 식별 = (챔버×recipe×step×sensor_window×센서) — control_limits 유니크 키(넬슨 §1)."""
@@ -35,7 +38,11 @@ def _exceedance_sigma(v: dict, cfg: ContextScoreConfig) -> float:
     UCL−LCL ≤ 0(퇴화·flat)이면 0 반환(ZeroDivision 회피) — 호출부에서 e3만 0이 되고 e1은 유지.
     분위수 그룹은 밴드가 σ 기반이 아니나 밴드폭 대비라 단조성은 유지(엔진 sigma_ref 동일 한계).
     """
-    ucl, lcl, cur = v["control_limit_upper"], v["control_limit_lower"], v["current_value"]
+    ucl, lcl, cur = (v.get("control_limit_upper"), v.get("control_limit_lower"),
+                     v.get("current_value"))
+    if ucl is None or lcl is None or cur is None:   # 계약 위반 dict(키 결측) → 해당 위반만 e3=0(부록B 1-2②)
+        logger.warning("score_spc: 위반 dict 관리선/현재값 키 결측 → e3=0 (rule_id=%r)", v.get("rule_id"))
+        return 0.0
     band = ucl - lcl
     if band <= 0:
         return 0.0
@@ -46,10 +53,15 @@ def _exceedance_sigma(v: dict, cfg: ContextScoreConfig) -> float:
 
 def _stream_score(vs: list, cfg: ContextScoreConfig) -> float:
     """단일 스트림 위반들 → e1(대표 룰점) + e3(최대 초과σ×배점). e2=0(v0 보류)."""
-    for v in vs:                                    # 미등록 rule_id는 0점 — 조용히 삼키지 말고 경고
-        if v["rule_id"] not in cfg.rule_base:
-            logger.warning("score_spc: 미등록 rule_id=%s → 기본점 0 (params rule_base 확인)", v["rule_id"])
-    e1 = max(cfg.rule_base.get(v["rule_id"], 0.0) for v in vs)
+    for v in vs:                                    # 미등록/결측 rule_id는 0점 — 조용히 삼키지 말고 경고
+        rid = v.get("rule_id")                      # 부록B 1-2② — 직접 인덱싱 대신 .get(결측 무크래시)
+        if rid not in cfg.rule_base:
+            if rid not in _WARNED_UNKNOWN_RULES:    # 부록B 3-2 — 최초 1회만 warning(이후 debug, 로그 스팸 방지)
+                _WARNED_UNKNOWN_RULES.add(rid)
+                logger.warning("score_spc: 미등록 rule_id=%r → 기본점 0 (params rule_base 확인)", rid)
+            else:
+                logger.debug("score_spc: 미등록 rule_id=%r → 기본점 0", rid)
+    e1 = max(cfg.rule_base.get(v.get("rule_id"), 0.0) for v in vs)
     e3 = cfg.size_per_sigma * max(_exceedance_sigma(v, cfg) for v in vs)
     return e1 + e3                                  # e2(지속성) = 0 (스펙 결정1)
 

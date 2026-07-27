@@ -245,3 +245,16 @@ def test_score_pred_ignores_actual_c65_leakage():
     """누수 가드 — 실측 C65 유사 키가 있어도 무시, predicted_c65만 사용 (1-3)."""
     p = {"predicted_c65": 1450.0, "actual_c65": 9999.0, "c65": 9999.0, "p95_threshold": 1500.0}
     assert score_pred(p, _cfg_pred()) == 0.0   # predicted 1450 ≤ P95 → 0 (actual 무시)
+
+
+# ── 부록B 1-2② — 위반 dict 키 결측 total-function 가드 (라이브 전 사전수정) ──
+def test_score_spc_missing_limit_keys_no_crash():
+    """관리선/현재값 키 결측 위반 → KeyError 없이 e3=0(기본점만). wafer 전체 alert 안 죽음."""
+    v = {"rule_id": "N1", "sensor_id": "C11"}       # control_limit_*·current_value 없음
+    assert score_spc([v], _cfg()) == pytest.approx(10.0)   # e1(N1)=10 + e3=0
+
+
+def test_score_spc_missing_rule_id_no_crash():
+    """rule_id 결측도 무크래시 — 기본점 0(미등록 취급)."""
+    v = {"current_value": 100.0, "control_limit_upper": 110.0, "control_limit_lower": 90.0}
+    assert score_spc([v], _cfg()) == pytest.approx(0.0)
