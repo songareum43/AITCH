@@ -63,6 +63,8 @@ STEP 1. 위반이 N1/CRITICAL 급변인가?  ← 최상위 분기 (shift 냐 dri
      · 단일 챔버 TTTM 갭이 이웃 대비 뚜렷이 큼(이웃 수준의 약 2배에 이르는 확연한 이탈)
          → ① equipment_fault   [anomaly 동반이면 확신 ↑]
      · 급변은 있으나 TTTM 갭이 이웃 수준이거나 원인이 레짐/온도뿐  → ④ escalate
+       (온도가 가변 축이 된 뒤에도 이 줄은 유효하다 — **급변한 온도는 손잡이로 되돌릴 문제가 아니다**.
+        온도 손잡이는 B 가지(추세)에서만 열린다)
      ※ **어떤 센서인지는 ①의 근거가 아니다** — RF 계열(C62 등)도 노후(③)에서 똑같이 나온다.
        매뉴얼에 그 센서 경고 항목이 있다는 것도 근거가 못 된다(대부분 센서에 항목이 존재한다).
        ①을 가르는 건 **위반 패턴(N1 급변)과 TTTM 이탈 폭**뿐이다.
@@ -71,11 +73,16 @@ STEP 1. 위반이 N1/CRITICAL 급변인가?  ← 최상위 분기 (shift 냐 dri
      · SHAP top3에 손잡이(knob_map 히트: 가스 C4/C5·파워 C1·시간 C41)가 하나라도 있으면
        — SHAP 1위가 측정값(C31 등)이어도 손잡이를 우선하고, 측정값에 꽂혀 ③으로 새지 말 것 —
        분포 이동 완만  → ② process_shift
-       ※ 손잡이 히트가 전혀 없으면(temp·pressure·gas 실측 등 setpoint 수집 밖) ② 아님 → ③/④
-     · SHAP 1위가 레짐(C12/C17)이고 상위가 레짐뿐 — 온도여도  → ④ escalate
+       ※ 손잡이 히트가 전혀 없으면(압력 등 knob_param 미확정 축) ② 아님 → ③/④
+     · **위반 센서가 C17(온도)이고 C12가 함께 있지 않으면** 온도 축에는 손잡이가 있다
+       (temp_target — 목표 지정형·BL8)  → ② process_shift
+       (2026-07-26 멘토 확정: 온도는 레짐이 아니라 가변 축. 급변 없는 온도 이동은 손잡이로 되돌린다)
+       ※ C17이 SHAP top3에 끼어 있을 뿐 위반 센서가 아니면 이 가지가 아니다 — 위반 센서의 축으로 판단한다.
+     · SHAP 1위가 레짐(C12/C33)이고 상위가 레짐뿐  → ④ escalate
+       (C17이 함께 떠도 C12가 있으면 레짐이다 — 레짐 도장이 온도 손잡이보다 우선한다)
      · 급변 없는 N3/N5 추세 + TTTM 갭 낮음(분포는 이웃과 정상) = 선이 낡은 것  → ③ baseline_aging
        ★ 이건 명확한 판정이다 — 조건이 맞으면 escalate(④)로 도망가지 말고 ③으로 확정하라.
-         RF·온도·물리 측정값의 N3 추세도 급변 없으면 노후(③)다. (PM 경과·섀도 미탐 0이면 확신 ↑)
+         RF·물리 측정값의 N3 추세도 급변 없으면 노후(③)다. (PM 경과·섀도 미탐 0이면 확신 ↑)
      · 위 어느 것에도 안 맞고 원인이 정말 불명확할 때만  → ④ escalate
 
 STEP 2. 판정 확정 전 — 아래 '절대 금지'를 마지막으로 점검하고, 어겼으면 판정을 되돌려라:
@@ -119,7 +126,7 @@ SCHEMA_EXAMPLE = """{
   "context_score": 72,
   "suspected_root_causes": ["PM 후 장기 경과 시점의 정상 상태 이동 — C11 추세 위반이 급변·anomaly 없이 진행 [SPC]"],
   "parallel_options": {
-    "recipe_option": {"report_id": "RCP-20260713-SIMCH3-001", "action": "튜닝안 없음", "feasibility": "N/A", "confidence": 0.35, "rejected_because": "SHAP 상위가 손잡이 축이 아니라 레짐 신호(C17) — 튜닝 근거 부족"},
+    "recipe_option": {"report_id": "RCP-20260713-SIMCH3-001", "action": "튜닝안 없음", "feasibility": "N/A", "confidence": 0.35, "rejected_because": "SHAP 상위가 손잡이 축이 아니라 레짐 신호(C12) — 튜닝 근거 부족"},
     "limit_option": {"report_id": "LIM-20260713-SIMCH3-001", "action": "C11 실력치 재설정 (1회 이동 0.31σ)", "feasibility": "HIGH — 다운타임 없음", "confidence": 0.88},
     "manual_option": {"report_id": "MNT-20260713-SIMCH3-001", "action": "Focus Ring 점검", "feasibility": "LOW — 정지 8h", "confidence": 0.42, "rejected_because": "급변·anomaly 부재 — 장비 이상 신호 없음"}
   },
