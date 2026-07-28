@@ -1240,9 +1240,12 @@ from src.agent_b_spc.nelson_engine import Point as _Point
 _GKC = ("SIM_CH_1", "C6_0", 4, "settled", "C11")
 
 
-def _pcfg(seasoning_loud=2):
+def _pcfg(seasoning_loud=2, W=200, M=2, settle_min=600):
+    # B6-3-e settle 필드 — 기본 W=200으로 c 테스트는 폴백 종료(floor 미도달=현행). 조기정착 테스트만 작은 W.
     return ProvisionalConfig(provisional_k=5.0, seasoning_quiet=1,
-                             seasoning_loud=seasoning_loud, k_sigma=3.0)
+                             seasoning_loud=seasoning_loud, k_sigma=3.0,
+                             settle_window_wafers=W, settle_consecutive_m=M,
+                             settle_min_wafers=settle_min, settle_block_min_fill=0.5, deadband_k_se=2.0)
 
 
 def _ecfg(seasoning_loud=2, rolling_window_n=3, min_establishment_wafers=2,
@@ -1989,3 +1992,45 @@ def test_b63d_edge_restart_empty_buffer_skips_snapshot_y():
     finally:
         _e2e_clean(engine)
         engine.dispose()
+
+
+# ── B6-3-e: c settled_at 배선 (조기 정착 컷오프) ─────────────────────────────
+def test_c_settled_cutoff_helper():
+    """_settled_cutoff — 신호 전=seasoning_loud 폴백 / 신호 후=settled_at."""
+    c, _ = _cons_prov(sl=1000, rw=10)
+    assert c._settled_cutoff("SIM_CH_1") == 1000            # 폴백(현행)
+    c._settled_at["SIM_CH_1"] = 600
+    assert c._settled_cutoff("SIM_CH_1") == 600             # 조기 정착 컷오프
+
+
+def test_c_fallback_stores_settled_at_converged_false():
+    """상한 폴백 정착 → settled_at=boundary 저장·converged=False(미수렴 경고 기록)."""
+    c, prov = _cons_prov(sl=2, rw=10)
+    c._drive_provisional("SIM_CH_1", "W0", 3, _pts(100, "W0"))   # 베이스라인
+    c._drive_provisional("SIM_CH_1", "W1", 4, _pts(100, "W1"))   # PM↑ → PHASE_0
+    prov.on_qual_verdict("SIM_CH_1", "loud")                     # → PHASE_1
+    for i in range(2, 6):
+        c._drive_provisional("SIM_CH_1", f"W{i}", 4, _pts(100, f"W{i}"))
+    assert c._settled_at["SIM_CH_1"] == 2 and c._converged["SIM_CH_1"] is False
+    assert c._settled_cutoff("SIM_CH_1") == 2
+
+
+def test_c_early_settle_converged_integration():
+    """③ 조기 σ-수렴 정착(c 통합) — 상수 수렴 → converged=True·settled_at<boundary·조기 컷오프.
+
+    _prov2와 달리 limits+whitelist 주입(σ_ref 스냅샷 성립)·작은 W로 조기 정착을 라이브 구동으로 검증.
+    """
+    firm = {_GKC: {"center": 100.0, "sigma": 10.0, "ucl": 130.0, "lcl": 70.0,
+                   "method": "sigma", "limit_version": "v1"}}
+    prov = ProvisionalMode(_pcfg(seasoning_loud=1000, W=4, M=2, settle_min=0),
+                           limits=firm, writer=_FakeProvWriter(), reload_fn=lambda: None,
+                           tttm=_FakeTTTM(), persist=None, whitelist={_GKC})
+    c, _ = _make([], provisional=prov, establish_cfg=_ecfg(1000, 10, 2))
+    c._drive_provisional("SIM_CH_1", "W0", 3, _pts(100, "W0"))       # 베이스라인
+    c._drive_provisional("SIM_CH_1", "W1", 4, _pts(100, "W1"))       # PM↑ → PHASE_0
+    prov.on_qual_verdict("SIM_CH_1", "loud")                         # → PHASE_1 + firm σ_ref 스냅샷
+    for i in range(2, 20):
+        c._drive_provisional("SIM_CH_1", f"W{i}", 4, _pts(100, f"W{i}"))  # 상수 수렴
+    assert c._converged.get("SIM_CH_1") is True                     # σ 수렴 조기 정착
+    assert 0 < c._settled_at["SIM_CH_1"] < 1000                     # boundary(1000) 전 조기
+    assert c._settled_cutoff("SIM_CH_1") == c._settled_at["SIM_CH_1"]  # 버퍼 컷오프=조기 시점

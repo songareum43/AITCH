@@ -156,6 +156,7 @@ CREATE TABLE IF NOT EXISTS limit_corrections (
     delta_pct       FLOAT,
     delta_sigma     FLOAT,                          -- 이동량 σ 단위 (2026-07-16 추가 — B4-3, 헌법 3-2 ALTER ADD): 재산정 시점 σ로 환산 저장(B 엔진 산출값), 사이클 누적 = Σ delta_sigma ≤ A3 1.0σ. delta_pct(%)는 그룹별 σ/center 환산율이 달라 사후 역산 불가(σ_ref 미보존·분위수 그룹은 σ 부재) — "트립미터에 km·마일 혼재" 문제
     trigger_type    VARCHAR(16)   NOT NULL DEFAULT 'incident',  -- incident / qual / periodic (정기 자동 리캘리브레이션 — 멘토 확인)
+    settle_converged BOOLEAN,                        -- B6-3-e (2026-07-26, 헌법 3-2 ALTER ADD): incident 재수립 제안의 Phase 1 정착이 σ-수렴(TRUE)인지 상한 1,000 폴백(FALSE=미수렴)인지. 승인자(R9) 경고용. periodic/qual 등 비-재수립은 NULL. ⚠️우리 repo 선반영 — 팀 dev PR 대기(y_thresholds 방식)
     calc_window_n   SMALLINT,                       -- rolling window 표본 수 (mean ± 3σ 산식, EWMA 폐기)
     status          VARCHAR(16)   NOT NULL DEFAULT 'PROPOSED',
     shadow_false_alarm_reduction_pct FLOAT,        -- 섀도 = 승인 전 소급 채점 (직전 이력 30장 재적용, drift 재설정·상한 초과만 — Phase 2 신규 수립은 NULL. A5 11차 2026-07-22, 컬럼명 유지 = 헌법 3-2)

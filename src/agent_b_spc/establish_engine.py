@@ -117,8 +117,11 @@ def establish_group(group_key, settled_values, current, cfg: EstablishConfig) ->
                           new_sigma=new["sigma"], status=STATUS_PROPOSED)
 
 
-def select_establishment_sample(buffered_wafers, cfg: EstablishConfig):
-    """정착 표본 1벌 선택 — A7 과도 1,000 제외 + 최근 N=500, 부족하면 None(하한 가드).
+def select_establishment_sample(buffered_wafers, cfg: EstablishConfig, settled_at=None):
+    """정착 표본 1벌 선택 — 과도 컷오프 제외 + 최근 N=500, 부족하면 None(하한 가드).
+
+    **컷오프 = `settled_at` (B6-3-e)**: a의 σ-수렴 정착이 정한 표본 컷오프 기준점. 미전달이면
+    `cfg.seasoning_loud`(고정 1,000 — 현행 바이트 동일). 조기 정착(예: 600)이면 601부터 표본.
 
     **하한 가드 = 대기 메커니즘(Review1)**: a가 정착 1,000에 PHASE2_SIGNAL을 쏜 직후엔
     post-1,000 wafer가 0장 → 1,001~1,500이 쌓일 때까지 **None을 반환(패키지 미생성)**,
@@ -128,7 +131,8 @@ def select_establishment_sample(buffered_wafers, cfg: EstablishConfig):
     `buffered_wafers`는 c가 **도착 순서**로 주입 → `[-rolling_window_n:]`이 최근 N장.
     반환은 `{group_key: [values]}`(establish_group·rebase가 소비). 정착 없으면 None.
     """
-    settled = [w for w in buffered_wafers if w.post_pm_count > cfg.seasoning_loud]
+    cutoff = cfg.seasoning_loud if settled_at is None else settled_at
+    settled = [w for w in buffered_wafers if w.post_pm_count > cutoff]
     if len(settled) < cfg.min_establishment_wafers:
         return None                                       # 부족 → 대기(c 재호출)
     recent = settled[-cfg.rolling_window_n:]               # 최근 N장(도착순 가정)

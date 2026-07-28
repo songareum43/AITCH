@@ -80,12 +80,12 @@ _INSERT_CORRECTION = text(
     INSERT INTO limit_corrections
       (correction_id, chamber_id, recipe_id, step, sensor_window, sensor_id,
        limit_version_before, limit_version_after, center_before, center_after,
-       ucl_after, lcl_after, delta_pct, delta_sigma, trigger_type, calc_window_n,
-       status, effective_from)
+       ucl_after, lcl_after, delta_pct, delta_sigma, trigger_type, settle_converged,
+       calc_window_n, status, effective_from)
     VALUES
       (:correction_id, :ch, :rc, :st, :win, :sn, :vb, :va, :center_before, :center_after,
-       :ucl_after, :lcl_after, :delta_pct, :delta_sigma, :trigger_type, :calc_window_n,
-       :status, :effective_from)
+       :ucl_after, :lcl_after, :delta_pct, :delta_sigma, :trigger_type, :settle_converged,
+       :calc_window_n, :status, :effective_from)
     """
 )
 
@@ -109,8 +109,12 @@ def _delta_pct(center_before, center_after):
     return (center_after - center_before) / center_before * 100.0
 
 
-def _insert_correction(conn, proposal, cur, status, version_after, now):
-    """limit_corrections 1행 INSERT. correction_id 경합 시 SAVEPOINT 안에서 +1 재시도(H-B)."""
+def _insert_correction(conn, proposal, cur, status, version_after, now, settle_converged=None):
+    """limit_corrections 1행 INSERT. correction_id 경합 시 SAVEPOINT 안에서 +1 재시도(H-B).
+
+    `settle_converged`(B6-3-e): incident 재수립 제안의 정착이 σ-수렴(True)/상한 폴백(False)인지.
+    비-재수립 경로는 None(NULL) — 기본값이라 기존 호출부 무변경.
+    """
     ch = proposal.group_key[0]
     date = now.strftime("%Y%m%d")
     date_like = f"LIM-{date}-%"
@@ -121,6 +125,7 @@ def _insert_correction(conn, proposal, cur, status, version_after, now):
         "ucl_after": proposal.new_ucl, "lcl_after": proposal.new_lcl,
         "delta_pct": _delta_pct(cur["center"], proposal.new_center),
         "delta_sigma": proposal.delta_sigma, "trigger_type": proposal.trigger_type,  # 결정5(B6-3-b)
+        "settle_converged": settle_converged,        # B6-3-e — 미수렴 폴백 경고(NULL=비-재수립)
         "calc_window_n": proposal.n_used, "status": status, "effective_from": now,
     }
     for _ in range(_SEQ_MAX_RETRY):
@@ -177,11 +182,12 @@ def apply_auto(conn, proposal) -> None:
                 proposal.new_center, sigma_before, proposal.new_sigma, band_ratio, proposal.delta_sigma)
 
 
-def record_proposed(conn, proposal) -> None:
+def record_proposed(conn, proposal, settle_converged=None) -> None:
     """승인대기 케이스: limit_corrections status=PROPOSED 1행만. control_limits 불변 (M6).
 
     감사 추적(헌법 1-1 ⓑ) + 승인 게이트(B5-1)가 읽을 DB 소스. center_after 등엔 제안값을
     채우되 관리선은 승인 후에야 바뀐다. 전이(PROPOSED→APPROVED_APPLIED/REJECTED)는 B5-1.
+    `settle_converged`(B6-3-e): Phase 2 재수립 제안의 정착 수렴 여부(미수렴 폴백 경고, NULL=비-재수립).
     """
     if proposal.decision != "needs_approval":
         logger.warning("record_proposed: decision=%s (needs_approval 아님) — 쓰기 생략 %s",
@@ -193,4 +199,4 @@ def record_proposed(conn, proposal) -> None:
         return
     now = datetime.now(timezone.utc)
     # version_after=None — 아직 적용 안 함(control_limits 불변)
-    _insert_correction(conn, proposal, cur, STATUS_PROPOSED, None, now)
+    _insert_correction(conn, proposal, cur, STATUS_PROPOSED, None, now, settle_converged)
