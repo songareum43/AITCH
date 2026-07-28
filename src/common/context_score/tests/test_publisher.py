@@ -597,3 +597,127 @@ def test_alert_parses_when_prediction_and_tttm_missing():
     m = AlertModel.model_validate(
         build_alert(_joined(tttm=None, prediction=None), 0, "ALERT-20260728-SIMCH1-0002"))
     assert m.tttm.reference == "fleet_median" and m.prediction_context.predicted_c65 == 0.0
+
+
+# ── 실 Postgres 통합 — 운영 채번 SQL 검증 ────────────────────────────────────
+# `_NEXT_ALERT_SEQ` 는 Postgres 전용 문법(`SUBSTRING(x FROM 정규식)`)이라 sqlite 로는
+# 실행 자체가 안 된다. 위 단위 테스트들은 fake conn·대체 구현으로 **포맷과 의미**만 보므로,
+# SQL 문자열 자체(컬럼명·정규식·CAST)는 여기서만 검증된다. DB 없으면 skip(리포 관례).
+_PROBE_TIMEOUT_SEC = 2      # 헌법 6-1 — DB 미기동 시 오래 매달리지 않게 짧게 바운드
+
+
+def _db_available() -> bool:
+    """`DATABASE_URL` 짧은 타임아웃 프로브. 미설정·미기동 등 어떤 예외든 False(skip 판정)."""
+    try:
+        import os
+
+        url = os.environ.get("DATABASE_URL")
+        if not url:
+            return False
+        probe = create_engine(url, connect_args={"connect_timeout": _PROBE_TIMEOUT_SEC})
+        try:
+            probe.connect().close()
+        finally:
+            probe.dispose()
+        return True
+    except Exception:       # noqa: BLE001 — 원인 불문 skip
+        return False
+
+
+pg_only = pytest.mark.skipif(not _db_available(), reason="DATABASE_URL 미접속 — 통합테스트 skip")
+
+
+@pytest.fixture()
+def pg_engine():
+    """실 Postgres 엔진 + spc_violations 정리(테스트 격리)."""
+    import os
+
+    eng = create_engine(os.environ["DATABASE_URL"])
+    with eng.begin() as conn:
+        conn.execute(text("DELETE FROM spc_violations"))
+    yield eng
+    with eng.begin() as conn:
+        conn.execute(text("DELETE FROM spc_violations"))
+    eng.dispose()
+
+
+@pg_only
+def test_pg_next_alert_id_sql_runs_and_starts_at_one(pg_engine):
+    """운영 SQL 실행 — 빈 테이블에서 SEQ 0001(COALESCE 기본값 경로)."""
+    import re
+
+    with pg_engine.begin() as conn:
+        aid = next_alert_id(conn, "SIM_CH_1", date="20260728")
+    assert aid == "ALERT-20260728-SIMCH1-0001"
+    assert re.match(ALERT_ID_RE, aid)
+
+
+@pg_only
+def test_pg_next_alert_id_max_plus_one(pg_engine):
+    """적재된 행이 있으면 max+1 — SUBSTRING 정규식이 SEQ 끝자리를 실제로 뽑는지."""
+    with pg_engine.begin() as conn:
+        a1 = next_alert_id(conn, "SIM_CH_1", date="20260728")
+        insert_violations(conn, _joined(), a1, 45)
+    with pg_engine.begin() as conn:
+        assert next_alert_id(conn, "SIM_CH_1", date="20260728").endswith("-0002")
+
+
+@pg_only
+def test_pg_seq_scoped_per_chamber_and_date(pg_engine):
+    """SEQ 범위 = (날짜, 챔버). 다른 챔버·다른 날짜는 독립 채번.
+
+    챔버는 컬럼 필터라 `SIM_CH_1` 의 언더스코어가 LIKE 와일드카드로 오매치되지 않는다.
+    """
+    with pg_engine.begin() as conn:
+        insert_violations(conn, _joined(), next_alert_id(conn, "SIM_CH_1", date="20260728"), 45)
+    with pg_engine.begin() as conn:
+        assert next_alert_id(conn, "SIM_CH_2", date="20260728").endswith("-0001")   # 타 챔버
+        assert next_alert_id(conn, "SIM_CH_1", date="20260729").endswith("-0001")   # 타 날짜
+
+
+@pg_only
+def test_pg_seq_is_restart_safe(pg_engine):
+    """새 엔진(=재시작)으로도 이어채번 — 인메모리 카운터가 아님(D-10)."""
+    import os
+
+    with pg_engine.begin() as conn:
+        for _ in range(2):
+            insert_violations(conn, _joined(), next_alert_id(conn, "SIM_CH_1", date="20260728"), 45)
+    fresh = create_engine(os.environ["DATABASE_URL"])
+    try:
+        with fresh.begin() as conn:
+            assert next_alert_id(conn, "SIM_CH_1", date="20260728").endswith("-0003")
+    finally:
+        fresh.dispose()
+
+
+@pg_only
+def test_pg_insert_matches_real_schema(pg_engine):
+    """실 spc_violations 스키마에 INSERT — 컬럼명·타입·NOT NULL 정합(sqlite 축약본이 못 잡는 것)."""
+    j = _joined(violations=[_v("N1", sensor_id="C11"), _v("N3", sensor_id="C17")])
+    with pg_engine.begin() as conn:
+        assert insert_violations(conn, j, "ALERT-20260728-SIMCH1-0001", 45) == 2
+    with pg_engine.begin() as conn:
+        rows = conn.execute(text(
+            "SELECT alert_id, chamber_id, recipe_id, step, sensor_window, rule_id, sensor_id, "
+            "severity, current_value, limit_version, control_limit_upper, control_limit_lower, "
+            "context_score, description, incident_id FROM spc_violations ORDER BY sensor_id"
+        )).mappings().all()
+    assert len(rows) == 2
+    assert {r["alert_id"] for r in rows} == {"ALERT-20260728-SIMCH1-0001"}
+    assert rows[0]["sensor_id"] == "C11" and rows[1]["sensor_id"] == "C17"
+    assert rows[0]["context_score"] == 45.0 and rows[0]["step"] == 4
+    assert rows[0]["incident_id"] is None          # grouper 몫 — B는 안 채운다
+
+
+@pg_only
+def test_pg_end_to_end_process_inserts_and_assembles(pg_engine):
+    """process 전 구간을 실 DB로 — 채번 → 적재 → 조립 → (스위치 off라) 발행 skip."""
+    prod = _FakeProducer()
+    deps = PublisherDeps(
+        engine=pg_engine, producer=prod,
+        pub_cfg=PublisherConfig(publish_enabled=False, y_threshold_cache_ttl_sec=600.0))
+    out = process(_joined(), 45, None, deps)
+    assert len(out) == 1 and prod.calls == []      # dry-run
+    with pg_engine.begin() as conn:
+        assert conn.execute(text("SELECT count(*) FROM spc_violations")).scalar() == 1
