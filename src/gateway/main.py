@@ -541,3 +541,67 @@ def limits_corrections(chamber: str | None = None, n: int = 10) -> dict:
         cur.close()
         _gate["conn"].commit()          # read-only tx 종료
     return {"corrections": rows}
+
+
+@app.get("/quals/recent")
+def quals_recent(chamber: str | None = None, n: int = 10) -> dict:
+    """Qual 판정 이력 — S7 화면 소스 (P6-2). 4지표·proposed/confirmed verdict·상태 (최신순).
+
+    proposed_verdict PASS=조용/FAIL=요란 (S7 매핑은 프론트). confirmed_verdict는 R9 확정 후.
+    데이터 없으면 빈 배열 — A5-3(Qual 4지표 취합) 적재 전엔 목업 폴백(프론트).
+    """
+    if _gate["conn"] is None:
+        raise HTTPException(status_code=503, detail="DB not wired (DATABASE_URL 필요)")
+    n = max(1, min(int(n), 50))
+    sql = """SELECT qual_id, chamber_id, wafer_ids, ae_anomaly_mean, tttm_gap_pct,
+                    nelson_violations, c65_within_normal, thresholds, proposed_verdict,
+                    approval_status, confirmed_verdict, confirmed_at, created_at
+             FROM quals"""
+    args: list = []
+    if chamber:
+        sql += " WHERE chamber_id = %s"
+        args.append(chamber)
+    sql += " ORDER BY created_at DESC LIMIT %s"
+    args.append(n)
+    cur = _gate["conn"].cursor()
+    try:
+        cur.execute(sql, args)
+        rows = _rows_as_dicts(cur)
+    finally:
+        cur.close()
+        _gate["conn"].commit()
+    return {"quals": rows}
+
+
+@app.get("/requalify/{incident_id}/package")
+def requalify_package(incident_id: str) -> dict:
+    """R9 승인 패키지 (§8-D 정본) — 대상 챔버 limit_corrections PROPOSED 수합 + settle_converged 경고.
+
+    조립 orchestrator(PM) · 데이터 정본 B(PROPOSED) · C 무관. settle_converged=false(미수렴 폴백)면
+    S7 승인 화면에 경고 배지 필수 (#53 연동 — "정착 미수렴, 승인 검토 주의"). 대표값 = 행들의 AND.
+    """
+    if _gate["conn"] is None:
+        raise HTTPException(status_code=503, detail="DB not wired (DATABASE_URL 필요)")
+    cur = _gate["conn"].cursor()
+    try:
+        cur.execute(
+            """SELECT correction_id, sensor_id, step, center_before, center_after,
+                      ucl_after, lcl_after, calc_window_n, settle_converged, chamber_id
+                 FROM limit_corrections
+                WHERE incident_id = %s AND status = 'PROPOSED'
+                ORDER BY sensor_id, step""",
+            (incident_id,))
+        corrections = _rows_as_dicts(cur)
+    finally:
+        cur.close()
+        _gate["conn"].commit()
+    # settle_converged 대표값 = AND (하나라도 false면 경고). NULL(비-재수립)은 판단 제외
+    flags = [c.get("settle_converged") for c in corrections if c.get("settle_converged") is not None]
+    converged = all(flags) if flags else None
+    return {
+        "request_type": "requalify", "incident_id": incident_id,
+        "chamber_id": corrections[0]["chamber_id"] if corrections else None,
+        "corrections": corrections, "settle_converged": converged,
+        "warning": (None if converged is not False
+                    else "정착 미수렴 상태의 재수립 제안 — 승인 검토 주의 (#53)"),
+    }
