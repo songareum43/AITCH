@@ -21,14 +21,45 @@
 #   - 순수 함수·부작용 0. 매직넘버 금지 → cfg(ContextScoreConfig). print 금지 → logging.
 #   - pred_weight=null = 축 비활성 → 0.0 ("확정 전 0", 조용한 매직 기본값 아님).
 #   - pred_weight set 인데 scale/w_cap null → 명시적 에러(오설정, 6-1).
+#
+# [★③ total function 계약]  (계획서 §4-③ · 코드리뷰 §3-1·3-2)
+#   **입력**(prediction dict)에는 어떤 값이 와도 raise 하지 않고 float 을 반환한다.
+#   정상 결측(키 없음·None)은 조용히 0, **계약 위반**(비수치·bool·NaN·inf)은 0 + WARNING.
+#   - `float()` 직행 금지 — 비수치 입력이 ValueError 로 wafer 전체 alert 을 죽였다(§3-1 실증).
+#   - **bool 제외 필수** — `float(True)=1.0` 이 조용한 오계산을 만든다(§3-2 실증).
+#   - 단, **설정**(cfg) 오류의 ValueError 는 이 계약 대상이 아니다(아래 _p95_direction_weight).
+#     입력 가드가 설정 검증보다 **먼저** 돌아야 비수치 입력이 오설정 에러로 둔갑하지 않는다.
 # =============================================================================
 from __future__ import annotations
 
 import logging
+import math
 
 from src.common.context_score.config import ContextScoreConfig
 
 logger = logging.getLogger(__name__)
+
+
+def _as_number(value, field: str) -> float | None:
+    """수치 계약값 파싱. 정상 결측은 조용히 None, 계약 위반은 None + WARNING (score_ae 동일 패턴).
+
+    구분 이유: 예측 미도달(정상 결측)은 운영상 흔해 로그가 소음이 되지만, 비수치·bool·
+    NaN·inf 는 발행/주입측 계약 위반이라 표면화해야 한다(조용한 통과 금지, 6-1).
+    bool 을 먼저 걸러내는 이유는 `bool` 이 `int` 서브클래스라 `isinstance(True, int)` 가
+    True 이기 때문이다 — 가드 없이는 `float(True)=1.0` 이 정상 수치로 통과한다.
+    NaN 은 어떤 비교도 False 라 가드가 없으면 gap 판정을 조용히 빠져나간다.
+    """
+    if value is None:
+        return None                                   # 정상 결측 — 무로그
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        logger.warning("score_pred: %s 가 수치가 아님 → 축 0 처리 (type=%s, value=%r)",
+                       field, type(value).__name__, value)
+        return None
+    v = float(value)
+    if not math.isfinite(v):
+        logger.warning("score_pred: %s 가 비유한값 → 축 0 처리 (value=%r)", field, value)
+        return None
+    return v
 
 
 def _phase_value(phase) -> str | None:
@@ -70,12 +101,13 @@ def score_pred(prediction: dict, cfg: ContextScoreConfig) -> float:
 
     Returns:
         방향 가중항. 아래 중 하나라도 해당하면 0.0:
-        결측·pred_weight null·Phase 0~1·p95_threshold 미주입·predicted_c65 ≤ P95.
+        결측·pred_weight null·Phase 0~1·p95_threshold 미주입·**계약 위반 입력**(비수치·
+        bool·NaN·inf, WARNING 동반)·predicted_c65 ≤ P95.
     """
     if not prediction:                                       # None·빈 dict (★③)
         return 0.0
-    predicted = prediction.get("predicted_c65")
-    if predicted is None:                                    # 예측 결측
+    raw_predicted = prediction.get("predicted_c65")
+    if raw_predicted is None:                                # 예측 결측 — 조용히 0 (무로그)
         return 0.0
     if cfg.pred_weight is None:                              # 축 비활성 (B 확정 전)
         return 0.0
@@ -84,9 +116,16 @@ def score_pred(prediction: dict, cfg: ContextScoreConfig) -> float:
     if phase is not None and phase in cfg.pred_gated_phases:  # Phase 0~1 가중 0
         return 0.0
 
-    p95_threshold = prediction.get("p95_threshold")          # y_thresholds 주입 (§3.2)
-    if p95_threshold is None:
+    raw_p95 = prediction.get("p95_threshold")                # y_thresholds 주입 (§3.2)
+    if raw_p95 is None:
         logger.debug("score_pred: p95_threshold 미주입 → 0.0 (y_thresholds 조회·주입 seam 확인)")
         return 0.0
 
-    return _p95_direction_weight(float(predicted), float(p95_threshold), cfg)
+    # ★③ 입력 가드 — 설정 검증(_p95_direction_weight)보다 **먼저**. 순서가 뒤집히면
+    #     비수치 입력 하나가 오설정 ValueError 로 둔갑해 wafer alert 을 죽인다.
+    predicted = _as_number(raw_predicted, "predicted_c65")
+    p95_threshold = _as_number(raw_p95, "p95_threshold")
+    if predicted is None or p95_threshold is None:
+        return 0.0
+
+    return _p95_direction_weight(predicted, p95_threshold, cfg)
