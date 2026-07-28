@@ -78,6 +78,7 @@ fdc.actual        ← 시뮬레이터 발행 (label_delay 경과 후) · A, A-si
 PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드)
 Dashboard(GW): consumer-group-dashboard → fdc.prediction  (읽기 전용 링버퍼 — S1 실배선 P5-4. 무커밋·earliest 재생: 재기동 시 토픽 재생 후 최근 N만 유지. 스키마 소비만 — 필드 변경 없음, 2026-07-22 등재)
 Dashboard(GW): consumer-group-dashboard-raw → fdc.raw  (읽기 전용 링버퍼 — S1 센서 실곡선 W6-①. wafer 단위 settled 집계 → 현행 관리선 σ 환산(대표 스텝 **고정** 규칙: PREFER 4 → 없으면 최소 스텝. wafer마다 재선택 안 함 — 스텝 혼합 방지. 대표 스텝 표본 없으면 sig 생략·eng only). 무커밋·latest: raw는 row 물량이 커서 재생 없이 접속 이후만 소비 — 재기동 시 이력 리셋(대시보드 최근 창 특성). 스키마 소비만 — 필드 변경 없음, 2026-07-27 등재)
+Dashboard(GW): consumer-group-dashboard-actual → fdc.actual  (읽기 전용 릴레이 — 실측 C65 지연 라벨 순배선 P6-2. 집계·σ 없음 = wafer 단위 확정 라벨 그대로. 무커밋·earliest: 실측 저물량·고가치 전량 소비. label_delay(≈13,900 wafer)로 시나리오 중 거의 미도착 — 발행자 활성 시 자동 작동. 스키마 소비만, 2026-07-28 등재)
 ```
 
 > v4.2의 "C와 D가 다른 Consumer Group" 규칙은 폐기 — 통합 Agent Service가 한 번 수신해 내부에서 **논리적 Agent(tool) 3종(Recipe·실력치·정비 — v4.5)**을 병렬 실행한다 (헌법 1-2의 병렬성은 서비스 내부에서 보장. ~~2종~~은 v4.4 잔재).
@@ -450,6 +451,7 @@ S7 판정(조용/요란)이 엔지니어 승인으로 확정되는 순간, 승�
 | GET `/predictions` · `/predictions/chambers/summary` · `/predictions/wafer/{wafer_id}` | 예측 이력·요약·단건 (DB 영속 — A4-1) | predictions_router (A) |
 | GET `/predictions/recent` · `/predictions/stream` | 예측 실시간 링버퍼 + SSE (S1 — P5-4) | 인메모리 (재기동 리셋) |
 | GET `/raw/recent` · `/raw/stream` | 센서 wafer 점 이력 + SSE (S1 실곡선 — W6-①) | σ 환산 동봉·재기동 리셋 |
+| GET `/actual/recent` · `/actual/stream` | 실측 C65 라벨 이력 + SSE (P6-2) | 순수 릴레이·발행 off 시 빈 스트림·재기동 리셋 |
 | GET `/limits/active` | 현행 관리선 (F3 버전 칩) | is_active·settled · **trigger_type·k_sigma 동봉** (S2 provisional='가한계·추정' 배지 — P6-2) |
 | GET `/limits/corrections` | correction 이력 (F2 승인 마커) | 최신순 n≤50 |
 | GET `/quals/recent` | 최신 Qual 판정 (S7) | quals 최신순 n≤10 — A5-3 적재 후 (P6-2) |

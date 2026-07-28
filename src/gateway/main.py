@@ -479,6 +479,60 @@ async def raw_stream() -> StreamingResponse:
     return StreamingResponse(_raw_sse(), media_type="text/event-stream")
 
 
+# ---------------------------------------------------------------------------
+# P6-2 — 실측 C65 지연 피드백 릴레이 (fdc.actual → REST + SSE)
+# 코어는 gateway/actual_feed.py (fastapi 무의존). raw_feed와 동일 수명주기·조회 시그니처.
+# ⚠ label_delay(≈13,900 wafer)로 시나리오 1회 중엔 실측이 거의 안 옴 — 발행자 활성화 시
+#   자동 작동하는 아키텍처 완결용 순배선. 미발행 시 빈 스트림으로 무해 degrade.
+# ---------------------------------------------------------------------------
+from .actual_feed import ActualFeed  # noqa: E402
+
+_actual = ActualFeed()
+
+
+@app.on_event("startup")
+def _start_actual_feed() -> None:
+    """fdc.actual 소비 스레드 기동 — Kafka 미가용이어도 gateway는 산다."""
+    try:
+        _actual.start()
+        log.info("✅ fdc.actual 릴레이 기동 (consumer-group-dashboard-actual)")
+    except Exception as e:                               # noqa: BLE001
+        log.warning(f"actual 릴레이 미기동: {e}")
+
+
+@app.on_event("shutdown")
+def _stop_actual_feed() -> None:
+    """소비 스레드 graceful 종료 (헌법 6-2)."""
+    _actual.stop()
+
+
+@app.get("/actual/recent")
+def actual_recent(n: int = 40, chamber: str | None = None) -> dict:
+    """실측 라벨 초기 이력 — 최근 n장(최신 우선) + 피드 상태."""
+    return {"status": _actual.status(), "items": _actual.recent(n, chamber)}
+
+
+async def _actual_sse():
+    """SSE 제너레이터 — 접속 시점 이후 신규 실측만 push (이력은 REST 담당)."""
+    cursor = _actual.head_seq()
+    while True:
+        items = _actual.since(cursor)
+        if items:
+            cursor = items[-1]["_seq"]
+            for it in items:
+                yield f"event: actual\ndata: {json.dumps(it, ensure_ascii=False)}\n\n"
+        else:
+            yield ": keep-alive\n\n"                     # 프록시 idle 타임아웃 방지
+        await asyncio.sleep(1.0)
+
+
+@app.get("/actual/stream")
+async def actual_stream() -> StreamingResponse:
+    """실측 라벨 append 채널 — 실측 1건 = 이벤트 1건."""
+    return StreamingResponse(_actual_sse(), media_type="text/event-stream")
+
+
+
 def _rows_as_dicts(cur) -> list[dict]:
     """커서 결과 → dict 리스트 (timestamptz는 ISO 문자열로)."""
     cols = [c[0] for c in cur.description]
