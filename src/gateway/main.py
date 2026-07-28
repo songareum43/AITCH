@@ -494,11 +494,15 @@ def _rows_as_dicts(cur) -> list[dict]:
 
 @app.get("/limits/active")
 def limits_active(chamber: str | None = None) -> dict:
-    """현행 관리선(is_active·settled) — F3 버전 칩 소스 (S1 표시 센서 한정 아님 — 전 센서)."""
+    """현행 관리선(is_active·settled) — F3 버전 칩 소스 (S1 표시 센서 한정 아님 — 전 센서).
+
+    P6-2 S2: trigger_type·k_sigma 동봉 — trigger_type='provisional'(가한계 Phase 0~1, 광폭
+    관리선)이면 S2가 '가한계·추정' 배지 표시 (일정 v5 S2 provisional 요구).
+    """
     if _gate["conn"] is None:
         raise HTTPException(status_code=503, detail="DB not wired (DATABASE_URL 필요)")
     sql = """SELECT chamber_id, recipe_id, step, sensor_id, limit_version, method,
-                    center, sigma, ucl, lcl, effective_from
+                    center, sigma, ucl, lcl, k_sigma, trigger_type, effective_from
              FROM control_limits
              WHERE is_active AND sensor_window = 'settled'"""
     args: list = []

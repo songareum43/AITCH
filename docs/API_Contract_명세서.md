@@ -450,10 +450,13 @@ S7 판정(조용/요란)이 엔지니어 승인으로 확정되는 순간, 승�
 | GET `/predictions` · `/predictions/chambers/summary` · `/predictions/wafer/{wafer_id}` | 예측 이력·요약·단건 (DB 영속 — A4-1) | predictions_router (A) |
 | GET `/predictions/recent` · `/predictions/stream` | 예측 실시간 링버퍼 + SSE (S1 — P5-4) | 인메모리 (재기동 리셋) |
 | GET `/raw/recent` · `/raw/stream` | 센서 wafer 점 이력 + SSE (S1 실곡선 — W6-①) | σ 환산 동봉·재기동 리셋 |
-| GET `/limits/active` | 현행 관리선 (F3 버전 칩) | is_active·settled |
+| GET `/limits/active` | 현행 관리선 (F3 버전 칩) | is_active·settled · **trigger_type·k_sigma 동봉** (S2 provisional='가한계·추정' 배지 — P6-2) |
 | GET `/limits/corrections` | correction 이력 (F2 승인 마커) | 최신순 n≤50 |
+| GET `/quals/recent` | 최신 Qual 판정 (S7) | quals 최신순 n≤10 — A5-3 적재 후 (P6-2) |
+| GET `/dispositions/pending` | HOLD 처분 대기 (S6) | 잠정/확정 per_wafer — 계약 §4-B (P6-2) |
 | POST `/qual/verdict` | Qual 판정 확정 (S7) | QualVerdictConfirmed 발행 경로 |
 | POST `/requalify/{incident_id}` | R9 재수립 승인 (S7) | §8-D 페이로드·§8-C 발행 규약 |
+| GET `/requalify/{incident_id}/package` | R9 승인 근거 패키지 (S7) | settle_converged AND·미수렴 warning (P6-2·#53) |
 | GET `/simulator/scenarios` · `/status` · `/logs` | 시나리오 목록·상태·로그 (S11) | |
 | POST `/simulator/scenarios/{sid}/run` · `/simulator/stop` | 시나리오 실행·정지 (S11 RUN) | 버튼=CLI 동일 (P6-3) |
 
