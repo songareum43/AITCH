@@ -14,7 +14,7 @@
     "식각 시간": 1
   },
   "knob_params": {
-    "온도": "temp_setpoint",
+    "온도": "temp_target",
     "가스": [
       "C4(가스유량_Setpoint_A)",
       "C5(가스유량_Setpoint_B)",

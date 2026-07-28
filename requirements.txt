@@ -10,7 +10,10 @@ pandas>=2.0
 numpy>=1.24
 
 # --- Kafka ---
-confluent-kafka>=2.3
+confluent-kafka>=2.3      # orchestrator 그루퍼(PM) — Linux/Docker 에선 정상
+# agent_service consumer 는 kafka-python(순수 파이썬) — confluent 의 native librdkafka DLL 이
+# Windows 개발환경 WDAC 에 하드 차단됨(TSR: 애플리케이션 제어 정책). 순수 파이썬은 미차단.
+kafka-python>=2.0
 
 # --- 머신러닝 (앙상블 모델) ---
 lightgbm>=4.0

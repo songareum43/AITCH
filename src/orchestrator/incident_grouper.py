@@ -307,6 +307,11 @@ def main() -> None:
     """CLI 진입점 — params/env 로드 → DB·Consumer 연결 → 소비 루프."""
     import psycopg2                              # 지연 import
     from confluent_kafka import Consumer
+    try:                                         # .env 자동 로드 (2026-07-24 — B 스크립트들과 관례 통일)
+        from dotenv import load_dotenv
+        load_dotenv()
+    except ImportError:
+        pass
 
     params = load_params()
     inc = params.get("incident", {}) or {}

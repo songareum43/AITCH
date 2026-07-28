@@ -1,0 +1,223 @@
+"""wafer 처분 판정 — SCRAP / RELEASE / HOLD (C6-1).
+
+정본 = 기획서 v4.5 §4-3(의심 윈도우 모델) · config 합의안 B9 · 회의 브리핑 2026-07-06.
+
+가드 테스트와 성격이 다르다: 여기서는 **판정의 옳고 그름을 코드가 따질 수 있다.**
+처분은 수치 비교(predicted_c65 vs B9)라 정답이 결정적이기 때문 — 그래서 LLM 이 아니라
+코드가 판정하고, 그래서 이 파일이 회귀를 실제로 막는다.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO_ROOT / "src"))
+
+from agent_service.app.config import load_settings  # noqa: E402
+from agent_service.app.disposition import (  # noqa: E402
+    apply_disposition,
+    decide_dispositions,
+    decide_wafer,
+    endpoints_only,
+    heaviest,
+    select_in_window,
+)
+from agent_service.app.schemas.alert import AlertModel  # noqa: E402
+from agent_service.app.schemas.report import (  # noqa: E402
+    WaferDisposition,
+    WaferVerdict,
+    make_fallback_brief,
+)
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "alerts"
+SETTINGS = load_settings()
+
+# B9 = train P99 (config/params.yaml spc.crazy_wafer.predicted_c65_threshold)
+B9 = float(SETTINGS.require("spc.crazy_wafer.predicted_c65_threshold"))
+
+AGING = "02_baseline_aging_gate_edge.json"   # N3 추세 — suspect_window C64_995~C64_1001 (7장)
+CRAZY = "44_edge_crazy_wafer.json"           # N1 단발 — 윈도우 없음, predicted 1650 > B9
+
+
+def _alert(name: str) -> AlertModel:
+    return AlertModel.model_validate(json.loads((FIXTURES / name).read_text(encoding="utf-8")))
+
+
+def _preds(**kv: float | None) -> dict[str, dict]:
+    """{wafer_id: predicted} → API 응답 모양. anomaly 는 `_anom` 접미사로 따로 준다."""
+    out: dict[str, dict] = {}
+    for k, v in kv.items():
+        wid, key = (k[:-5], "anomaly_score") if k.endswith("_anom") else (k, "predicted_c65")
+        out.setdefault(wid, {})[key] = v
+    return out
+
+
+# --- 윈도우 해결 (§4-3 "HOLD 대상은 윈도우에서 자동 도출") ------------------------
+# ⚠️ 실데이터(Data/문제1(하)/train_data.csv) 실측: wafer 번호 1~31,742 중 실재 11,939개
+#    = **결손률 62.4%**. 번호를 연번으로 채우면 목록의 다수가 존재하지 않는 wafer 가 된다.
+#    아래 테스트들이 그 회귀를 막는다 — "구간은 유효, 내부 생성은 금지".
+def test_never_invents_missing_wafer_numbers() -> None:
+    """구간 안을 지어내지 않는다 — 실재 결손 62.4% 라 연번 전개는 유령을 만든다."""
+    wafers = endpoints_only(_alert(AGING))
+    assert "C64_998" not in wafers                      # 있는지 모르는 번호는 만들지 않는다
+    assert set(wafers) == {"C64_995", "C64_1001"}       # alert 이 실제로 준 id 만
+
+
+def test_endpoints_only_without_suspect_window_is_single_wafer() -> None:
+    """N1 단발은 §4-3 표에서 '해당 wafer 1장' — 폴백이 아니라 정답이다."""
+    alert = _alert(CRAZY)
+    assert alert.suspect_window is None
+    assert endpoints_only(alert) == [alert.prediction_context.wafer_id]
+
+
+def test_select_in_window_keeps_only_real_wafers() -> None:
+    """정본 경로: 실재 목록에서 구간만 거른다 — 결손(996·997·999·1000)에 안전."""
+    got = select_in_window(_alert(AGING), ["C64_993", "C64_995", "C64_998", "C64_1001", "C64_1005"])
+    assert got == ["C64_995", "C64_998", "C64_1001"]    # 구간 밖 993·1005 제외, 결손은 애초에 없음
+
+
+def test_select_in_window_respects_multichamber_suffix() -> None:
+    """계약 §1 멀티챔버 접미사(C64_516_CH_3) — 계열이 다르면 같은 번호라도 섞지 않는다."""
+    raw = json.loads((FIXTURES / AGING).read_text(encoding="utf-8"))
+    raw["suspect_window"] = {"start_wafer": "C64_10_CH_2", "end_wafer": "C64_20_CH_2",
+                             "basis": "테스트"}
+    alert = AlertModel.model_validate(raw)
+    got = select_in_window(alert, ["C64_12_CH_2", "C64_15_CH_3", "C64_18_CH_2", "C64_30_CH_2"])
+    assert got == ["C64_12_CH_2", "C64_18_CH_2"]
+
+
+def test_predictions_are_the_wafer_list_source() -> None:
+    """A 예측 응답이 곧 실재 목록 — 구간 안이어도 응답에 없으면 목록에 안 들어간다."""
+    alert = _alert(AGING)
+    preds = _preds(**{"C64_995": 700.0, "C64_998": 700.0, "C64_1001": 700.0})
+    d = decide_dispositions(alert, preds, SETTINGS)
+    assert d.held_wafers == ["C64_995", "C64_998", "C64_1001"]
+    assert all(v.recommendation == "RELEASE" for v in d.per_wafer)
+
+
+# --- wafer 1장 판정 트리 ---------------------------------------------------------
+def test_release_when_prediction_under_threshold() -> None:
+    v = decide_wafer("C64_1", B9 - 1, None, n_exceed=0, threshold=B9)
+    assert v.recommendation == "RELEASE"
+    assert f"{B9:g}" in v.reason
+
+
+def test_scrap_only_with_spot_and_anomaly() -> None:
+    """'한 장만 높게 나오면 스크랩' — 초과 1장 + anomaly 동반(이중 확인)."""
+    v = decide_wafer("C64_1", B9 + 100, 3.6, n_exceed=1, threshold=B9)
+    assert v.recommendation == "SCRAP"
+    assert v.anomaly_score == 3.6
+
+
+def test_hold_when_anomaly_missing() -> None:
+    """이중 확인 미충족 — 자 하나로는 되돌릴 수 없는 결정을 못 한다."""
+    v = decide_wafer("C64_1", B9 + 100, None, n_exceed=1, threshold=B9)
+    assert v.recommendation == "HOLD"
+
+
+def test_consecutive_exceed_is_never_scrap() -> None:
+    """'여러 장이면 R2R' — 초과 2장 이상이면 wafer 문제가 아니라 공정 문제다."""
+    v = decide_wafer("C64_1", B9 + 100, 3.6, n_exceed=2, threshold=B9)
+    assert v.recommendation == "HOLD"
+    assert "R2R" in v.reason
+
+
+def test_missing_prediction_holds_without_inventing() -> None:
+    """값이 없으면 창작하지 않고 원위치(HOLD) — limit 규칙6 과 같은 취지."""
+    v = decide_wafer("C64_1", None, None, n_exceed=0, threshold=B9)
+    assert v.recommendation == "HOLD"
+    assert v.predicted_c65 is None
+
+
+def test_boundary_is_release_not_scrap() -> None:
+    """임계 '초과'가 조건이다 — 같은 값은 초과가 아니다(경계에서 버리지 않는다)."""
+    assert decide_wafer("C64_1", B9, 3.6, 1, B9).recommendation == "RELEASE"
+
+
+# --- 윈도우 전체 판정 ------------------------------------------------------------
+def test_per_wafer_verdicts_can_differ_within_one_window() -> None:
+    """§4-3 핵심: 25장 중 3장만 버린다. 윈도우 전체에 판정 하나를 주지 않는다."""
+    alert = _alert(AGING)
+    preds = _preds(**{f"C64_{n}": 700.0 for n in range(995, 1001)})
+    preds["C64_1001"] = {"predicted_c65": B9 + 78, "anomaly_score": 3.6}
+
+    d = decide_dispositions(alert, preds, SETTINGS)
+
+    assert len(d.held_wafers) == 7
+    assert len(d.per_wafer) == 7
+    by_id = {v.wafer_id: v.recommendation for v in d.per_wafer}
+    assert by_id["C64_1001"] == "SCRAP"
+    assert all(by_id[f"C64_{n}"] == "RELEASE" for n in range(995, 1001))
+
+
+def test_summary_takes_heaviest_verdict() -> None:
+    """요약은 가장 되돌리기 어려운 판정 — 화면 한 줄이 위험을 낮춰 보이면 안 된다."""
+    alert = _alert(AGING)
+    preds = _preds(**{f"C64_{n}": 700.0 for n in range(995, 1002)})
+    preds["C64_998"] = {"predicted_c65": B9 + 10, "anomaly_score": 4.1}
+
+    d = decide_dispositions(alert, preds, SETTINGS)
+    assert d.recommendation == "SCRAP"
+
+
+def test_two_exceeding_wafers_downgrade_both_to_hold() -> None:
+    """초과가 2장이면 둘 다 HOLD — 장수는 윈도우 폭이 아니라 **초과 장수**로 센다."""
+    alert = _alert(AGING)
+    preds = _preds(**{f"C64_{n}": 700.0 for n in range(995, 1000)})
+    for w in ("C64_1000", "C64_1001"):
+        preds[w] = {"predicted_c65": B9 + 50, "anomaly_score": 3.6}
+
+    d = decide_dispositions(alert, preds, SETTINGS)
+    assert d.recommendation == "HOLD"
+    assert not any(v.recommendation == "SCRAP" for v in d.per_wafer)
+
+
+def test_no_predictions_holds_every_wafer() -> None:
+    """API_MODE=mock 등 조회가 아예 없는 상태 — 전부 HOLD 가 정직한 답이다."""
+    d = decide_dispositions(_alert(AGING), None, SETTINGS)
+    assert d.recommendation == "HOLD"
+    assert all(v.recommendation == "HOLD" for v in d.per_wafer)
+    assert all(v.predicted_c65 is None for v in d.per_wafer)
+
+
+def test_held_wafers_never_empty() -> None:
+    """비어 있으면 db wafer_dispositions(wafer_id NOT NULL) 적재가 불가능하다."""
+    for name in (AGING, CRAZY):
+        assert decide_dispositions(_alert(name), None, SETTINGS).held_wafers
+
+
+def test_crazy_wafer_fixture_holds_without_anomaly() -> None:
+    """44번 fixture 는 predicted 1650 > B9 이지만 anomaly 가 계약에 없어 HOLD 가 정답."""
+    alert = _alert(CRAZY)
+    pc = alert.prediction_context
+    d = decide_dispositions(alert, {pc.wafer_id: {"predicted_c65": pc.predicted_c65}}, SETTINGS)
+    assert d.recommendation == "HOLD"
+    assert d.per_wafer[0].predicted_c65 == 1650.0
+
+
+# --- Brief 병합 ------------------------------------------------------------------
+def test_apply_disposition_overwrites_llm_verdict_but_keeps_reason() -> None:
+    """수치 판정은 코드가 정본, 사람이 읽는 요약 한 줄은 LLM 것을 남긴다."""
+    alert = _alert(AGING)
+    brief = make_fallback_brief(alert, "INC-20260713-SIMCH2-0002")
+    brief = brief.model_copy(update={"wafer_disposition": WaferDisposition(
+        recommendation="SCRAP", reason="LLM 이 쓴 요약 한 줄")})
+
+    out = apply_disposition(brief, alert, None, SETTINGS)
+
+    assert out.wafer_disposition.recommendation == "HOLD"      # 코드가 교정
+    assert out.wafer_disposition.reason == "LLM 이 쓴 요약 한 줄"  # 서술은 보존
+    # 예측 조회가 없으므로 끝점만 — 구간 내부를 지어내지 않는다(결손 62.4%)
+    assert [v.wafer_id for v in out.wafer_disposition.per_wafer] == ["C64_995", "C64_1001"]
+
+
+def test_heaviest_order_is_reversibility_not_cost() -> None:
+    def v(r):
+        return WaferVerdict(wafer_id="C64_1", recommendation=r, reason="r")
+
+    assert heaviest([v("RELEASE"), v("HOLD")]) == "HOLD"
+    assert heaviest([v("HOLD"), v("SCRAP"), v("RELEASE")]) == "SCRAP"
+    assert heaviest([]) is None

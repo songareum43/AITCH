@@ -8,7 +8,13 @@
 // σ 캘리브레이션: 차트 y좌표 ↔ σ는 단일 매핑(yOf/sigOf)으로 왕복하며,
 // 헤더 큰 숫자·칩·LIVE 툴팁·TODAY Δ·Nelson 밴드는 전부 "곡선"에서 파생된다 (숫자 따로 그림 따로 금지).
 //
-// 실배선 시 이 훅 내부만 교체: 초기 이력 = REST(A4-1), append = SSE 구독.
+// 실배선 계층 (W6-①):
+//   · 예측(P5-4b): 초기 이력 = REST(/api/predictions/recent), append = SSE(/api/predictions/stream)
+//   · 센서 곡선(W6-①): 초기 이력 = REST(/api/raw/recent), append = SSE(/api/raw/stream) —
+//     게이트웨이 raw_feed가 wafer당 settled 평균을 현행 관리선으로 σ 환산해 공급.
+//     sig가 없는 센서(관리선 미시딩 — 예: C4)는 그 센서 곡선만 목업 유지 (실값 위장 금지).
+//   · F2·F3: /api/limits/corrections 폴링 — APPLIED 신규 건을 승인 마커로, limit_version을 칩으로.
+// 실패/피드 빈 상태 = 목업 유지 (시연 안전망 — 기존 동작 그대로).
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   chambers as baseChambers, incidents as baseIncidents,
@@ -31,9 +37,14 @@ const CHAMBER_WAFER_SEC = 12;   // 챔버 1대의 wafer 처리 시간 (데모 �
 export const xGrid = Array.from({ length: N_POINTS }, (_, i) =>
   Math.round((i * X_MAX) / (N_POINTS - 1)));
 
-// σ ↔ y 단일 매핑 (UCL +3σ = y58, 1σ당 38px) — SpcFlow 축도 이 매핑 사용
-export const yOf = (sig: number): number => 58 + (3 - sig) * 38;
-export const sigOf = (y: number): number => 3 + (58 - y) / 38;
+// σ ↔ y 단일 매핑 — W6-① 실데이터 대응: 표시창 = ±3.8σ 대칭 (0σ 중앙 y101, 1σ≈19.7px).
+// 구 매핑(−0.1~+3.8σ, 1σ=38px)은 목업 상승 서사 전용이라 실σ(음수·대편차)가 전부
+// 상/하단 클램프로 평평한 선이 됐다 (2026-07-27 실측: C11 −1.8σ 바닥 핀, C17 +10.7σ 천장 핀).
+// 창 밖 값은 여전히 핀되지만 헤드 숫자·툴팁은 실값 그대로 (숨기지 않음 — 예: C17 시딩 재검 전).
+export const SIG_MAX = 3.8;                        // 표시창 반폭 (±)
+const PX_PER_SIG = 150 / (SIG_MAX * 2);            // 유효영역 y 26~176 = 150px
+export const yOf = (sig: number): number => 101 - sig * PX_PER_SIG;
+export const sigOf = (y: number): number => (101 - y) / PX_PER_SIG;
 const clampY = (y: number): number => Math.min(176, Math.max(26, y));
 
 /** S1 차트 대상 센서 (도면 콜아웃 3종) */
@@ -104,6 +115,12 @@ export interface SensorChart {
   uclEng: string | null;
   /** 헤더 아래 델타 라벨 — (헤드 σ − 좌측 끝 σ) 라이브 산출 */
   delta: string;
+  /** W6-① — 실피드 곡선 여부 (raw_feed σ) */
+  real?: boolean;
+  /** F3 — 이 센서의 현행 관리선 버전 (실피드일 때만, 예: "v7") */
+  limitVer?: string | null;
+  /** F2 — 승인(관리선 갱신) 마커: 승인 시점 wafer의 차트 x + 라벨("v6→v7") */
+  markers?: { x: number; label: string }[];
 }
 
 export interface LiveChamberView {
@@ -130,19 +147,35 @@ export interface LiveState {
   worst: string;
 }
 
+/** SIM_CH_3 → CH3 (실피드 chamber_id → 목업 챔버 키) */
+const chOf = (chamberId: unknown): string =>
+  String(chamberId ?? "").replace(/^SIM_?CH_?/, "CH");
+
+/** raw 피드 σ 시리즈 타입 — 챔버 → 센서 → 길이 N_POINTS σ 배열 */
+type RawSeries = Record<string, Partial<Record<SensorKey, number[]>>>;
+type RawMeta = Record<string, Partial<Record<SensorKey, { eng: number; ver: string | null }>>>;
+type LimitMarker = { atCount: number; sensor: string; label: string };
+
 export function useLiveFdc(): LiveState {
   const [tick, setTick] = useState(0);           // 2s — 연속 계측(센서 트레이스)만
   const [waferTick, setWaferTick] = useState(0); // 플릿 wafer 클럭 — wafer 단위 수치(σ·C65) 갱신
   const [pulse, setPulse] = useState<PulseItem[]>(initialPulse);
+  const liveRef = useRef(false);                 // P5-4b — 실피드 연결 시 목업 wafer 클럭 정지
+  const rawLiveRef = useRef(false);              // W6-① — raw 곡선 실피드 연결 시 목업 시리즈 정지
   // 챔버별 최신 wafer C65 — 시트 표시와 스트림의 단일 소스 (초기값 = 스트림 초기 항목)
   const [lastC65, setLastC65] = useState<Record<string, number>>(
     () => Object.fromEntries(initialPulse.map((p) => [p.ch, p.c65])),
   );
   const [ageBump, setAgeBump] = useState(0);
-  // [챔버][센서] y 시리즈 — 초기 이력에서 시작, 이후 append-only
+  // [챔버][센서] y 시리즈 — 초기 이력에서 시작, 이후 append-only (목업 형상 — raw 미가용 센서 폴백)
   const [series, setSeries] = useState<number[][][]>(
     () => baseChambers.map((ch, ci) => SENSOR_KEYS.map((_, si) => initSeries(ch, ci, si))),
   );
+  // W6-① — raw 실곡선 (σ 값 그대로 유지, 렌더 시 yOf 변환)
+  const [rawSeries, setRawSeries] = useState<RawSeries>({});
+  const [rawMeta, setRawMeta] = useState<RawMeta>({});
+  const [limitMarkers, setLimitMarkers] = useState<Record<string, LimitMarker[]>>({});
+  const appendCntRef = useRef<Record<string, number>>({});   // 챔버별 raw append 수 (마커 x 계산)
   const waferNo = useRef(pulseNextNo);
   const freshRef = useRef(false);
 
@@ -152,6 +185,167 @@ export function useLiveFdc(): LiveState {
     return () => clearInterval(t);
   }, []);
 
+  // P5-4b (2026-07-24) — 실피드 배선: 초기 이력 = REST(/api/predictions/recent),
+  // append = SSE(/api/predictions/stream). 성공 시 목업 wafer 클럭 정지·실 wafer가 클럭.
+  // 실패/피드 빈 상태 = 목업 유지 (시연 안전망 — 기존 동작 그대로).
+  // W6-① 이후: 센서 곡선은 raw 피드가 담당 — raw 라이브면 여기선 시리즈를 건드리지 않는다.
+  useEffect(() => {
+    let es: EventSource | null = null;
+    let cancelled = false;
+    const toPulse = (d: any): PulseItem => ({
+      wafer: String(d.wafer_id ?? "—"),
+      c65: Math.round(Number(d.predicted_c65 ?? 0)),
+      warn: Number(d.predicted_c65 ?? 0) >= 1404,   // 실데이터 C65 P95
+      ch: chOf(d.chamber_id),
+      lot: String(d.lot_id ?? "L—"),
+    });
+    const applyWafer = (d: any) => {
+      const ch = chOf(d.chamber_id);
+      const n = waferNo.current++;
+      freshRef.current = true;
+      setPulse((prev) => [toPulse(d), ...prev.slice(0, 7)]);
+      setLastC65((m) => ({ ...m, [ch]: Math.round(Number(d.predicted_c65 ?? 0)) }));
+      if (!rawLiveRef.current) {                     // raw 라이브면 실곡선이 시리즈 담당
+        setSeries((prev) => prev.map((bySensor, ci) => {
+          const c = baseChambers[ci];
+          if (c.id !== ch || c.drift == null) return bySensor;
+          return bySensor.map((ys, si) => [...ys.slice(1), genY(c, ci, si, n)]);
+        }));
+      }
+      setWaferTick((v) => v + 1);
+    };
+    (async () => {
+      try {
+        const r = await fetch("/api/predictions/recent?n=8", { signal: AbortSignal.timeout(2500) });
+        if (!r.ok || cancelled) return;
+        const b = await r.json();
+        const items: any[] = Array.isArray(b?.items) ? b.items : [];
+        if (!items.length) return;                       // 피드 비면 목업 유지
+        liveRef.current = true;
+        setPulse(items.slice(0, 8).map(toPulse));        // recent = 최신 우선 — 그대로 시딩
+        setLastC65((m) => {
+          const next = { ...m };
+          for (const d of [...items].reverse()) next[chOf(d.chamber_id)] = Math.round(Number(d.predicted_c65 ?? 0));
+          return next;
+        });
+        es = new EventSource("/api/predictions/stream");
+        es.addEventListener("prediction", (ev) => {
+          try { applyWafer(JSON.parse((ev as MessageEvent).data)); } catch { /* 스킵 */ }
+        });
+      } catch { /* 게이트 오프라인 — 목업 유지 */ }
+    })();
+    return () => { cancelled = true; es?.close(); };
+  }, []);
+
+  // W6-① — 센서 실곡선 배선: 초기 이력 = REST(/api/raw/recent), append = SSE(/api/raw/stream).
+  // raw_feed가 wafer당 settled 평균을 현행 관리선으로 σ 환산해 준다 (F3의 σ-공간 문법:
+  // 관리선 재설정 후 다음 wafer부터 새 버전 기준으로 정규화 — limit_version이 칩에 반영).
+  // sig 없는 센서(예: C4 — 관리선 미시딩)는 그 센서만 목업 유지.
+  useEffect(() => {
+    let es: EventSource | null = null;
+    let cancelled = false;
+    const applyRaw = (d: any) => {
+      const ch = chOf(d.chamber_id);
+      appendCntRef.current[ch] = (appendCntRef.current[ch] ?? 0) + 1;
+      setRawSeries((prev) => {
+        const cur = { ...(prev[ch] ?? {}) } as Partial<Record<SensorKey, number[]>>;
+        for (const k of SENSOR_KEYS) {
+          const s = d.sensors?.[k]?.sig;
+          if (s == null) continue;
+          const arr = cur[k] ?? Array(N_POINTS).fill(Number(s));
+          cur[k] = [...arr.slice(1), Number(s)];
+        }
+        return { ...prev, [ch]: cur };
+      });
+      setRawMeta((prev) => {
+        const cur = { ...(prev[ch] ?? {}) } as RawMeta[string];
+        for (const k of SENSOR_KEYS) {
+          const e = d.sensors?.[k];
+          if (e && e.sig != null) cur[k] = { eng: Number(e.eng), ver: e.limit_version ?? null };
+        }
+        return { ...prev, [ch]: cur };
+      });
+      setWaferTick((v) => v + 1);
+    };
+    (async () => {
+      try {
+        const r = await fetch("/api/raw/recent?n=200", { signal: AbortSignal.timeout(2500) });
+        if (!r.ok || cancelled) return;
+        const b = await r.json();
+        const items: any[] = Array.isArray(b?.items) ? b.items : [];
+        if (!items.length) return;                       // raw 없으면 목업 유지
+        rawLiveRef.current = true;
+        liveRef.current = true;                          // 목업 wafer 클럭도 정지 (실 wafer가 클럭)
+        // recent = 최신 우선 → 챔버별 시간순으로 재배열해 시딩
+        const byCh: Record<string, any[]> = {};
+        for (const it of [...items].reverse()) (byCh[chOf(it.chamber_id)] ??= []).push(it);
+        const sInit: RawSeries = {};
+        const mInit: RawMeta = {};
+        for (const [ch, arr] of Object.entries(byCh)) {
+          const last = arr.slice(-N_POINTS);
+          for (const k of SENSOR_KEYS) {
+            const vals = last.map((it) => {
+              const s = it.sensors?.[k]?.sig;
+              return s == null ? null : Number(s);
+            });
+            if (!vals.some((v) => v != null)) continue;   // 이 센서는 목업 유지 (예: C4)
+            const first = vals.find((v) => v != null) as number;
+            let prev = first;
+            const filled = vals.map((v) => { if (v == null) return prev; prev = v; return v; });
+            const full = Array(Math.max(0, N_POINTS - filled.length)).fill(first).concat(filled);
+            (sInit[ch] ??= {})[k] = full;
+            for (let i = last.length - 1; i >= 0; i--) {
+              const e = last[i].sensors?.[k];
+              if (e && e.sig != null) { (mInit[ch] ??= {})[k] = { eng: Number(e.eng), ver: e.limit_version ?? null }; break; }
+            }
+          }
+          appendCntRef.current[ch] = appendCntRef.current[ch] ?? 0;
+        }
+        setRawSeries(sInit);
+        setRawMeta(mInit);
+        es = new EventSource("/api/raw/stream");
+        es.addEventListener("wafer", (ev) => {
+          try { applyRaw(JSON.parse((ev as MessageEvent).data)); } catch { /* 스킵 */ }
+        });
+      } catch { /* 게이트 오프라인 — 목업 유지 */ }
+    })();
+    return () => { cancelled = true; es?.close(); };
+  }, []);
+
+  // F2 — 승인(관리선 갱신) 마커: /api/limits/corrections 5초 폴링.
+  // 초회 응답은 과거 이력이라 마커를 만들지 않고(프라임), 이후 "새로 나타난 APPLIED"만
+  // 현재 헤드 wafer 위치에 마커로 박는다 — 승인 순간이 차트에 남는다.
+  useEffect(() => {
+    const seen = new Set<string>();
+    let primed = false;
+    let stopped = false;
+    const poll = async () => {
+      try {
+        const r = await fetch("/api/limits/corrections?n=10", { signal: AbortSignal.timeout(2500) });
+        if (!r.ok || stopped) return;
+        const b = await r.json();
+        const rows: any[] = Array.isArray(b?.corrections) ? b.corrections : [];
+        for (const c of rows) {
+          const id = String(c.correction_id ?? "");
+          if (!id || seen.has(id)) continue;
+          if (!String(c.status ?? "").includes("APPLIED")) continue;
+          seen.add(id);
+          if (!primed) continue;                     // 과거 이력은 마커 생성 안 함
+          const ch = chOf(c.chamber_id);
+          const label = `${c.limit_version_before ?? "?"}→${c.limit_version_after ?? "?"}`;
+          setLimitMarkers((prev) => ({
+            ...prev,
+            [ch]: [...(prev[ch] ?? []), { atCount: appendCntRef.current[ch] ?? 0, sensor: String(c.sensor_id ?? ""), label }],
+          }));
+        }
+        primed = true;
+      } catch { /* 게이트 오프라인 — 다음 주기 */ }
+    };
+    poll();
+    const t = setInterval(poll, 5000);
+    return () => { stopped = true; clearInterval(t); };
+  }, []);
+
   // 플릿 웨이퍼 틱 — 간격 = 챔버 처리시간 ÷ 활성 챔버 수 (챔버 수 반응형).
   // 라운드로빈: 이번 wafer의 챔버만 센서 3종 시리즈가 1점씩 전진 → 펄스 태그와 차트 갱신이 1:1.
   useEffect(() => {
@@ -159,6 +353,7 @@ export function useLiveFdc(): LiveState {
     const intervalMs = Math.round((CHAMBER_WAFER_SEC * 1000) / Math.max(1, active.length));
     const Y_P95 = 1404; // 실데이터 C65 P95 — 위험 wafer 기준 (시트 예측과 동일 스케일)
     const t = setInterval(() => {
+      if (liveRef.current) return;               // P5-4b — 실피드가 클럭을 잡으면 목업 정지
       const n = waferNo.current++;
       const chId = active[n % active.length];
       const chObj = baseChambers.find((c) => c.id === chId);
@@ -186,11 +381,20 @@ export function useLiveFdc(): LiveState {
   }, []);
 
   const views = useMemo<LiveChamberView[]>(() => {
+    // 챔버·센서의 유효 y 시리즈 — raw 실곡선 우선, 없으면 목업 (센서 단위 폴백)
+    const ysOf = (ch: Chamber, ci: number, si: number): { ys: number[]; sigs: number[] | null } => {
+      const rawArr = rawLiveRef.current ? rawSeries[ch.id]?.[SENSOR_KEYS[si]] : undefined;
+      if (rawArr) return { ys: rawArr.map((s) => clampY(yOf(s))), sigs: rawArr };
+      return { ys: series[ci][si], sigs: null };
+    };
+
     // fleet median (TTTM 관점) — 활성 챔버 "주시 센서" 헤드 σ의 중앙값
     const headSigs = baseChambers
       .map((ch, ci) => {
-        if (ch.drift == null) return null;
         const wi = SENSOR_KEYS.indexOf(watchOf(ch));
+        const { sigs } = ysOf(ch, ci, wi);
+        if (sigs) return sigs[sigs.length - 1];
+        if (ch.drift == null) return null;
         return sigOf(series[ci][wi][N_POINTS - 1]);
       })
       .filter((v): v is number => v != null)
@@ -204,19 +408,28 @@ export function useLiveFdc(): LiveState {
 
       // 센서 3종 차트 — 한 wafer = 한 측정 = 곡선 1점, 전 점 동결
       const step = xGrid[1] - xGrid[0];
+      const chMarkers = limitMarkers[ch.id] ?? [];
+      const appended = appendCntRef.current[ch.id] ?? 0;
       const charts: SensorChart[] = SENSOR_KEYS.map((sensor, si) => {
-        const ys = series[ci][si];
+        const { ys, sigs } = ysOf(ch, ci, si);
+        const real = sigs != null;
         const points = ys.map((y, i) => [xGrid[i], y] as [number, number]);
-        const headSig = ch.drift == null ? null : sigOf(points[points.length - 1][1]);
-        const tailSig = ch.drift == null ? null : sigOf(ys[0]);
+        const headSig = real
+          ? sigs![sigs!.length - 1]
+          : (ch.drift == null ? null : sigOf(points[points.length - 1][1]));
+        const tailSig = real
+          ? sigs![0]
+          : (ch.drift == null ? null : sigOf(ys[0]));
         const isWatch = sensor === watchOf(ch);
+        const uclY = yOf(3);                       // 관리선 위치는 매핑 파생 — 목업 픽셀 상수(ch.ucl) 폐기
+        const lclY = yOf(-3);
 
         // Nelson 밴드 = UCL(+3σ) 위반 연속 구간 전체 — 회복해도 과거 위반 기록은 남는다
         const nelsonBands: SensorChart["nelsonBands"] = [];
-        if (ch.drift != null) {
+        if (real || ch.drift != null) {
           let runStart = -1;
           for (let i = 0; i < points.length; i++) {
-            const viol = points[i][1] < ch.ucl;
+            const viol = points[i][1] < uclY || points[i][1] > lclY;   // 양측 관리선 (UCL·LCL)
             if (viol && runStart < 0) runStart = i;
             if ((!viol || i === points.length - 1) && runStart >= 0) {
               const runEnd = viol ? i : i - 1;
@@ -233,16 +446,34 @@ export function useLiveFdc(): LiveState {
 
         let delta: string;
         if (headSig == null || tailSig == null) delta = ch.deltaLabel;
-        else if (isWatch && !ch.deltaLabel.includes("TODAY")) delta = ch.deltaLabel; // 가한계 등 특수 문구 유지
+        else if (isWatch && !real && !ch.deltaLabel.includes("TODAY")) delta = ch.deltaLabel; // 가한계 등 특수 문구 유지
         else {
           const d = headSig - tailSig;
           delta = `${d >= 0 ? "+" : ""}${d.toFixed(1)}σ TODAY · ${SENSOR_LABEL[sensor]}`;
         }
 
+        // F2 마커 — 이 센서의 correction만, 승인 시점 wafer가 창 안에 있으면 x 배치
+        const markers = real
+          ? chMarkers
+              .filter((m) => m.sensor === sensor)
+              .map((m) => {
+                const idx = N_POINTS - 1 - (appended - m.atCount);
+                return idx >= 1 ? { x: xGrid[idx], label: m.label } : null;
+              })
+              .filter((m): m is { x: number; label: string } => m != null)
+          : undefined;
+
+        const meta = rawMeta[ch.id]?.[sensor];
+        const u = SENSOR_UNIT[sensor];
         return {
           sensor, isWatch, points, nelsonBands, headSig, delta,
-          headEng: headSig == null ? null : engOf(ch, sensor, headSig),
-          uclEng: engOf(ch, sensor, 3),
+          headEng: real
+            ? (meta ? `${meta.eng.toFixed(u.dec)} ${u.unit}` : null)
+            : (headSig == null ? null : engOf(ch, sensor, headSig)),
+          uclEng: real ? null : engOf(ch, sensor, 3),
+          real,
+          limitVer: real ? (meta?.ver ?? null) : null,
+          markers,
         };
       });
 
@@ -250,13 +481,17 @@ export function useLiveFdc(): LiveState {
       const headOf = (k: SensorKey) => charts.find((c) => c.sensor === k)?.headSig ?? 0;
       const engNum = (k: SensorKey) =>
         ch.sensors == null ? 0 : ch.sensors[SENSOR_CENTER[k]] + headOf(k) * SENSOR_UNIT[k].sig;
-      const sensors = ch.sensors == null
+      const engReal = (k: SensorKey): number | null => {
+        const m = rawMeta[ch.id]?.[k];
+        return m ? m.eng : null;
+      };
+      const sensors = ch.sensors == null && !rawLiveRef.current
         ? { c11: "—", c32: "—", c17: "—", c4: "—" }
         : {
-            c4: `${(engNum("C4") + jit(s * 9, tick, 0.3)).toFixed(1)} sccm`,
-            c11: `${(engNum("C11") + jit(s * 3, tick, 0.1)).toFixed(1)} V`,
-            c17: `${(engNum("C17") + jit(s * 7, tick, 0.08)).toFixed(1)}°C`,
-            c32: `${Math.max(0, ch.sensors.c32 + jit(s * 5, tick, 0.4)).toFixed(0)} W`,
+            c4: `${(engReal("C4") ?? engNum("C4") + jit(s * 9, tick, 0.3)).toFixed(1)} sccm`,
+            c11: `${(engReal("C11") ?? engNum("C11") + jit(s * 3, tick, 0.1)).toFixed(1)} V`,
+            c17: `${(engReal("C17") ?? engNum("C17") + jit(s * 7, tick, 0.08)).toFixed(1)}°C`,
+            c32: `${Math.max(0, (ch.sensors?.c32 ?? 0) + jit(s * 5, tick, 0.4)).toFixed(0)} W`,
           };
 
       const watchChart = charts.find((c) => c.isWatch) ?? charts[0];
@@ -278,7 +513,7 @@ export function useLiveFdc(): LiveState {
         nelsonLabel,
       };
     });
-  }, [tick, waferTick, series, ageBump, lastC65]);
+  }, [tick, waferTick, series, ageBump, lastC65, rawSeries, rawMeta, limitMarkers]);
 
   const liveIncidents = useMemo(
     () => baseIncidents.map((inc) => ({

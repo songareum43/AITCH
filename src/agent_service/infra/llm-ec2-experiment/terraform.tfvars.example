@@ -3,7 +3,13 @@
 
 # --- 필수 ---
 model_s3_bucket = "aitch-agent-service"   # 실제 운영 버킷 (bundles/·results/·hf_cache/ 존재)
-allowed_cidr    = "1.2.3.4/32"            # 반드시 본인 공인 IP/32 로 좁힐 것
+
+# 접근 허용 CIDR 목록 — 반드시 개인 공인 IP/32. 붙는 사람마다 한 줄씩 (0.0.0.0/0 은 검증에서 거부).
+# 내 IP 확인: (Invoke-RestMethod https://checkip.amazonaws.com).Trim()
+allowed_cidrs = [
+  "1.2.3.4/32", # 본인
+  # "5.6.7.8/32",  # 같이 붙는 사람(예: PM 테스트)
+]
 
 # --- 선택 (deploy.yaml D20~D22 미러) ---
 # instance_type      = "g5.xlarge"        # D20 기본(24GB, 비용우선). Qwen3-8B 임베딩+LLM 동시면만 "g6e.xlarge"(48GB)

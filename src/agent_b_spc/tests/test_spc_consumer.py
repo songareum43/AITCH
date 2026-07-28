@@ -843,14 +843,18 @@ def test_raw_message_does_not_reach_correction_handler():
 
 # ── B5-1a-L2: _handle_correction (correction_id gate·apply·reload·(b)커밋) ──
 
-def _corr_consumer(monkeypatch, *, apply_side_effect=None, new_limits=None):
-    """_handle_correction 검증용 — apply_approved·loader를 mock한 SpcConsumer."""
+def _corr_consumer(monkeypatch, *, apply_side_effect=None, apply_result=True, new_limits=None):
+    """_handle_correction 검증용 — apply_approved·loader를 mock한 SpcConsumer.
+
+    `apply_result` = apply_approved 반환(bool) mock — True=적용됨 / False=APPLY_FAILED·no-op.
+    """
     apply_calls, load_calls = [], []
 
     def fake_apply(conn, cid):
         apply_calls.append((conn, cid))
         if apply_side_effect:
             apply_side_effect()
+        return apply_result
 
     def fake_load(engine):
         load_calls.append(engine)
@@ -907,6 +911,15 @@ def test_correction_reload_only_after_apply(monkeypatch):
     c, _, load_calls = _corr_consumer(monkeypatch, apply_side_effect=boom)
     c._handle_correction(_corr())
     assert load_calls == []                         # apply 실패 → 리로드 미실행
+
+
+def test_correction_apply_failed_skips_reload_and_commits(monkeypatch):
+    """수정승인 §7 — apply_approved=False(APPLY_FAILED) → reload·firm 후속 skip, 커밋(True·재시도X)."""
+    c, apply_calls, load_calls = _corr_consumer(monkeypatch, apply_result=False)
+    ok = c._handle_correction(_corr(correction_id="LIM-X-1"))
+    assert ok is True                               # 커밋(APPLY_FAILED status는 txn서 기록됨·재시도 X)
+    assert len(apply_calls) == 1                    # 시도는 함
+    assert load_calls == []                         # ★ 미적용이라 reload 안 함(stale 관리선 방지)
 
 
 def test_correction_uses_transaction(monkeypatch):
@@ -1351,9 +1364,12 @@ from src.agent_b_spc.nelson_engine import Point as _Point
 _GKC = ("SIM_CH_1", "C6_0", 4, "settled", "C11")
 
 
-def _pcfg(seasoning_loud=2):
+def _pcfg(seasoning_loud=2, W=200, M=2, settle_min=600):
+    # B6-3-e settle 필드 — 기본 W=200으로 c 테스트는 폴백 종료(floor 미도달=현행). 조기정착 테스트만 작은 W.
     return ProvisionalConfig(provisional_k=5.0, seasoning_quiet=1,
-                             seasoning_loud=seasoning_loud, k_sigma=3.0)
+                             seasoning_loud=seasoning_loud, k_sigma=3.0,
+                             settle_window_wafers=W, settle_consecutive_m=M,
+                             settle_min_wafers=settle_min, settle_block_min_fill=0.5, deadband_k_se=2.0)
 
 
 def _ecfg(seasoning_loud=2, rolling_window_n=3, min_establishment_wafers=2,
@@ -1621,7 +1637,7 @@ def test_c_e2e_loud_to_firm_reestablish():
         limits, _ = control_limits_loader.load(engine)
         c = sc.SpcConsumer(consumer=FakeConsumer([]), engine=engine, limits=limits,
                            whitelist=set(limits), tttm=TTTMEngine(limits, set(limits)),
-                           establish_cfg=_ecfg(2, 2, 2, min_group_n=2, snapshot_min_n=2))
+                           establish_cfg=_ecfg(2, 6, 4, min_group_n=2, snapshot_min_n=3))
         prov = ProvisionalMode(_pcfg(2), limits=limits, writer=ProvisionalWriter(engine),
                                reload_fn=lambda: c.reload_limits(control_limits_loader.load(engine)[0]),
                                tttm=c.tttm, persist=None)
@@ -1642,8 +1658,9 @@ def test_c_e2e_loud_to_firm_reestablish():
         assert prov_active == "provisional"
 
         # ② 정착 → PHASE2 신호 → 관리선 제안(PROPOSED)
-        for i in range(2, 6):
-            c._drive_provisional(ch, f"W{i}", 4, _pt(f"W{i}", 105.0))
+        #    산포 있는 값(반복 distinct — 트림 견딤)이라야 establish σ>0 → apply 가드 통과.
+        for i in range(2, 11):
+            c._drive_provisional(ch, f"W{i}", 4, _pt(f"W{i}", 100.0 + 3.0 * (i % 5)))
         assert c.get_phase(ch) == Phase.AWAITING_PHASE2
         with engine.connect() as conn:
             cid = conn.execute(_text(
@@ -1968,6 +1985,9 @@ def test_b63d_m3_full_scenario_b_slice():
                     "INSERT INTO wafer_predictions (wafer_id,chamber_id,recipe_id,predicted_c65) "
                     "VALUES (:w,:ch,'C6_0',:p)"), {"w": f"P{i}", "ch": ch, "p": 1100.0 + i})
         c, prov = _e2e_agent_consumer(engine, [], requalified_live=True, sl=3)  # seasoning_loud=3
+        # 정착 표본 창을 넓혀(rolling 6·min_est 4) 신호 시점에 산포 있는 ≥4장 확보 →
+        # establish σ>0(피드 前 오버라이드라 버퍼 deque가 새 maxlen으로 생성).
+        c.establish_cfg = _ecfg(3, 6, 4, min_group_n=2, snapshot_min_n=3)
 
         def _pt(w, v=100.0):
             return [_Point(gk, w, "2026-07-20T01:00:00+00:00", float(v), 0, "v1")]
@@ -1995,8 +2015,9 @@ def test_b63d_m3_full_scenario_b_slice():
         assert len(c._backward.get(ch, [])) == 0               # ✔ CP3: 과도 미축적
 
         # ── 4단계: 정착 완료 → PHASE2_SIGNAL + 버퍼 축적 + 관리선 제안(PROPOSED) ──
-        for i in range(3, 7):                                  # W3(신호)·W4·W5·W6
-            c._drive_provisional(ch, f"W{i}", 4, _pt(f"W{i}", 105.0))
+        #    산포 있는 값(반복 distinct — 트림 견딤)이라야 establish σ>0 → apply 가드 통과.
+        for i in range(3, 10):                                 # 신호는 min_est=4번째 정착 wafer
+            c._drive_provisional(ch, f"W{i}", 4, _pt(f"W{i}", 100.0 + 3.0 * (i % 5)))
         assert c.get_phase(ch) == Phase.AWAITING_PHASE2        # ✔ CP4a: 신호 1회
         assert len(c._backward[ch]) > 0                        # ✔ CP4b: 정착 버퍼 축적
         with engine.connect() as conn:
@@ -2095,3 +2116,45 @@ def test_b63d_edge_restart_empty_buffer_skips_snapshot_y():
     finally:
         _e2e_clean(engine)
         engine.dispose()
+
+
+# ── B6-3-e: c settled_at 배선 (조기 정착 컷오프) ─────────────────────────────
+def test_c_settled_cutoff_helper():
+    """_settled_cutoff — 신호 전=seasoning_loud 폴백 / 신호 후=settled_at."""
+    c, _ = _cons_prov(sl=1000, rw=10)
+    assert c._settled_cutoff("SIM_CH_1") == 1000            # 폴백(현행)
+    c._settled_at["SIM_CH_1"] = 600
+    assert c._settled_cutoff("SIM_CH_1") == 600             # 조기 정착 컷오프
+
+
+def test_c_fallback_stores_settled_at_converged_false():
+    """상한 폴백 정착 → settled_at=boundary 저장·converged=False(미수렴 경고 기록)."""
+    c, prov = _cons_prov(sl=2, rw=10)
+    c._drive_provisional("SIM_CH_1", "W0", 3, _pts(100, "W0"))   # 베이스라인
+    c._drive_provisional("SIM_CH_1", "W1", 4, _pts(100, "W1"))   # PM↑ → PHASE_0
+    prov.on_qual_verdict("SIM_CH_1", "loud")                     # → PHASE_1
+    for i in range(2, 6):
+        c._drive_provisional("SIM_CH_1", f"W{i}", 4, _pts(100, f"W{i}"))
+    assert c._settled_at["SIM_CH_1"] == 2 and c._converged["SIM_CH_1"] is False
+    assert c._settled_cutoff("SIM_CH_1") == 2
+
+
+def test_c_early_settle_converged_integration():
+    """③ 조기 σ-수렴 정착(c 통합) — 상수 수렴 → converged=True·settled_at<boundary·조기 컷오프.
+
+    _prov2와 달리 limits+whitelist 주입(σ_ref 스냅샷 성립)·작은 W로 조기 정착을 라이브 구동으로 검증.
+    """
+    firm = {_GKC: {"center": 100.0, "sigma": 10.0, "ucl": 130.0, "lcl": 70.0,
+                   "method": "sigma", "limit_version": "v1"}}
+    prov = ProvisionalMode(_pcfg(seasoning_loud=1000, W=4, M=2, settle_min=0),
+                           limits=firm, writer=_FakeProvWriter(), reload_fn=lambda: None,
+                           tttm=_FakeTTTM(), persist=None, whitelist={_GKC})
+    c, _ = _make([], provisional=prov, establish_cfg=_ecfg(1000, 10, 2))
+    c._drive_provisional("SIM_CH_1", "W0", 3, _pts(100, "W0"))       # 베이스라인
+    c._drive_provisional("SIM_CH_1", "W1", 4, _pts(100, "W1"))       # PM↑ → PHASE_0
+    prov.on_qual_verdict("SIM_CH_1", "loud")                         # → PHASE_1 + firm σ_ref 스냅샷
+    for i in range(2, 20):
+        c._drive_provisional("SIM_CH_1", f"W{i}", 4, _pts(100, f"W{i}"))  # 상수 수렴
+    assert c._converged.get("SIM_CH_1") is True                     # σ 수렴 조기 정착
+    assert 0 < c._settled_at["SIM_CH_1"] < 1000                     # boundary(1000) 전 조기
+    assert c._settled_cutoff("SIM_CH_1") == c._settled_at["SIM_CH_1"]  # 버퍼 컷오프=조기 시점

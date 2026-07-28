@@ -224,6 +224,8 @@ class SpcConsumer:
         self._post_pm: dict[str, int] = {}      # PM 이후 wafer 카운터(버퍼 인덱싱)
         self._last_wafer: dict[str, str] = {}   # 재전달 dedup(a.on_wafer 정합) — 중복 카운트 방지
         self._backward: dict[str, deque] = {}   # 정착 backward 버퍼(WaferSample, provisional 챔버)
+        self._settled_at: dict[str, int] = {}   # B6-3-e — 챔버별 표본 컷오프(Phase2Signal.settled_at)
+        self._converged: dict[str, bool] = {}   # B6-3-e — σ 수렴 정착(True)/상한 폴백(False) 기록
         self._phase2_pending: set[str] = set()  # PHASE2_SIGNAL 후 제안 재시도 대상
         self._verify: dict[str, list] = {}      # firm 후 forward tally: chamber → [seen, flagged]
         # verify 합격선·창(결정3 라이브 tally) — provisional 늦은 바인딩(main·테스트) 대비 무조건 로드
@@ -473,6 +475,14 @@ class SpcConsumer:
             return False
 
     # ── B6-3-c 가한계 라이브 배선 ──────────────────────────────────────
+    def _settled_cutoff(self, chamber: str) -> int:
+        """정착 표본 컷오프 = a의 settled_at (미수신이면 seasoning_loud 폴백=현행 1,000, B6-3-e).
+
+        조기 정착(예: 600)이면 601부터 backward 적재·establish 표본 컷오프. 상한 폴백
+        (converged=False·settled_at=1000)이면 1,001부터 = 기존 룰과 바이트 동일(리뷰1③).
+        """
+        return self._settled_at.get(chamber, self.establish_cfg.seasoning_loud)
+
     def _drive_provisional(self, chamber: str, wafer_id: str, pm_count, points: list) -> None:
         """가한계 상태머신 구동 — PM↑ 감지·on_wafer·정착 backward 버퍼. 미주입=no-op.
 
@@ -498,12 +508,14 @@ class SpcConsumer:
                 and wafer_id != self._last_wafer.get(chamber)):
             self._last_wafer[chamber] = wafer_id
             self._post_pm[chamber] = self._post_pm.get(chamber, 0) + 1
-            if self._post_pm[chamber] > self.establish_cfg.seasoning_loud:   # 과도 제외
+            if self._post_pm[chamber] > self._settled_cutoff(chamber):   # B6-3-e — 컷오프=settled_at(조기 정착 반영)
                 buf = self._backward.setdefault(
                     chamber, deque(maxlen=self.establish_cfg.rolling_window_n))
                 buf.append(WaferSample(post_pm_count=self._post_pm[chamber],
                                        values={p.group_key: p.value for p in points}))
         if signal is not None:
+            self._settled_at[chamber] = signal.settled_at     # B6-3-e — 표본 컷오프 기준점 저장
+            self._converged[chamber] = signal.converged       #   미수렴(폴백) 경고용 기록
             self._phase2_pending.add(chamber)                 # 제안 재시도 대상
         if chamber in self._phase2_pending:                   # 표본 충분해지면 제안(Review1 재시도)
             self._try_phase2_proposal(chamber)
@@ -517,9 +529,13 @@ class SpcConsumer:
         if self.engine is None:
             return
         sample = select_establishment_sample(
-            list(self._backward.get(chamber, [])), self.establish_cfg)
+            list(self._backward.get(chamber, [])), self.establish_cfg,
+            settled_at=self._settled_cutoff(chamber))         # B6-3-e — 조기 정착 컷오프
         if sample is None:
             return                                            # 버퍼 부족 → 대기
+        if not self._converged.get(chamber, True):            # B6-3-e — 상한 폴백(미수렴) 승인자 경고
+            logger.warning("Phase2 재수립 제안(미수렴 폴백 converged=False): %s cutoff=%s — 승인 검토 주의",
+                           chamber, self._settled_cutoff(chamber))
         proposed = False
         with self.engine.begin() as conn:
             for gk, vals in sample.items():
@@ -528,7 +544,8 @@ class SpcConsumer:
                     continue
                 proposal = establish_group(gk, vals, cur, self.establish_cfg)
                 if proposal.decision == "needs_approval":     # 신규수립=항상 승인(무상한)
-                    record_proposed(conn, proposal)
+                    record_proposed(conn, proposal,           # B6-3-e — 미수렴 폴백 플래그 영속(승인자 경고)
+                                    settle_converged=self._converged.get(chamber))
                     proposed = True
         # #6 — 충분 표본으로 시도했으면 재시도 종료(전 그룹 no_change라도 무한 재시도 방지)
         self._phase2_pending.discard(chamber)
@@ -625,7 +642,8 @@ class SpcConsumer:
         if self.provisional.get_phase(chamber) is not Phase.AWAITING_PHASE2:
             return                                            # 재수립 아님·이미 처리
         sample = select_establishment_sample(
-            list(self._backward.get(chamber, [])), self.establish_cfg)
+            list(self._backward.get(chamber, [])), self.establish_cfg,
+            settled_at=self._settled_cutoff(chamber))         # B6-3-e — 조기 정착 컷오프
         if sample:
             with self.engine.begin() as conn:
                 stats = rebase_snapshot(chamber, sample, self.limits, self.establish_cfg)
@@ -675,8 +693,13 @@ class SpcConsumer:
     def _handle_correction(self, row: dict) -> bool:
         """승인된 limit correction을 control_limits에 적용 + 엔진 리로드.
 
-        반환 = 오프셋 커밋 여부. 성공·의도적 skip(recipe/correction_id 부재) → True(커밋),
-        apply 예외 → False(커밋 보류 → 재전달 재적용; `apply_approved` 멱등이라 안전) — ①(b).
+        반환 = 오프셋 커밋 여부. 성공·의도적 skip(recipe/correction_id 부재)·**APPLY_FAILED**
+        → True(커밋), apply **예외** → False(커밋 보류 → 재전달 재적용; `apply_approved` 멱등) — ①(b).
+
+        **수정승인 §7 — 적용여부(bool) 분기**: `apply_approved`가 False(APPLY_FAILED·no-op)면
+        **reload·firm 후속을 건너뛴다.** 안 그러면 firm 미적용인데 stale 관리선으로 후속(스냅샷·
+        Y·on_firm_established→NORMAL·verify)이 발화 → **잘못 졸업**. APPLY_FAILED status는 트랜잭션이
+        커밋하고 오프셋도 커밋(재시도 X — 영구 불량). DB 예외만 return False(rollback+재시도).
         """
         if row.get("correction_type") != "limit":  # recipe = 시뮬레이터 몫 → skip
             return True
@@ -687,17 +710,18 @@ class SpcConsumer:
         try:
             chamber, trigger = None, None
             with self.engine.begin() as conn:       # 한 트랜잭션 (commit=begin, apply "commit=호출자")
-                apply_approved(conn, cid)           # 관리선 갱신 + PROPOSED→APPROVED_APPLIED (멱등)
-                if self.provisional is not None:    # B6-3-c — firm 후속 게이트용(가한계 배선 시만)
+                applied = apply_approved(conn, cid)  # 적용됨(True)/APPLY_FAILED·no-op(False)
+                if applied and self.provisional is not None:  # firm 후속 게이트용(적용 성공 시만)
                     r = conn.execute(text(          # 챔버 + trigger_type(#4 오트리거 방지)
                         "SELECT chamber_id, trigger_type FROM limit_corrections "
                         "WHERE correction_id = :cid"), {"cid": cid}).mappings().first()
                     if r is not None:
                         chamber, trigger = r["chamber_id"], r["trigger_type"]
-            limits, _ = control_limits_loader.load(self.engine)   # ③ 커밋 후 전체 리로드
-            self.reload_limits(limits)              # whitelist는 startup-only (운영 중 불변)
-            self._maybe_firm_followup(chamber, trigger)   # B6-3-c 결정6 — incident·AWAITING만
-            return True
+            if applied:                             # 미적용(APPLY_FAILED)이면 reload·후속 skip(§7)
+                limits, _ = control_limits_loader.load(self.engine)   # ③ 커밋 후 전체 리로드
+                self.reload_limits(limits)          # whitelist는 startup-only (운영 중 불변)
+                self._maybe_firm_followup(chamber, trigger)   # B6-3-c 결정6 — incident·AWAITING만
+            return True                             # 성공·APPLY_FAILED 둘 다 커밋(재시도 X)
         except Exception:                           # noqa: BLE001 — 루프 생존 (헌법 6-2)
             logger.exception("correction 적용 실패 — 커밋 보류(재전달 재시도): %s", cid)
             return False
@@ -769,15 +793,22 @@ def _build_provisional(consumer, engine, limits):
     persist=None(무저장). 시작 시 control_limits(provisional 활성)에서 phase 복구.
     """
     from src.agent_b_spc.provisional_mode import ProvisionalConfig, ProvisionalMode
-    from src.agent_b_spc.provisional_seams import ProvisionalWriter, derive_restore_state
+    from src.agent_b_spc.provisional_seams import (
+        ProvisionalWriter, derive_restore_state, derive_settle_sigma_ref)
 
     prov_cfg = ProvisionalConfig.load()
     prov = ProvisionalMode(
         prov_cfg, limits=limits, writer=ProvisionalWriter(engine),
         reload_fn=lambda: consumer.reload_limits(control_limits_loader.load(engine)[0]),
-        tttm=consumer.tttm, persist=None)
+        tttm=consumer.tttm, persist=None,
+        whitelist=consumer.whitelist)               # B6-3-e — 정착 판정 대상=whitelist(준-꺼짐 배제, 리뷰3#1)
     with engine.connect() as conn:                  # 재시작 복구 (ⓓ 파생)
-        prov.restore(derive_restore_state(conn, prov_cfg.seasoning_loud))
+        state = derive_restore_state(conn, prov_cfg.seasoning_loud)
+        # B6-3-e ① — PHASE_1(정착 대기) 챔버만 firm σ_ref 재파생(비활성 firm-baseline 행에서).
+        #   광폭-active σ 오염 방어. AWAITING_PHASE2는 판정 종료라 불요. 미복원 그룹은 유예→1,000 폴백(안전).
+        phase1 = [ch for ch, s in state.items() if s["phase"] == Phase.PHASE_1]
+        prov.restore(state,
+                     settle_sigma_ref=derive_settle_sigma_ref(conn, phase1, prov_cfg.k_sigma))
     return prov
 
 

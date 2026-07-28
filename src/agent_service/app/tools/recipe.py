@@ -27,6 +27,23 @@ logger = logging.getLogger(__name__)
 
 name = "recipe"
 
+# --- few-shot 정답 사례 (라이브러리 §1 — 문서가 단일 소스, 개정 시 문서 먼저) --------
+# 대조쌍: 조정 가능한 손잡이(knob_map 등재)면 튜닝안을 내고, 원인이 레짐 신호(C12·C17)면 물러선다.
+# 한 방향만 넣으면 쏠린다(maintenance few-shot 과 같은 취지 — TSR/학습노트). 값은 학습용 가공치.
+FEWSHOT_EXAMPLES = """
+[학습 예시 — 판단 보정] 아래는 "입력 상황 → 올바른 리포트"다. 수치를 베끼지 말고 **언제 튜닝안을 내고 언제 물러서는지**를 배워라.
+
+# 예시 A — 조정 가능한 손잡이(가스 축) → 튜닝안 제시
+입력 요지: SHAP 상위 C15(가스 측정) · knob_map 가스 축 knob_param=C4/C5 · tuning delta_pct=-2.0(D6 ±3% 이내) · process_shift 신호
+올바른 출력: {"parameter_id":"C4","value_proposed":39.2,"delta_pct":-2.0,"hypothesis":"process_condition_shift","rationale":"① N3 추세가 가스 계열에서 시작 [SPC] ② SHAP 상위 축=가스 → knob_map 손잡이 C4 [KB] ③ 유사 사례 소폭 튜닝으로 개선 [CASE]","escalate_reason":null,"confidence":0.78}
+
+# 예시 B — 원인이 레짐 신호(C12·C17) → 물러섬(손잡이 아님)
+입력 요지: SHAP 상위 C12/C17(레짐·측정/상태값) · knob_map 어느 축 knob_param 에도 없음 · 압력 축은 knob_param='미확정'
+올바른 출력: {"parameter_id":null,"value_proposed":null,"delta_pct":null,"hypothesis":"regime_signal","rationale":"① 원인 후보 상위가 C12·C17 — 조정 손잡이가 아니라 레짐(챔버 상태) 신호 [SPC] ② knob_map 어느 축에도 등재 안 됨 — 튜닝 대상 없음 [KB] ③ 이건 손잡이로 되돌릴 문제가 아니다","escalate_reason":"레짐 신호(C12·C17) — 레시피 튜닝 대상 아님. 상태 점검/에스컬레이션.","confidence":0.35}
+
+⚠️ 핵심: "knob_param 에 없다"만으로 레짐이라 단정하지 말 것(측정 센서는 원래 knob_param 에 없다). 하지만 원인 후보 **상위가 레짐(C12·C17)·온도·압력뿐**이면 튜닝안을 내지 말고 물러선다.
+"""
+
 # --- 역할 프롬프트 (라이브러리 §1 — 문서가 단일 소스, 개정 시 문서 먼저) ------------
 SYSTEM_PROMPT = (
     """[역할] 공정 조건 이탈에 대한 레시피 튜닝안 리포트를 작성한다.
@@ -57,6 +74,10 @@ SYSTEM_PROMPT = (
 5. 이 레시피 튜닝은 "크기를 한 번에 맞추는 시스템"이 아니라 보수 스텝→검증→재조정 루프다(F16). expected_effect에 "1스텝 기대 효과"로 서술하고 단정하지 않는다.
 6. tuning 이 null 이면 튜닝 수치를 창작하지 말고 hypothesis=insufficient_evidence + escalate_reason 에 사유를 쓴다.
 """
+    # ⚠️ few-shot 배선 OFF (2026-07-23, fewshot2 리그레션): 이 대조쌍을 켰더니 process_shift 6→0
+    #   (튜닝안을 하나도 안 냄 — "레짐이면 물러서" 과적용). 정답률 61→39% 폭락의 주범.
+    #   maintenance 단독 baseline(fewshot3) 확인 후, 더 부드러운 예시로 재투입 검토. 상수는 아래 보존.
+    # + FEWSHOT_EXAMPLES
     + EVIDENCE_CARD_RULES
     + "\n[JSON 스키마로만 응답]"
 )
