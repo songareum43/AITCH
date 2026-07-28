@@ -460,7 +460,7 @@ S7 판정(조용/요란)이 엔지니어 승인으로 확정되는 순간, 승�
 | POST `/requalify/{incident_id}` | R9 재수립 승인 (S7) | §8-D 페이로드·§8-C 발행 규약 |
 | GET `/requalify/{incident_id}/package` | R9 승인 근거 패키지 (S7) | settle_converged AND·미수렴 warning (P6-2·#53) |
 | GET `/simulator/scenarios` · `/status` · `/logs` | 시나리오 목록·상태·로그 (S11) | |
-| POST `/simulator/scenarios/{sid}/run` · `/simulator/stop` | 시나리오 실행·정지 (S11 RUN) | 버튼=CLI 동일 (P6-3) |
+| POST `/simulator/scenarios/{sid}/run` · `/simulator/stop` | **RUN=상시 세계 주입 · STOP=세계 종료** (S11 — M3 ② 상주화) | 미기동 시 baseline 자동 기동 + 주입 · 응답 `mode`=injected/started+injected · delay/limit=최초 기동만 |
 
 ---
 
