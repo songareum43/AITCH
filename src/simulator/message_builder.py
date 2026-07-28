@@ -49,6 +49,41 @@ def load_params() -> dict:
         return yaml.safe_load(f)
 
 
+# PM 리셋 판정 — C33(RF time)이 직전 대비 이 비율 미만으로 떨어지면 리셋 (ChamberReplicator와 동일 상수)
+_RESET_DROP_RATIO = 0.5
+
+
+def last_reset_wafer_index(df: pd.DataFrame) -> int:
+    """마지막 major PM 리셋 직후 wafer의 전역 순번(0-based) — 데이터 주도(C33 급락 감지).
+
+    C17 등 레짐 운반 센서는 리셋 전(seg0)/후(seg1)가 다른 모집단이라, seg0을 발행하면
+    seg1 시딩 관리선 대비 대편차 오탐(C17 +52.7σ 실측 2026-07-27). 시딩 소스가 seg1
+    (settled_after_reset·R3)이므로 발행도 seg1로 맞춘다 (아름님 진단·PM 결정 2026-07-28).
+    리셋 없으면 0(전체 사용). 매직넘버 없음 — C33 궤적만으로 경계 산출.
+    """
+    first_c33 = df.groupby("C64", sort=False)["C33"].first().to_numpy(dtype=float)
+    reset_at = 0
+    for i in range(1, len(first_c33)):
+        prev, cur = first_c33[i - 1], first_c33[i]
+        if pd.notna(prev) and pd.notna(cur) and prev > 0 and cur < prev * _RESET_DROP_RATIO:
+            reset_at = i                          # 마지막 리셋 직후 wafer 순번 갱신
+    return reset_at
+
+
+def filter_post_reset(df: pd.DataFrame) -> pd.DataFrame:
+    """마지막 리셋 이후(seg1) wafer만 남긴 df — 원본 시간순·행 구조 보존.
+
+    wafer 블록 단위로 슬라이스(행 순서 불변). 리셋 없으면 원본 그대로.
+    """
+    groups = [g for _, g in df.groupby("C64", sort=False)]
+    k = last_reset_wafer_index(df)
+    if k <= 0:
+        return df
+    kept = groups[k:]
+    log.info(f"replay seg1 필터: 리셋 후 wafer {len(kept):,}장 (전체 {len(groups):,} 중 seg0 {k:,} 제외)")
+    return pd.concat(kept, ignore_index=False)
+
+
 def build_message(chamber_id: str, row: pd.Series, seq_in_step: int,
                   pm_count: int, replicator, injector,
                   chamber_wafer_index: int, wafer_id: str,

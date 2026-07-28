@@ -35,7 +35,7 @@ from confluent_kafka import Producer
 
 from .chamber_replicator import ChamberReplicator
 from .message_builder import (ROOT, DEFAULT_CSV_PATH, build_message,
-                              load_params)
+                              filter_post_reset, load_params)
 from .scenario_injector import ScenarioInjector, load_scenario
 from .actual_publisher import ActualPublisher
 from .qual_publisher import QualPublisher
@@ -65,11 +65,14 @@ def run(args) -> None:
     label_delay = sim_cfg["label_delay"]["approx_wafers_fullscale"]     # E6
 
     log.info(f"📂 CSV 로딩: {args.csv}")
-    df = pd.read_csv(args.csv)
-    log.info(f"   → {len(df):,}행 / wafer {df['C64'].nunique():,}장")
+    df_full = pd.read_csv(args.csv)
+    log.info(f"   → {len(df_full):,}행 / wafer {df_full['C64'].nunique():,}장")
 
+    # replay seg1 필터 (2026-07-28): 발행은 리셋 후만, std·offset은 전체 유지(재현성·B 시딩 불변)
+    df = (filter_post_reset(df_full)
+          if sim_cfg.get("replay_post_reset_only", False) else df_full)
     replicator = ChamberReplicator(df, chamber_count, offset_sigma,
-                                   noise_sigma=noise_sigma)
+                                   noise_sigma=noise_sigma, stats_df=df_full)
 
     injector = None
     if args.scenario:
