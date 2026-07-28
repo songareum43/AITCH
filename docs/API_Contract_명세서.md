@@ -58,7 +58,7 @@
 ## Kafka 토픽 구성 (6개 + 초안 1개)
 
 ```
-fdc.raw           ← 시뮬레이터(PM/PO) 발행 · A, B 구독          [is_qual 필드 추가 — v4.4]
+fdc.raw           ← 시뮬레이터(PM/PO) 발행 · A, B, GW(대시보드 표시 전용) 구독  [is_qual 필드 추가 — v4.4]
 fdc.prediction    ← 팀원 A 발행 · B, Dashboard, A-sink(DB 적재 — #37) 구독
 fdc.alert         ← 팀원 B 발행 (단일 경보 채널) · C(통합 Agent), PM(Incident 그룹핑) 구독
 fdc.correction    ← C(권고) / 승인워크플로(적용) 발행 · B(limit 한계 갱신), 시뮬레이터(recipe 적용), Dashboard 구독   [v4.5: correction_type=limit|recipe]
@@ -84,7 +84,7 @@ Dashboard(GW): consumer-group-dashboard-raw → fdc.raw  (읽기 전용 링버�
 
 ---
 
-## 1. 🏭 [시뮬레이터 → A, B] 원천 센서 데이터 — `fdc.raw`
+## 1. 🏭 [시뮬레이터 → A, B (+GW 표시 전용)] 원천 센서 데이터 — `fdc.raw`
 
 - 전송 단위: Row(3초 샘플) 1건 / 키: `chamber_id` *(2026-07-21 변경 — 구 wafer_id. 챔버=파티션=순서 보장: backlog 소비 시 파티션 인터리빙으로 순서 역전 → Nelson 정상 wafer 65% 드롭 실측(B). Incident 그룹핑 축과 일치, 소비자 A·B 리뷰)*
 
