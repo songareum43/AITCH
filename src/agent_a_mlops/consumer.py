@@ -22,6 +22,9 @@
 주의:
 - SHAP-Nelson 독립 채널 (헌법 3-3): SHAP 순위에 룰 개입 금지. spc_flags는 별도 병렬 필드(A3-2 TODO).
 - 센서명은 C코드 사용, 표시명은 config/sensor_map.yaml 단일 소스 (헌법 6-4).
+- **shap_top3 정렬은 발행 측(A)이 보장**한다 — `|contribution|` 내림차순 상위 3
+  (`shap_contract.normalize_shap_top3`, 계약 §2). 소비자는 재정렬 금지·순서 그대로 신뢰.
+  ⚠️ `contribution` 은 부호가 있어 **raw 값으로 재정렬하면 순서가 달라진다.**
 """
 
 import json
@@ -39,6 +42,11 @@ from confluent_kafka import Consumer, Producer
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lean85"))
 import lean85_pipeline as lp  # noqa: E402  (피처·모델 단일 소스)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from shap_contract import (  # noqa: E402  (발행 정렬 계약 — 순수·stdlib 전용)
+    SHAP_TOP_N, normalize_shap_top3,
+)
 
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s │ %(levelname)-7s │ [Team A] %(message)s")
@@ -107,9 +115,13 @@ class Lean85Predictor:
                 "model_version": self.model_version}
 
     def _shap_top3(self, table: pd.DataFrame) -> list:
-        """XGB native pred_contribs → **센서 집계 피처만** 센서 단위 합산 상위 3.
+        """XGB native pred_contribs → **센서 집계 피처만** 센서 단위 합산 상위 N.
         메타/파생(is_high_regime·days_since_last_pm·C33·hour 등)은 제외 — shap_top3는
-        물리 센서 전용 (B안, 2026-07-21 결정). SHAP-Nelson 독립: 룰 개입 없음 (헌법 3-3)."""
+        물리 센서 전용 (B안, 2026-07-21 결정). SHAP-Nelson 독립: 룰 개입 없음 (헌법 3-3).
+
+        정렬·절단은 `normalize_shap_top3`(계약 §2 — |contribution| 내림차순 상위 N)에
+        위임한다. **반올림 후 정렬**이라 발행되는 `contribution` 값과 순서가 정확히
+        일치한다(소비자가 값으로 순서를 검증할 수 있음)."""
         import xgboost as xgb
         booster = self.model.get_booster()
         dm = xgb.DMatrix(table[self.lean], feature_names=list(self.lean))
@@ -119,9 +131,9 @@ class Lean85Predictor:
             if feat not in self.sensor_cols:          # 메타/파생 제외 — 센서 집계 컬럼만 (B안)
                 continue
             by_sensor[lp.sensor_of(feat)] += float(c)
-        top = sorted(by_sensor.items(), key=lambda kv: abs(kv[1]), reverse=True)[:3]
-        return [{"sensor": s, "name": SENSOR_MAP.get(s, s), "contribution": round(c, 4)}
-                for s, c in top]
+        ranked = [{"sensor": s, "name": SENSOR_MAP.get(s, s), "contribution": round(c, 4)}
+                  for s, c in by_sensor.items()]
+        return normalize_shap_top3(ranked)          # 정렬 규칙 단일 소스 (계약 §2)
 
 
 class AEPredictor:
@@ -224,6 +236,11 @@ def build_message(wafer_id: str, meta: dict, pred: dict, ae_rec: dict | None = N
 
     drift_score·anomaly_score는 ae_rec(실값) 있으면 실값, 없으면 더미 폴백(안전망).
     1단계는 기존 필드에 주입(스키마 불변). AE 확장 필드는 AE_PUBLISH_EXT 승인 후에만 발행.
+
+    **shap_top3 정렬 보장**: 여기가 발행 페이로드 조립의 단일 길목이라, 어떤 산출
+    경로(실모델·더미 폴백·향후 추가분)를 거쳤든 `normalize_shap_top3` 를 통과한다.
+    소비자(B publisher → `fdc.alert.prediction_context`)는 **재정렬 없이 순서를 그대로
+    신뢰**하면 된다 — 재정렬은 캐시 원본의 SHAP 순위를 건드릴 위험을 만든다(헌법 3-3).
     """
     if ae_rec:                          # AE 실값 (A3-3 실연동 — TODO 해소)
         drift_score = round(float(ae_rec["ae_drift_score"]), 4)
@@ -237,7 +254,8 @@ def build_message(wafer_id: str, meta: dict, pred: dict, ae_rec: dict | None = N
         "predicted_c65": pred["pred_c65"],
         "drift_score": drift_score,       # ae_drift_score [0,1] (EWMA) — 실값(live) 또는 더미
         "anomaly_score": anomaly_score,   # ae_score [0,1] (0.2=Qual 임계) — 실값(live) 또는 더미
-        "shap_top3": pred["shap_top3"],
+        # 정렬 보장 단일 지점 — |contribution| 내림차순 상위 N (shap_contract, 계약 §2)
+        "shap_top3": normalize_shap_top3(pred.get("shap_top3")),
         "spc_flags": [],   # TODO(A3-2): Nelson 병렬 채널 — SHAP 독립 (헌법 3-3)
         "is_qual": bool(meta.get("is_qual", False)),
         # 🆕 계약 §2-2 추가 필드 — 예측 출처 추적(4-1). lot_id·recipe_id는 wafer_id 종속이라
