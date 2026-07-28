@@ -5,7 +5,11 @@ prediction_cache는 `get(wafer_id)` 인터페이스만 의존 → fake(dict/Null
 """
 from __future__ import annotations
 
-from src.common.context_score.collector import build_joined, NullCache, _normalize_prediction
+import pytest
+
+from src.common.context_score.collector import (
+    build_joined, NullCache, _normalize_prediction, prediction_hit, JoinCounter,
+)
 
 
 def _v(sensor_window="settled", sensor_id="C11"):
@@ -13,18 +17,28 @@ def _v(sensor_window="settled", sensor_id="C11"):
 
 
 def _joined(violations=None, tttm=None, cache=None, wafer="W1", chamber="SIM_CH_1",
-            ts="2026-07-20T01:00:00+00:00"):
-    return build_joined(wafer, chamber, ts, violations or [], tttm, cache or NullCache())
+            ts="2026-07-20T01:00:00+00:00", recipe_id=None):
+    return build_joined(wafer, chamber, ts, violations or [], tttm,
+                        cache or NullCache(), recipe_id=recipe_id)
 
 
 def test_schema_keys_and_passthrough():
-    """§4 스키마 8키 + wafer_id·chamber_id·ts seam 전달값 그대로."""
+    """§4 스키마 9키(+recipe_id, B4-1 Step5b) + wafer_id·chamber_id·ts seam 전달값 그대로."""
     j = _joined(violations=[_v()], tttm={"score": 2.5})
     assert set(j) == {"wafer_id", "chamber_id", "ts", "violations",
-                      "tttm", "prediction", "is_transient", "is_qual"}
+                      "tttm", "prediction", "is_transient", "is_qual", "recipe_id"}
     assert j["wafer_id"] == "W1" and j["chamber_id"] == "SIM_CH_1"
     assert j["ts"] == "2026-07-20T01:00:00+00:00"
     assert j["violations"] == [_v()] and j["tttm"] == {"score": 2.5}
+
+
+def test_recipe_id_passthrough_and_default_none():
+    """recipe_id는 seam(consumer)이 raw row C6에서 주입한 값 그대로 joined 최상위 승계(리뷰②).
+
+    crazy-only(위반 0) wafer도 recipe를 확보해 챔버×recipe P99를 정타(B4-1 Step5b D1). 미지정=None.
+    """
+    assert _joined(violations=[_v()], recipe_id="C6_0")["recipe_id"] == "C6_0"
+    assert _joined(violations=[_v()])["recipe_id"] is None
 
 
 def test_prediction_absent_none_and_qual_false():
@@ -80,3 +94,26 @@ def test_ts_preserved_when_violations_empty_tttm_only():
 
 def test_nullcache_get_returns_none():
     assert NullCache().get("anything") is None
+
+
+# ── B2: 예측 조인 hit/miss 카운터 (build_joined 순수 유지 — 반환값 기반) ──────
+def test_prediction_hit_classifies_by_return_value():
+    """hit/miss는 build_joined 반환(joined["prediction"])으로 판정 — 함수 순수 유지(B2)."""
+    assert prediction_hit({"prediction": {"predicted_c65": 1.0}}) is True
+    assert prediction_hit({"prediction": None}) is False
+    assert prediction_hit({}) is False                       # 키 결측도 miss
+
+
+def test_join_counter_tallies_and_miss_rate():
+    """seam이 build_joined 반환을 record → hit/miss·miss율 누적(§2-3 조인 유예 판단 입력)."""
+    jc = JoinCounter()
+    jc.record({"prediction": {"predicted_c65": 1.0}})
+    jc.record({"prediction": None})
+    jc.record({"prediction": None})
+    assert (jc.hits, jc.misses, jc.total) == (1, 2, 3)
+    assert jc.miss_rate == pytest.approx(2 / 3)
+
+
+def test_join_counter_miss_rate_zero_when_empty():
+    """표본 0 → miss율 0(무크래시)."""
+    assert JoinCounter().miss_rate == 0.0

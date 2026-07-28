@@ -453,10 +453,10 @@ _TTTM_OBJ = {"reference": "fleet_median", "score": 3.4, "top_gap_sensor": "C11",
 
 
 def test_seam_emits_raw_violations_with_chamber_ts():
-    """계약(B4-1 Step3a) — seam은 원형 violations[] + chamber_id·ts(wafer t0)를 5-튜플로 emit."""
+    """계약(B4-1 Step3a) — seam은 원형 violations[] + chamber_id·ts(wafer t0)를 6-튜플로 emit."""
     c, collected = _fan(nelson=FakeNelson([_VIOL]))
     c._process_wafer(_wafer_rows(3))
-    wafer_id, chamber_id, ts, violations, _ = collected[0]
+    wafer_id, chamber_id, ts, violations, *_ = collected[0]
     assert wafer_id == "W1" and chamber_id == "SIM_CH_1"
     assert ts.endswith("+00:00")                    # wafer t0 정규화(now() 아님)
     assert _VIOL in violations                       # 축약(_to_spc_flags) 아님 — Nelson 원형 dict
@@ -466,7 +466,7 @@ def test_tttm_feed_return_is_not_mixed_into_violations():
     """H1 — TTTM feed 반환은 텔레메트리라 violations에 섞이면 안 된다."""
     c, collected = _fan(nelson=FakeNelson([]), tttm=FakeTTTM(rollup=_TTTM_OBJ))
     c._process_wafer(_wafer_rows(3))
-    _, _, _, violations, tttm_obj = collected[0]
+    _, _, _, violations, tttm_obj, _ = collected[0]
     assert violations == []                          # Nelson 위반 0 → 비어야 함
     assert tttm_obj == _TTTM_OBJ                    # 판정은 chamber_rollup에서만
 
@@ -486,7 +486,7 @@ def test_nelson_failure_does_not_stop_tttm():
     c, collected = _fan(nelson=FakeNelson(boom=True), tttm=tttm)
     c._process_wafer(_wafer_rows(3))
     assert len(tttm.fed) == 2                       # TTTM은 정상 수급
-    assert collected[0][4] == _TTTM_OBJ             # tttm_obj = 5-튜플 index 4
+    assert collected[0][4] == _TTTM_OBJ             # tttm_obj = 6-튜플 index 4
 
 
 def test_tttm_failure_does_not_stop_nelson():
@@ -495,7 +495,7 @@ def test_tttm_failure_does_not_stop_nelson():
     c, collected = _fan(nelson=nelson, tttm=FakeTTTM(boom=True))
     c._process_wafer(_wafer_rows(3))
     assert len(nelson.fed) == 2
-    assert collected[0][3]                          # violations 정상 산출(5-튜플 index 3)
+    assert collected[0][3]                          # violations 정상 산출(6-튜플 index 3)
 
 
 def test_no_findings_does_not_emit_to_collector():
@@ -503,6 +503,38 @@ def test_no_findings_does_not_emit_to_collector():
     c, collected = _fan(nelson=FakeNelson([]), tttm=FakeTTTM(rollup=None))
     c._process_wafer(_wafer_rows(3))
     assert collected == []
+
+
+class _FakePredCache:
+    """예측 캐시 스텁 — get(wafer_id) 인터페이스만(비파괴 peek 검증용)."""
+
+    def __init__(self, hits=None):
+        self._h = hits or {}
+
+    def get(self, wafer_id):
+        return self._h.get(wafer_id)
+
+
+def test_prediction_only_wafer_emits_for_crazy_reach():
+    """위반·tttm 0이어도 예측 있으면 collector로 태운다 (B4-1 Step5b 리뷰2 — crazy 판정 도달 보장).
+
+    진성 crazy(위반·tttm 0)가 seam early-return에 막혀 드롭되면 안 된다. 예측 존재 시 우회.
+    """
+    fake_pred = _FakePredCache({"W1": {"predicted_c65": 9999.0}})
+    c, collected = _fan(nelson=FakeNelson([]), tttm=FakeTTTM(rollup=None),
+                        prediction_cache=fake_pred)
+    c._process_wafer(_wafer_rows(3))
+    assert len(collected) == 1
+    _, _, _, violations, tttm_obj, recipe_id = collected[0]
+    assert violations == [] and tttm_obj is None
+    assert recipe_id == "C6_0"                       # seam이 raw row recipe_id 승계(리뷰②)
+
+
+def test_seam_carries_recipe_id_from_raw_row():
+    """seam이 wafer raw row recipe_id를 6-튜플 마지막에 실어 collector로 전달(리뷰②)."""
+    c, collected = _fan(nelson=FakeNelson([_VIOL]))
+    c._process_wafer(_wafer_rows(3))
+    assert collected[0][5] == "C6_0"                 # index 5 = recipe_id
 
 
 def test_flush_drives_fanout_end_to_end():
@@ -641,7 +673,7 @@ def test_real_engines_end_to_end_nelson_fires():
                                  offset_factory=lambda t, p, o: [(t, p, o + 1)])
     holder["c"].run()
 
-    viols = [v for _, _, _, vs, _ in collected for v in vs]
+    viols = [v for _, _, _, vs, *_ in collected for v in vs]
     assert any(v["sensor_id"] == "C11" and v["rule_id"] == "N1" for v in viols)
     assert fake.closed is True
 
@@ -707,7 +739,7 @@ def test_live_kafka_end_to_end_nelson_fires():
     c.request_stop()
     t.join(timeout=15)
 
-    viols = [v for _, _, _, vs, _ in collected for v in vs]
+    viols = [v for _, _, _, vs, *_ in collected for v in vs]
     assert any(v["sensor_id"] == "C11" and v["rule_id"] == "N1" for v in viols), f"수집 결과: {collected}"
     assert c.stats["flushed"] >= 2               # W1 경계 flush + W2 tail/shutdown flush
 
@@ -1141,6 +1173,24 @@ def test_collector_runs_before_persist(monkeypatch):
     c._persist_tttm = lambda obj: order.append("persist")
     c._process_wafer(_wafer_rows(3))
     assert order == ["collector", "persist"]
+
+
+def test_collector_exception_isolated_persist_and_counter():
+    """collector(오케스트레이터) 예외 격리 — 전파 X · 실패 카운터 · persist 계속 (§4-1 P1·개정안1-1).
+
+    체인 예외가 _persist_tttm 스킵·_flush except행(오프셋 미커밋→대량 리플레이)로 번지면 안 된다.
+    """
+    order = []
+    c, _ = _fan(nelson=FakeNelson([]), tttm=FakeTTTM(rollup=_TTTM_OBJ))
+
+    def _boom(_):
+        raise RuntimeError("orchestrator down")
+
+    c.collector = _boom
+    c._persist_tttm = lambda obj: order.append("persist")
+    c._process_wafer(_wafer_rows(3))                 # 전파되면 여기서 에러(격리 실패)
+    assert order == ["persist"]                      # collector 실패해도 persist 도달
+    assert c.stats["collector_failed"] == 1
 
 
 def test_persist_failure_still_commits_offset(monkeypatch):

@@ -85,13 +85,17 @@ class NullCache:
 
 
 def build_joined(wafer_id: str, chamber_id: str, ts: str, violations: list,
-                 tttm_obj: dict | None, prediction_cache) -> dict:
+                 tttm_obj: dict | None, prediction_cache,
+                 recipe_id: str | None = None) -> dict:
     """세 채널(SPC·TTTM·예측)을 wafer_id 1:1로 조인한 `joined` 이벤트 생성 (순수·부작용 0).
 
     §4 스키마 조립. `chamber_id`·`ts`는 seam 전달(wafer t0 기준, rollup엔 ts 없음). 예측은
     `prediction_cache.get(wafer_id)` — 결측(None)이면 대기 없이 진행하고 로그만 남긴다(결정③,
     AE·pred 축 기여는 combine에서 0). `is_transient`는 위반 중 transient 윈도우 존재 여부,
     `is_qual`은 예측에서 승계(예측 없거나 키 없으면 False). 점수 계산은 하지 않는다(오케스트레이터 몫).
+
+    `recipe_id`는 seam(consumer)이 wafer raw row `C6`에서 추출해 주입한 값을 최상위로 승계한다
+    (B4-1 Step5b 리뷰② — 위반 0건 crazy-only wafer도 챔버×recipe P99를 정타). 미지정=None.
     """
     prediction = _normalize_prediction(prediction_cache.get(wafer_id))   # A 축약키 → §2 계약명 (f)
     if prediction is None:
@@ -99,6 +103,7 @@ def build_joined(wafer_id: str, chamber_id: str, ts: str, violations: list,
     return {
         "wafer_id": wafer_id,
         "chamber_id": chamber_id,
+        "recipe_id": recipe_id,
         "ts": ts,
         "violations": violations,
         "tttm": tttm_obj,
@@ -106,3 +111,41 @@ def build_joined(wafer_id: str, chamber_id: str, ts: str, violations: list,
         "is_transient": any(v.get("sensor_window") == _TRANSIENT_WINDOW for v in violations),
         "is_qual": bool(prediction.get("is_qual")) if prediction else False,
     }
+
+
+# ── B2: 예측 조인 hit/miss 계측 ────────────────────────────────────────────────
+#   build_joined는 **순수**(부작용 0) 유지 — 카운팅은 호출자(seam)가 반환값(joined)으로 한다
+#   (함수 내부 상태 금지·리뷰 §2-3 권고). miss율이 높으면 예측·SPC 도착 간극이 커 조인 유예(grace)
+#   필요 신호(step8 리허설 계측 입력).
+def prediction_hit(joined: dict) -> bool:
+    """joined가 예측 조인에 성공했는지(hit). miss(prediction None·키 결측)면 AE/pred 축 0 기여."""
+    return joined.get("prediction") is not None
+
+
+class JoinCounter:
+    """예측 조인 hit/miss 누적 — seam(오케스트레이터 어댑터)이 build_joined 반환을 `record`.
+
+    자체 상태만 가지며 build_joined를 건드리지 않는다(순수 보존). `miss_rate`로 조인 유예
+    판단(§2-3·step8). 크래시 리플레이 구간(예측 미재소비→상시 miss)도 이 카운터로 함께 계측된다.
+    """
+
+    def __init__(self) -> None:
+        self.hits = 0
+        self.misses = 0
+
+    def record(self, joined: dict) -> None:
+        """joined 1건을 hit/miss로 집계."""
+        if prediction_hit(joined):
+            self.hits += 1
+        else:
+            self.misses += 1
+
+    @property
+    def total(self) -> int:
+        """집계된 총 조인 건수."""
+        return self.hits + self.misses
+
+    @property
+    def miss_rate(self) -> float:
+        """miss / total — 표본 0이면 0.0(무크래시)."""
+        return self.misses / self.total if self.total else 0.0

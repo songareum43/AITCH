@@ -250,7 +250,7 @@ class SpcConsumer:
         self._running = False
         self.buffers: dict[str, dict] = {}      # chamber_id → 진행 중 웨이퍼 버퍼
         self.stats = {"handled": 0, "skipped_deserialize": 0, "skipped_invalid": 0,
-                      "flushed": 0}
+                      "flushed": 0, "collector_failed": 0}   # B1 — collector(오케스트레이터) 호출 실패 계측
 
     # ── 수명주기 ────────────────────────────────────────────────────
     def request_stop(self, *_args) -> None:
@@ -440,14 +440,37 @@ class SpcConsumer:
                                 rows[-1].get("pm_count"), points)
         if chamber_id in self._verify:               # firm 후 forward 오탐 tally(결정3)
             self._tally_verify(chamber_id, bool(violations))
-        if not violations and not tttm_obj:
-            return
         wafer_id = rows[-1]["wafer_id"]
+        recipe_id = rows[-1]["recipe_id"]        # B4-1 Step5b(리뷰②) — seam이 raw row recipe 승계(P99 정타·crazy-only도 확보)
+        # B4-1 Step5b(리뷰2): 위반·tttm 0이어도 예측 있으면 crazy 판정 도달 위해 collector로 태운다.
+        #   진성 crazy(위반·tttm 0)가 여기서 드롭되면 하류 B9 판정이 아예 못 본다.
+        if not violations and not tttm_obj and not self._has_prediction(wafer_id):
+            return
         ts = _normalize_ts(min(r["timestamp"] for r in rows))   # wafer t0(위반 timestamp와 동일 기준·now() 아님)
         logger.info("판정 %s: nelson=%s tttm=%s", wafer_id, _to_spc_flags(violations), tttm_obj)
         if self.collector is not None:           # ① 실시간 alert 먼저 (L4) → B4-1
-            self.collector((wafer_id, chamber_id, ts, violations, tttm_obj))
-        self._persist_tttm(tttm_obj)             # ② 이력 적재 마지막 (L4 — 내부 가드라 무조건 호출)
+            try:
+                self.collector((wafer_id, chamber_id, ts, violations, tttm_obj, recipe_id))
+            except Exception:                    # noqa: BLE001 — 오케스트레이터 예외 격리(§4-1 P1·개정안1-1)
+                # 체인 예외가 persist 스킵·_flush except행(오프셋 미커밋→대량 리플레이)로 번지지 않게 삼킴.
+                self.stats["collector_failed"] += 1
+                logger.exception("collector 호출 실패 — wafer=%s (persist·커밋은 계속)", wafer_id)
+        self._persist_tttm(tttm_obj)             # ② 이력 적재 마지막 (L4 — collector 실패해도 무조건 호출)
+
+    def _has_prediction(self, wafer_id: str) -> bool:
+        """예측 캐시에 이 wafer 예측이 있는지 peek (B4-1 Step5b 리뷰2 — crazy 도달 보장).
+
+        collector 미주입이면 조회 자체를 생략(굳이 캐시 건드리지 않음). `get`은 비파괴(entry
+        유지·`_read`만 표시)라 하류 build_joined 재조회에 무해. 조회 예외는 격리 — 캐시 오류가
+        판정 루프를 못 죽인다(헌법 6-2, 예측 없음으로 처리).
+        """
+        if self.collector is None:
+            return False
+        try:
+            return self.prediction_cache.get(wafer_id) is not None
+        except Exception:                        # noqa: BLE001 — 캐시 조회 실패 격리
+            logger.exception("prediction 조회 실패 — crazy 우회 skip: %s", wafer_id)
+            return False
 
     # ── B6-3-c 가한계 라이브 배선 ──────────────────────────────────────
     def _drive_provisional(self, chamber: str, wafer_id: str, pm_count, points: list) -> None:

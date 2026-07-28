@@ -400,3 +400,31 @@ def test_write_y_does_not_commit():
         left = conn.execute(text(
             "SELECT count(*) FROM y_thresholds WHERE chamber_id=:ch"), {"ch": _YCH}).scalar()
     assert left == 0
+
+
+# ── read_y_threshold (B4-1 Step5b read seam) ─────────────────────────────────
+@pytest.mark.skipif(not _ydb_available(), reason="y_thresholds 미반영/DB 미접속 — skip")
+def test_read_y_returns_active_p99():
+    """활성 행의 P99를 반환 — writer 왕복(v2 active 값)."""
+    engine = make_engine()
+    with engine.connect() as conn:
+        trans = conn.begin()
+        try:
+            ee.write_y_threshold(conn, _y(p95=1400.0, p99=1560.0))
+            ee.write_y_threshold(conn, _y(p95=1123.0, p99=1250.0))   # v2 active
+            assert ee.read_y_threshold(conn, _YCH, "C6_0") == 1250.0  # 활성만
+        finally:
+            trans.rollback()
+
+
+@pytest.mark.skipif(not _ydb_available(), reason="y_thresholds 미반영/DB 미접속 — skip")
+def test_read_y_none_when_absent_or_recipe_missing():
+    """행 없거나 recipe None → None(호출부 1572 fallback)."""
+    engine = make_engine()
+    with engine.connect() as conn:
+        trans = conn.begin()
+        try:
+            assert ee.read_y_threshold(conn, _YCH, "C6_9") is None      # 미시딩 recipe
+            assert ee.read_y_threshold(conn, _YCH, None) is None        # recipe 결측
+        finally:
+            trans.rollback()

@@ -205,6 +205,25 @@ def write_y_threshold(conn, y: YThreshold) -> str:
                              "ver": version, "n": y.calc_window_n, "tt": y.trigger_type})
     return version
 
+
+# B4-1 Step5b — read seam(신설). B9 crazy predicted arm이 챔버×recipe 활성 P99를 조회한다.
+#   캐싱·무효화는 상위(YThresholdCache) — 여기는 순수 DB 1행 조회.
+_Y_SELECT_ACTIVE_P99 = text(
+    "SELECT p99 FROM y_thresholds "
+    "WHERE chamber_id = :ch AND recipe_id = :rc AND is_active LIMIT 1")
+
+
+def read_y_threshold(conn, chamber_id: str, recipe_id) -> float | None:
+    """활성(is_active) y_thresholds 행의 P99를 반환 — 행 없거나 recipe 결측이면 None.
+
+    B9 crazy predicted arm 컷 소스(is_crazy fallback=config 1572). is_active 부분 유니크라
+    최대 1행. commit 불요(읽기). recipe_id None이면 조회 없이 None(호출부 fallback).
+    """
+    if recipe_id is None:
+        return None
+    val = conn.execute(_Y_SELECT_ACTIVE_P99, {"ch": chamber_id, "rc": recipe_id}).scalar()
+    return float(val) if val is not None else None
+
 # 참고 (B6-3-b C-2 결정, 2026-07-22): 세 산출물을 한 패키지로 묶던 `assemble_package`는 제거됨.
 # c 오케스트레이션이 **관리선=제안 시점(record_proposed·승인값 그대로)** / **스냅샷·Y=apply 시점 재계산**
 # (스냅샷=c 정착버퍼·rebase_snapshot · Y=wafer_predictions read·compute_y_threshold)으로 시점을
