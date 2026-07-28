@@ -35,10 +35,12 @@
 # =============================================================================
 from __future__ import annotations
 
+import json
 import logging
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -49,10 +51,17 @@ from src.common.config_util import _key, _section   # 부재 시 명시 실패(�
 logger = logging.getLogger(__name__)
 
 CONFIG_PATH = Path(__file__).resolve().parents[3] / "config" / "params.yaml"
+SENSOR_MAP_PATH = Path(__file__).resolve().parents[3] / "config" / "sensor_map.yaml"
+
+# fdc.alert 토픽명 — 계약 고정(헌법 2-1). config 로 빼지 않는다: 바뀌면 계약 위반이라
+#   "튜닝 가능한 값"이 아니다(6-1 매직넘버 금지의 대상이 아닌 상수).
+TOPIC_ALERT = "fdc.alert"
 
 # B4-1 Step5b — y_thresholds 캐시 TTL backstop(리뷰①). 단일 consumer라 분산 stale 없음 —
 #   out-of-consumer 재수립(정기 recalc·재Qual)·재시작 대비 짧은 backstop(prediction_cache TTL 선례).
-#   [잠정] 운영 튜닝 시 params.yaml `spc.y_threshold_cache_ttl_sec`로 승격(4-3 doc-sync).
+#   params `spc.y_threshold_cache_ttl_sec` 로 **승격 완료**(2026-07-28, 계획서 §7) — 정본은 params 이고
+#   seam(M4)이 `PublisherConfig.y_threshold_cache_ttl_sec` 를 주입한다. 이 상수는 직접 생성(테스트 등)
+#   시의 기본값 fallback 으로만 남긴다.
 _Y_CACHE_TTL_SEC = 600.0    # 10분
 
 
@@ -179,6 +188,479 @@ class YThresholdCache:
             self._store.clear()
         else:
             self._store.pop((chamber_id, recipe_id), None)
+
+
+# =============================================================================
+# Step 5 공통 — 설정·채번 (M2-1·M2-2)
+# =============================================================================
+@dataclass(frozen=True)
+class PublisherConfig:
+    """발행 계층 설정(주입식·params 매핑). CrazyConfig 와 동일한 명시 실패 패턴(6-1)."""
+
+    publish_enabled: bool               # spc.publish_enabled — false면 send만 skip(조립·적재는 수행)
+    y_threshold_cache_ttl_sec: float    # spc.y_threshold_cache_ttl_sec — YThresholdCache TTL(§7 승격)
+
+    @classmethod
+    def load(cls, path=CONFIG_PATH) -> "PublisherConfig":
+        """params.yaml → PublisherConfig. 키 부재 시 매직넘버 대체 없이 명시 실패(6-1)."""
+        with open(path, encoding="utf-8") as f:
+            cfg = yaml.safe_load(f) or {}
+        spc = _section(cfg, "spc", path)
+        return cls(
+            publish_enabled=bool(_key(spc, "publish_enabled", "spc", path)),
+            y_threshold_cache_ttl_sec=float(_key(spc, "y_threshold_cache_ttl_sec", "spc", path)),
+        )
+
+
+# 채번 SQL — `recalc_writer._NEXT_SEQ`(:70) 이식. date 는 8자리 숫자(언더스코어 없음 → LIKE 안전),
+#   chamber 는 컬럼으로 필터(언더스코어가 LIKE 와일드카드라 패턴에 넣으면 오매치).
+_NEXT_ALERT_SEQ = (
+    "SELECT COALESCE(MAX(CAST(SUBSTRING(alert_id FROM '[0-9]+$') AS INTEGER)), 0) + 1 "
+    "FROM spc_violations WHERE chamber_id = :ch AND alert_id LIKE :date_like"
+)
+
+
+def _chamber_segment(chamber_id: str) -> str:
+    """alert_id 챔버 세그먼트 — 언더스코어 제거(`SIM_CH_1` → `SIMCH1`).
+
+    ⚠️ 하류 정규식 `ALERT_ID_RE = ^ALERT-\\d{8}-[A-Z0-9]+-\\d{4}$`(mock_alert_publisher:52)가
+    언더스코어를 불허한다. 제거를 빠뜨리면 6-4 업무 ID 포맷·하류 파서 양쪽에서 탈락한다.
+    """
+    return chamber_id.replace("_", "")
+
+
+def next_alert_id(conn, chamber_id: str, date: Optional[str] = None) -> str:
+    """`ALERT-<YYYYMMDD>-<CHAMBER무언더스코어>-<SEQ:04d>` 채번 (D-10).
+
+    SEQ = `spc_violations` 의 (날짜, 챔버) 범위 내 max+1 — DB 조회라 **재시작 안전**
+    (인메모리 카운터 금지: 재시작 시 1부터 다시 시작해 중복 채번).
+
+    ⚠️ **단일 컨슈머 전제.** `spc_violations.alert_id` 는 UNIQUE 가 아니라(설계 의도 —
+    1 알람 = N 위반 행이 같은 id 공유) 중복 채번돼도 IntegrityError 가 안 난다. 즉
+    `recalc_writer` 의 IntegrityError 재시도 안전망을 **이식할 수 없다**. 챔버-비정렬로
+    스케일아웃하면 같은 (날짜,챔버)를 2+ 컨슈머가 처리해 max+1 이 경합하고, 하류
+    `incident_alerts.alert_id`(UNIQUE)가 2번째를 `ON CONFLICT DO NOTHING` 으로 삼켜
+    **조용한 알람 유실**이 된다.
+    TODO(확장): 챔버 정렬 파티셔닝을 쓰거나, (date,chamber) DB 시퀀스 /
+        `INSERT ... RETURNING` 으로 원자 채번 리팩토링. 포맷은 하류 파서 규약이라 유지.
+
+    Args:
+        conn: SQLAlchemy 커넥션(호출자 트랜잭션).
+        chamber_id: 원본 챔버 ID(`SIM_CH_1`) — 세그먼트 변환은 내부에서.
+        date: `YYYYMMDD`. None 이면 UTC 오늘.
+
+    Returns:
+        채번된 alert_id 문자열.
+    """
+    from sqlalchemy import text                       # lazy — 순수 조립 경로엔 DB 의존 없음
+
+    day = date or datetime.now(timezone.utc).strftime("%Y%m%d")
+    seq = conn.execute(text(_NEXT_ALERT_SEQ),
+                       {"ch": chamber_id, "date_like": f"ALERT-{day}-%"}).scalar()
+    return f"ALERT-{day}-{_chamber_segment(chamber_id)}-{int(seq or 1):04d}"
+
+
+# =============================================================================
+# Step 5 공통 — AlertModel 조립 (M2-3)
+# =============================================================================
+# AlertModel(agent_service/app/schemas/alert.py) 과 1:1. **필수 필드가 하나라도 빠지면 C 가
+# ValidationError 로 alert 을 통째 폐기**하므로, 함정 4종을 코드로 못박는다:
+#   ① 최상위 `wafer_id` 금지 — 계약상 위치는 `prediction_context` 안(넣으면 extra=ignore 로 증발)
+#   ② `tttm` 5필드 전부 — rollup 없으면 중립 스텁(일부만 채우면 ValidationError)
+#   ③ `timestamp` = wafer t0(joined ts) — `now()` 금지(Incident 병합 이벤트시간 정렬 붕괴)
+#   ④ `shap_top3` 객체형 → C코드 문자열 리스트 (§2 fdc.prediction 과 §3 alert 의 형태가 다름)
+_TTTM_CONTRACT_FIELDS = ("reference", "score", "top_gap_sensor", "gap_pct", "reference_suspect")
+# 참고: rollup 은 `reference_id`·`chamber_id` 도 싣지만 **DB 전용**이라 alert 유입 금지다
+#   (V8·tttm_engine.py #7 주석). 위 5키 **화이트리스트 추출**이 이를 구조적으로 차단하므로
+#   별도 블랙리스트 상수는 두지 않는다(이중 관리 방지).
+# tttm 결측 시 중립 스텁 — 5필드 전부. "판정"이 아니라 계약 **필드 충족**용
+#   (TTTM 단독은 애초에 발행 skip 이라 이 값이 판정에 쓰이지 않는다).
+_TTTM_NEUTRAL = {"reference": "fleet_median", "score": 0.0, "top_gap_sensor": "",
+                 "gap_pct": 0.0, "reference_suspect": False}
+
+
+def load_sensor_map(path=SENSOR_MAP_PATH) -> dict:
+    """`config/sensor_map.yaml` → {C코드: 표시명}. 부재·오류면 빈 dict(표시층 전용이라 무해).
+
+    센서명은 **표시 계층 전용**이다(6-4) — 판정·DB·토픽은 C코드를 그대로 쓴다. 그래서
+    이 파일이 없어도 발행은 정상 동작해야 하고, 여기서만 관용적으로 흡수한다.
+    """
+    try:
+        with open(path, encoding="utf-8") as f:
+            return yaml.safe_load(f) or {}
+    except (OSError, yaml.YAMLError):
+        logger.warning("sensor_map 로드 실패 — sensor_name 병기 생략(표시층 전용): %s", path)
+        return {}
+
+
+def _wafer_seq(wafer_id: str) -> tuple:
+    """wafer_id 정렬 키 — **첫 숫자 세그먼트를 numeric 으로**.
+
+    ⚠️ 문자열 정렬 금지: `"C64_1013.." < "C64_995.."` 로 시간 역전이 난다.
+    포맷이 `C64_<n>` 도 되고 `C64_<n>_CH_x` 도 되므로 끝자리(`rsplit`)를 쓰면 `_CH_3` 의
+    `3` 을 집는다 → 접두 뒤 **첫** 전체숫자 세그먼트를 쓴다. 파싱 실패는 원문 fallback 으로
+    뒤에 몰아 결정성만 지킨다(크래시 금지).
+    """
+    for seg in str(wafer_id).split("_"):
+        if seg.isdigit():
+            return (0, int(seg), "")
+    return (1, 0, str(wafer_id))
+
+
+def _shap_to_sensor_codes(shap) -> list:
+    """`shap_top3` → C코드 문자열 리스트 (V7).
+
+    `fdc.prediction` §2 는 **객체형** `[{sensor, name, contribution}]` 인데 alert §3 는
+    **C코드 문자열 리스트**다. 형태가 다르므로 변환한다. 이미 문자열이면 그대로 통과시키고,
+    비-dict·키 결측 원소는 버린다(계약 위반 입력이 alert 전체를 죽이지 않게).
+    ※ SHAP **순위에는 개입하지 않는다** — 순서 보존(헌법 3-3).
+    """
+    if not isinstance(shap, (list, tuple)):
+        return []
+    out = []
+    for item in shap:
+        if isinstance(item, str):
+            out.append(item)
+        elif isinstance(item, dict) and isinstance(item.get("sensor"), str):
+            out.append(item["sensor"])
+        else:
+            logger.warning("shap_top3 원소 형태 불명 — 제외: %r", item)
+    return out
+
+
+def _build_violation(v: dict, sensor_map: dict) -> dict:
+    """엔진 위반 dict → 계약 Violation.
+
+    키 변환: `sensor_id`→`sensor` · `sensor_window`→`window`. 엔진 내부 키
+    (`limit_basis`·`offending`·`member_wafers`·`wafer_id`·`timestamp`)는 **싣지 않는다** —
+    계약에 없고 `extra="ignore"` 로 어차피 버려지는데 페이로드만 부풀린다.
+    `sensor_name` 은 sensor_map 에 있을 때만 병기(표시층 전용·6-4).
+    """
+    sensor = v.get("sensor_id")
+    out = {
+        "rule_id": v.get("rule_id"),
+        "sensor": sensor,
+        "window": v.get("sensor_window"),
+        "severity": v.get("severity"),
+        "description": v.get("description"),
+        "current_value": v.get("current_value"),
+        "limit_version": v.get("limit_version"),
+        "control_limit_upper": v.get("control_limit_upper"),
+        "control_limit_lower": v.get("control_limit_lower"),
+    }
+    name = sensor_map.get(sensor) if isinstance(sensor, str) else None
+    if name:
+        out["sensor_name"] = name
+    return out
+
+
+def _build_tttm(tttm_obj: Optional[dict]) -> dict:
+    """rollup → 계약 tttm 5필드. None 이면 중립 스텁.
+
+    DB 전용 키(`reference_id`·`chamber_id`)는 유입 금지(V8). 계약 5필드는 전부 default 가
+    없어 **일부만 채우면 ValidationError → 그 wafer alert 통째 유실**이므로 항상 5개를 채운다.
+
+    ⚠️ **키 부재뿐 아니라 값 `None` 도 중립값으로 대체**한다. rollup 은 키를 항상 채우지만
+    값이 None 일 수 있다 — `tttm_engine._gap_pct` 는 `|fleet_median| <= EPS` 일 때 None 을
+    반환하고 `chamber_rollup` 이 그대로 싣는다. `.get(k, default)` 만 쓰면 그 None 이 통과해
+    C 에서 `gap_pct: Input should be a valid number` ValidationError → alert 폐기가 된다.
+    """
+    if not tttm_obj:
+        return dict(_TTTM_NEUTRAL)
+    return {k: (tttm_obj[k] if tttm_obj.get(k) is not None else _TTTM_NEUTRAL[k])
+            for k in _TTTM_CONTRACT_FIELDS}
+
+
+def _build_suspect_window(violations: list) -> Optional[dict]:
+    """위반들의 `member_wafers` 합집합 → suspect_window (없으면 None → 필드 생략).
+
+    합집합인 이유(Q1): 룰마다 창 크기가 달라(N1=1·N3=6·N7=15) 합집합이 최대 커버를 주고,
+    HOLD 범위가 넓어져 스크랩 미탐이 줄어든다. `start`/`end` 는 정렬 합집합의 min/max 라
+    "범위와 목록"이 항상 정합한다.
+    `member_wafers` 는 **additive** — 현 C 스키마(SuspectWindow)에 필드가 없어 파싱 시
+    `extra="ignore"` 로 버려진다(무해). C 반영 후 실효(D-15).
+    """
+    members = sorted({w for v in violations if isinstance(v, dict)
+                      for w in (v.get("member_wafers") or [])}, key=_wafer_seq)
+    if not members:
+        return None
+    basis = next((v.get("description") for v in violations
+                  if isinstance(v, dict) and v.get("description")), "")
+    return {"start_wafer": members[0], "end_wafer": members[-1],
+            "member_wafers": members, "basis": basis}
+
+
+def _build_prediction_context(joined: dict) -> dict:
+    """예측 스냅샷 → 계약 prediction_context. **`wafer_id` 는 여기 위치**(최상위 아님).
+
+    예측 결측이어도 계약상 필수 필드라 생략할 수 없다 → 중립 스텁(`predicted_c65=0.0`,
+    `shap_top3=[]`)으로 채운다(Q1 — C 통보 후 조정). `spc_flags` 는 SHAP 와 **독립된 병렬
+    채널**이라 위반에서 그대로 만든다(헌법 3-3 — SHAP 순위를 룰로 재정렬하지 않는다).
+    `anomaly_score` 는 additive(D-15) — 예측이 있을 때만 첨부.
+    """
+    violations = joined.get("violations") or []
+    ctx = {
+        "wafer_id": joined.get("wafer_id"),
+        "predicted_c65": 0.0,
+        "shap_top3": [],
+        "spc_flags": [{"sensor": v.get("sensor_id"), "rule": v.get("rule_id")}
+                      for v in violations if isinstance(v, dict)],
+    }
+    pred = joined.get("prediction")
+    if isinstance(pred, dict):
+        pc = pred.get("predicted_c65")
+        ctx["predicted_c65"] = float(pc) if _num(pc) else 0.0
+        ctx["shap_top3"] = _shap_to_sensor_codes(pred.get("shap_top3"))
+        if _num(pred.get("anomaly_score")):
+            ctx["anomaly_score"] = float(pred["anomaly_score"])   # additive(C 스키마 전 no-op)
+    return ctx
+
+
+def build_alert(joined: dict, context_score: int, alert_id: str,
+                sensor_map: Optional[dict] = None,
+                violations: Optional[list] = None) -> dict:
+    """joined + 점수 + alert_id → `fdc.alert` 페이로드 dict (AlertModel 정합·순수).
+
+    `context_score` 는 **주입값을 그대로 싣는다**(passenger·D-9) — publisher 는 점수를
+    재계산하지 않고, severity 도 엔진 값을 운반만 한다.
+
+    Args:
+        joined: collector 산출 이벤트.
+        context_score: orchestrator 산출값의 int 변환분(seam 책임·D-5). 계약 0~100.
+        alert_id: `next_alert_id()` 채번값.
+        sensor_map: 표시명 룩업(없으면 sensor_name 생략).
+        violations: 조립 대상 위반 목록. None 이면 `joined["violations"]`
+            (crazy 마커처럼 **합성 위반**을 싣는 경로에서 주입 — M3).
+
+    Returns:
+        AlertModel 로 파싱 가능한 dict. 최상위에 `wafer_id` 를 넣지 않는다(①).
+    """
+    vs = violations if violations is not None else (joined.get("violations") or [])
+    smap = sensor_map if sensor_map is not None else {}
+    alert = {
+        "alert_id": alert_id,
+        "timestamp": joined.get("ts"),          # ③ wafer t0 — now() 금지
+        "chamber_id": joined.get("chamber_id"),
+        "violations": [_build_violation(v, smap) for v in vs if isinstance(v, dict)],
+        "tttm": _build_tttm(joined.get("tttm")),
+        "context_score": int(context_score),    # 계약 int 0~100
+        "prediction_context": _build_prediction_context(joined),
+    }
+    window = _build_suspect_window(vs)
+    if window is not None:                      # Optional — 비면 필드 자체를 생략
+        alert["suspect_window"] = window
+    return alert
+
+
+# =============================================================================
+# Step 5 공통 — spc_violations 적재 (M2-4)
+# =============================================================================
+# 컬럼은 db/init.sql:59~77 정합. `context_score` 는 DB FLOAT 이고 계약은 int 라 int→FLOAT
+# 저장은 무손실(문제 아님). commit 은 **호출자**(`engine.begin()`) — `_persist_tttm`·
+# `recalc_writer` 선례와 동일.
+_INSERT_VIOLATION = (
+    "INSERT INTO spc_violations "
+    "(alert_id, chamber_id, recipe_id, step, sensor_window, rule_id, sensor_id, severity, "
+    " current_value, limit_version, control_limit_upper, control_limit_lower, "
+    " context_score, description) "
+    "VALUES (:alert_id, :ch, :rc, :st, :win, :rule, :sn, :sev, "
+    "        :cur, :ver, :ucl, :lcl, :score, :desc)"
+)
+
+
+def insert_violations(conn, joined: dict, alert_id: str, context_score: int,
+                      violations: Optional[list] = None) -> int:
+    """위반 1건 = 1행으로 `spc_violations` 적재. 같은 alert_id 를 공유한다.
+
+    "전 건 기록" 원칙(설계)을 이행하는 지점이다. 발행보다 **먼저·독립 try** 로 호출해
+    발행이 실패해도 기록이 남게 한다(D-12).
+
+    Args:
+        conn: SQLAlchemy 커넥션(호출자 트랜잭션 — commit 은 호출자).
+        joined: chamber_id·recipe_id 승계용.
+        alert_id: 이 알람의 채번값(N행 공유).
+        context_score: 알람과 **동일 값**(재계산 금지 — passenger).
+        violations: 적재 대상. None 이면 `joined["violations"]`(합성 마커는 주입 — M3).
+
+    Returns:
+        적재한 행 수.
+    """
+    from sqlalchemy import text                       # lazy — 순수 조립 경로엔 DB 의존 없음
+
+    vs = violations if violations is not None else (joined.get("violations") or [])
+    rows = [{
+        "alert_id": alert_id,
+        "ch": v.get("chamber_id") or joined.get("chamber_id"),
+        "rc": v.get("recipe_id") or joined.get("recipe_id"),
+        "st": v.get("step"),
+        "win": v.get("sensor_window"),
+        "rule": v.get("rule_id"),
+        "sn": v.get("sensor_id"),
+        "sev": v.get("severity"),
+        "cur": v.get("current_value"),
+        "ver": v.get("limit_version"),
+        "ucl": v.get("control_limit_upper"),
+        "lcl": v.get("control_limit_lower"),
+        "score": float(context_score),
+        "desc": v.get("description"),
+    } for v in vs if isinstance(v, dict)]
+    if not rows:
+        return 0
+    conn.execute(text(_INSERT_VIOLATION), rows)
+    return len(rows)
+
+
+# =============================================================================
+# Step 5 공통 — 진입점 (M2-5)
+# =============================================================================
+# 억제 대상 Phase 값 — `provisional_mode.Phase.PHASE_0.value` 와 같은 문자열.
+#   enum 을 import 하지 않는 이유는 `_is_phase_0` docstring 참조(의존 방향 보존).
+_PHASE_0_VALUE = "phase_0"
+
+
+@dataclass
+class PublisherDeps:
+    """process() 의존 묶음 — 테스트 주입 편의를 위해 dataclass 1개로 모은다.
+
+    producer 소유는 **consumer**(main 생성·finally flush) — publisher 는 받아서 send 만 한다
+    (생명주기·graceful shutdown 을 한 곳에서 관리, 6-2 · D-11).
+    """
+
+    engine: object                                  # SQLAlchemy Engine (begin() 제공)
+    producer: object = None                         # Kafka Producer (None 이면 발행 skip)
+    pub_cfg: Optional[PublisherConfig] = None       # 발행 스위치
+    sensor_map: dict = field(default_factory=dict)  # 표시명 룩업(표시층 전용)
+    get_phase: Optional[Callable] = None            # chamber → Phase (None 이면 억제 없음)
+    # 채번 주입 seam — 기본은 `next_alert_id`(운영). 채번 SQL 이 Postgres 전용
+    #   (`SUBSTRING(x FROM 정규식)`)이라 sqlite 테스트에서 대체 구현을 꽂기 위한 자리다.
+    #   채번 **주체는 여전히 B 모듈**이며(6-4), 주입은 구현 교체가 아니라 백엔드 대체용.
+    next_id: Callable = None                        # (conn, chamber_id) -> alert_id
+
+    def __post_init__(self) -> None:
+        """채번자 기본값 바인딩 — 미주입이면 운영 구현(`next_alert_id`)."""
+        if self.next_id is None:
+            self.next_id = next_alert_id
+
+
+@dataclass
+class PublisherCounters:
+    """관측 카운터 — 억제·실패는 조용히 넘어가면 안 되므로 수치로 남긴다.
+
+    wafer 마다 로그를 찍으면 스팸이라(6-1) 카운터를 정본으로 두고 로그는 DEBUG/요약만 낸다.
+    """
+
+    suppressed: dict = field(default_factory=dict)      # chamber → Phase 0 억제 건수
+    published: int = 0
+    publish_failed: int = 0
+    insert_failed: int = 0
+    crazy_deferred: int = 0                             # M3 미배선 동안의 crazy 건수
+
+    def suppress(self, chamber_id: str) -> None:
+        """챔버별 억제 카운터 증분."""
+        self.suppressed[chamber_id] = self.suppressed.get(chamber_id, 0) + 1
+
+
+def _is_phase_0(get_phase, chamber_id: str) -> bool:
+    """Phase 0(baseline 미확립) 여부. get_phase 미주입이면 억제 없음(False).
+
+    `Phase` enum 을 import 하지 않고 `.value` 문자열로 비교한다 — `Phase` 는
+    `agent_b_spc` 소유라 여기서 import 하면 **common → agent_b_spc 역의존**이 된다
+    (`__init__.py` 경계 원칙). 값은 `_PHASE_0_VALUE` 상수로 고정한다.
+    """
+    if get_phase is None:
+        return False
+    try:
+        return str(getattr(get_phase(chamber_id), "value", "")) == _PHASE_0_VALUE
+    except Exception:                                # noqa: BLE001 — 억제 판정 실패가 알람을 막지 않게
+        logger.warning("get_phase 실패 — 억제 판정 생략(발행 진행): %s", chamber_id, exc_info=True)
+        return False
+
+
+def _send(alert: dict, deps: PublisherDeps, counters: PublisherCounters) -> bool:
+    """`fdc.alert` 발행 — 스위치 off 면 send 만 skip(조립·적재는 이미 수행됨, D-11).
+
+    발행은 **best-effort** 다(D-12: 기록=must). 실패는 ERROR 1건 + 카운터로 남기고 삼킨다 —
+    발행 예외가 위로 새면 seam 격리를 타고 그 wafer 의 SPC 기록·커밋까지 위태로워진다.
+    """
+    # fail-safe: cfg 미주입 = 발행 안 함. params 기본값이 `publish_enabled: false` 라
+    #   코드 기본값도 같아야 한다 — 반대로 두면 M4 seam 이 pub_cfg 주입을 빠뜨렸을 때
+    #   mock 가동 중 **이중 발행**(§11·E2)이 조용히 난다.
+    if deps.pub_cfg is None or not deps.pub_cfg.publish_enabled:
+        logger.debug("발행 스위치 off(또는 cfg 미주입) — send skip (alert_id=%s)",
+                     alert.get("alert_id"))
+        return False
+    if deps.producer is None:
+        logger.debug("producer 미주입 — send skip (alert_id=%s)", alert.get("alert_id"))
+        return False
+    try:
+        deps.producer.produce(TOPIC_ALERT, key=alert["chamber_id"],
+                              value=json.dumps(alert, ensure_ascii=False, default=str))
+        counters.published += 1
+        return True
+    except Exception:                                # noqa: BLE001 — best-effort
+        counters.publish_failed += 1
+        logger.error("fdc.alert 발행 실패 — 기록은 보전됨 (alert_id=%s)",
+                     alert.get("alert_id"), exc_info=True)
+        return False
+
+
+def process(joined: dict, context_score: int, verdict, deps: PublisherDeps,
+            counters: Optional[PublisherCounters] = None) -> list:
+    """억제 → 채번 → 적재 → 조립 → 발행. 발행한 alert_id 목록을 반환한다.
+
+    순서가 계약이다: **적재를 발행보다 먼저·독립 try** 로 둔다(D-12) — 발행이 실패해도
+    "전 건 기록"이 남아야 한다. 반대로 두면 발행 예외 시 기록이 통째 유실된다.
+
+    발행 조건(D-9): Nelson 위반 ∪ crazy. **TTTM 단독은 skip** — TTTM 은 이미
+    `tttm_comparisons` 에 적재되고 알람 트리거가 아니다.
+
+    Args:
+        joined: collector 산출 이벤트.
+        context_score: orchestrator 산출값의 int 변환분(passenger — 재계산 안 함).
+        verdict: `is_crazy()` 결과(`CrazyVerdict` 또는 None). crazy 발행 경로는 M3 합류.
+        deps: engine·producer·설정·sensor_map·get_phase 묶음.
+        counters: 관측 카운터. None 이면 새로 만든다(호출자가 누적하려면 주입).
+
+    Returns:
+        발행 시도까지 간 alert_id 리스트. 억제·skip 이면 빈 리스트.
+    """
+    counters = counters if counters is not None else PublisherCounters()
+    chamber_id = joined.get("chamber_id")
+
+    if _is_phase_0(deps.get_phase, chamber_id):      # ① 생성억제 — 적재·발행 둘 다 skip (D-8)
+        counters.suppress(chamber_id)
+        logger.debug("Phase 0 억제 — 적재·발행 skip: wafer=%s chamber=%s",
+                     joined.get("wafer_id"), chamber_id)
+        return []
+
+    issued = []
+    violations = joined.get("violations") or []
+    if violations:                                   # ② Nelson 경로
+        with deps.engine.begin() as conn:
+            alert_id = deps.next_id(conn, chamber_id)
+            try:                                     # 적재 = must (발행보다 먼저·독립 try)
+                insert_violations(conn, joined, alert_id, context_score)
+            except Exception:                        # noqa: BLE001
+                counters.insert_failed += 1
+                # ⚠️ TODO(합의 필요): SEQ 는 spc_violations max+1 이라, 적재가 실패하면 이
+                #   alert_id 를 받쳐줄 행이 없어 **다음 알람이 같은 SEQ 를 재채번**한다.
+                #   그러면 하류 `incident_alerts.alert_id`(UNIQUE)가 두 번째를
+                #   `ON CONFLICT DO NOTHING` 으로 삼켜 조용한 알람 유실이 된다(V9 경로).
+                #   선택지 ⓐ 적재 실패 시 발행도 skip(일관성 우선) ⓑ 현행 유지 + 카운터 감시
+                #   ⓒ 채번을 DB 시퀀스로 분리(D-10 TODO 와 동시 해소). 계획서 미기재라
+                #   동작 변경은 팀 합의 후 — 지금은 현행(ⓑ) 유지하고 표면화만 한다.
+                logger.error("spc_violations 적재 실패 — SEQ 재사용 위험 (alert_id=%s)",
+                             alert_id, exc_info=True)
+        alert = build_alert(joined, context_score, alert_id, deps.sensor_map)
+        _send(alert, deps, counters)                 # 발행 = best-effort
+        issued.append(alert_id)
+
+    if verdict is not None:                          # ③ crazy 경로 — M3 에서 합류
+        counters.crazy_deferred += 1
+        logger.warning("crazy 판정 발생했으나 발행 경로 미배선(M3 대기): wafer=%s chamber=%s",
+                       joined.get("wafer_id"), chamber_id)
+
+    return issued                                    # ④ 위반 0 ∧ verdict 없음(TTTM 단독) → [] (D-9)
 
 
 # =============================================================================
