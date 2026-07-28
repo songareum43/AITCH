@@ -291,6 +291,56 @@ def test_apply_disposition_overwrites_llm_verdict_but_keeps_reason() -> None:
     assert [v.wafer_id for v in out.wafer_disposition.per_wafer] == ["C64_995", "C64_1001"]
 
 
+def test_apply_disposition_fills_per_wafer_even_when_llm_omitted_it() -> None:
+    """LLM 이 wafer_disposition 을 비워 보내도 코드가 채운다 — 배선이 LLM 출력에 의존하지 않는다."""
+    alert = _alert(AGING)
+    brief = make_fallback_brief(alert, "INC-20260713-SIMCH2-0002")
+    brief = brief.model_copy(update={"wafer_disposition": WaferDisposition()})  # 전부 기본값
+    out = apply_disposition(brief, alert, None, SETTINGS)
+    wd = out.wafer_disposition
+    assert wd.per_wafer, "per_wafer 는 코드가 채운다"
+    assert wd.recommendation == "HOLD"                       # heaviest 파생
+    assert wd.held_wafers                                    # 목록도 채워진다
+
+
+def test_apply_disposition_summary_is_derived_not_llm() -> None:
+    """요약 recommendation 은 per_wafer 에서 **파생**된다 — LLM 값을 쓰지 않는다.
+
+    예측을 주입해 1장이 SCRAP 이 되게 하면, LLM 이 RELEASE 라고 했어도 요약은 SCRAP 이어야 한다.
+    """
+    alert = _alert(AGING)
+    preds = _preds(**{"C64_995": 700.0, "C64_1001": B9 + 50, "C64_1001_anom": 0.83})
+    brief = make_fallback_brief(alert, "INC-20260713-SIMCH2-0002")
+    brief = brief.model_copy(update={"wafer_disposition": WaferDisposition(
+        recommendation="RELEASE", reason="LLM 요약")})
+    out = apply_disposition(brief, alert, preds, _settings_with_anomaly_min())
+    wd = out.wafer_disposition
+    assert wd.recommendation == "SCRAP"                      # 가장 무거운 판정으로 파생
+    by = {v.wafer_id: v.recommendation for v in wd.per_wafer}
+    assert by["C64_995"] == "RELEASE" and by["C64_1001"] == "SCRAP"   # 장별로 다르다
+    assert wd.reason == "LLM 요약"                            # 서술만 보존
+
+
+def test_apply_disposition_keeps_none_reason_when_llm_gave_none() -> None:
+    """LLM reason 이 없으면 None 을 유지한다 — 코드가 사람 문장을 창작하지 않는다."""
+    alert = _alert(AGING)
+    brief = make_fallback_brief(alert, "INC-20260713-SIMCH2-0002")
+    brief = brief.model_copy(update={"wafer_disposition": WaferDisposition(recommendation="HOLD")})
+    out = apply_disposition(brief, alert, None, SETTINGS)
+    assert out.wafer_disposition.reason is None
+
+
+def test_anomaly_exactly_at_threshold_is_scrap() -> None:
+    """임계 '이상'이 조건이다 — 같은 값은 충족(`>=`). 경계에서 판정이 흔들리지 않게 고정."""
+    v = decide_wafer("C64_1", B9 + 100, ANOM_MIN, n_exceed=1, threshold=B9, anomaly_min=ANOM_MIN)
+    assert v.recommendation == "SCRAP"
+
+
+def test_select_in_window_with_empty_candidates() -> None:
+    """후보 목록이 비면 빈 결과 — 그러면 decide_dispositions 가 endpoints_only 로 폴백한다."""
+    assert select_in_window(_alert(AGING), []) == []
+
+
 def test_heaviest_order_is_reversibility_not_cost() -> None:
     def v(r):
         return WaferVerdict(wafer_id="C64_1", recommendation=r, reason="r")
