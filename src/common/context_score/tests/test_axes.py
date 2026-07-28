@@ -250,11 +250,76 @@ def test_score_pred_saturates_at_w_cap():
                       _cfg_pred()) == pytest.approx(30.0)
 
 
+# --- 계약 위반 입력 (0 + WARNING) — §4-③ total function (score_ae와 동일 계약) ---
+@pytest.mark.parametrize("bad", ["oops", True, False, float("nan"), float("inf"),
+                                 float("-inf"), [1.0], {"v": 1}, None])
+def test_score_pred_contract_violation_predicted_zero(bad):
+    """predicted_c65 가 비수치·bool·비유한값 → 0.0 반환(raise 금지, §4-③).
+
+    특히 bool: `float(True)=1.0` 이 조용한 오계산을 만든다(계약 §4-③ "bool 제외 필수").
+    None 은 정상 결측 경로와 결과가 같지만(0.0) 로그 수준이 다르다(아래 테스트).
+    """
+    assert score_pred({"predicted_c65": bad, "p95_threshold": 1500.0},
+                      _cfg_pred()) == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize("bad", ["oops", True, False, float("nan"), float("inf"),
+                                 float("-inf"), [1.0], {"v": 1}])
+def test_score_pred_contract_violation_p95_zero(bad):
+    """p95_threshold 가 비수치·bool·비유한값 → 0.0 (주입 seam 오류가 alert을 못 죽인다)."""
+    assert score_pred({"predicted_c65": 1600.0, "p95_threshold": bad},
+                      _cfg_pred()) == pytest.approx(0.0)
+
+
+def test_score_pred_bool_not_silently_scored():
+    """회귀 가드 — bool 이 뚫리면 P95 음수 주입 시 조용히 양수 점수가 난다(리뷰 §3-2 실증)."""
+    assert score_pred({"predicted_c65": True, "p95_threshold": -0.5},
+                      _cfg_pred()) == pytest.approx(0.0)
+
+
+def test_score_pred_contract_violation_logs_warning(caplog):
+    """계약 위반은 WARNING 으로 표면화 (조용한 통과 금지, 6-1)."""
+    with caplog.at_level("WARNING"):
+        score_pred({"predicted_c65": "oops", "p95_threshold": 1500.0}, _cfg_pred())
+    assert any("predicted_c65" in r.getMessage() for r in caplog.records)
+
+
+def test_score_pred_normal_missing_logs_nothing(caplog):
+    """예측 미도달(None·키 없음)은 흔한 상황 — WARNING 로그 소음 금지 (score_ae 계약 정합)."""
+    with caplog.at_level("WARNING"):
+        score_pred({"predicted_c65": None, "p95_threshold": 1500.0}, _cfg_pred())
+        score_pred({"p95_threshold": 1500.0}, _cfg_pred())
+    assert not caplog.records
+
+
+def test_score_pred_int_input_accepted():
+    """int 는 정상 수치 — bool 제외가 int 까지 막으면 안 된다 (bool 은 int 의 서브클래스)."""
+    assert score_pred({"predicted_c65": 1600, "p95_threshold": 1500},
+                      _cfg_pred()) == pytest.approx(10.0)
+
+
+# --- cfg 오설정 (기동 시점 명시적 실패) — 입력 가드와 경계가 다르다 ---
 def test_score_pred_misconfig_raises():
-    """pred_weight set 인데 scale/w_cap null → 명시적 에러 (6-1)."""
+    """pred_weight set 인데 scale/w_cap null → 명시적 에러 (6-1).
+
+    §4-③ total function 계약은 **입력**(prediction dict)에 대한 것이고, 이 raise 는
+    **설정**(cfg) 오류다. 입력 가드를 넣을 때 이 경계를 무너뜨려 설정 오류까지 0.0 으로
+    삼키면 "조용한 기본값 금지"(6-1)가 깨진다 — 두 계약은 함께 성립한다.
+    """
     bad = _cfg(pred_weight=10.0)   # scale/w_cap 여전히 None
     with pytest.raises(ValueError):
         score_pred({"predicted_c65": 1600.0, "p95_threshold": 1500.0}, bad)
+
+
+def test_score_pred_misconfig_not_reached_when_input_invalid():
+    """입력 가드가 설정 검증보다 먼저 — 비수치 입력은 오설정 cfg 여도 0.0(raise 없음).
+
+    가드 순서 계약: 입력 정규화 → (통과 시에만) 산식·설정 검증. 순서가 뒤집히면
+    비수치 입력 하나가 오설정 ValueError 로 둔갑해 wafer alert 을 죽인다.
+    """
+    bad = _cfg(pred_weight=10.0)   # scale/w_cap None (오설정)
+    assert score_pred({"predicted_c65": "oops", "p95_threshold": 1500.0},
+                      bad) == pytest.approx(0.0)
 
 
 def test_score_pred_pure_no_side_effects():
