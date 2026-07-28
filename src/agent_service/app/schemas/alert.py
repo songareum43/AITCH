@@ -84,6 +84,15 @@ class SuspectWindow(BaseModel):
     start_wafer: str
     end_wafer: str
     basis: str
+    # [B 요청 대기 2026-07-28] 계약 §3 본문 미정의 — B 가 실어주면 받고, 없으면 폴백.
+    #   끝점만으로는 구간 내부를 채울 수 없다: wafer 번호 결손률 62.4%(실측 — `disposition.endpoints_only`)
+    #   라 연번 전개하면 없는 wafer 가 목록의 다수가 된다. B 엔진은 위반 판정에 쓴 레코드를 이미
+    #   알고 있어 목록 발급이 가능하다. 이름은 `qual_snapshots.wafer_ids`(QUAL 5장)·
+    #   `tttm_window_wafers`(개수)와 혼동을 피해 `member_wafers` 로 제안했다.
+    #   미도착 시 `endpoints_only` 폴백이 그대로 동작하므로 선언만으로는 동작 변화가 없다.
+    member_wafers: Optional[list[str]] = Field(
+        default=None, description="[B 규격확인 대기] 구간 내 실재 wafer 목록(번호순·끝점 포함)"
+    )
 
 
 class SpcFlag(BaseModel):

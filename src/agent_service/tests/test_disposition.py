@@ -46,6 +46,23 @@ def _alert(name: str) -> AlertModel:
     return AlertModel.model_validate(json.loads((FIXTURES / name).read_text(encoding="utf-8")))
 
 
+ANOM_MIN = 0.2   # 테스트용 anomaly 인정 하한 — 스케일 불가지(값 ≥ 하한이면 SCRAP)
+
+
+def _settings_with_anomaly_min(minimum: float = ANOM_MIN):
+    """`spc.crazy_wafer.anomaly_score_min` 이 설정된 Settings 사본.
+
+    운영 params.yaml 에는 이 키가 **없다**(B9 재대조 미결) — 없으면 SCRAP 을 내지 않는 fail-safe 라서
+    SCRAP 경로를 검증하려면 테스트가 임계를 명시해야 한다.
+    """
+    import copy
+    import dataclasses
+
+    params = copy.deepcopy(SETTINGS.params)
+    params.setdefault("spc", {}).setdefault("crazy_wafer", {})["anomaly_score_min"] = minimum
+    return dataclasses.replace(SETTINGS, params=params)
+
+
 def _preds(**kv: float | None) -> dict[str, dict]:
     """{wafer_id: predicted} → API 응답 모양. anomaly 는 `_anom` 접미사로 따로 준다."""
     out: dict[str, dict] = {}
@@ -79,6 +96,46 @@ def test_select_in_window_keeps_only_real_wafers() -> None:
     assert got == ["C64_995", "C64_998", "C64_1001"]    # 구간 밖 993·1005 제외, 결손은 애초에 없음
 
 
+def test_member_wafers_beats_prediction_path() -> None:
+    """alert 이 member_wafers 를 실어주면 A 예측 경로보다 우선한다 (B 요청 2026-07-28).
+
+    B 목록은 **위반 판정에 실제로 쓴 레코드**라 예측 조회 실패분이 빠지지 않는다.
+    A 경로는 예측이 있는 wafer 만 나오므로 중간 1장이 누락될 수 있다.
+    """
+    raw = json.loads((FIXTURES / AGING).read_text(encoding="utf-8"))
+    raw["suspect_window"] = {"start_wafer": "C64_995", "end_wafer": "C64_1006",
+                             "member_wafers": ["C64_1006", "C64_995", "C64_998"],  # 순서 섞음
+                             "basis": "N3 추세 시작점 소급"}
+    alert = AlertModel.model_validate(raw)
+    # A 예측에는 998 이 없다 — member_wafers 를 쓰면 그래도 판정 대상에 들어간다
+    preds = {"C64_995": {"predicted_c65": 700.0}, "C64_1006": {"predicted_c65": 710.0}}
+    out = decide_dispositions(alert, preds, SETTINGS)
+    assert [v.wafer_id for v in out.per_wafer] == ["C64_995", "C64_998", "C64_1006"]  # 번호순 정렬
+    # 예측 없는 998 은 "조회 불가" → HOLD (창작 금지)
+    assert {v.wafer_id: v.recommendation for v in out.per_wafer}["C64_998"] == "HOLD"
+
+
+def test_member_wafers_absent_falls_back_unchanged() -> None:
+    """member_wafers 가 없으면(현재 B 미구현) 기존 경로 그대로 — 선언만으로는 동작 변화 없음."""
+    alert = _alert(AGING)
+    assert alert.suspect_window is not None
+    assert alert.suspect_window.member_wafers is None          # fixture 에 없음
+    preds = {"C64_995": {"predicted_c65": 700.0}, "C64_998": {"predicted_c65": 710.0}}
+    out = decide_dispositions(alert, preds, SETTINGS)
+    assert [v.wafer_id for v in out.per_wafer] == ["C64_995", "C64_998"]  # A 예측 경로
+
+
+def test_held_wafers_argument_still_wins() -> None:
+    """인자 주입(mock·테스트)은 여전히 최우선 — member_wafers 보다 앞이다."""
+    raw = json.loads((FIXTURES / AGING).read_text(encoding="utf-8"))
+    raw["suspect_window"] = {"start_wafer": "C64_995", "end_wafer": "C64_1006",
+                             "member_wafers": ["C64_995", "C64_998", "C64_1006"],
+                             "basis": "테스트"}
+    alert = AlertModel.model_validate(raw)
+    out = decide_dispositions(alert, None, SETTINGS, held_wafers=["C64_999"])
+    assert [v.wafer_id for v in out.per_wafer] == ["C64_999"]
+
+
 def test_select_in_window_respects_multichamber_suffix() -> None:
     """계약 §1 멀티챔버 접미사(C64_516_CH_3) — 계열이 다르면 같은 번호라도 섞지 않는다."""
     raw = json.loads((FIXTURES / AGING).read_text(encoding="utf-8"))
@@ -106,21 +163,41 @@ def test_release_when_prediction_under_threshold() -> None:
 
 
 def test_scrap_only_with_spot_and_anomaly() -> None:
-    """'한 장만 높게 나오면 스크랩' — 초과 1장 + anomaly 동반(이중 확인)."""
-    v = decide_wafer("C64_1", B9 + 100, 3.6, n_exceed=1, threshold=B9)
+    """'한 장만 높게 나오면 스크랩' — 초과 1장 + anomaly 가 인정 임계 이상(이중 확인)."""
+    v = decide_wafer("C64_1", B9 + 100, 0.83, n_exceed=1, threshold=B9, anomaly_min=ANOM_MIN)
     assert v.recommendation == "SCRAP"
-    assert v.anomaly_score == 3.6
+    assert v.anomaly_score == 0.83
+
+
+def test_no_scrap_when_anomaly_threshold_unset() -> None:
+    """fail-safe(2026-07-28): 임계가 없으면 anomaly 가 와도 SCRAP 을 내지 않는다.
+
+    구 구현은 값 유무(`anomaly is not None`)만 봐서, 필드가 붙는 순간 `0.01`(정상)도
+    '동반 충족'으로 읽혀 SCRAP 이 과잉 발동했다. 임계값 확정(B9 재대조)까지 판정을 보류한다.
+    """
+    v = decide_wafer("C64_1", B9 + 100, 0.83, n_exceed=1, threshold=B9)  # anomaly_min 미지정
+    assert v.recommendation == "HOLD"
+    assert "임계 미확정" in v.reason        # 왜 보류했는지 근거에 남는다
+    assert v.anomaly_score == 0.83          # 받은 값은 버리지 않는다
+
+
+def test_no_scrap_when_anomaly_below_threshold() -> None:
+    """임계 미달은 동반으로 인정하지 않는다 — 정상 수준 anomaly 로 버릴 수 없다."""
+    v = decide_wafer("C64_1", B9 + 100, 0.01, n_exceed=1, threshold=B9, anomaly_min=ANOM_MIN)
+    assert v.recommendation == "HOLD"
+    assert "< 임계" in v.reason
 
 
 def test_hold_when_anomaly_missing() -> None:
     """이중 확인 미충족 — 자 하나로는 되돌릴 수 없는 결정을 못 한다."""
-    v = decide_wafer("C64_1", B9 + 100, None, n_exceed=1, threshold=B9)
+    v = decide_wafer("C64_1", B9 + 100, None, n_exceed=1, threshold=B9, anomaly_min=ANOM_MIN)
     assert v.recommendation == "HOLD"
+    assert "anomaly 미확인" in v.reason
 
 
 def test_consecutive_exceed_is_never_scrap() -> None:
     """'여러 장이면 R2R' — 초과 2장 이상이면 wafer 문제가 아니라 공정 문제다."""
-    v = decide_wafer("C64_1", B9 + 100, 3.6, n_exceed=2, threshold=B9)
+    v = decide_wafer("C64_1", B9 + 100, 0.83, n_exceed=2, threshold=B9, anomaly_min=ANOM_MIN)
     assert v.recommendation == "HOLD"
     assert "R2R" in v.reason
 
@@ -142,9 +219,9 @@ def test_per_wafer_verdicts_can_differ_within_one_window() -> None:
     """§4-3 핵심: 25장 중 3장만 버린다. 윈도우 전체에 판정 하나를 주지 않는다."""
     alert = _alert(AGING)
     preds = _preds(**{f"C64_{n}": 700.0 for n in range(995, 1001)})
-    preds["C64_1001"] = {"predicted_c65": B9 + 78, "anomaly_score": 3.6}
+    preds["C64_1001"] = {"predicted_c65": B9 + 78, "anomaly_score": 0.83}
 
-    d = decide_dispositions(alert, preds, SETTINGS)
+    d = decide_dispositions(alert, preds, _settings_with_anomaly_min())
 
     assert len(d.held_wafers) == 7
     assert len(d.per_wafer) == 7
@@ -157,9 +234,9 @@ def test_summary_takes_heaviest_verdict() -> None:
     """요약은 가장 되돌리기 어려운 판정 — 화면 한 줄이 위험을 낮춰 보이면 안 된다."""
     alert = _alert(AGING)
     preds = _preds(**{f"C64_{n}": 700.0 for n in range(995, 1002)})
-    preds["C64_998"] = {"predicted_c65": B9 + 10, "anomaly_score": 4.1}
+    preds["C64_998"] = {"predicted_c65": B9 + 10, "anomaly_score": 0.91}
 
-    d = decide_dispositions(alert, preds, SETTINGS)
+    d = decide_dispositions(alert, preds, _settings_with_anomaly_min())
     assert d.recommendation == "SCRAP"
 
 
