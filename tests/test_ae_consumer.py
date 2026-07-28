@@ -52,15 +52,21 @@ def _raw_row(step=4, stab=0, seq=0, ts="2026-07-22T10:00:00", **sensors):
 
 
 class FakeProducer:
-    """produce/poll만 필요 — 발행 메시지 캡처."""
+    """produce/poll/flush만 필요 — 발행 메시지 캡처.
+
+    `on_delivery` 콜백 kwarg 를 받는다 (2026-07-28 리뷰 §2-1 — 전달 실패 가시화).
+    """
 
     def __init__(self):
         self.produced = []
 
-    def produce(self, topic, key=None, value=None):
-        self.produced.append({"topic": topic, "key": key, "value": value})
+    def produce(self, topic, key=None, value=None, **kwargs):
+        self.produced.append({"topic": topic, "key": key, "value": value, **kwargs})
 
     def poll(self, _timeout):
+        return 0
+
+    def flush(self, _timeout=None):
         return 0
 
 
@@ -154,6 +160,93 @@ def test_build_message_ext_fields_published_when_approved():
         consumer.AE_PUBLISH_EXT = old
     assert msg["ae_raw"] == 88.8 and msg["ae_model_version"] == "z16_rev3_seg1"
     assert msg["transient_context"] is True
+
+
+# ── 5-b) NaN/Inf 발행 방어 (2026-07-28 리뷰 §1-5) ──────────────────────────
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_build_message_rejects_non_finite_prediction(bad):
+    """★ NaN/Inf 는 표준 JSON 이 아니다 — 발행 길목에서 유한값으로 대체된다.
+
+    `json.dumps` 는 NaN 을 비표준 리터럴로 직렬화해 대시보드(JS `JSON.parse`)와
+    sink 의 NOT NULL 수치 컬럼을 동시에 깨뜨린다.
+    """
+    pred = dict(_pred(), pred_c65=bad)
+    msg = consumer.build_message("C64_1_CH_3", {"chamber_id": "SIM_CH_3"}, pred, None)
+    assert msg["predicted_c65"] == consumer.DUMMY_C65_BASE
+    json.dumps(msg, allow_nan=False)          # 표준 JSON 직렬화 가능(예외 없음)
+
+
+def test_build_message_falls_back_when_ae_values_non_finite():
+    """AE 실값이 NaN 이면 더미 폴백 범위로 되돌린다 (파이프라인 생존)."""
+    ae_rec = {"ae_drift_score": float("nan"), "ae_score": 0.18}
+    msg = consumer.build_message("C64_1_CH_3", {"chamber_id": "SIM_CH_3"}, _pred(), ae_rec)
+    assert 0.1 <= msg["drift_score"] <= 0.4
+    assert 0.01 <= msg["anomaly_score"] <= 0.15
+    json.dumps(msg, allow_nan=False)
+
+
+def test_finite_accepts_numpy_scalars():
+    """numpy 스칼라를 '비수치'로 오판해 실측값을 더미로 바꿔버리면 안 된다."""
+    np = pytest.importorskip("numpy")
+    assert consumer._finite(np.float32(0.25)) == pytest.approx(0.25, abs=1e-6)
+    assert consumer._finite(np.float64(1.5)) == 1.5
+    assert consumer._finite(np.int32(3)) == 3.0
+    assert consumer._finite(np.float32("nan")) is None
+    assert consumer._finite("0.5") is None            # 문자열은 수치 계약 위반
+    assert consumer._finite(True) is None             # bool 은 int 서브클래스라 별도 차단
+
+
+def test_late_row_after_flush_does_not_republish():
+    """★ 유휴 flush 뒤 지각 row 가 와도 같은 wafer 를 재발행하지 않는다.
+
+    재발행되면 sink 의 COALESCE UPSERT 가 **부분 트레이스로 계산된 예측**으로 정상값을
+    덮어쓴다 (시뮬레이터 일시정지·Kafka 랙이 유휴 임계를 넘길 때 발생).
+    """
+    wid, chamber = "C64_dup_CH_1", "SIM_CH_1"
+    consumer.wafer_buffer[wid] = [_raw_row(step=4, stab=0, seq=0)]
+    consumer.chamber_meta[wid] = {"chamber_id": chamber, "is_qual": False}
+    consumer.chamber_current[chamber] = wid
+    fake = FakeProducer()
+    try:
+        consumer.flush_wafer(wid, None, None, fake, mark_flushed=True)   # 유휴 flush 모사
+        assert len(fake.produced) == 1
+        consumer.handle_message({"wafer_id": wid, "chamber_id": chamber, "step": 4,
+                                 "sensors": _raw_row()["sensors"],
+                                 "timestamp": "2026-07-22T10:00:05"}, None, None, fake)
+        assert wid not in consumer.wafer_buffer                     # 지각 row 는 버퍼에도 안 쌓임
+        assert len(fake.produced) == 1                              # 재발행 없음
+    finally:
+        consumer.flushed_wafers.pop(wid, None)
+        consumer.chamber_current.pop(chamber, None)
+
+
+def test_normal_flush_does_not_block_wafer_id_reuse():
+    """★ 정상 교체 flush 는 기억하지 않는다 — 시뮬레이터가 결정적 wafer_id 를 쓰므로,
+    정상 경로까지 기억하면 재기동·리플레이 후 트래픽이 통째로 차단된다."""
+    wid, chamber = "C64_reuse_CH_1", "SIM_CH_2"
+    consumer.wafer_buffer[wid] = [_raw_row(step=4, stab=0, seq=0)]
+    consumer.chamber_meta[wid] = {"chamber_id": chamber, "is_qual": False}
+    fake = FakeProducer()
+    try:
+        consumer.flush_wafer(wid, None, None, fake)         # 정상 교체 flush (mark_flushed=False)
+        assert wid not in consumer.flushed_wafers
+        consumer.handle_message({"wafer_id": wid, "chamber_id": chamber, "step": 4,
+                                 "sensors": _raw_row()["sensors"],
+                                 "timestamp": "2026-07-22T10:00:05"}, None, None, fake)
+        assert wid in consumer.wafer_buffer                 # 재기동 트래픽은 정상 수용
+    finally:
+        consumer.wafer_buffer.pop(wid, None)
+        consumer.chamber_meta.pop(wid, None)
+        consumer.wafer_last_seen.pop(wid, None)
+        consumer.chamber_current.pop(chamber, None)
+
+
+def test_dummy_prediction_handles_all_nan_c17():
+    """step4 는 있는데 C17 이 전부 NaN → base 가 NaN 이 되던 경로 (리뷰 §1-5)."""
+    rows = [_raw_row(step=4, C17=float("nan")), _raw_row(step=4, C17=float("nan"))]
+    pred = consumer.dummy_prediction(rows)
+    assert pred["pred_c65"] == pred["pred_c65"]          # NaN 이 아니다
+    json.dumps(pred, allow_nan=False)
 
 
 # ── 6) AE 실패 독립 폴백 — flush 생존 + 더미 발행 (헌법 6-2) ────────────────

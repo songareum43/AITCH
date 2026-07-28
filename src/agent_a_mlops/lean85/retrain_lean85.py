@@ -38,24 +38,32 @@ def main():
     logger.info("      rows=%s | pm_log=%s", f"{len(raw):,}", pm_p)
 
     logger.info("[2/3] 피처 빌드 + 재학습 (동결 파라미터)")
-    vdir, model, mani = lp.retrain(raw, pm_p, out_dir=a.out, tag=a.tag)
+    # return_table=True: 수용검사가 같은 raw 로 build_wafer_table 을 다시 돌리지 않게 재사용
+    # (누적 raw 전체 집계 2회 → 1회, 리뷰 §3-4)
+    vdir, model, mani, table = lp.retrain(raw, pm_p, out_dir=a.out, tag=a.tag,
+                                          return_table=True)
     logger.info("      웨이퍼 %s | 기간 %s ~ %s", f"{mani['n_wafers_train']:,}",
                 mani["train_period"][0][:10], mani["train_period"][1][:10])
     logger.info("      저장: %s", vdir)
 
     if a.acceptance:
-        logger.info("[3/3] B2′ 수용검사 (기대 99.840±0.5)")
+        logger.info("[3/3] B2′ 수용검사 (기대 %s±%s)", lp.BENCH_POOLED, lp.BENCH_TOL)
         lean, params, rounds = lp.load_frozen()
-        table = lp.build_wafer_table(raw, pm_p, lean)
         acc = lp.walkforward_acceptance(table, lean, params, rounds)
         mani["acceptance"] = acc
-        json.dump(mani, open(vdir / "manifest.json", "w", encoding="utf-8"),
-                  ensure_ascii=False, indent=2)
+        with open(vdir / "manifest.json", "w", encoding="utf-8") as f:   # 리뷰 §2-4
+            json.dump(mani, f, ensure_ascii=False, indent=2)
     else:
         logger.info("[3/3] 수용검사 생략 (--acceptance 로 실행 가능)")
 
     logger.info("\n완료. 예측:")
     logger.info('  python predict_lean85.py --model "%s" --data <신규_X.csv>', vdir)
+    # 헌법 3-3: 재학습 시 models/CHANGELOG.md 기록 의무 (7장 "자주 하는 실수" 등재 항목)
+    logger.warning("\n⚠️ 잊지 말 것 — models/CHANGELOG.md 에 아래를 즉시 기록하세요 (헌법 3-3):")
+    logger.warning("   버전 %s | 날짜 %s | 담당 A | RMSE(수용검사 %s) | 피처 %d개 | 변경 사유",
+                   vdir.name, mani["created_at_local"][:10],
+                   mani.get("acceptance", {}).get("pooled_rmse", "미실행"),
+                   mani["features_n"])
 
 
 if __name__ == "__main__":

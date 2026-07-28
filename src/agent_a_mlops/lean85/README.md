@@ -58,7 +58,9 @@ python predict_lean85.py --model models/lean85_<stamp>_weekly --data <신규_X.c
 | 이벤트 | **요란 PM 기입 즉시** | 레짐 시프트 원인 = 요란 PM (v13 R11) |
 | 수시 | PSI ≥ 0.25 경보 · 주간 RMSE 급등 | 입력/성능 드리프트 감지 |
 
-절차: ① `pm_log.json` 최신화(요란 PM만 기입 — 조용 PM은 미기입, C33이 담당) → ② `retrain_lean85.py --data <누적 raw 전체> --pm-log <최신>` → ③ 새 버전 폴더 확인, predict `--model` 교체 → ④ 구버전 보존(롤백 대비). 환경/코드 변경 시엔 `--acceptance`로 B2′ 재현(99.840±0.5, R6: 공식=로컬 venv) 확인. 트리거 판정은 `lp.should_retrain(manifest, pm_log)` 로 자동화 가능.
+절차: ① `pm_log.json` 최신화(요란 PM만 기입 — 조용 PM은 미기입, C33이 담당) → ② `retrain_lean85.py --data <누적 raw 전체> --pm-log <최신>` → ③ 새 버전 폴더 확인, predict `--model` 교체 → ④ **`models/CHANGELOG.md` 기록**(버전·RMSE·사유 — 헌법 3-3, CLI가 종료 시 리마인드를 띄운다) → ⑤ 구버전 보존(롤백 대비). 환경/코드 변경 시엔 `--acceptance`로 B2′ 재현(99.840±0.5, R6: 공식=로컬 venv) 확인. 트리거 판정은 `lp.should_retrain(manifest, pm_log)` 로 자동화 가능.
+
+> `lp.retrain(..., return_table=True)` 를 쓰면 빌드한 웨이퍼 테이블을 함께 돌려받는다 — 수용검사가 같은 raw 를 다시 집계하지 않게 하려는 것(2026-07-28 리뷰 §3-4). 기본값(False)은 기존 3-튜플이라 노트북 등 기존 호출부는 그대로다.
 
 ## 5. 예측 SOP
 
@@ -77,6 +79,7 @@ python predict_lean85.py --model models/lean85_<stamp>_weekly --data <신규_X.c
 | 날짜 | 작업 | 결과/비고 |
 |---|---|---|
 | 2026-07-19 | 패키지 v1.0 제작 · lean-85 최종 확정(사용자) | 동결 스펙 복사, 노트북+CLI+문서. 미러 미검증(정적 검토만) — 로컬 최초 실행 대기 |
+| 2026-07-28 | 코드리뷰 대응 (§2-2·2-3·2-4·3-3·3-4) | 계약 가드 `assert`→`raise`(`check_feature_contract`, 헌법 1-3 방어선이 `python -O` 로 사라지지 않게) · 수용검사 유효 fold 0 진단 예외 · 파일 핸들 `with` 전환 · `pm_log` mtime 캐시 + PM 탐색 `searchsorted`(구 O(n_wf×n_ev) 선형 스캔) · `retrain(return_table=True)` 로 피처 빌드 중복 제거. **수치 영향 없음** — 메타 8종 산출 등가성 실측 확인(Δ=0) |
 
 ## 9. 스냅샷 인덱스
 
