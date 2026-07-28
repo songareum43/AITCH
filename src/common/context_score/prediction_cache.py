@@ -16,7 +16,8 @@
 # [공개 메서드]
 #   · upsert(msg)      : 예측 dict 를 캐시에 반영. wafer_id 기준 덮어쓰기이되,
 #                        ts 가 기존보다 오래되면(순서 역전) 무시한다.
-#   · get(wafer_id)    : 조인용 조회. 없거나 TTL 만료면 None, 있으면 사본을 반환.
+#   · get(wafer_id)    : 조인용 조회. 없거나 TTL 만료면 None, 있으면 **깊은 사본**을 반환
+#                        (중첩 shap 참조 공유로 인한 원본 오염 차단 — 코드리뷰 §3-3).
 #   · purge_expired()  : 만료 항목을 적극 회수(consumer 가 주기 호출).
 #   · from_config(cfg) : params.yaml[prediction_cache] 로 인스턴스 생성.
 #   · len(cache)       : 현재 보관 항목 수.
@@ -46,6 +47,7 @@
 # =============================================================================
 from __future__ import annotations
 
+import copy
 import logging
 import threading
 import time
@@ -162,9 +164,15 @@ class PredictionCache:
     def get(self, wafer_id: str) -> Optional[dict]:
         """collector 조인용 조회. 없거나 TTL 만료면 None.
 
-        반환값은 캐시 내부 dict 의 사본(내부 플래그 `_read` 제외)이라 호출측
+        반환값은 캐시 내부 dict 의 **깊은 사본**(내부 플래그 `_read` 제외)이라 호출측
         수정이 캐시에 새지 않는다. 성공 조회 시 해당 항목을 '조인됨'으로 표시한다.
         결측(None) 시 후속 정책은 collector/오케스트레이터 책임이다(★③).
+
+        **deepcopy 인 이유** (코드리뷰 §3-3 실증): 1단계 사본은 `shap`(list of dict)
+        같은 중첩 구조의 참조를 그대로 공유해, 하류(오케스트레이터·instrumentation·
+        리포트)가 원소를 변조하면 **캐시 원본이 오염**된다. 같은 wafer 를 재조회하거나
+        재전달로 다시 조인할 때 오염된 값이 나오고, 원인 추적은 조인 시점에서 멀어진다.
+        비용은 무시 가능하다 — 항목당 스칼라 5개 + `shap_top3` 3원소(계약 §2).
         """
         key = str(wafer_id)
         with self._lock:
@@ -176,7 +184,7 @@ class PredictionCache:
                 self._log_expiry(key, entry)
                 return None
             entry["_read"] = True
-            return {k: v for k, v in entry.items() if k != "_read"}
+            return {k: copy.deepcopy(v) for k, v in entry.items() if k != "_read"}
 
     def purge_expired(self) -> int:
         """만료 항목을 적극 제거한다. consumer 가 주기적으로 호출하는 청소 훅.
