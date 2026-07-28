@@ -64,6 +64,7 @@ class _LimitsCache:
     """
 
     def __init__(self, dsn: Optional[str]):
+        """dsn 보관만 — 접속은 첫 refresh에서 지연 수립. None이면 σ 미환산(eng-only) 모드."""
         self._dsn = dsn
         self._conn = None
         self._rows: dict[tuple, dict] = {}
@@ -71,6 +72,7 @@ class _LimitsCache:
         self._warned = False
 
     def _ensure_conn(self):
+        """지연 접속 — 실패로 버린 커넥션은 다음 호출에서 재수립 (autocommit, 조회 전용)."""
         if self._dsn is None:
             return None
         if self._conn is not None:
@@ -124,6 +126,7 @@ class RawFeed:
     def __init__(self, bootstrap: Optional[str] = None,
                  consumer_factory: Optional[Callable] = None,
                  dsn: Optional[str] = None):
+        """의존성 주입 지점 — 미지정 시 env 폴백. consumer_factory는 테스트 대역용."""
         self.bootstrap = bootstrap or os.getenv("KAFKA_BOOTSTRAP", "localhost:9092")
         self._factory = consumer_factory or self._default_factory
         self._limits = _LimitsCache(dsn if dsn is not None else os.getenv("DATABASE_URL"))
@@ -154,6 +157,7 @@ class RawFeed:
 
     # ---- 수명주기 ----------------------------------------------------------------
     def start(self) -> None:
+        """소비 스레드 기동 (daemon) — 이미 살아 있으면 no-op (중복 기동 방지)."""
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop_ev.clear()
@@ -167,6 +171,7 @@ class RawFeed:
             self._thread.join(timeout=3)
 
     def _run(self) -> None:
+        """소비 루프 본체 — 생성 실패·루프 예외 모두 백오프 재시도 (게이트웨이 생존, 헌법 6-2)."""
         delay = RETRY_BASE_SEC
         while not self._stop_ev.is_set():
             try:
@@ -313,6 +318,7 @@ class RawFeed:
             return [d for d in self._items if d["_seq"] > seq][:limit]
 
     def head_seq(self) -> int:
+        """현재 시퀀스 커서 — SSE 접속 시점 기준값 (since()와 짝)."""
         with self._lock:
             return self._seq
 
