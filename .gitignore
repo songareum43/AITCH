@@ -148,4 +148,9 @@ src/agent_a_mlops/lean85/v13_fdc_pool_wf_oof.csv.gz
 # 실행 로그 (agent_service) — git 미추적
 /src/agent_service/logs/
 
+# 실행 로그 (B4-1 Context Score 계측) — git 미추적
+#   spc.context_score_contribution_log_path 기본값 = logs/contribution_log.jsonl.
+#   Step 6 상관분석 입력 자산이지만 wafer마다 append되는 런타임 산출물이라 커밋 대상 아님.
+/logs/
+
 scripts/_arm_brief.json

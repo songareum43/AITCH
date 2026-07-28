@@ -102,6 +102,17 @@ spc:
   context_score_ae_pts_drift_lo: 10      # e7 lo 밴드 가점(가안)  [TODO] Scorecard 확정
   context_score_ae_pts_drift_hi: 20      # e7 hi 밴드 가점(가안)  [TODO] Scorecard 확정
   context_score_ae_aggregate: max        # A3 그룹 내 집계 — max 고정(v0). 대안 complementary/soft_or는 실데이터 채점 후
+  # --- B4-1 Step4공통·Step5 신규 등재 2026-07-28 (통합구현계획서 v2 §7) ---
+  context_score_contribution_log_path: logs/contribution_log.jsonl
+                                        # M1-3 계측 덤프(축 단위 JSONL append). Step 6 상관분석 입력 자산.
+                                        #   축별 기여(s_spc·s_tttm·s_ae·s_pred)+raw/final을 wafer 1건=1행으로 남긴다.
+                                        #   경로는 리포 루트 기준 상대경로 — 디렉토리는 계측 훅이 생성(D-6).
+  publish_enabled: false                 # Step5 발행 스위치(D-11). false=Kafka send만 skip —
+                                        #   AlertModel 조립·spc_violations 적재는 정상 수행(dry-run).
+                                        #   ※ Phase 0 억제(D-8)와 직교: 억제=적재·발행 둘 다 skip / 스위치=발행만 skip.
+                                        #   [컷오버] mock_alert_publisher 가동 중 true 금지(이중 발행) — PM 합의 후 전환(E2)
+  y_threshold_cache_ttl_sec: 600         # Step5b YThresholdCache TTL backstop(초). publisher._Y_CACHE_TTL_SEC 하드코딩 승격.
+                                        #   단일 consumer라 분산 stale 없음 — out-of-consumer 재수립(정기 recalc·재Qual)·재시작 대비.
 
 prediction_cache:                       # B4-1 Step2 예측 캐시 (A 김민지) — 신규 등재 2026-07-24
   ttl_seconds: 900                      # 항목 유효기간(초). null=만료 없음. 잠정 15분 —
