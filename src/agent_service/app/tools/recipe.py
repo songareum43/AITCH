@@ -253,6 +253,10 @@ _C_CODE_RE = re.compile(r"C\d+")
 #   "온도는 레짐이 아니라 가변 축". 기본 경로 = 튜닝이고, 물러서는 예외는 아래 온도 패턴 가드가 강제한다.
 TEMP_KNOB = "temp_target"
 _NAMED_KNOBS = frozenset({TEMP_KNOB})
+# 온도 축의 **측정 센서**(히터/척 온도). 손잡이가 아니라 결과가 찍히는 모니터 채널이다 —
+# parameter_id 로 쓰는 것은 금지(§0). Supervisor 의 레짐 도장 가드가 "위반 센서가 이것인가"를
+# 판단할 때 재사용한다(같은 개념을 두 곳에 따로 구현하면 갈라진다 — 라운드 10 비대칭의 교훈).
+TEMP_MONITOR_SENSOR = "C17"
 
 
 def allowed_knobs(knob_map: list[dict[str, Any]] | None) -> set[str]:

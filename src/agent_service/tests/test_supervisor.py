@@ -87,6 +87,65 @@ def _brief(**rec_over) -> SupervisorBrief:
     )
 
 
+# --- 가드 ⓞ: 레짐 도장(C12) 동반 온도 → escalate 강제 -------------------------
+# 라운드 10 실측(2026-07-28): 에스컬 fixture 31~40 은 **10건이 전부 같은 모양**인데
+# (위반=C17/N3 · shap=[C17,C12,C33]) 판정이 **5:5 로 갈렸다**. 프롬프트 두 규칙 사이에 빈틈이
+# 있어(온도 규칙은 "C12 없으면", 레짐 규칙은 "C12 가 1위면") LLM 재량에 맡겨진 것.
+# 코드로 확정한다 — 아래 테스트가 그 결정성을 고정한다.
+ESCALATE_FIXTURES = [f"{n}_" for n in range(31, 41)]
+
+
+def test_regime_stamp_guard_forces_escalate() -> None:
+    """C17 위반 + C12 동반이면 verdict 를 escalate 로 교정하고 selected 를 비운다."""
+    alert = _alert("32_escalate_gate_edge.json")
+    brief = _brief(verdict="process_shift", selected="recipe_option")
+    out = sup.enforce_regime_stamp_guard(brief, alert)
+    rec = out.supervisor_recommendation
+    assert rec.verdict == "escalate"
+    assert rec.selected == sup.NONE_EXECUTABLE          # escalate 는 고를 옵션이 없다
+    assert "레짐 도장" in rec.reason                     # 왜 바뀌었는지 근거에 남는다
+
+
+def test_regime_stamp_guard_is_deterministic_across_all_escalate_fixtures() -> None:
+    """에스컬 fixture 10건이 **전부** escalate 로 확정된다 — 5:5 로 갈리던 것을 고정.
+
+    이 테스트가 깨지면 라운드 10 퇴행(escalate→process_shift 5건)이 되살아났다는 뜻이다.
+    """
+    seen = 0
+    for path in sorted(FIXTURES.glob("*.json")):
+        if not any(path.name.startswith(p) for p in ESCALATE_FIXTURES):
+            continue
+        alert = _alert(path.name)
+        for wrong in ("process_shift", "baseline_aging", "equipment_fault"):
+            out = sup.enforce_regime_stamp_guard(_brief(verdict=wrong), alert)
+            assert out.supervisor_recommendation.verdict == "escalate", f"{path.name}/{wrong}"
+        seen += 1
+    assert seen == 10, f"에스컬 fixture 10건을 기대했는데 {seen}건"
+
+
+def test_regime_stamp_guard_leaves_temp_without_c12_alone() -> None:
+    """C17 위반이지만 C12 가 없으면 손대지 않는다 — 온도 튜닝 경로(②)를 막으면 안 된다.
+
+    47번이 그 대조군이다(shap=[C17,C9,C11] — C12 없음). 이 테스트가 깨지면 온도 개통이 죽는다.
+    """
+    alert = _alert("47_process_shift_temp_drift.json")
+    brief = _brief(verdict="process_shift", selected="recipe_option")
+    out = sup.enforce_regime_stamp_guard(brief, alert)
+    assert out.supervisor_recommendation.verdict == "process_shift"   # 그대로
+    assert out.supervisor_recommendation.selected == "recipe_option"
+
+
+def test_regime_stamp_guard_skips_when_c17_not_violated() -> None:
+    """C17 이 SHAP 에만 끼어 있고 위반 센서가 아니면 대상이 아니다 (노후 fixture 보호).
+
+    01~10 은 위반이 C11/C9/C62 인데 shap 에 C17 이 있다 — 여기까지 잡으면 통째로 escalate 로 샌다.
+    """
+    alert = _alert("02_baseline_aging_gate_edge.json")
+    assert not any(v.sensor == "C17" for v in alert.violations)       # 전제 확인
+    out = sup.enforce_regime_stamp_guard(_brief(verdict="baseline_aging"), alert)
+    assert out.supervisor_recommendation.verdict == "baseline_aging"  # 손대지 않는다
+
+
 # --- 가드 ①: 실행 불가 옵션 선택 차단 (가드 우회 방지) -------------------------
 def test_executable_guard_blocks_unactionable_option() -> None:
     """조치가 비어 있는 옵션을 selected 로 고르면 무효화 — tool 가드 우회 차단.

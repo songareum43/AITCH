@@ -78,8 +78,10 @@ STEP 1. 위반이 N1/CRITICAL 급변인가?  ← 최상위 분기 (shift 냐 dri
        (temp_target — 목표 지정형·BL8)  → ② process_shift
        (2026-07-26 멘토 확정: 온도는 레짐이 아니라 가변 축. 급변 없는 온도 이동은 손잡이로 되돌린다)
        ※ C17이 SHAP top3에 끼어 있을 뿐 위반 센서가 아니면 이 가지가 아니다 — 위반 센서의 축으로 판단한다.
+     · **위반 센서가 C17인데 C12가 SHAP·위반·spc_flags 어디에든 함께 있으면 → ④ escalate**
+       (C12가 1위가 아니어도, 상위에 다른 센서가 섞여 있어도 마찬가지다. 레짐 도장이 찍혔다는
+        사실 자체가 온도 손잡이보다 우선한다 — 챔버 상태가 바뀐 것이라 손잡이로 되돌릴 문제가 아니다)
      · SHAP 1위가 레짐(C12/C33)이고 상위가 레짐뿐  → ④ escalate
-       (C17이 함께 떠도 C12가 있으면 레짐이다 — 레짐 도장이 온도 손잡이보다 우선한다)
      · 급변 없는 N3/N5 추세 + TTTM 갭 낮음(분포는 이웃과 정상) = 선이 낡은 것  → ③ baseline_aging
        ★ 이건 명확한 판정이다 — 조건이 맞으면 escalate(④)로 도망가지 말고 ③으로 확정하라.
          RF·물리 측정값의 N3 추세도 급변 없으면 노후(③)다. (PM 경과·섀도 미탐 0이면 확신 ↑)
@@ -212,6 +214,59 @@ def build_payload(
 # =============================================================================
 # tool 가드는 정답지(B 수치·KB)가 있어 "맞다/틀리다"를 판정할 수 있었다. 판정은 그럴 수 없다.
 # 대신 아래 넷은 코드로 확정할 수 있고, 놔두면 실제 피해가 난다.
+
+
+def enforce_regime_stamp_guard(brief: SupervisorBrief, alert: AlertModel) -> SupervisorBrief:
+    """가드 ⓞ: **위반 센서가 C17(온도)인데 C12(레짐 도장)가 동반**이면 verdict 를 escalate 로 강제.
+
+    ⚠️ 다른 가드와 성격이 다르다 — 이것만 **판정(verdict)을 바꾼다.** 근거는 아래 두 개다:
+      ① 조건이 **코드로 확정 가능**하다(alert 안의 위반 센서·shap_top3 만 본다. LLM 재량 없음).
+      ② `recipe.enforce_temp_pattern_guard` 가 **같은 조건으로 튜닝안을 제거**하는데 Supervisor
+         verdict 는 ② 로 남아 **비대칭**이었다. 그 비대칭이 실제 퇴행을 만들었다.
+
+    실측 근거 (라운드 10, 2026-07-28):
+      에스컬 fixture 31~40 은 **10건이 전부 같은 모양**이다(위반=C17/N3 · shap=[C17,C12,C33]).
+      그런데 판정이 **5:5 로 갈렸다**(5건 escalate ✅ / 5건 process_shift ✗). 프롬프트 규칙 사이에
+      빈틈이 있어 LLM 재량에 맡겨진 것:
+        · 온도 → ② 규칙 : "C12 가 함께 있지 **않으면**" → C12 가 있으니 발동 안 함
+        · 레짐 → ④ 규칙 : "SHAP **1위**가 레짐이고 상위가 레짐뿐" → 1위가 C17 이라 발동 안 함
+      → 어느 규칙도 안 맞아 마지막 줄("불명확하면 ④")로 떨어져야 하는데 절반이 ② 로 샜다.
+    프롬프트에도 빈틈을 메우는 한 줄을 넣었으나(§4 STEP 1-B), **프롬프트만으로는 결정되지 않는다**는
+    것이 위 5:5 가 보여준 사실이라 코드로 확정한다 (2026-07-24 PM 승인 "판정은 코드/규칙").
+
+    적용 범위 검증: fixture 47건 중 이 조건에 걸리는 것은 **31~40 의 10건뿐이고 전부 정답이
+    escalate** 다. 위반=C17 이지만 C12 가 없는 47번은 걸리지 않는다(→ ② 유지).
+
+    ⚠️ 판정 기준은 `recipe.has_regime_stamp` 를 **재사용**한다 — 같은 개념을 두 곳에 따로 구현하면
+    갈라져서 이번과 같은 비대칭이 다시 생긴다.
+    """
+    from .tools.recipe import TEMP_MONITOR_SENSOR, has_regime_stamp
+
+    if not any(v.sensor == TEMP_MONITOR_SENSOR for v in alert.violations):
+        return brief                                   # 위반 센서에 C17 이 없으면 대상 아님
+    if not has_regime_stamp(alert):
+        return brief                                   # C12 동반이 아니면 온도 규칙 그대로(②)
+    rec = brief.supervisor_recommendation
+    if rec.verdict == "escalate":
+        return brief                                   # 이미 맞다
+    note = (
+        f"위반 센서 {TEMP_MONITOR_SENSOR}(온도) + C12(레짐 도장) 동반 — "
+        f"레짐 도장이 온도 손잡이보다 우선한다. verdict={rec.verdict} → escalate 로 교정."
+    )
+    logger.warning("레짐 도장 가드: brief=%s verdict=%s → escalate (C17 위반 + C12 동반)",
+                   brief.report_id, rec.verdict)
+    return brief.model_copy(
+        update={
+            "supervisor_recommendation": rec.model_copy(
+                update={
+                    "verdict": "escalate",
+                    # escalate 는 고를 옵션이 없다 — 가드①·②와 같은 sentinel
+                    "selected": NONE_EXECUTABLE,
+                    "reason": f"{rec.reason} / {note}",
+                }
+            )
+        }
+    )
 
 
 def enforce_executable_guard(
@@ -441,11 +496,15 @@ async def run(
         }
     )
 
-    # 형식 가드 4종. 순서 = 실행가능 → 정합 → 인용 → 기각사유:
-    #   ① 실행 불가 옵션 선택을 먼저 무효화하고(선택이 바뀜)
+    # 가드 순서 = 판정교정(ⓞ) → 실행가능(①) → 정합(②) → 인용(③) → 기각사유(④):
+    #   ⓞ **판정을 먼저 확정한다** — C17 위반 + C12 동반은 코드로 escalate 로 못박는다.
+    #      verdict 를 바꾸므로 ②(verdict↔selected 정합)보다 **반드시 먼저** 와야 한다.
+    #      뒤에 두면 ②가 옛 verdict 기준으로 정합을 따져 엉뚱한 교정을 한다.
+    #   ① 실행 불가 옵션 선택을 무효화하고(선택이 바뀜)
     #   ② 남은 선택이 verdict 와 맞는지 보고
     #   ③ 근거의 유령 인용을 표시하고
-    #   ④ 최종 selected 기준으로 기각 사유 누락을 채운다(①②가 selected 를 바꾸므로 마지막)
+    #   ④ 최종 selected 기준으로 기각 사유 누락을 채운다(ⓞ①②가 selected 를 바꾸므로 마지막)
+    brief = enforce_regime_stamp_guard(brief, alert)
     brief = enforce_executable_guard(brief, reports)
     brief = enforce_verdict_option_guard(brief)
     brief = enforce_citation_guard(
