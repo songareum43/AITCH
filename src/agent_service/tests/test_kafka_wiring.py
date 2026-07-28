@@ -128,6 +128,55 @@ def test_topic_is_fdc_alert_single_channel():
 # --- run_kafka 소비 루프 (카운터·실패 격리·오프셋 전진) --------------------------
 # 2026-07-28 추가: 그동안 run_kafka 자체는 테스트가 없었다(source.py 만 커버).
 # 실 브로커·DB 없이, 그루퍼·파이프라인·적재를 대역으로 바꿔 루프 계약만 검증한다.
+class _FakeTopicPartition:
+    """kafka.TopicPartition 대역 — (topic, partition) 값 홀더."""
+
+    def __init__(self, topic, partition):
+        self.topic, self.partition = topic, partition
+
+    def __hash__(self):
+        return hash((self.topic, self.partition))
+
+    def __eq__(self, other):
+        return (self.topic, self.partition) == (other.topic, other.partition)
+
+
+class _FakeOffsetAndMetadata:
+    """kafka.structs.OffsetAndMetadata 대역 — offset 검증에 쓰인다."""
+
+    def __init__(self, offset, metadata=None, leader_epoch=-1):
+        self.offset, self.metadata, self.leader_epoch = offset, metadata, leader_epoch
+
+
+def _install_fake_kafka(monkeypatch):
+    """`kafka` 모듈이 없으면 대역을 sys.modules 에 심는다.
+
+    CI 유닛 게이트는 의존성을 **최소분만** 설치한다(`pytest pyyaml pandas pydantic httpx`) —
+    `kafka-python` 은 없다. 그런데 `run_kafka` 는 함수 첫 줄에서 `TopicPartition`·
+    `OffsetAndMetadata` 를 import 하므로 그대로 두면 CI 에서 ImportError 로 죽는다.
+
+    `importorskip` 으로 건너뛰지 않는 이유: 이 테스트들이 검증하는 건 **소비 루프의 계약**
+    (카운터 분리·실패해도 오프셋 전진·실패가 루프를 죽이지 않음)이고 실 브로커가 필요 없다.
+    CI 에서 스킵하면 남이 그 계약을 깨도 게이트가 안 잡는다 — "조용한 실패"가 된다.
+    쓰는 것은 값 홀더 두 개뿐이라 대역으로 충분하다. monkeypatch 라 테스트 종료 시 복구된다.
+    """
+    import sys
+    import types
+
+    try:
+        import kafka  # noqa: F401  — 실물이 있으면 그대로 쓴다(로컬)
+        return
+    except ImportError:
+        pass
+    fake = types.ModuleType("kafka")
+    fake.TopicPartition = _FakeTopicPartition
+    structs = types.ModuleType("kafka.structs")
+    structs.OffsetAndMetadata = _FakeOffsetAndMetadata
+    fake.structs = structs
+    monkeypatch.setitem(sys.modules, "kafka", fake)
+    monkeypatch.setitem(sys.modules, "kafka.structs", structs)
+
+
 def _run_kafka_with(monkeypatch, recs, *, grouper_ret="INC-1", pipeline=None):
     """run_kafka 를 fake consumer/grouper/pipeline 으로 돌려 (summary, consumer) 를 돌려준다.
 
@@ -135,6 +184,7 @@ def _run_kafka_with(monkeypatch, recs, *, grouper_ret="INC-1", pipeline=None):
     """
     import asyncio
 
+    _install_fake_kafka(monkeypatch)
     from agent_service.app import run as R
 
     consumer = _Consumer(recs)
