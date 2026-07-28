@@ -117,4 +117,6 @@ def score_ae(prediction: dict | None, cfg: ContextScoreConfig) -> float:
     else:
         s_drift = 0.0
 
+    # 집계 = max 고정. `cfg.ae_aggregate` 를 여기서 분기하지 않는 대신, 지원하지 않는 값은
+    # ContextScoreConfig.__post_init__ 이 기동 시점에 실패시킨다(코드리뷰 §3-5 — 조용한 max 방지).
     return float(max(s_anomaly, s_drift))       # 합산 금지 — 이중계상(실측 +72%)

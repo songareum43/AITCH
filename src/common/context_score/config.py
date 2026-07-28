@@ -20,6 +20,11 @@ from src.common.config_util import _key, _section   # 부재 시 명시 실패(�
 
 CONFIG_PATH = Path(__file__).resolve().parents[3] / "config" / "params.yaml"
 
+# A3 그룹 내 집계 — v0 는 max 만 지원한다(`axes/score_ae.py` 구현이 max 하드코딩).
+# 키를 남겨두는 이유: grouped_2stage 전환 시 이 키가 집계 방식 확장 지점이 된다(계획서 §2).
+# 다만 지원하지 않는 값이 들어와도 조용히 max 로 도는 것은 금지(6-1) → __post_init__ 검증.
+_AE_AGGREGATE_SUPPORTED = ("max",)
+
 
 @dataclass(frozen=True)
 class ContextScoreConfig:
@@ -66,6 +71,13 @@ class ContextScoreConfig:
         if self.ae_drift_lo > self.ae_drift_hi:
             raise ValueError(
                 f"ae_drift_lo({self.ae_drift_lo}) 가 ae_drift_hi({self.ae_drift_hi}) 보다 큽니다"
+            )
+        if self.ae_aggregate not in _AE_AGGREGATE_SUPPORTED:
+            # 코드리뷰 §3-5 — 로드만 하고 미소비였던 키. `complementary` 등 오설정 시 조용히
+            # max 로 돌아 "설정한 대로 도는 줄 알았는데 아니었다"가 된다. 기동 시점에 실패시킨다.
+            raise ValueError(
+                f"context_score_ae_aggregate 는 {_AE_AGGREGATE_SUPPORTED} 만 지원합니다: "
+                f"{self.ae_aggregate!r} (score_ae 는 max 집계 — 합산은 이중계상 +72% 실측)"
             )
 
     @classmethod
