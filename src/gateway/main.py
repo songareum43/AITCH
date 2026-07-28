@@ -573,6 +573,37 @@ def quals_recent(chamber: str | None = None, n: int = 10) -> dict:
     return {"quals": rows}
 
 
+@app.get("/dispositions/pending")
+def dispositions_pending(chamber: str | None = None, n: int = 50) -> dict:
+    """wafer 처분 목록 — S6 화면 소스 (P6-2). 잠정(HOLD)·확정 행 (최신순).
+
+    per_wafer 장별 판정 = wafer_dispositions 행 자체(wafer당 1행 — 계약 §4-B 상태 전이).
+    predicted_c65·anomaly_score는 대응 컬럼 없이 recommendation_basis/hold_reason에 텍스트
+    인용(계약 §6 각주) — 프론트가 필요 시 파싱, 없으면 미표시(실값 위장 금지).
+    """
+    if _gate["conn"] is None:
+        raise HTTPException(status_code=503, detail="DB not wired (DATABASE_URL 필요)")
+    n = max(1, min(int(n), 200))
+    sql = """SELECT wafer_id, lot_id, chamber_id, incident_id, status,
+                    hold_reason, system_recommendation, recommendation_basis,
+                    decided_by, decided_at, created_at
+             FROM wafer_dispositions"""
+    args: list = []
+    if chamber:
+        sql += " WHERE chamber_id = %s"
+        args.append(chamber)
+    sql += " ORDER BY created_at DESC LIMIT %s"
+    args.append(n)
+    cur = _gate["conn"].cursor()
+    try:
+        cur.execute(sql, args)
+        rows = _rows_as_dicts(cur)
+    finally:
+        cur.close()
+        _gate["conn"].commit()
+    return {"dispositions": rows}
+
+
 @app.get("/requalify/{incident_id}/package")
 def requalify_package(incident_id: str) -> dict:
     """R9 승인 패키지 (§8-D 정본) — 대상 챔버 limit_corrections PROPOSED 수합 + settle_converged 경고.
