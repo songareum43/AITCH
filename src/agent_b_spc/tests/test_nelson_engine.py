@@ -112,6 +112,22 @@ def test_description_carries_run_range():
     assert ".." in v["description"] and "W0" in v["description"]   # 예: "N3: 6점 창 (W0..W5)"
 
 
+def test_violation_carries_member_wafers():
+    """member_wafers = 룰 창의 wafer_id 목록(시간순·창 크기만큼) — B4-1 suspect_window 합집합 소스(Q2 룰창)."""
+    eng = NelsonEngine(limits=LIMITS, whitelist=WL)
+    out = _feed_seq(eng, [1, 2, 3, 4, 5, 6])          # N3 6점 창 → W0..W5
+    v = next(x for x in out if x["rule_id"] == "N3")
+    assert v["member_wafers"] == ["W0", "W1", "W2", "W3", "W4", "W5"]   # 창 크기 6·시간순
+
+
+def test_member_wafers_scoped_to_rule_window():
+    """룰마다 창 크기가 달라 member_wafers도 그 룰 창만큼 — N1(window=1)은 최신 1장."""
+    eng = NelsonEngine(limits=LIMITS, whitelist=WL, active_rules=_N1_ONLY)
+    out = _feed_seq(eng, [3.5, 3.6])                  # N1 매점 발화, 최신=W1
+    v = next(x for x in out if x["rule_id"] == "N1")
+    assert v["member_wafers"] == ["W1"]               # N1 window=1 → 최신 1장
+
+
 def test_sigma_zero_skips_zone_rules():
     # σ=0(붕괴 zone)에서 center를 크게 벗어나도 N1(3σ) 헛발동 안 함 (defense-in-depth)
     limits0 = {GK: {"center": 5.0, "sigma": 0.0, "ucl": 5.0, "lcl": 5.0, "limit_version": "v1"}}
