@@ -203,3 +203,34 @@ class ScenarioInjector:
         """C65(라벨) 이동 합 — fdc.actual 발행 직전에 가산 (raw 미포함, 헌법 1-3)."""
         return sum(float(sc["y_shift"])
                    for sc, _k in self._active(chamber_id, chamber_wafer_index, pattern="pm_reset"))
+
+    # ---- 월드스테이트 개조 (M3 ② — 실행 중 주입 + 잔류 승계) ---------------------
+
+    def inject_now(self, sc: dict, at_index: int) -> dict:
+        """실행 중 주입 — start_after_wafers를 현재 챔버 순번(at_index)으로 스탬프해 장전.
+
+        상시프로세스가 도는 중 S11 클릭에 대응하는 런타임 주입. 이후 이 시나리오의 효과는
+        at_index부터 k=0으로 시작하고, **shift·drift(램프 후 유지)·pm_reset은 원복되지
+        않으므로** 컷이 바뀌어도 잔류한다 (§0-2 잔류 승계 맵 — 원복 금지가 존재 이유).
+
+        원본 dict를 복제해 장전한다 (YAML 원본 불변 — 같은 시나리오를 다른 컷/챔버에
+        재주입해도 서로 간섭하지 않음). 반환값은 장전된 사본.
+        """
+        loaded = dict(sc)
+        loaded["start_after_wafers"] = int(at_index)
+        self.scenarios.append(loaded)
+        return loaded
+
+    def active_summary(self, idx_by_chamber: dict[str, int]) -> dict[str, list[str]]:
+        """현재 월드스테이트 — 챔버별 활성(k≥0) 시나리오 id 목록 (원복 금지 가시화).
+
+        idx_by_chamber: {chamber_id: 현재 ch_wafer_index}. 컷이 진행될수록 활성 집합은
+        (잔류 패턴에 한해) 단조 증가한다 — 체인 dry-run의 잔류 승계 판정 소스.
+        """
+        out: dict[str, list[str]] = {}
+        for ch, idx in idx_by_chamber.items():
+            act = [sc["scenario_id"] for sc in self.scenarios
+                   if ch in sc["chambers"] and (idx - sc["start_after_wafers"]) >= 0]
+            if act:
+                out[ch] = act
+        return out
