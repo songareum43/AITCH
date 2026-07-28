@@ -331,11 +331,11 @@ def test_configured_log_path_resolves_relative_to_repo_root(tmp_path):
 
 
 def test_configured_log_path_keeps_absolute(tmp_path):
-    """절대경로는 그대로 사용."""
+    """절대경로(POSIX /...)는 그대로 사용 — 플랫폼 무관(as_posix로 비교, Windows 백슬래시 회피)."""
     instr._configured_log_path.cache_clear()
     try:
         p = _write_params(tmp_path, "  context_score_contribution_log_path: /var/log/x.jsonl")
-        assert str(instr._configured_log_path(p)) == "/var/log/x.jsonl"
+        assert instr._configured_log_path(p).as_posix() == "/var/log/x.jsonl"
     finally:
         instr._configured_log_path.cache_clear()
 

@@ -64,9 +64,13 @@ def _configured_log_path(config_path: Path = CONFIG_PATH) -> Path:
     with open(config_path, encoding="utf-8") as f:
         cfg = yaml.safe_load(f) or {}
     spc = _section(cfg, "spc", config_path)
-    raw = _key(spc, "context_score_contribution_log_path", "spc", config_path)
-    path = Path(str(raw))
-    return path if path.is_absolute() else REPO_ROOT / path
+    raw_str = str(_key(spc, "context_score_contribution_log_path", "spc", config_path))
+    path = Path(raw_str)
+    # POSIX 절대경로(/...)도 절대로 취급한다 — Windows 의 `Path.is_absolute()` 는 드라이브 문자가
+    #   없으면 False 라, Linux 배포 설정(예: /var/log/...)이 Windows 개발기에서 REPO_ROOT 에
+    #   잘못 붙는다. 배포 타깃이 Linux 이므로 슬래시 시작은 절대로 본다.
+    is_abs = path.is_absolute() or raw_str.startswith(("/", "\\"))
+    return path if is_abs else REPO_ROOT / path
 
 
 def build_record(joined: dict, scores: dict, raw_combined: float, final: float) -> dict:

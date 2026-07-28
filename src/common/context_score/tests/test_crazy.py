@@ -1,15 +1,17 @@
 """B4-1 Step5b — B9 crazy 판정(detect 코어) + y_thresholds 캐시 단위 테스트.
 
 스펙: Docs/B4-1_Step4_5_5b_통합구현계획서_v2.md (원 스펙은 Docs/spec/_archive/B4-1_Step5b_B9_crazy_wafer_스펙플랜.md §3·§5·§6).
-순수 함수·주입식(fake reader/clock/y_cache) — 브로커·DB 불요. 발행(step4~6)은 회신 대기 스텁.
+순수 함수·주입식(fake reader/clock/y_cache) — 브로커·DB 불요. 발행(M3)의 봉투 조립(build_crazy_violation)은
+순수라 여기서 검증하고, DB·process 배선(insert_spc_violation·process crazy 분기)은 test_publisher에서 검증한다.
 """
 from __future__ import annotations
 
 import pytest
 
+from src.agent_service.app.schemas.alert import AlertModel   # C 계약 — 마커 봉투 파싱 검증(리뷰2)
 from src.common.context_score.publisher import (
     CrazyConfig, CrazyVerdict, YThresholdCache, _anomaly_is_crazy, is_crazy,
-    build_crazy_violation, insert_spc_violation, publish_crazy_alert,
+    build_crazy_violation,
 )
 
 # CrazyConfig: predicted fallback 1572 · anomaly cut = 3.0 × 0.2 = 0.6
@@ -173,12 +175,36 @@ def test_y_cache_recipe_none_returns_none_no_read():
     assert r.calls == 0
 
 
-# ── 발행 스텁 (PM/C 회신 대기) ────────────────────────────────────────────────
-def test_publish_stubs_not_implemented_pending_reply():
-    """step4·5·6 발행은 마커 형태 회신 확정 전까진 미구현 스텁(NotImplementedError)."""
-    with pytest.raises(NotImplementedError):
-        build_crazy_violation()
-    with pytest.raises(NotImplementedError):
-        insert_spc_violation()
-    with pytest.raises(NotImplementedError):
-        publish_crazy_alert()
+# ── M3: build_crazy_violation 봉투 조립 (순수) ────────────────────────────────
+def _joined_crazy(pc=1600.0, an=0.15, shap=("C11", "C62", "C17")):
+    """crazy-only wafer joined — 위반·tttm 없음, 예측만."""
+    return {"wafer_id": "C64_995", "chamber_id": "SIM_CH_1", "recipe_id": "C6_0",
+            "ts": "2026-07-20T01:00:00+00:00", "violations": [], "tttm": None,
+            "prediction": {"predicted_c65": pc, "anomaly_score": an, "shap_top3": list(shap)},
+            "is_transient": False, "is_qual": False}
+
+
+def test_build_crazy_violation_predicted_arm_parses_as_alertmodel():
+    """predicted arm 마커 봉투가 C AlertModel로 파싱 통과(리뷰2) + 마커 필드 D-14."""
+    verdict = is_crazy(_pred(pc=1600.0, an=0.15), "SIM_CH_1", "C6_0", _CFG, _FakeYCache(1572.0))
+    alert = build_crazy_violation(verdict, _joined_crazy(pc=1600.0, an=0.15), 55,
+                                  "ALERT-20260720-SIMCH1-0001")
+    AlertModel.model_validate(alert)                      # C가 폐기하지 않음 = 핵심
+    m = alert["violations"][0]
+    assert m["rule_id"] == "B9" and m["sensor"] == "C65"
+    assert m["window"] == "settled" and m["control_limit_lower"] == 0.0
+    assert m["severity"] == "CRITICAL"
+    assert m["current_value"] == 1600.0 and m["control_limit_upper"] == 1572.0  # predicted arm 값·컷
+    assert alert["prediction_context"]["anomaly_score"] == 0.15                 # additive 첨부
+    assert "suspect_window" not in alert                                        # 마커엔 member_wafers 없음
+
+
+def test_build_crazy_violation_anomaly_only_sentinel():
+    """anomaly-only(pc≤P99·an>컷) → current=anomaly_score·upper=컷·limit_version='v1' 센티넬."""
+    verdict = is_crazy(_pred(pc=1500.0, an=0.7), "SIM_CH_1", "C6_0", _CFG, _FakeYCache(1572.0))
+    alert = build_crazy_violation(verdict, _joined_crazy(pc=1500.0, an=0.7), 55,
+                                  "ALERT-20260720-SIMCH1-0002")
+    AlertModel.model_validate(alert)
+    m = alert["violations"][0]
+    assert m["current_value"] == 0.7 and m["control_limit_upper"] == pytest.approx(0.6)
+    assert m["limit_version"] == "v1"

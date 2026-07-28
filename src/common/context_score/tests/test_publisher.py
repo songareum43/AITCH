@@ -16,10 +16,15 @@ import pytest
 from sqlalchemy import create_engine, text
 
 from src.common.context_score.publisher import (
-    PublisherConfig, PublisherCounters, PublisherDeps, TOPIC_ALERT,
+    CrazyVerdict, PublisherConfig, PublisherCounters, PublisherDeps, TOPIC_ALERT,
     _build_suspect_window, _build_tttm, _shap_to_sensor_codes, _wafer_seq,
-    build_alert, insert_violations, next_alert_id, process,
+    build_alert, insert_spc_violation, insert_violations, next_alert_id, process,
 )
+
+# M3 — predicted arm crazy 판정(테스트 고정값). is_crazy 없이 직접 구성.
+_CRAZY = CrazyVerdict(pred_hit=True, an_hit=False, predicted_c65=1600.0,
+                      anomaly_score=0.15, threshold=1572.0, anomaly_cut=0.6)
+_CRAZY_PRED = {"predicted_c65": 1600.0, "anomaly_score": 0.15, "shap_top3": ["C11", "C62"]}
 
 # 하류 파서 규약 (mock_alert_publisher.py:52) — 언더스코어 불허
 ALERT_ID_RE = r"^ALERT-\d{8}-[A-Z0-9]+-\d{4}$"
@@ -514,16 +519,6 @@ def test_db_and_alert_carry_same_context_score(engine):
     assert _rows(engine)[0]["context_score"] == 72.0
 
 
-def test_crazy_verdict_deferred_to_m3(engine, caplog):
-    """crazy 경로는 M3 합류 — 지금은 카운터+WARNING으로 **보이게** 남긴다(조용한 skip 금지)."""
-    prod = _FakeProducer()
-    counters = PublisherCounters()
-    with caplog.at_level("WARNING"):
-        process(_joined(violations=[]), 45, object(), _deps(engine, prod), counters)
-    assert counters.crazy_deferred == 1
-    assert any("M3" in r.getMessage() for r in caplog.records)
-
-
 def test_counters_accumulate_across_calls(engine):
     """호출자가 카운터를 주입하면 누적된다(seam이 리허설 계측에 사용)."""
     prod = _FakeProducer()
@@ -721,3 +716,47 @@ def test_pg_end_to_end_process_inserts_and_assembles(pg_engine):
     assert len(out) == 1 and prod.calls == []      # dry-run
     with pg_engine.begin() as conn:
         assert conn.execute(text("SELECT count(*) FROM spc_violations")).scalar() == 1
+
+
+# ── M3: crazy 발행 경로 (build_crazy_violation·insert_spc_violation·process 합류) ──
+def test_insert_spc_violation_marker_row(engine):
+    """insert_spc_violation → 마커 1행(rule_id=B9·sensor=C65·lower=0.0·predicted arm 값)."""
+    with engine.begin() as conn:
+        n = insert_spc_violation(conn, _joined(violations=[]), "ALERT-20260728-SIMCH1-0001", 55, _CRAZY)
+    assert n == 1
+    r = _rows(engine)[0]
+    assert r["rule_id"] == "B9" and r["sensor_id"] == "C65"
+    assert r["control_limit_lower"] == 0.0 and r["current_value"] == 1600.0
+    assert r["severity"] == "CRITICAL"
+
+
+def test_process_crazy_only_issues_one_alert(engine):
+    """crazy-only(위반 0) → 마커 alert 1건 조립·적재·발행 + crazy_detected 카운터."""
+    prod = _FakeProducer()
+    counters = PublisherCounters()
+    issued = process(_joined(violations=[], prediction=_CRAZY_PRED), 55, _CRAZY,
+                     _deps(engine, producer=prod), counters)
+    assert len(issued) == 1 and counters.crazy_detected == 1
+    rows = _rows(engine)
+    assert len(rows) == 1 and rows[0]["rule_id"] == "B9"
+    assert len(prod.calls) == 1
+    sent = json.loads(prod.calls[0]["value"])
+    assert sent["violations"][0]["rule_id"] == "B9" and sent["violations"][0]["sensor"] == "C65"
+
+
+def test_process_nelson_and_crazy_two_separate_alerts(engine):
+    """같은 wafer에 Nelson 위반 + crazy → alert 2건·SEQ 2개 (합치지 않음, D-13)."""
+    counters = PublisherCounters()
+    issued = process(_joined(violations=[_v()], prediction=_CRAZY_PRED), 55, _CRAZY,
+                     _deps(engine, producer=_FakeProducer()), counters)
+    assert len(issued) == 2 and len(set(issued)) == 2      # 별도 alert·SEQ 2개
+    assert {r["rule_id"] for r in _rows(engine)} == {"N1", "B9"}
+
+
+def test_process_crazy_suppressed_in_phase_0(engine):
+    """Phase 0 억제는 crazy에도 적용 — 적재·발행 0 (Q4 v0 = 억제 포함)."""
+    counters = PublisherCounters()
+    issued = process(_joined(violations=[], prediction=_CRAZY_PRED), 55, _CRAZY,
+                     _deps(engine, producer=_FakeProducer(), get_phase=lambda ch: _Phase("phase_0")),
+                     counters)
+    assert issued == [] and _rows(engine) == []

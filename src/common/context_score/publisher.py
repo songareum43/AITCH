@@ -553,7 +553,7 @@ class PublisherCounters:
     published: int = 0
     publish_failed: int = 0
     insert_failed: int = 0
-    crazy_deferred: int = 0                             # M3 미배선 동안의 crazy 건수
+    crazy_detected: int = 0                             # M3 — crazy 마커 발행 건수
 
     def suppress(self, chamber_id: str) -> None:
         """챔버별 억제 카운터 증분."""
@@ -655,49 +655,88 @@ def process(joined: dict, context_score: int, verdict, deps: PublisherDeps,
         _send(alert, deps, counters)                 # 발행 = best-effort
         issued.append(alert_id)
 
-    if verdict is not None:                          # ③ crazy 경로 — M3 에서 합류
-        counters.crazy_deferred += 1
-        logger.warning("crazy 판정 발생했으나 발행 경로 미배선(M3 대기): wafer=%s chamber=%s",
-                       joined.get("wafer_id"), chamber_id)
+    if verdict is not None:                          # ③ crazy 경로 (D-13: 별도 alert 1건 — 합치지 않음)
+        with deps.engine.begin() as conn:
+            aid = deps.next_id(conn, chamber_id)
+            try:                                     # 적재 = must (발행보다 먼저·독립 try, D-12)
+                insert_spc_violation(conn, joined, aid, context_score, verdict)
+            except Exception:                        # noqa: BLE001
+                counters.insert_failed += 1
+                logger.error("crazy spc_violations 적재 실패 — SEQ 재사용 위험 (alert_id=%s)",
+                             aid, exc_info=True)
+        alert = build_crazy_violation(verdict, joined, context_score, aid, deps.sensor_map)
+        publish_crazy_alert(alert, deps, counters)   # 발행 = best-effort
+        counters.crazy_detected += 1
+        logger.warning("B9 crazy 발행: wafer=%s chamber=%s (predicted=%s anomaly=%s)",
+                       joined.get("wafer_id"), chamber_id, verdict.pred_hit, verdict.an_hit)
+        issued.append(aid)
 
     return issued                                    # ④ 위반 0 ∧ verdict 없음(TTTM 단독) → [] (D-9)
 
 
 # =============================================================================
-# 발행 (§7 step4~6) — PM/C 회신 확정 대기 스텁. 절대 지금 구현 금지(마커 형태 미확정).
+# B9 crazy 발행 (M3) — 마커 조립·적재·발행. M2 골격(build_alert·insert_violations·_send) 재사용.
 # =============================================================================
-# ⚠️ 마커 필드 형태(rule_id·sensor·window·lower 센티넬)는 PM-4(1급필드 vs 마커)·C(anomaly_score
-#    스키마·doc-sync) 회신 확정 후 build_crazy_violation에서 소비. 지금은 상수만 선등재(6-1 인라인 금지).
+# 마커 필드 형태(PM-4 확정 = 합성 Violation 마커). PM 1급필드 전환 시 build_crazy_violation만 스왑(격리).
 _MARKER_RULE_ID = "B9"                    # 종류 마커(Nelson 룰 아님 — C 통보 대상)
 _MARKER_SENSOR_ID = "C65"                 # 예측 타겟 마커(sensor_map 미등록 허용)
 _MARKER_WINDOW = "settled"                # alert.py Violation 필수(누락 시 C ValidationError·리뷰2)
 _MARKER_LIMIT_LOWER = 0.0                 # 비Optional float 센티넬(null 금지·리뷰2)
 _MARKER_SEVERITY = "CRITICAL"             # auto-inhibit B8 → HOLD
-_MARKER_LIMIT_VERSION_SENTINEL = "v1"     # anomaly-only(버전 테이블 없음) 센티넬
+_MARKER_LIMIT_VERSION_SENTINEL = "v1"     # crazy 버전 테이블 없음 → 센티넬(Q2 v0)
 
 
-def build_crazy_violation(*args, **kwargs):
-    """[스텁 · PM/C 회신 대기] CrazyVerdict → AlertModel 봉투(마커 Violation·prediction_context).
+def _build_crazy_marker(verdict) -> dict:
+    """CrazyVerdict → 합성 마커 Violation(엔진 키 — `_build_violation`/`insert_violations`가 읽는 형태).
 
-    ⚠️ 미구현 — 마커 형태(rule_id=B9·sensor=C65·window='settled'·lower=0.0 float 센티넬)가 PM-4·
-    C 스키마 회신에 엮여 확정 후 착수(§7 step4). 격리 스왑 지점(PM 1급필드 전환 시 이 함수만 교체).
+    대표 arm 우선(D-14): predicted hit(둘 다여도)이면 predicted arm 값·컷·버전, anomaly-only면
+    anomaly arm. limit_version은 v0에서 'v1' 센티넬(read seam이 threshold_version 미반환 — Q2).
     """
-    raise NotImplementedError("build_crazy_violation: PM/C 회신(마커 형태) 확정 후 구현 — §7 step4")
+    if verdict.pred_hit:                              # 대표 = predicted arm
+        current, upper = verdict.predicted_c65, verdict.threshold
+        desc = f"B9 crazy: predicted_c65 {verdict.predicted_c65:.1f} > P99 {verdict.threshold:.1f}"
+        if verdict.an_hit and verdict.anomaly_score is not None:
+            desc += f" · anomaly {verdict.anomaly_score:.2f} > {verdict.anomaly_cut:.2f}"
+    else:                                             # anomaly-only
+        current, upper = verdict.anomaly_score, verdict.anomaly_cut
+        desc = f"B9 crazy: anomaly_score {verdict.anomaly_score:.2f} > cut {verdict.anomaly_cut:.2f}"
+    return {
+        "rule_id": _MARKER_RULE_ID, "sensor_id": _MARKER_SENSOR_ID,
+        "sensor_window": _MARKER_WINDOW, "severity": _MARKER_SEVERITY,
+        "current_value": float(current) if current is not None else 0.0,
+        "control_limit_upper": float(upper),
+        "control_limit_lower": _MARKER_LIMIT_LOWER,
+        "limit_version": _MARKER_LIMIT_VERSION_SENTINEL,
+        "description": desc,
+    }
 
 
-def insert_spc_violation(*args, **kwargs):
-    """[스텁 · PM/C 회신 대기] 합성 crazy Violation을 spc_violations에 적재(발행 前 독립 try).
+def build_crazy_violation(verdict, joined: dict, context_score: int, alert_id: str,
+                          sensor_map: Optional[dict] = None) -> dict:
+    """CrazyVerdict → `fdc.alert` 봉투(합성 마커 Violation 단독). M2 `build_alert` 재사용(M3-1).
 
-    ⚠️ 미구현 — 마커 컬럼값(rule_id=B9·sensor=C65·window·lower)이 회신 확정 후 착수(§7 step5).
-    alert_id 채번=recalc_writer SEQ 패턴(일자내 max+1·재시작안전) 재사용 예정.
+    마커 Violation 1건을 `violations` 로 주입하면 build_alert 가 tttm(중립 스텁)·prediction_context
+    (predicted_c65·shap·anomaly_score additive)·context_score(int)·timestamp(wafer t0)를 채워
+    AlertModel 정합 봉투를 만든다. suspect_window 는 마커에 `member_wafers` 가 없어 자동 생략.
+    **격리 스왑 지점**: PM 1급필드 전환 시 이 함수만 교체.
     """
-    raise NotImplementedError("insert_spc_violation: PM/C 회신(마커 형태) 확정 후 구현 — §7 step5")
+    return build_alert(joined, context_score, alert_id, sensor_map,
+                       violations=[_build_crazy_marker(verdict)])
 
 
-def publish_crazy_alert(*args, **kwargs):
-    """[스텁 · PM/C 회신 대기] 조립된 crazy AlertModel을 fdc.alert로 발행(단일 채널·1-2).
+def insert_spc_violation(conn, joined: dict, alert_id: str, context_score: int, verdict) -> int:
+    """합성 crazy 마커를 `spc_violations` 에 적재 — M2 `insert_violations` 재사용(M3-2).
 
-    ⚠️ 미구현 — fdc.alert producer 배선은 Step5 공통 골격과 함께 회신 확정 후 착수(§7 step6).
-    적재(insert_spc_violation)를 발행보다 먼저·독립 try로 두어 발행 실패에도 기록 보전.
+    발행보다 **먼저·독립 try**(D-12) 로 호출된다(호출부=process). commit=호출자.
     """
-    raise NotImplementedError("publish_crazy_alert: PM/C 회신·Step5 골격 확정 후 구현 — §7 step6")
+    return insert_violations(conn, joined, alert_id, context_score,
+                             violations=[_build_crazy_marker(verdict)])
+
+
+def publish_crazy_alert(alert: dict, deps: PublisherDeps, counters: PublisherCounters) -> bool:
+    """조립된 crazy 봉투를 `fdc.alert` 로 발행 — 공통 `_send` 재사용(M3-3).
+
+    별도 함수로 두는 건 스펙 격리 의도(발행 경로 스왑 지점)이며 내부는 Nelson 경로와 동일 `_send`.
+    스위치 off 면 send 만 skip(조립·적재는 이미 수행, D-11).
+    """
+    return _send(alert, deps, counters)
