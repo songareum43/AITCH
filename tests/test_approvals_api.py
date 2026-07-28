@@ -83,13 +83,35 @@ class _FakeConn:
 
 
 def test_fetch_pending_shapes_rows():
-    cols = ["incident_id", "chamber_id", "request_type", "selected_option",
-            "requested_at", "priority_score", "severity_max"]
-    rows = [("INC-1", "SIM_CH_3", "correction", "limit_option", "2026-07-13T10:00:00Z", 2072.0, "CRITICAL")]
-    out = fetch_pending(_FakeConn(rows, cols))
-    assert out == [{"incident_id": "INC-1", "chamber_id": "SIM_CH_3", "request_type": "correction",
-                    "selected_option": "limit_option", "requested_at": "2026-07-13T10:00:00Z",
-                    "priority_score": 2072.0, "severity_max": "CRITICAL"}]
+    """P6-1 갱신: SELECT에 incident_type·age_sec 동봉 — 에이징은 표시만 (is_aged)."""
+    cols = ["incident_id", "chamber_id", "incident_type", "request_type", "selected_option",
+            "requested_at", "priority_score", "severity_max", "age_sec"]
+    rows = [("INC-1", "SIM_CH_3", None, "correction", "limit_option",
+             "2026-07-13T10:00:00Z", 2072.0, "CRITICAL", 120.0)]
+    out = fetch_pending(_FakeConn(rows, cols))                 # timeout 미주입 → is_aged 없음
+    assert out[0]["incident_id"] == "INC-1" and out[0]["age_sec"] == 120.0
+    assert "is_aged" not in out[0]
+
+    aged = fetch_pending(_FakeConn(rows, cols), pending_timeout_sec=60)
+    assert aged[0]["is_aged"] is True                          # 120s ≥ 60s
+    fresh = fetch_pending(_FakeConn(rows, cols), pending_timeout_sec=600)
+    assert fresh[0]["is_aged"] is False
+
+
+def test_retry_failed_correction_validates_input():
+    """재처리 입력 검증 — DB 접근 전 ValueError (P6-1, B5-1 §5-3)."""
+    from src.gateway.approvals import retry_failed_correction
+    for bad_mv in (None, {}, {"center": "abc"}, {"foo": 1}, {"center": True}):
+        try:
+            retry_failed_correction(None, "LIM-X", bad_mv, approver="eng")
+            raise AssertionError(f"ValueError 기대: {bad_mv}")
+        except ValueError:
+            pass
+    try:
+        retry_failed_correction(None, "LIM-X", {"center": 1.0}, approver="")
+        raise AssertionError("approver 누락 ValueError 기대")
+    except ValueError:
+        pass
 
 
 if __name__ == "__main__":

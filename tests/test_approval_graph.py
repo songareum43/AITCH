@@ -89,12 +89,13 @@ def test_apply_approve_full_and_idempotent():
     st2 = {**st, **gate_parse(st, {"action": "approve", "approver": "eng1", "approver_role": "process"})}
     out = apply_correction(st2, s, emit)
     assert s.records[inc]["status"] == "APPROVED" and s.records[inc]["approver"] == "eng1"
-    assert s.lifecycle[inc] == "actioned"
+    assert s.lifecycle[inc] == "verifying"   # P6-1 — 발행 직후 actioned→verifying (관측 창 시작)
     assert out["result"]["correction_type"] == "recipe" and out["result"]["consumer"] == "simulator"
     types = [e[0] for e in ev]
     assert "CorrectionApplied" in types and "ApprovalCompleted" in types
     out2 = apply_correction(st2, s, emit)                       # 중복 승인 클릭 → 멱등 스킵
     assert out2["result"].get("skipped")
+    assert s.lifecycle[inc] == "verifying"   # 멱등 재호출이 lifecycle을 되돌리지 않음
 
 
 def test_apply_manual_option_disposition():
@@ -109,7 +110,7 @@ def test_apply_manual_option_disposition():
     st2 = {**st, **gate_parse(st, {"action": "approve", "approver": "eng9"})}
     apply_correction(st2, s, emit)
     assert "WaferDispositioned" in [e[0] for e in ev]
-    assert s.lifecycle[inc] == "actioned"
+    assert s.lifecycle[inc] == "verifying"   # P6-1 — 정비/처분 발행도 관측 창 진입 (sweep이 종결)
 
 
 def test_modify_records_value():

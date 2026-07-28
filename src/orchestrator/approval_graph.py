@@ -324,11 +324,16 @@ def gate_parse(state: ApprovalState, resume_value: Optional[dict]) -> dict:
 
 
 def apply_correction(state: ApprovalState, store, emit) -> dict:
-    """approve/modify — [수정값 선기입(modify)] → [판정+actioned 원자 커밋] → 적용 신호 발행.
+    """approve/modify — [수정값 선기입(modify)] → [판정+actioned 원자 커밋] → 적용 신호 발행 → verifying.
 
     순서 규약 (B5-1 필드규칙, 2026-07-23): `*_modified` 기입 커밋이 fdc.correction 발행보다
     **반드시 앞** — 뒤집히면 B가 원안을 적용하는 레이스. 여기선 판정 커밋보다도 앞에 두어
     기입 실패 시 PENDING 유지(fail-closed) → 엔지니어 재시도 가능.
+
+    P6-1 (2026-07-28): 발행 직후 actioned → **verifying** 전이 — 조치가 나간 시점부터
+    효과 관측 창. 이후 무재발 verify_close_sec 경과 시 grouper sweep이 closed,
+    관측 창 내 같은 챔버 알람 재병합 시 grouper가 reopened 전이 (B6 재발 감시).
+    actioned는 판정 커밋에 감사 기록으로 남고 lifecycle상 순간 상태.
     """
     inc = state["incident_id"]
     action = state.get("decision", "approve")
@@ -357,6 +362,7 @@ def apply_correction(state: ApprovalState, store, emit) -> dict:
     event = "CorrectionApplied" if target.get("topic") == "fdc.correction" else target.get("event", "Applied")
     emit(event, payload)
     emit("ApprovalCompleted", {"incident_id": inc, "action": action})
+    store.set_lifecycle(inc, "verifying")   # P6-1 — 발행 완료 = 관측 창 시작 (docstring 참조)
     return {"result": target}
 
 
