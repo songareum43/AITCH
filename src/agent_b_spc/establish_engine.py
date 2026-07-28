@@ -210,23 +210,33 @@ def write_y_threshold(conn, y: YThreshold) -> str:
     return version
 
 
-# B4-1 Step5b — read seam(신설). B9 crazy predicted arm이 챔버×recipe 활성 P99를 조회한다.
-#   캐싱·무효화는 상위(YThresholdCache) — 여기는 순수 DB 1행 조회.
-_Y_SELECT_ACTIVE_P99 = text(
-    "SELECT p99 FROM y_thresholds "
+# B4-1 Step5b — read seam(신설). crazy predicted arm=P99 / Qual·pred enrichment=P95.
+#   p95·p99는 같은 활성 행이라 1회 조회로 둘 다 반환한다(상위 YThresholdCache가 쌍으로 캐시 →
+#   DB 왕복 절약). 캐싱·무효화는 상위 — 여기는 순수 DB 1행 조회.
+_Y_SELECT_ACTIVE_PAIR = text(
+    "SELECT p95, p99 FROM y_thresholds "
     "WHERE chamber_id = :ch AND recipe_id = :rc AND is_active LIMIT 1")
 
 
-def read_y_threshold(conn, chamber_id: str, recipe_id) -> float | None:
-    """활성(is_active) y_thresholds 행의 P99를 반환 — 행 없거나 recipe 결측이면 None.
+def read_y_thresholds(conn, chamber_id: str, recipe_id) -> dict | None:
+    """활성(is_active) y_thresholds 행의 {p95, p99}를 반환 — 행 없거나 recipe 결측이면 None.
 
-    B9 crazy predicted arm 컷 소스(is_crazy fallback=config 1572). is_active 부분 유니크라
-    최대 1행. commit 불요(읽기). recipe_id None이면 조회 없이 None(호출부 fallback).
+    crazy predicted arm 컷=p99 / Qual·pred enrichment 임계=p95 (둘 다 같은 행 → 1회 조회).
+    is_active 부분 유니크라 최대 1행. commit 불요(읽기). recipe_id None이면 조회 없이 None.
     """
     if recipe_id is None:
         return None
-    val = conn.execute(_Y_SELECT_ACTIVE_P99, {"ch": chamber_id, "rc": recipe_id}).scalar()
-    return float(val) if val is not None else None
+    row = conn.execute(_Y_SELECT_ACTIVE_PAIR, {"ch": chamber_id, "rc": recipe_id}).first()
+    return {"p95": float(row[0]), "p99": float(row[1])} if row is not None else None
+
+
+def read_y_threshold(conn, chamber_id: str, recipe_id) -> float | None:
+    """활성 y_thresholds 행의 P99만 반환 — 하위호환(crazy predicted arm 단건 조회). 부재=None.
+
+    `read_y_thresholds`(쌍) 위임. is_crazy fallback=config 1572. recipe None이면 None.
+    """
+    rec = read_y_thresholds(conn, chamber_id, recipe_id)
+    return rec["p99"] if rec is not None else None
 
 # 참고 (B6-3-b C-2 결정, 2026-07-22): 세 산출물을 한 패키지로 묶던 `assemble_package`는 제거됨.
 # c 오케스트레이션이 **관리선=제안 시점(record_proposed·승인값 그대로)** / **스냅샷·Y=apply 시점 재계산**

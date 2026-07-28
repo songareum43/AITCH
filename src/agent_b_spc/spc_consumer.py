@@ -659,6 +659,9 @@ class SpcConsumer:
         else:                                                 # 재시작 등 버퍼 유실 — 정확 로깅(#2)
             logger.warning("firm 후속: backward 버퍼 부족(재시작?) — 스냅샷·Y 스킵(firm 관리선은 적재됨): %s",
                            chamber)
+        _yc = getattr(self, "y_cache", None)                  # M4 — 재수립으로 y_thresholds 갱신 →
+        if _yc is not None:                                   #   캐시 무효화(다음 crazy/Qual P99 재조회). 미주입=no-op.
+            _yc.invalidate(chamber)
         self.provisional.on_firm_established(chamber)         # TTTM 복귀·NORMAL (a 훅)
         self._verify[chamber] = [0, 0]                        # forward tally 시작(seen, flagged)
         self._backward.pop(chamber, None)
@@ -786,6 +789,17 @@ def make_consumer(bootstrap: str, group: str = CONSUMER_GROUP,
     })
 
 
+def make_producer(bootstrap: str):
+    """실제 confluent_kafka Producer 생성 (lazy import — 순수 테스트 무의존, M4).
+
+    소유는 main — `finally` 에서 `producer.flush()` 로 graceful shutdown 한다(6-2). publisher 는
+    받아서 send 만 하고 생명주기는 관리하지 않는다(D-11).
+    """
+    from confluent_kafka import Producer
+
+    return Producer({"bootstrap.servers": bootstrap})
+
+
 def _build_provisional(consumer, engine, limits):
     """실 seam으로 ProvisionalMode 조립 (B6-3-c) + 재시작 복구(결정2 ⓓ).
 
@@ -827,7 +841,29 @@ def main() -> None:
                            limits=limits, whitelist=whitelist, requalified_live=requalified_live)
     consumer.provisional = _build_provisional(consumer, engine, limits)  # B6-3-c 배선
     consumer.establish_cfg = EstablishConfig.load()
-    consumer.run()
+
+    # M4 — alert seam 배선. 발행 스위치 기본 off(params `spc.publish_enabled`)라 dry-run(조립·적재만).
+    from src.agent_b_spc.alert_seam import make_alert_collector
+    from src.agent_b_spc.establish_engine import read_y_thresholds
+    from src.common.context_score.config import ContextScoreConfig
+    from src.common.context_score.publisher import (
+        CrazyConfig, PublisherConfig, YThresholdCache, load_sensor_map)
+
+    pub_cfg = PublisherConfig.load()
+
+    def _read_y(chamber, recipe):                   # y_cache reader — read_y_thresholds({p95,p99}) 래핑
+        with engine.connect() as conn:
+            return read_y_thresholds(conn, chamber, recipe)
+
+    consumer.y_cache = YThresholdCache(reader=_read_y, ttl_seconds=pub_cfg.y_threshold_cache_ttl_sec)
+    producer = make_producer(_bootstrap())
+    consumer.collector = make_alert_collector(
+        consumer, engine, ContextScoreConfig.load(), CrazyConfig.load(), consumer.y_cache,
+        producer=producer, pub_cfg=pub_cfg, sensor_map=load_sensor_map())
+    try:
+        consumer.run()
+    finally:
+        producer.flush()                            # graceful shutdown (6-2·D-11)
 
 
 if __name__ == "__main__":

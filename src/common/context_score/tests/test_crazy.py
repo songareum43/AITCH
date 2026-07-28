@@ -126,7 +126,7 @@ class _Clock:
 
 class _FakeReader:
     def __init__(self, value):
-        self._v = value
+        self._v = value                                # {"p95":.., "p99":..} | None (쌍 계약)
         self.calls = 0
 
     def __call__(self, chamber_id, recipe_id):
@@ -134,18 +134,38 @@ class _FakeReader:
         return self._v
 
 
+_PAIR = {"p95": 1200.0, "p99": 1572.0}                 # 활성 행 {p95, p99} 쌍
+
+
 def test_y_cache_delegates_and_caches():
     """첫 조회는 reader 호출, TTL 내 재조회는 캐시(호출 1회)."""
-    r = _FakeReader(1572.0)
+    r = _FakeReader(_PAIR)
     cache = YThresholdCache(r, ttl_seconds=600.0, clock=_Clock())
     assert cache.p99("SIM_CH_1", "C6_0") == 1572.0
     assert cache.p99("SIM_CH_1", "C6_0") == 1572.0
     assert r.calls == 1                                # 캐시 hit — reader 재호출 없음
 
 
+def test_y_cache_p95_and_p99_from_one_fetch():
+    """p95·p99는 같은 행 → reader 1회 호출로 둘 다 공급(DB 왕복 절약)."""
+    r = _FakeReader(_PAIR)
+    cache = YThresholdCache(r, ttl_seconds=600.0, clock=_Clock())
+    assert cache.p95("SIM_CH_1", "C6_0") == 1200.0     # Qual·pred enrichment 임계
+    assert cache.p99("SIM_CH_1", "C6_0") == 1572.0     # crazy predicted arm 컷
+    assert r.calls == 1                                # 쌍 캐시 — 한 번만 fetch
+
+
+def test_y_cache_p95_none_when_absent():
+    """행 부재(reader None) → p95·p99 모두 None(호출부 fallback)."""
+    r = _FakeReader(None)
+    cache = YThresholdCache(r, ttl_seconds=600.0, clock=_Clock())
+    assert cache.p95("SIM_CH_1", "C6_0") is None
+    assert cache.p99("SIM_CH_1", "C6_0") is None
+
+
 def test_y_cache_ttl_expiry_refetches():
     """TTL 초과 → reader 재호출(out-of-consumer 재수립·재시작 backstop)."""
-    r = _FakeReader(1572.0)
+    r = _FakeReader(_PAIR)
     clk = _Clock()
     cache = YThresholdCache(r, ttl_seconds=600.0, clock=clk)
     cache.p99("SIM_CH_1", "C6_0")
@@ -156,7 +176,7 @@ def test_y_cache_ttl_expiry_refetches():
 
 def test_y_cache_invalidate_key_and_all():
     """재수립 시 무효화 — (ch,rc) 단건 or 전체."""
-    r = _FakeReader(1572.0)
+    r = _FakeReader(_PAIR)
     cache = YThresholdCache(r, ttl_seconds=600.0, clock=_Clock())
     cache.p99("SIM_CH_1", "C6_0")
     cache.invalidate("SIM_CH_1", "C6_0")
@@ -169,9 +189,10 @@ def test_y_cache_invalidate_key_and_all():
 
 def test_y_cache_recipe_none_returns_none_no_read():
     """recipe 결측(None) → None(호출부 fallback), reader 미호출."""
-    r = _FakeReader(1572.0)
+    r = _FakeReader(_PAIR)
     cache = YThresholdCache(r, ttl_seconds=600.0, clock=_Clock())
     assert cache.p99("SIM_CH_1", None) is None
+    assert cache.p95("SIM_CH_1", None) is None
     assert r.calls == 0
 
 

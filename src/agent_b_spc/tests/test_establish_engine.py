@@ -430,6 +430,22 @@ def test_read_y_none_when_absent_or_recipe_missing():
             trans.rollback()
 
 
+@pytest.mark.skipif(not _ydb_available(), reason="y_thresholds 미반영/DB 미접속 — skip")
+def test_read_y_thresholds_returns_pair():
+    """활성 행의 {p95, p99}를 1회 조회로 반환 (crazy=p99·Qual/pred enrichment=p95)."""
+    engine = make_engine()
+    with engine.connect() as conn:
+        trans = conn.begin()
+        try:
+            ee.write_y_threshold(conn, _y(p95=1400.0, p99=1560.0))
+            ee.write_y_threshold(conn, _y(p95=1123.0, p99=1250.0))   # v2 active
+            assert ee.read_y_thresholds(conn, _YCH, "C6_0") == {"p95": 1123.0, "p99": 1250.0}
+            assert ee.read_y_thresholds(conn, _YCH, "C6_9") is None   # 미시딩 recipe
+            assert ee.read_y_thresholds(conn, _YCH, None) is None     # recipe 결측
+        finally:
+            trans.rollback()
+
+
 # ── B6-3-e: settled_at 컷오프 (조기 정착) ──────────────────────────────────
 def test_select_settled_at_early_cutoff(tmp_path):
     """settled_at=600 전달 → 601부터 표본(조기 정착). seasoning_loud(1,000) 무관."""

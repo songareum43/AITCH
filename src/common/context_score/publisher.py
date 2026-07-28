@@ -154,33 +154,44 @@ def is_crazy(prediction, chamber_id, recipe_id, cfg: CrazyConfig, y_cache) -> Op
 
 
 class YThresholdCache:
-    """(chamber, recipe) → P99 캐시. 로컬 dict 무효화 + 짧은 TTL backstop (B4-1 Step5b 리뷰①).
+    """(chamber, recipe) → {p95, p99} 캐시. 로컬 dict 무효화 + 짧은 TTL backstop (B4-1 Step5b 리뷰①).
 
-    `reader(chamber, recipe) -> float|None` 주입(테스트=fake, 운영=read_y_threshold+conn) —
-    DB 세부에 결합하지 않는 순수 래퍼. 재수립(write_y_threshold) 시 `invalidate`로 즉시 무효화하고,
-    놓친 out-of-consumer 갱신은 TTL이 backstop한다. `p99`가 is_crazy predicted arm 컷을 공급한다.
-    miss(None)도 캐시해 반복 miss가 DB를 때리지 않게 하되, 재수립 시 invalidate로 갱신을 본다.
+    `reader(chamber, recipe) -> {"p95","p99"}|None` 주입(테스트=fake, 운영=read_y_thresholds+conn) —
+    DB 세부에 결합하지 않는 순수 래퍼. p95·p99는 **같은 활성 행**이라 reader 1회 조회로 둘 다 캐시한다
+    (DB 왕복 절약): `p99`가 is_crazy predicted arm 컷을, `p95`가 Qual/pred enrichment 임계를 공급한다.
+    재수립(write_y_threshold) 시 `invalidate`로 즉시 무효화하고, 놓친 out-of-consumer 갱신은 TTL이
+    backstop한다. miss(None)도 캐시해 반복 miss가 DB를 때리지 않되, 재수립 시 invalidate로 갱신을 본다.
     """
 
-    def __init__(self, reader: Callable[[str, str], Optional[float]],
+    def __init__(self, reader: Callable[[str, str], Optional[dict]],
                  ttl_seconds: float = _Y_CACHE_TTL_SEC,
                  clock: Callable[[], float] = time.time) -> None:
         self._reader = reader
         self._ttl = ttl_seconds
         self._clock = clock
-        self._store: dict[tuple, tuple] = {}       # (ch, rc) -> (value, fetched_at)
+        self._store: dict[tuple, tuple] = {}       # (ch, rc) -> (rec{p95,p99}|None, fetched_at)
 
-    def p99(self, chamber_id: str, recipe_id: Optional[str]) -> Optional[float]:
-        """활성 P99 조회(캐시 우선). recipe 결측(None)이면 조회 안 함 → None(호출부 1572 fallback)."""
+    def _fetch(self, chamber_id: str, recipe_id: Optional[str]) -> Optional[dict]:
+        """활성 {p95, p99} 행 조회(캐시 우선). recipe 결측(None)이면 조회 안 함 → None."""
         if recipe_id is None:
             return None
         key = (chamber_id, recipe_id)
         hit = self._store.get(key)
         if hit is not None and (self._clock() - hit[1]) <= self._ttl:
             return hit[0]
-        value = self._reader(chamber_id, recipe_id)
-        self._store[key] = (value, self._clock())
-        return value
+        rec = self._reader(chamber_id, recipe_id)
+        self._store[key] = (rec, self._clock())
+        return rec
+
+    def p99(self, chamber_id: str, recipe_id: Optional[str]) -> Optional[float]:
+        """활성 P99(crazy predicted arm 컷). 행/​recipe 결측이면 None(호출부 1572 fallback)."""
+        rec = self._fetch(chamber_id, recipe_id)
+        return rec["p99"] if rec is not None else None
+
+    def p95(self, chamber_id: str, recipe_id: Optional[str]) -> Optional[float]:
+        """활성 P95(Qual·pred enrichment 임계). p99와 같은 행·1회 조회 공유. 부재=None."""
+        rec = self._fetch(chamber_id, recipe_id)
+        return rec["p95"] if rec is not None else None
 
     def invalidate(self, chamber_id: Optional[str] = None, recipe_id: Optional[str] = None) -> None:
         """재수립 시 캐시 무효화 — 인자 없으면 전체 clear, (ch,rc)면 해당 키만."""
@@ -554,6 +565,7 @@ class PublisherCounters:
     publish_failed: int = 0
     insert_failed: int = 0
     crazy_detected: int = 0                             # M3 — crazy 마커 발행 건수
+    qual_skipped: int = 0                               # M4 — is_qual wafer 발행 skip(Q3 v0 보수)
 
     def suppress(self, chamber_id: str) -> None:
         """챔버별 억제 카운터 증분."""

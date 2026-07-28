@@ -99,7 +99,9 @@ def build_joined(wafer_id: str, chamber_id: str, ts: str, violations: list,
     """
     prediction = _normalize_prediction(prediction_cache.get(wafer_id))   # A 축약키 → §2 계약명 (f)
     if prediction is None:
-        logger.info("collector: wafer %s 예측 결측 — AE/pred 축 0으로 진행(대기 없음)", wafer_id)
+        # carryover P3 — 결측은 흔하고(예측 미도착·크래시 리플레이) 요약은 JoinCounter(P2)가 낸다.
+        #   wafer마다 INFO면 로그 스팸이라 DEBUG로 강등한다(6-1).
+        logger.debug("collector: wafer %s 예측 결측 — AE/pred 축 0으로 진행(대기 없음)", wafer_id)
     return {
         "wafer_id": wafer_id,
         "chamber_id": chamber_id,

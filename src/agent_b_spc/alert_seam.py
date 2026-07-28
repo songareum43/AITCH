@@ -1,0 +1,93 @@
+"""B4-1 M4 — alert seam: consumer 6-튜플 콜백 → 조인·enrichment·점수·crazy·발행 closure.
+
+consumer 가 판정한 결과(6-튜플)를 받아 라이브 알람 파이프라인을 구동하는 closure 를 만든다.
+consumer 컨텍스트(`get_phase`·`prediction_cache`)가 필요해 `agent_b_spc/` 에 둔다 — common 은
+consumer 를 모른다(`__init__` 경계·의존 방향 agent_b_spc → common). 스위치 off 면 조립·적재만
+하고 발행은 skip(D-11) 이라 M4 배선은 라이브 무영향(dry-run 기본).
+
+배선(계획서 §3):
+  1) build_joined(6-튜플 + prediction_cache)
+  2) join_counter.record(joined) + N건당 요약(P2 — 리허설 계측)
+  3) enrichment(D-7): pred 있으면 `phase`·`p95_threshold` 주입(collector·orchestrator 순수 유지)
+  4) score = int(round(context_score(joined, cs_cfg)))   ← int 변환 단일 지점(D-5)
+  5) verdict = is_crazy(pred, ...)                        ← predicted OR anomaly arm
+  6) publisher.process(joined, score, verdict, deps)      ← 억제→채번→적재→조립→발행
+"""
+from __future__ import annotations
+
+import logging
+from typing import Callable, Optional
+
+from src.common.context_score.collector import JoinCounter, build_joined
+from src.common.context_score.context_score import context_score
+from src.common.context_score.publisher import (
+    CrazyConfig, PublisherConfig, PublisherCounters, PublisherDeps,
+    YThresholdCache, is_crazy, process,
+)
+
+logger = logging.getLogger(__name__)
+
+_JOIN_LOG_EVERY = 500       # 예측 조인 hit/miss 요약 주기(wafer) — 리허설 계측(P2·2-1)
+
+
+def make_alert_collector(consumer, engine, cs_cfg, crazy_cfg: CrazyConfig,
+                         y_cache: YThresholdCache, *,
+                         producer=None, pub_cfg: Optional[PublisherConfig] = None,
+                         sensor_map: Optional[dict] = None,
+                         join_counter: Optional[JoinCounter] = None,
+                         counters: Optional[PublisherCounters] = None,
+                         next_id: Optional[Callable] = None) -> Callable:
+    """`consumer.collector` 로 꽂을 closure 생성 (M4).
+
+    Args:
+        consumer: `get_phase`·`prediction_cache` 제공(SpcConsumer).
+        engine: publisher 적재용 SQLAlchemy Engine.
+        cs_cfg: ContextScoreConfig(orchestrator).
+        crazy_cfg: CrazyConfig(B9 판정).
+        y_cache: YThresholdCache(P99 조회 — crazy predicted arm·enrichment).
+        producer: Kafka Producer(None 이면 발행 skip).
+        pub_cfg: PublisherConfig(발행 스위치). None 이면 발행 off(fail-safe·D-11).
+        sensor_map: 표시명 룩업(표시층 전용).
+        join_counter/counters: 관측 누적(미주입=새로 만듦). 리허설 계측용으로 반환 closure 속성에 노출.
+        next_id: 채번자 주입(테스트 백엔드 대체). None 이면 운영 `next_alert_id`.
+
+    Returns:
+        `collect(payload)` — payload = (wafer_id, chamber_id, ts, violations, tttm_obj, recipe_id).
+        `collect.counters`·`collect.join_counter` 로 누적 관측 노출.
+    """
+    join_counter = join_counter if join_counter is not None else JoinCounter()
+    counters = counters if counters is not None else PublisherCounters()
+    deps = PublisherDeps(engine=engine, producer=producer, pub_cfg=pub_cfg,
+                         sensor_map=sensor_map if sensor_map is not None else {},
+                         get_phase=consumer.get_phase, next_id=next_id)
+
+    def collect(payload) -> None:
+        wafer_id, chamber_id, ts, violations, tttm_obj, recipe_id = payload
+        joined = build_joined(wafer_id, chamber_id, ts, violations, tttm_obj,
+                              consumer.prediction_cache, recipe_id=recipe_id)
+
+        join_counter.record(joined)                      # P2 — 예측 조인 hit/miss 계측
+        if join_counter.total % _JOIN_LOG_EVERY == 0:
+            logger.info("예측 조인 %d건: hit %d / miss %d (miss율 %.1f%%)",
+                        join_counter.total, join_counter.hits, join_counter.misses,
+                        join_counter.miss_rate * 100)
+
+        pred = joined.get("prediction")
+        if pred is not None:                             # enrichment(D-7) — pred None 이면 skip
+            pred["phase"] = consumer.get_phase(chamber_id)
+            # score_pred 는 P95(예측분포 상단)를 기대 → y_cache.p95() 공급(crazy 는 p99, 같은 행·1회 조회).
+            #   pred 축은 v0-off(pred_weight=null → score_pred 0)라 현재 무영향이나, Step6 활성 시 방향 정합.
+            pred["p95_threshold"] = y_cache.p95(chamber_id, recipe_id)
+
+        if joined.get("is_qual"):                        # Q3 v0 — is_qual wafer 발행 skip(보수 기본값)
+            counters.qual_skipped += 1
+            logger.debug("is_qual wafer — 발행 skip: wafer=%s chamber=%s", wafer_id, chamber_id)
+            return
+
+        score = int(round(context_score(joined, cs_cfg)))   # int 변환 단일 지점(D-5)
+        verdict = is_crazy(pred, chamber_id, recipe_id, crazy_cfg, y_cache)
+        process(joined, score, verdict, deps, counters)
+
+    collect.counters = counters                          # 관측 노출(테스트·리허설 계측)
+    collect.join_counter = join_counter
+    return collect
