@@ -10,6 +10,8 @@
   · C(agent_service)가 agent_reports에 리포트 3종+SUP를 적재해뒀으면 merge_reports 경로③이
     DB에서 수합해 실 Brief로 PENDING을 연다 (store.conn 주입 — 경로③ 활성화의 필요조건).
   · 적재 전이면 stub 통과(빈 Brief) — 게이트 배선 검증용.
+  · INC 실존 가드 (2026-07-26): incidents에 없는 ID면 시작 전에 중단 — 오타 ID로 유령
+    PENDING이 생긴 실측 사고(7/24) 재발 방지.
 resume(승인/수정/반려)은 gateway(POST /approvals/{id})가 담당 — PostgresSaver 체크포인터를
 DB로 공유하므로 시작 프로세스와 재개 프로세스가 달라도 이어진다 (thread_id=incident_id).
 
@@ -42,6 +44,21 @@ def main() -> None:
     import psycopg2
     from psycopg2.pool import ThreadedConnectionPool
     from langgraph.checkpoint.postgres import PostgresSaver
+
+    # ── INC 실존 가드 (2026-07-26) ─────────────────────────────────────────
+    # 오타 ID로도 그래프가 시작돼 유령 PENDING이 생긴 실측 사고(7/24, INC-…-XXX) 방지.
+    # 체크포인터·커넥션 풀을 만들기 전에 incidents 실존을 확인하고, 없으면 명시적 중단.
+    _chk = psycopg2.connect(dsn)
+    try:
+        with _chk.cursor() as _cur:
+            _cur.execute("SELECT 1 FROM incidents WHERE incident_id = %s", (inc,))
+            if _cur.fetchone() is None:
+                raise SystemExit(
+                    f"Incident 미존재: {inc} — incidents 테이블에 없음 (오타 확인). "
+                    "그래프를 시작하지 않았다 (유령 PENDING 방지 가드)."
+                )
+    finally:
+        _chk.close()
 
     from .approval_graph import ApprovalStore, build_graph, emit_event, start_incident
     from .events import build_producer, make_kafka_emit
