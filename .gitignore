@@ -147,3 +147,5 @@ src/agent_a_mlops/lean85/v13_fdc_pool_wf_oof.csv.gz
 
 # 실행 로그 (agent_service) — git 미추적
 /src/agent_service/logs/
+
+scripts/_arm_brief.json

@@ -377,3 +377,120 @@ def simulator_stop() -> dict:
 from .predictions_router import router as predictions_router  # noqa: E402
 
 app.include_router(predictions_router)
+
+
+# ---------------------------------------------------------------------------
+# W6-① — S1 센서 곡선 실배선 (fdc.raw → wafer 집계 → REST + SSE) + F2·F3 데이터
+# 코어는 gateway/raw_feed.py (fastapi 무의존) — 여기는 라우트만.
+# useLiveFdc: 초기 이력 = /raw/recent, append = /raw/stream (event: wafer).
+# F2(승인 마커)·F3(버전 칩) = /limits/active·/limits/corrections 폴링.
+# ---------------------------------------------------------------------------
+from .raw_feed import RawFeed  # noqa: E402
+
+_raw = RawFeed()
+
+
+@app.on_event("startup")
+def _start_raw_feed() -> None:
+    """fdc.raw 소비 스레드 기동 — Kafka/DB 미가용이어도 gateway는 산다."""
+    try:
+        _raw.start()
+        log.info("✅ fdc.raw 피드 기동 (consumer-group-dashboard-raw)")
+    except Exception as e:                               # noqa: BLE001
+        log.warning(f"raw 피드 미기동: {e}")
+
+
+@app.on_event("shutdown")
+def _stop_raw_feed() -> None:
+    """소비 스레드 graceful 종료 (헌법 6-2)."""
+    _raw.stop()
+
+
+@app.get("/raw/recent")
+def raw_recent(n: int = 40, chamber: str | None = None) -> dict:
+    """S1 센서 곡선 초기 이력 — wafer 점 최근 n장 (최신 우선) + 피드 상태."""
+    return {"status": _raw.status(), "items": _raw.recent(n, chamber)}
+
+
+async def _raw_sse():
+    """SSE 제너레이터 — 접속 시점 이후 신규 wafer 점만 push (이력은 REST 담당)."""
+    cursor = _raw.head_seq()
+    while True:
+        items = _raw.since(cursor)
+        if items:
+            cursor = items[-1]["_seq"]
+            for it in items:
+                yield f"event: wafer\ndata: {json.dumps(it, ensure_ascii=False)}\n\n"
+        else:
+            yield ": keep-alive\n\n"                     # 프록시 idle 타임아웃 방지
+        await asyncio.sleep(1.0)
+
+
+@app.get("/raw/stream")
+async def raw_stream() -> StreamingResponse:
+    """S1 센서 곡선 append 채널 — wafer 1장 = 이벤트 1건."""
+    return StreamingResponse(_raw_sse(), media_type="text/event-stream")
+
+
+def _rows_as_dicts(cur) -> list[dict]:
+    """커서 결과 → dict 리스트 (timestamptz는 ISO 문자열로)."""
+    cols = [c[0] for c in cur.description]
+    out = []
+    for r in cur.fetchall():
+        d = dict(zip(cols, r))
+        for k, v in d.items():
+            if isinstance(v, datetime):
+                d[k] = v.isoformat()
+        out.append(d)
+    return out
+
+
+@app.get("/limits/active")
+def limits_active(chamber: str | None = None) -> dict:
+    """현행 관리선(is_active·settled) — F3 버전 칩 소스 (S1 표시 센서 한정 아님 — 전 센서)."""
+    if _gate["conn"] is None:
+        raise HTTPException(status_code=503, detail="DB not wired (DATABASE_URL 필요)")
+    sql = """SELECT chamber_id, recipe_id, step, sensor_id, limit_version, method,
+                    center, sigma, ucl, lcl, effective_from
+             FROM control_limits
+             WHERE is_active AND sensor_window = 'settled'"""
+    args: list = []
+    if chamber:
+        sql += " AND chamber_id = %s"
+        args.append(chamber)
+    sql += " ORDER BY chamber_id, sensor_id, step"
+    cur = _gate["conn"].cursor()
+    try:
+        cur.execute(sql, args)
+        rows = _rows_as_dicts(cur)
+    finally:
+        cur.close()
+        _gate["conn"].commit()          # read-only tx 종료 (idle-in-transaction 방지)
+    return {"limits": rows}
+
+
+@app.get("/limits/corrections")
+def limits_corrections(chamber: str | None = None, n: int = 10) -> dict:
+    """최근 correction 이력 — F2 승인 마커 소스 (최신순. status로 APPLIED 필터는 프론트)."""
+    if _gate["conn"] is None:
+        raise HTTPException(status_code=503, detail="DB not wired (DATABASE_URL 필요)")
+    n = max(1, min(int(n), 50))
+    sql = """SELECT correction_id, chamber_id, sensor_id, recipe_id, step,
+                    limit_version_before, limit_version_after,
+                    center_before, center_after, center_modified,
+                    delta_sigma, trigger_type, status, effective_from, created_at
+             FROM limit_corrections"""
+    args: list = []
+    if chamber:
+        sql += " WHERE chamber_id = %s"
+        args.append(chamber)
+    sql += " ORDER BY created_at DESC LIMIT %s"
+    args.append(n)
+    cur = _gate["conn"].cursor()
+    try:
+        cur.execute(sql, args)
+        rows = _rows_as_dicts(cur)
+    finally:
+        cur.close()
+        _gate["conn"].commit()          # read-only tx 종료
+    return {"corrections": rows}

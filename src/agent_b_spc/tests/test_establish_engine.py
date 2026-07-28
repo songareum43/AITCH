@@ -400,3 +400,22 @@ def test_write_y_does_not_commit():
         left = conn.execute(text(
             "SELECT count(*) FROM y_thresholds WHERE chamber_id=:ch"), {"ch": _YCH}).scalar()
     assert left == 0
+
+
+# ── B6-3-e: settled_at 컷오프 (조기 정착) ──────────────────────────────────
+def test_select_settled_at_early_cutoff(tmp_path):
+    """settled_at=600 전달 → 601부터 표본(조기 정착). seasoning_loud(1,000) 무관."""
+    cfg = _cfg2(tmp_path, min_establishment_wafers=2, rolling_window_n=10)
+    buf = [_wafer(600, {GK: 9.0}),       # ==600 컷오프 — 제외(strict >)
+           _wafer(601, {GK: 100.0}),     # 정착 — 포함
+           _wafer(700, {GK: 200.0})]     # 정착 — 포함
+    out = ee.select_establishment_sample(buf, cfg, settled_at=600)
+    assert out == {GK: [100.0, 200.0]}
+
+
+def test_select_settled_at_none_is_legacy(tmp_path):
+    """settled_at 미전달 = 현행(seasoning_loud=1,000 컷오프) 바이트 동일."""
+    cfg = _cfg2(tmp_path, min_establishment_wafers=2, rolling_window_n=10)
+    buf = [_wafer(700, {GK: 9.0}),       # 조기 정착이면 포함될 값이나 미전달이면 제외
+           _wafer(1001, {GK: 100.0}), _wafer(1002, {GK: 200.0})]
+    assert ee.select_establishment_sample(buf, cfg) == {GK: [100.0, 200.0]}

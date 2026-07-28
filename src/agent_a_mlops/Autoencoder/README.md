@@ -36,7 +36,7 @@ ae_v3_handoff/
 │   ├── scaler.pkl                   ·  QuantileTransformer(normal), fit=TRAIN
 │   ├── calib.json                   ·  ae_raw→ae_score 앵커 (0.2@P98.5)
 │   └── feature_spec.json            ·  입력 83피처 명세
-│       (scorer.npz · drift.json 은 최초 build-scorer / 재학습 시 생성)
+│       (scorer.npz = build-scorer / drift.json·manifest.json = make_drift 로 최초 1회 생성 · 재학습 시 전체 재산출)
 └── ae_pipeline/                     ← 재학습·추론 로직
     ├── constants.py                 ·  단일소스 상수·시드·해시 (부록 A)
     ├── features.py                  ·  전처리 유틸 + extract_features (D=83)
@@ -45,7 +45,8 @@ ae_v3_handoff/
     ├── drift.py                     ·  ae_drift_score (EWMA, per-chamber)
     ├── io_bundle.py                 ·  번들 저장/로드·무결성 해시·manifest
     ├── retrain.py                   ·  CT② 전체 재학습 파이프라인 (CLI)
-    └── infer.py                     ·  추론·스코어링 + build-scorer·verify (CLI)
+    ├── infer.py                     ·  추론·스코어링 + build-scorer·verify (CLI)
+    └── make_drift.py                ·  frozen 번들 drift.json·manifest.json 생성 (CLI)
 ```
 
 ## 설치
@@ -63,22 +64,29 @@ Python ≥ 3.10. 실행 기준 런타임(REPORT_05) = torch 2.13.0+cpu.
 
 ## 빠른 시작 (동봉 frozen 모델로 스코어링)
 
-동봉된 `artifacts/`에는 `scorer.npz`가 없다(노트북은 매 실행 VAL에서 재계산했음).
-**최초 1회** 원 정상 VAL에서 스코어러 통계(μ·sd·조건화 정밀도 P)를 재구성한다 — 노트북과
-수학적으로 동일하며, VAL 세트 경계 해시를 원 지문과 대조해 재현성을 확인한다.
+동봉된 `artifacts/`에는 `scorer.npz`·`drift.json`·`manifest.json`이 없다(노트북은 매 실행
+VAL에서 재계산했음). **최초 1회** 원 정상 VAL에서 ① 스코어러 통계(μ·sd·조건화 정밀도 P)를
+`build-scorer`로, ② drift baseline·manifest를 `make_drift`로 재구성한다 — 노트북과 수학적으로
+동일하며, VAL 세트 경계 해시(`fa500f3d`)를 원 지문과 대조해 재현성을 확인한다.
+⚠ `build-scorer`는 **scorer.npz만** 생성한다 — `drift.json`·`manifest.json`은 `make_drift`가 만든다.
 
 ```bash
 # ① 스코어러 통계 재구성 (원 학습셋 seg1·C6_0 VAL 필요) — 1회
 python -m ae_pipeline.infer build-scorer \
-    --bundle ./artifacts --data ../Data/merged_data_v3.parquet
+    --bundle ./artifacts --data ./merged_data_v3.parquet
 #   → VAL 해시 fa500f3d 일치 확인 후 artifacts/scorer.npz 생성
 
-# ② wafer 배치 스코어링 → 출력 스키마(JSON)
+# ② drift.json·manifest.json 생성 (scorer.npz 이후) — 1회
+python -m ae_pipeline.make_drift \
+    --bundle ./artifacts --data ./merged_data_v3.parquet
+#   → baseline_B0 ≈ 0.130 확인 후 artifacts/drift.json·manifest.json 생성
+
+# ③ wafer 배치 스코어링 → 출력 스키마(JSON)
 python -m ae_pipeline.infer score \
-    --bundle ./artifacts --data ../Data/merged_data_v3.parquet \
+    --bundle ./artifacts --data ./merged_data_v3.parquet \
     --wafers <C64_1>,<C64_2> --out scores.json
 
-# ③ 번들 무결성 검증 (manifest 해시 대조)
+# ④ 번들 무결성 검증 (manifest 해시 대조)
 python -m ae_pipeline.infer verify --bundle ./artifacts
 ```
 

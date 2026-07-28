@@ -344,3 +344,37 @@ def test_apply_auto_carries_proposal_trigger_type():
 def _today():
     from datetime import datetime, timezone
     return datetime.now(timezone.utc).strftime("%Y%m%d")
+
+
+def test_record_proposed_writes_settle_converged():
+    """B6-3-e — settle_converged 영속(미수렴 폴백 경고). False=상한 폴백 / None(기본)=비-재수립 NULL."""
+    from sqlalchemy import text as _text
+    engine = make_engine()
+    with engine.connect() as conn:
+        trans = conn.begin()
+        try:
+            _seed_initial(conn, center=100.0)
+            rw.record_proposed(conn, _proposed(new_center=106.0), settle_converged=False)
+            sc = conn.execute(_text(
+                "SELECT settle_converged FROM limit_corrections WHERE status='PROPOSED' "
+                "ORDER BY id DESC LIMIT 1")).scalar()
+            assert sc is False
+        finally:
+            trans.rollback()
+
+
+def test_record_proposed_settle_converged_defaults_null():
+    """settle_converged 미전달(비-재수립 경로) → NULL(기존 호출부 무변경)."""
+    from sqlalchemy import text as _text
+    engine = make_engine()
+    with engine.connect() as conn:
+        trans = conn.begin()
+        try:
+            _seed_initial(conn, center=100.0)
+            rw.record_proposed(conn, _proposed(new_center=106.0))
+            sc = conn.execute(_text(
+                "SELECT settle_converged FROM limit_corrections WHERE status='PROPOSED' "
+                "ORDER BY id DESC LIMIT 1")).scalar()
+            assert sc is None
+        finally:
+            trans.rollback()

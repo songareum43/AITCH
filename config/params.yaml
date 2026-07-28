@@ -30,7 +30,12 @@ limit_engine:
   verify_forward_false_alarm_max_pct: 5.0  # B6-3-b verifying(V) 절대 오탐율 상한 — 새 firm 관리선 forward 채점(감소율 아님, 비교대상 없음). 잠정 5% — Scorecard 튜닝
   init_sample_rule: settled_after_reset # A8 리셋 이후 + C42=0 정착 구간 (B3-1 산출)
   recalc_interval_wafers: 500           # A9 정기 리캘리 발동 주기(텀블링) — rolling_window_n(표본 폭)과 별개 키. 코어 미사용·B5-1 호출 주기용 (B4-3)
-  recalc_deadband_k_se: 2               # A10 dead band = k×SE(재산정 표본오차) — 이동량이 이내면 재설정 생략(무의미 이력·버전 증식 방지) (B4-3)
+  recalc_deadband_k_se: 2               # A10 dead band = k×SE(재산정 표본오차) — 이동량이 이내면 재설정 생략(무의미 이력·버전 증식 방지) (B4-3). B6-3-e: ProvisionalConfig가 deadband_k_se 속성으로 재사용(정착 판정 밴드 계수)
+  # --- B6-3-e Phase 1 정착 판정 데이터기반화 (2026-07-26 · σ 수렴 판정. ⚠️신규·실측대기 W7) ---
+  settle_window_wafers: 200             # W — 비중첩 블록 길이(그리드 {175,200,250}). PM 추천
+  settle_consecutive_m: 2               # M — Δ<band 연속 충족 횟수(정착 확정). PM 추천
+  settle_min_wafers: 600                # 정착 유효 하한 = max(이 값, (M+1)×W). 조기 종료 방어
+  settle_block_min_fill: 0.5            # 블록 평가 최소 유효표본 비율(n≥W×이 값). TTTM tttm_window_min_fill 선례
 
 # --- B. SPC / TTTM / Incident (B — Incident 항목은 PM) -------------------------
 spc:
@@ -114,6 +119,10 @@ lean85:
   psi_alert: 0.25                       # 입력 PSI 경보 임계 — 재학습 트리거 아님: 서빙 보호(low_confidence)·에스컬레이션 채널 (CLAUDE.md 3-3, 2026-07-23)
   model_search_glob: "models/c65_predictor/*/lean85_*"  # consumer 기동 시 최신 stamp 자동 선택 (타입-우선 구조 4-1). env LEAN85_MODEL_DIR로 직접 지정 가능
   model_store_dir: "models/c65_predictor/v2_lean85"     # 재학습 산출물 저장 위치(REPO_ROOT 상대). 재학습마다 lean85_<stamp>_<tag>/ 신규 (4-1). champion 승격·v버전 bump는 수동
+
+# --- C-3. anomaly AE (A 김민지) — ae_v3 실연동 (AE_실연동_구현계획_v1 · 헌법 4-1·6-4) ---
+anomaly_ae:
+  bundle_search_glob: "models/anomaly_ae/ae_*"   # 최신 버전 폴더 자동 선택 (models/ 버전 디렉토리 규칙·헌법 4-1). 경로 하드코딩 금지 — consumer가 이 glob으로 번들 로드.
 
 # --- D. Agent / LLM (C 신은비) --------------------------------------------------
 agent:
