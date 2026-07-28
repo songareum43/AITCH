@@ -15,6 +15,11 @@
 import numpy as np
 import pandas as pd
 
+import logging
+log = logging.getLogger(__name__)
+if __name__ == "__main__":                      # import 시 루트 로거 전역 오염 방지 (PR#49 리뷰)
+    logging.basicConfig(level=logging.INFO, format="%(message)s")  # EDA 결과 stdout (헌법 6-1: print→logging)
+
 df = pd.read_csv("Data/문제1(하)/train_data.csv",
                  usecols=["C64","C6","C7","C42","C10","C33"] +
                          [f"C{n}" for n in (57,58,61,31)])
@@ -33,7 +38,7 @@ def skew(x):
     x = np.asarray(x,float); x = x-x.mean(); m2=(x**2).mean(); m3=(x**3).mean()
     return m3/m2**1.5 if m2>0 else 0.0
 
-print(f"{'그룹':10s} {'skew':>6s} {'평균-중앙값(σ)':>12s} "
+log.info(f"{'그룹':10s} {'skew':>6s} {'평균-중앙값(σ)':>12s} "
       f"{'오탐%':>6s} {'└위쪽':>6s} {'└아래':>6s} {'꼬리쪽?':>7s} {'분위수후%':>8s}")
 # 배포 관리선과 동일 산출(params.yaml 값): 최근 ROLLING_N·σ는 1% 트림 표본·FA는 트림 전 v에 적용
 ROLLING_N, TRIM_Q, Q_LOW, Q_HIGH = 500, 0.01, 0.00135, 0.99865
@@ -57,9 +62,9 @@ for sen, st in groups:
     # 분위수 관리선(0.135%~99.865%, 트림 전 v)으로 바꾸면 자기표본 오탐
     qlo, qhi = np.quantile(v, [Q_LOW, Q_HIGH])
     fa_q = ((v<qlo)|(v>qhi)).mean()*100
-    print(f"{sen}-s{st:<6d} {sk:>6.2f} {(mu-med)/sd:>12.2f} "
+    log.info(f"{sen}-s{st:<6d} {sk:>6.2f} {(mu-med)/sd:>12.2f} "
           f"{fa:>6.2f} {hi:>6.2f} {lo:>6.2f} {tail:>7s} {fa_q:>8.2f}")
 
-print()
-print("해석: 평균-중앙값(σ)>0 = 평균이 우꼬리로 끌려감(중앙값보다 오른쪽).")
-print("      오탐이 '꼬리쪽'에 쏠리고 분위수후 급감 = 긴 꼬리의 '정상점'이 대칭밴드 밖으로 나간 것.")
+log.info("")
+log.info("해석: 평균-중앙값(σ)>0 = 평균이 우꼬리로 끌려감(중앙값보다 오른쪽).")
+log.info("      오탐이 '꼬리쪽'에 쏠리고 분위수후 급감 = 긴 꼬리의 '정상점'이 대칭밴드 밖으로 나간 것.")
