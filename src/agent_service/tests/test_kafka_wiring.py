@@ -47,12 +47,17 @@ class _Consumer:
     def __init__(self, recs):
         self._batches = [{_TP(): [r]} for r in recs]  # 레코드당 한 배치(순서 보존)
         self.committed = []
+        self.closed = False
 
     def poll(self, timeout_ms=0):
         return self._batches.pop(0) if self._batches else {}
 
     def commit(self, offsets):
         self.committed.append(offsets)
+
+    def close(self):
+        # run_kafka 의 finally 가 부른다 — graceful shutdown 에서 그룹을 정상 이탈하는 경로(6-2).
+        self.closed = True
 
     @property
     def _drained(self):
@@ -118,6 +123,98 @@ def test_should_stop_ends_loop():
 def test_topic_is_fdc_alert_single_channel():
     """구독 토픽은 fdc.alert 단일 채널(헌법 1-2) — kafka-python 은 생성 시 토픽 지정."""
     assert S.KAFKA_TOPIC_ALERT == "fdc.alert"
+
+
+# --- run_kafka 소비 루프 (카운터·실패 격리·오프셋 전진) --------------------------
+# 2026-07-28 추가: 그동안 run_kafka 자체는 테스트가 없었다(source.py 만 커버).
+# 실 브로커·DB 없이, 그루퍼·파이프라인·적재를 대역으로 바꿔 루프 계약만 검증한다.
+def _run_kafka_with(monkeypatch, recs, *, grouper_ret="INC-1", pipeline=None):
+    """run_kafka 를 fake consumer/grouper/pipeline 으로 돌려 (summary, consumer) 를 돌려준다.
+
+    pipeline: async (alert, settings, *, incident_id) -> (reports, brief). None 이면 항상 성공 대역.
+    """
+    import asyncio
+
+    from agent_service.app import run as R
+
+    consumer = _Consumer(recs)
+
+    class _FakeGrouper:
+        def handle_alert(self, _payload):
+            return grouper_ret          # None 이면 중복(idempotent 스킵)
+
+    class _FakeConn:
+        def close(self):
+            self.closed = True
+
+    async def _ok(_alert, _settings, *, incident_id):
+        return None, _brief()
+
+    monkeypatch.setattr(R, "_build_grouper", lambda: (_FakeGrouper(), _FakeConn()))
+    monkeypatch.setattr(R, "handle_alert_with_brief", pipeline or _ok)
+    monkeypatch.setattr(R, "save_brief", lambda _b: True)
+    monkeypatch.setattr("agent_service.app.source.make_kafka_consumer", lambda: consumer)
+    # fake consumer 는 소진되면 빈 dict 를 돌려주므로 should_stop 없이는 무한 루프가 된다
+    # → 소진 시 멈추도록 감싼다(실 consumer 는 시그널로 멈춘다).
+    real_iter = S.iter_kafka_alerts
+    monkeypatch.setattr(
+        "agent_service.app.source.iter_kafka_alerts",
+        lambda c, **kw: real_iter(c, poll_timeout_ms=0, should_stop=lambda: c._drained),
+    )
+    return asyncio.run(R.run_kafka(object())), consumer
+
+
+def test_run_kafka_counts_skipped_separately(monkeypatch):
+    """손상 메시지는 consumed 가 아니라 skipped 로 센다 — 섞으면 지표로 못 쓴다."""
+    recs = [_Rec(_alert_bytes("03_baseline_aging_low.json"), offset=0),
+            _Rec(b"{not json", offset=1)]
+    summary, _ = _run_kafka_with(monkeypatch, recs)
+    assert summary["consumed"] == 1 and summary["skipped"] == 1
+    assert summary["failed"] == 0
+
+
+def test_run_kafka_advances_offset_even_on_failure(monkeypatch):
+    """처리 예외에도 오프셋은 전진한다(무한 재시도 방지) — 대신 failed 로 센다.
+
+    ⚠️ 이 alert 은 재시도되지 않는다. incident 행은 남으므로 수동 재분석으로 복구한다.
+    """
+    recs = [_Rec(_alert_bytes("03_baseline_aging_low.json"), offset=7)]
+
+    async def _boom(_alert, _settings, *, incident_id):
+        raise RuntimeError("LLM 500")
+
+    summary, consumer = _run_kafka_with(monkeypatch, recs, pipeline=_boom)
+    assert summary["failed"] == 1 and summary["briefs"] == 0
+    assert len(consumer.committed) == 1                      # 실패해도 커밋됐다
+    committed = list(consumer.committed[0].values())[0]
+    assert committed.offset == 8                             # record.offset + 1
+
+
+def test_run_kafka_failure_does_not_kill_loop(monkeypatch):
+    """한 건이 실패해도 다음 alert 을 계속 처리한다 (헌법 6-2 무중단)."""
+    recs = [_Rec(_alert_bytes("03_baseline_aging_low.json"), offset=0),
+            _Rec(_alert_bytes("02_baseline_aging_gate_edge.json"), offset=1)]
+    calls = {"n": 0}
+
+    async def _flaky(_alert, _settings, *, incident_id):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("일시 장애")
+        return None, _brief()
+
+    summary, consumer = _run_kafka_with(monkeypatch, recs, pipeline=_flaky)
+    assert summary["failed"] == 1 and summary["briefs"] == 1  # 1건 실패·1건 성공
+    assert len(consumer.committed) == 2                       # 둘 다 오프셋 전진
+    assert consumer.closed                                    # graceful 종료로 그룹 이탈
+
+
+def test_run_kafka_duplicate_alert_is_not_grouped(monkeypatch):
+    """그루퍼가 None(중복)이면 파이프라인을 돌리지 않는다 — Incident 단위 처리(1-4)."""
+    recs = [_Rec(_alert_bytes("03_baseline_aging_low.json"), offset=0)]
+    summary, consumer = _run_kafka_with(monkeypatch, recs, grouper_ret=None)
+    assert summary["consumed"] == 1 and summary["grouped"] == 0
+    assert summary["briefs"] == 0 and summary["failed"] == 0
+    assert len(consumer.committed) == 1                       # 중복도 오프셋은 전진
 
 
 # --- Brief → agent_reports 매핑 ------------------------------------------------
