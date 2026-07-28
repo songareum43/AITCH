@@ -44,19 +44,17 @@ PATTERNS = {"drift", "shift", "spike", "oscillation", "pm_reset"}
 DEFAULT_OSC_PERIOD = 2  # oscillation 기본 주기(wafer) — 매 wafer 교대 (N4 유도)
 
 
-def load_scenario(path: Path) -> dict:
-    """시나리오 YAML 로드 + 필수 키 검증 + 대상 필드 정규화 (실패 시 명시적 에러).
+def normalize_scenario(sc: dict, origin: str = "<dict>") -> dict:
+    """시나리오 dict 필수 키 검증 + 대상 필드 정규화 (실패 시 명시적 에러).
 
+    load_scenario(파일)와 InjectControl(파일드롭 — M3 ②)이 공유하는 단일 검증 소스.
     반환 dict에는 정규화된 `chambers`(list)·`sensors`(list)가 추가된다.
     """
-    with open(path, encoding="utf-8") as f:
-        sc = yaml.safe_load(f)
-
     # pm_reset은 공학단위 shifts 기반 — magnitude_sigma 면제 (문서 헤더 단위 원칙)
     required = REQUIRED_KEYS - ({"magnitude_sigma"} if sc.get("pattern") == "pm_reset" else set())
     missing = required - set(sc)
     if missing:
-        raise ValueError(f"시나리오 {path} 필수 키 누락: {missing}")
+        raise ValueError(f"시나리오 {origin} 필수 키 누락: {missing}")
     if sc["pattern"] not in PATTERNS:
         raise ValueError(f"지원하지 않는 pattern: {sc['pattern']} (지원: {PATTERNS})")
     if sc["pattern"] == "drift" and "duration_wafers" not in sc:
@@ -76,12 +74,21 @@ def load_scenario(path: Path) -> dict:
     else:
         sensors = sc.get("sensors") or ([sc["sensor"]] if "sensor" in sc else None)
     if not chambers:
-        raise ValueError(f"시나리오 {path}: target_chamber(s) 필수")
+        raise ValueError(f"시나리오 {origin}: target_chamber(s) 필수")
     if not sensors:
-        raise ValueError(f"시나리오 {path}: sensor(s) 필수")
+        raise ValueError(f"시나리오 {origin}: sensor(s) 필수")
     sc["chambers"] = list(chambers)
     sc["sensors"] = list(sensors)
     return sc
+
+
+def load_scenario(path: Path) -> dict:
+    """시나리오 YAML 로드 → normalize_scenario (utf-8-sig — BOM 내성, 헌법 §7 PS1 교훈)."""
+    with open(path, encoding="utf-8-sig") as f:
+        sc = yaml.safe_load(f)
+    if not isinstance(sc, dict):
+        raise ValueError(f"시나리오 {path}: YAML 최상위가 dict가 아님")
+    return normalize_scenario(sc, origin=str(path))
 
 
 class ScenarioInjector:

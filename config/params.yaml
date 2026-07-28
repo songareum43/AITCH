@@ -176,6 +176,13 @@ simulator:
   demo_speedup: 30                      # E2 (3초 → 0.1초)
   chamber_offset_sigma: 0.5             # E3 실데이터 센서 std 대비 랜덤 오프셋 폭
   chamber_noise_sigma: 0.05             # E3-보조 행 단위 노이즈 폭 (센서 std 비율) — 코드 매직넘버 이관 (헌법 6-1)
+  inject_control:               # M3 ② 실행 중 주입 — 파일드롭 제어 채널 (S11 RUN=주입)
+    enabled: true
+    dir: control/inject         # ROOT 상대 — 드롭된 yaml을 producer 루프가 폴링
+    min_interval_sec: 1.0       # 디렉토리 스캔 최소 간격(초)
+  persistent_run:               # 상시프로세스 baseline 기본값 (S11 최초 기동 시)
+    delay_sec: 0.01
+    limit_wafers: 200000        # 사실상 무제한 — 데모 1세션 상한
   throughput_wafers_per_day: 231        # 근거: 3분할 합산 15,919장÷69일=230.7 실측 (구 170은 train 단독 과소집계, 2026-07-08 정정)
   pm_cycle_months: 4                    # 기본 챔버 PM 주기 (equipment_02는 3 — EAL pm_config에서 오버라이드)
   label_delay:                          # E6 [비율 정의 — 스케일 불변]

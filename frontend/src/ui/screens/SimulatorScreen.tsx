@@ -89,7 +89,7 @@ export default function SimulatorScreen() {
         </div>
         {live && st?.running && (
           <button className="gopill" onClick={async () => { await stopScenario(); await refresh(); }}>
-            ■ STOP ({st.scenario})
+            ■ STOP — 상시 세계 종료 (마지막 주입: {st.scenario})
           </button>
         )}
       </div>
@@ -110,12 +110,11 @@ export default function SimulatorScreen() {
                 </div>
                 <button
                   className={"runbtn num" + (isRun ? " live" : "")}
-                  disabled={!!st?.running && !isRun}
-                  style={!!st?.running && !isRun ? { opacity: .4, cursor: "not-allowed" } : undefined}
-                  title={st?.running && !isRun ? `동시 1개 가드 — ${st.scenario} 실행 중` : "kafka_producer 기동 (CLI와 동일)"}
-                  onClick={() => !st?.running && runLive(s.id)}
+                  title={st?.running ? "실행 중 세계에 주입 — 앞 컷 효과는 잔류 (M3 ② 원복 금지)"
+                                     : "상시 세계 기동 + 주입 (최초 RUN)"}
+                  onClick={() => runLive(s.id)}
                 >
-                  {isRun ? "● LIVE" : "RUN ▶"}
+                  {isRun ? "● 주입됨" : st?.running ? "주입 ▶" : "RUN ▶"}
                 </button>
               </div>
             );

@@ -26,10 +26,12 @@
 import argparse
 import logging
 import sys
+import tempfile
 from collections import defaultdict
 from pathlib import Path
 
 import pandas as pd
+import yaml
 
 from .chamber_replicator import ChamberReplicator
 from .message_builder import ROOT, DEFAULT_CSV_PATH, build_message, load_params
@@ -39,6 +41,7 @@ except ImportError:                                          # C17 미병합 —
     def filter_post_reset(df):                              # noqa: E731
         """C17 seg1 필터 부재 시 항등 폴백 — 잔류 승계 검증은 seg 무관."""
         return df
+from .inject_control import InjectControl
 from .scenario_injector import ScenarioInjector
 
 logging.basicConfig(level=logging.INFO,
@@ -51,6 +54,28 @@ CHAIN_EVENTS_PATH = ROOT / "sim_events_chain.jsonl"
 FINAL_OBSERVE = 40          # 스트림 말미 관측창 (챔버당 wafer)
 CARRY_KEEP_RATIO = 0.65     # 잔류 판정: 마지막 창 이동 ≥ 기대 × 이 비율 (원복 아님)
 TOL_ISOLATION_SIGMA = 0.6   # 컷 격리: 비대상 챔버 허용 이동 (σ, 대조군 대비)
+
+
+def _raw_form(sc: dict) -> dict:
+    """정규화 시나리오 → 파일드롭 원형(yaml) — S11이 떨어뜨리는 것과 동일 형태.
+
+    inject-via=files 모드가 이 원형을 control 디렉토리에 쓰고 InjectControl이 집는다
+    (= 프로덕션 주입 경로 그대로 검증). 컷은 단일 챔버·단일 센서 전제.
+    """
+    raw = {"scenario_id": sc["scenario_id"], "pattern": sc["pattern"],
+           "target_chamber": sc["chambers"][0], "start_after_wafers": 0,
+           "ground_truth": sc["ground_truth"]}
+    if sc["pattern"] == "pm_reset":
+        raw["level_shifts_eng"] = sc["level_shifts_eng"]
+        raw["ignition_shifts_eng"] = sc.get("ignition_shifts_eng", {})
+        raw["y_shift"] = sc.get("y_shift", 0.0)
+    else:
+        raw["sensor"] = sc["sensors"][0]
+        raw["magnitude_sigma"] = sc["magnitude_sigma"]
+        for k in ("duration_wafers", "period_wafers"):
+            if k in sc:
+                raw[k] = sc[k]
+    return raw
 
 
 def _cut_specs():
@@ -107,6 +132,11 @@ def run_chain(args) -> int:
     if CHAIN_EVENTS_PATH.exists():
         CHAIN_EVENTS_PATH.unlink()
     injector = ScenarioInjector([], replicator._std, events_path=CHAIN_EVENTS_PATH)  # 빈 장전 = 상시
+    ctl = None
+    if args.inject_via == "files":                     # 프로덕션 채널(파일드롭) 경유 검증
+        ctl_dir = Path(tempfile.mkdtemp(prefix="chain_ctl_"))
+        ctl = InjectControl(ctl_dir, injector, min_interval_sec=0.0)
+        log.info(f"🎚  inject-via=files — 제어 디렉토리 {ctl_dir}")
     cuts = _cut_specs()
     pending = {c["chamber"]: c for c in cuts}     # 챔버별 대기 컷 (챔버당 1컷 — 배역제)
     watch = sorted({c["sc"]["sensors"][0] for c in cuts})
@@ -125,10 +155,18 @@ def run_chain(args) -> int:
         # 실행 중 주입 — 대상 챔버가 주입 순번에 도달하면 inject_now (S11 클릭 대리)
         cut = pending.get(chamber_id)
         if cut is not None and ch_idx >= cut["at"]:
-            injector.inject_now(cut["sc"], ch_idx)
+            if ctl is None:                                  # direct — 주입기 API 직접
+                injector.inject_now(cut["sc"], ch_idx)
+            else:                                            # files — S11 클릭 재현(파일드롭→폴링)
+                fp = ctl.control_dir / f"{cut['sc']['scenario_id']}.yaml"
+                fp.write_text(yaml.safe_dump(_raw_form(cut["sc"]), allow_unicode=True),
+                              encoding="utf-8")
+                got = ctl.poll(dict(idx_by_chamber))
+                if not got:
+                    log.error(f"파일드롭 주입 실패: {fp.name} — failed/ 확인")
             injected.append(cut["sc"]["scenario_id"])
             pending.pop(chamber_id)
-            log.info(f"💉 [{cut['name']}] 주입 @ {chamber_id} wafer#{ch_idx}")
+            log.info(f"💉 [{cut['name']}] 주입({args.inject_via}) @ {chamber_id} wafer#{ch_idx}")
             ws_snapshots.append(injector.active_summary(dict(idx_by_chamber)))
 
         # 센서 평균 수집 (settled 무관 — 이동 관측용, dry_run과 동일 집계)
@@ -244,3 +282,16 @@ def run_chain(args) -> int:
 
 def main():
     p = argparse.ArgumentParser(description="M3 ② 월드스테이트 체인 dry-run (Kafka 불요)")
+    p.add_argument("--csv", type=Path, default=DEFAULT_CSV_PATH)
+    p.add_argument("--limit", type=int, default=1200, help="전체 wafer 수 (챔버당 limit/E1)")
+    p.add_argument("--inject-via", choices=("files", "direct"), default="files",
+                   help="주입 경로 — files=프로덕션 파일드롭 채널(기본)·direct=주입기 API")
+    args = p.parse_args()
+    if not args.csv.exists():
+        log.error(f"❌ CSV 없음: {args.csv}")
+        sys.exit(2)
+    sys.exit(1 if run_chain(args) else 0)
+
+
+if __name__ == "__main__":
+    main()
