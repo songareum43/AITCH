@@ -75,16 +75,27 @@ _INSERT = text(
     "VALUES (:sid, :ch, :qid, CAST(:stats AS JSONB), true)")
 
 
-def seed_snapshot(conn, chamber: str, base_stats: dict, chamber_offsets: dict, *,
-                  qual_id: str = QUAL_BOOTSTRAP_ID, snapshot_id: str) -> None:
-    """챔버 1개 스냅샷 멱등 시딩 — 기존 활성 비활성화 → 신규 active INSERT. commit=호출자.
+def write_sensor_stats(conn, chamber: str, sensor_stats: dict, *,
+                       qual_id: str, snapshot_id: str) -> None:
+    """이미 gk_str-keyed인 최종 sensor_stats를 qual_snapshots에 적재 — 기존 active 비활성 → 신규 active.
 
-    챔버별 is_active 1개 불변식(앱 레벨 — 부분 유니크 인덱스 부재). sensor_stats는 offset
-    shift된 gk_str-keyed dict를 JSONB 직렬화.
+    챔버별 is_active 1개 불변식(앱 레벨). B6-3-b 리베이스(`rebase_snapshot`)는 실 챔버 데이터라
+    offset shift 없이 이 함수로 직접 쓰고, 부트스트랩 시딩(`seed_snapshot`)은 offset shift 후 위임.
+    commit=호출자(tttm_writer 패턴).
     """
-    sensor_stats = build_sensor_stats(base_stats, chamber, chamber_offsets)
     conn.execute(_DEACTIVATE, {"ch": chamber})
     conn.execute(_INSERT, {"sid": snapshot_id, "ch": chamber, "qid": qual_id,
                            "stats": json.dumps(sensor_stats)})
-    logger.info("qual 스냅샷 시딩: chamber=%s 그룹 %d개 (snapshot=%s)",
+    logger.info("qual 스냅샷 적재: chamber=%s 그룹 %d개 (snapshot=%s)",
                 chamber, len(sensor_stats), snapshot_id)
+
+
+def seed_snapshot(conn, chamber: str, base_stats: dict, chamber_offsets: dict, *,
+                  qual_id: str = QUAL_BOOTSTRAP_ID, snapshot_id: str) -> None:
+    """챔버 1개 스냅샷 멱등 시딩 — base_stats를 offset shift 후 적재. commit=호출자.
+
+    sensor_stats는 offset shift된 gk_str-keyed dict. 쓰기 자체는 `write_sensor_stats` 위임
+    (리베이스와 write 경로 공유 — 단일 소스).
+    """
+    sensor_stats = build_sensor_stats(base_stats, chamber, chamber_offsets)
+    write_sensor_stats(conn, chamber, sensor_stats, qual_id=qual_id, snapshot_id=snapshot_id)

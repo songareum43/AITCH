@@ -175,3 +175,49 @@ def test_seed_idempotent_one_active():
             assert snap[(_CH, "C6_0", 4, "settled", "C11")]["center"] == 105.0   # 최신(s2)
         finally:
             trans.rollback()
+
+
+# ── write_sensor_stats (B6-3-b 리베이스 write — 최종 gk_str stats 직접 적재) ──
+
+def _final_stats(center=123.0):
+    """이미 gk_str-keyed·offset shift 없는 최종 sensor_stats (rebase_snapshot 산출 형식)."""
+    return {sq.gk_str(_CH, "C6_0", 4, "settled", "C11"): {
+        "center": center, "sigma": 2.0, "ucl": center + 6.0, "lcl": center - 6.0, "method": "sigma"}}
+
+
+@pytest.mark.skipif(not _db_available(), reason="DATABASE_URL 미접속 — 통합테스트 skip")
+def test_write_sensor_stats_direct_no_offset():
+    """리베이스된 최종 stats를 그대로 적재 — build_sensor_stats(offset shift) 안 거침."""
+    engine = make_engine()
+    with engine.connect() as conn:
+        trans = conn.begin()
+        try:
+            sq.write_sensor_stats(conn, _CH, _final_stats(123.0),
+                                  snapshot_id="QUAL-T-WSS-1", qual_id="rebase")
+            snap = ql.load_active_snapshot(conn, _CH)
+            gk = (_CH, "C6_0", 4, "settled", "C11")
+            assert snap[gk]["center"] == 123.0               # offset shift 없이 그대로
+            assert snap[gk]["ucl"] == 129.0
+        finally:
+            trans.rollback()
+
+
+@pytest.mark.skipif(not _db_available(), reason="DATABASE_URL 미접속 — 통합테스트 skip")
+def test_write_sensor_stats_idempotent_one_active():
+    """재적재 시 기존 active 비활성 → active 1개 (seed_snapshot과 동일 불변식)."""
+    engine = make_engine()
+    with engine.connect() as conn:
+        trans = conn.begin()
+        try:
+            sq.write_sensor_stats(conn, _CH, _final_stats(100.0),
+                                  snapshot_id="QUAL-T-WSS-A", qual_id="r1")
+            sq.write_sensor_stats(conn, _CH, _final_stats(120.0),
+                                  snapshot_id="QUAL-T-WSS-B", qual_id="r2")
+            active = conn.execute(text(
+                "SELECT count(*) FROM qual_snapshots WHERE chamber_id=:ch AND is_active"),
+                {"ch": _CH}).scalar()
+            assert active == 1
+            snap = ql.load_active_snapshot(conn, _CH)
+            assert snap[(_CH, "C6_0", 4, "settled", "C11")]["center"] == 120.0   # 최신
+        finally:
+            trans.rollback()

@@ -130,10 +130,15 @@ export interface LiveState {
   worst: string;
 }
 
+/** SIM_CH_3 → CH3 (실피드 chamber_id → 목업 챔버 키) */
+const chOf = (chamberId: unknown): string =>
+  String(chamberId ?? "").replace(/^SIM_?CH_?/, "CH");
+
 export function useLiveFdc(): LiveState {
   const [tick, setTick] = useState(0);           // 2s — 연속 계측(센서 트레이스)만
   const [waferTick, setWaferTick] = useState(0); // 플릿 wafer 클럭 — wafer 단위 수치(σ·C65) 갱신
   const [pulse, setPulse] = useState<PulseItem[]>(initialPulse);
+  const liveRef = useRef(false);                 // P5-4b — 실피드 연결 시 목업 wafer 클럭 정지
   // 챔버별 최신 wafer C65 — 시트 표시와 스트림의 단일 소스 (초기값 = 스트림 초기 항목)
   const [lastC65, setLastC65] = useState<Record<string, number>>(
     () => Object.fromEntries(initialPulse.map((p) => [p.ch, p.c65])),
@@ -152,6 +157,57 @@ export function useLiveFdc(): LiveState {
     return () => clearInterval(t);
   }, []);
 
+  // P5-4b (2026-07-24) — 실피드 배선: 초기 이력 = REST(/api/predictions/recent),
+  // append = SSE(/api/predictions/stream). 성공 시 목업 wafer 클럭 정지·실 wafer가 클럭.
+  // 실패/피드 빈 상태 = 목업 유지 (시연 안전망 — 기존 동작 그대로).
+  // 주의: 센서 곡선(σ)은 시각화 레이어(목업 형상) 유지 — fdc.prediction엔 센서 원시값이
+  // 없음. 실 곡선은 raw 피드 경로 신설 후(M3 전, #6 완성분).
+  useEffect(() => {
+    let es: EventSource | null = null;
+    let cancelled = false;
+    const toPulse = (d: any): PulseItem => ({
+      wafer: String(d.wafer_id ?? "—"),
+      c65: Math.round(Number(d.predicted_c65 ?? 0)),
+      warn: Number(d.predicted_c65 ?? 0) >= 1404,   // 실데이터 C65 P95
+      ch: chOf(d.chamber_id),
+      lot: String(d.lot_id ?? "L—"),
+    });
+    const applyWafer = (d: any) => {
+      const ch = chOf(d.chamber_id);
+      const n = waferNo.current++;
+      freshRef.current = true;
+      setPulse((prev) => [toPulse(d), ...prev.slice(0, 7)]);
+      setLastC65((m) => ({ ...m, [ch]: Math.round(Number(d.predicted_c65 ?? 0)) }));
+      setSeries((prev) => prev.map((bySensor, ci) => {
+        const c = baseChambers[ci];
+        if (c.id !== ch || c.drift == null) return bySensor;
+        return bySensor.map((ys, si) => [...ys.slice(1), genY(c, ci, si, n)]);
+      }));
+      setWaferTick((v) => v + 1);
+    };
+    (async () => {
+      try {
+        const r = await fetch("/api/predictions/recent?n=8", { signal: AbortSignal.timeout(2500) });
+        if (!r.ok || cancelled) return;
+        const b = await r.json();
+        const items: any[] = Array.isArray(b?.items) ? b.items : [];
+        if (!items.length) return;                       // 피드 비면 목업 유지
+        liveRef.current = true;
+        setPulse(items.slice(0, 8).map(toPulse));        // recent = 최신 우선 — 그대로 시딩
+        setLastC65((m) => {
+          const next = { ...m };
+          for (const d of [...items].reverse()) next[chOf(d.chamber_id)] = Math.round(Number(d.predicted_c65 ?? 0));
+          return next;
+        });
+        es = new EventSource("/api/predictions/stream");
+        es.addEventListener("prediction", (ev) => {
+          try { applyWafer(JSON.parse((ev as MessageEvent).data)); } catch { /* 스킵 */ }
+        });
+      } catch { /* 게이트 오프라인 — 목업 유지 */ }
+    })();
+    return () => { cancelled = true; es?.close(); };
+  }, []);
+
   // 플릿 웨이퍼 틱 — 간격 = 챔버 처리시간 ÷ 활성 챔버 수 (챔버 수 반응형).
   // 라운드로빈: 이번 wafer의 챔버만 센서 3종 시리즈가 1점씩 전진 → 펄스 태그와 차트 갱신이 1:1.
   useEffect(() => {
@@ -159,6 +215,7 @@ export function useLiveFdc(): LiveState {
     const intervalMs = Math.round((CHAMBER_WAFER_SEC * 1000) / Math.max(1, active.length));
     const Y_P95 = 1404; // 실데이터 C65 P95 — 위험 wafer 기준 (시트 예측과 동일 스케일)
     const t = setInterval(() => {
+      if (liveRef.current) return;               // P5-4b — 실피드가 클럭을 잡으면 목업 정지
       const n = waferNo.current++;
       const chId = active[n % active.length];
       const chObj = baseChambers.find((c) => c.id === chId);
