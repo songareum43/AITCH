@@ -503,3 +503,15 @@ def test_cfg_ae_band_edges_not_sorted_raises():
 def test_cfg_ae_drift_bounds_inverted_raises():
     with pytest.raises(ValueError, match="ae_drift_lo"):
         _cfg(ae_drift_lo=0.9, ae_drift_hi=0.3)
+
+
+@pytest.mark.parametrize("bad", ["complementary", "sum", "mean", "MAX", ""])
+def test_cfg_ae_aggregate_unsupported_raises(bad):
+    """미지원 집계값 → 기동 시 명시적 실패 (코드리뷰 §3-5 — 조용히 max 로 도는 것 차단)."""
+    with pytest.raises(ValueError, match="ae_aggregate"):
+        _cfg(ae_aggregate=bad)
+
+
+def test_cfg_ae_aggregate_max_accepted():
+    """v0 지원값 max 는 통과 — 키는 grouped_2stage 확장 지점으로 남긴다."""
+    assert _cfg(ae_aggregate="max").ae_aggregate == "max"
