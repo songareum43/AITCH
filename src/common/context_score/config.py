@@ -16,7 +16,7 @@ from typing import Optional
 
 import yaml
 
-from src.agent_b_spc.config_util import _key, _section   # 부재 시 명시 실패(헌법 6-1)
+from src.common.config_util import _key, _section   # 부재 시 명시 실패(헌법 6-1)
 
 CONFIG_PATH = Path(__file__).resolve().parents[3] / "config" / "params.yaml"
 

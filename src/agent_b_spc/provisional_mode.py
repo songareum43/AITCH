@@ -19,7 +19,7 @@ from pathlib import Path
 
 import yaml
 
-from src.agent_b_spc.config_util import _key, _section
+from src.common.config_util import _key, _section
 from src.agent_b_spc.recalc_engine import sigma_ref_of
 
 logger = logging.getLogger(__name__)

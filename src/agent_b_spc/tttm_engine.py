@@ -21,7 +21,7 @@ from pathlib import Path
 
 import yaml
 
-from src.agent_b_spc.config_util import _section, _key
+from src.common.config_util import _section, _key
 from src.agent_b_spc.nelson_engine import Point   # 6필드 Point 재사용 (라이브 fan-out 공유)
 
 logger = logging.getLogger(__name__)

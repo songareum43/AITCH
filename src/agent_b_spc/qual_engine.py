@@ -17,7 +17,7 @@ from pathlib import Path
 
 import yaml
 
-from src.agent_b_spc.config_util import _section, _key
+from src.common.config_util import _section, _key
 from src.agent_b_spc.initial_limits import LimitConfig
 from src.agent_b_spc.recalc_engine import EPS, sigma_ref_of   # 재사용 (tttm 공유 EPS·robust-σ)
 from src.agent_b_spc.nelson_rules import Zones, rule_n1

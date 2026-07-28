@@ -28,7 +28,7 @@ from sqlalchemy import text
 
 from src.agent_b_spc import control_limits_loader
 from src.agent_b_spc.approval_apply import apply_approved
-from src.agent_b_spc.config_util import _key, _section
+from src.common.config_util import _key, _section
 from src.agent_b_spc.establish_engine import (
     EstablishConfig,
     WaferSample,
