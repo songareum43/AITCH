@@ -82,11 +82,12 @@ class FakeCursor:
             self._result = [(1,)] if any(
                 d["wafer_id"] == wid and d["incident_id"] == iid
                 for d in db["dispositions"]) else []
-        elif s.startswith("INSERT INTO wafer_dispositions"):   # P6-1 — B9 자동 HOLD
-            db["dispositions"].append({
+        elif s.startswith("INSERT INTO wafer_dispositions"):   # P6-1 커밋2 — B9 잠정 HOLD 행
+            db["dispositions"].append({                        # 잠정: hold_reason만·basis/decided 비움
                 "wafer_id": params[0], "lot_id": params[1], "chamber_id": params[2],
                 "incident_id": params[3], "status": "HOLD", "hold_reason": params[4],
-                "system_recommendation": "SCRAP", "recommendation_basis": params[5]})
+                "system_recommendation": "SCRAP",
+                "recommendation_basis": None, "decided_by": None})
             self._result = []
         elif s.startswith("UPDATE incidents SET"):
             sev, pri, end_wafer, iid = params
@@ -209,7 +210,9 @@ def test_b9_spot_creates_crazy_incident_and_hold():
     assert len(conn.db["dispositions"]) == 1
     d = conn.db["dispositions"][0]
     assert (d["wafer_id"], d["incident_id"], d["status"]) == ("C64_777", iid, "HOLD")
-    assert d["system_recommendation"] == "SCRAP" and "B9" in d["recommendation_basis"]
+    # 잠정 행: SCRAP 후보 + B9 근거는 hold_reason에 / basis·decided는 확정 몫이라 비어있음 (커밋2 전이 모델)
+    assert d["system_recommendation"] == "SCRAP" and "B9" in d["hold_reason"]
+    assert d["recommendation_basis"] is None and d["decided_by"] is None
 
 
 def test_b9_hold_idempotent_same_wafer():

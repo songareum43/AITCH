@@ -186,6 +186,46 @@ class ApprovalStore:
             cur.execute("UPDATE incidents SET lifecycle = %s, updated_at = NOW() "
                         "WHERE incident_id = %s", (lifecycle, incident_id))
 
+    def finalize_dispositions(self, incident_id: str, per_wafer: list,
+                              approver: Optional[str], approver_role: Optional[str]) -> int:
+        """per_wafer 순회 → wafer 처분 행 **잠정→확정 전이** (P6-1 커밋2 · 계약 §4-B/§6).
+
+        행이 있으면(그루퍼 B9 잠정 HOLD 선행) UPDATE — status·system_recommendation·
+        recommendation_basis·decided_* 를 확정값으로 갱신. 없으면 INSERT(비-B9 경로 — 확정
+        상태로 생성). 단일 트랜잭션·멱등(같은 확정값 재기입 무해 — resume 재시도 안전).
+        per_wafer[].reason = C 코드 조립 정형 문구(수치 인용) → recommendation_basis 정본.
+        반환 = 처리(전이) 건수.
+        """
+        if not per_wafer:
+            return 0
+        n = 0
+        with self._txn() as cur:
+            cur.execute("SELECT chamber_id FROM incidents WHERE incident_id = %s", (incident_id,))
+            row = cur.fetchone()
+            chamber_id = row[0] if row else None
+            for item in per_wafer:
+                wid = item.get("wafer_id")
+                rec = item.get("recommendation")
+                if not wid or rec not in ("SCRAP", "RELEASE", "HOLD"):
+                    log.warning(f"per_wafer 항목 무시 (wafer_id/판정값 무효): {item}")
+                    continue
+                cur.execute(
+                    """UPDATE wafer_dispositions
+                          SET status = %s, system_recommendation = %s,
+                              recommendation_basis = %s, decided_by = %s, decided_at = NOW()
+                        WHERE wafer_id = %s AND incident_id = %s""",
+                    (rec, rec, item.get("reason"), approver, wid, incident_id))
+                if cur.rowcount == 0:              # 잠정 행 없음(비-B9) → 확정 상태로 생성
+                    cur.execute(
+                        """INSERT INTO wafer_dispositions
+                               (wafer_id, chamber_id, incident_id, status,
+                                system_recommendation, recommendation_basis,
+                                decided_by, decided_at)
+                           VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())""",
+                        (wid, chamber_id, incident_id, rec, rec, item.get("reason"), approver))
+                n += 1
+        return n
+
     def open_pending(self, incident_id: str, request_type: str,
                      selected_option: Optional[str], original_value: dict) -> bool:
         """PENDING 없으면 [INSERT PENDING + lifecycle=pending] 원자 실행(True), 있으면 skip(False).
@@ -358,6 +398,19 @@ def apply_correction(state: ApprovalState, store, emit) -> dict:
         log.info(f"이미 판정됨 — apply 스킵 (멱등): {inc}")
         return {"result": {"skipped": "already decided"}}
     target = apply_target(option)
+    # P6-1 커밋2 — manual(처분) 승인 시 per_wafer 순회 → 처분 행 잠정→확정 전이 (계약 §4-B/§6).
+    # 확정 실패해도 발행은 진행(로그) — finalize는 멱등 UPSERT라 수동 재실행 가능, 잠정 행은 대시보드에 남음.
+    if option == "manual_option":
+        pw = ((report.get("wafer_disposition") or {}).get("per_wafer")) or []
+        fin = getattr(store, "finalize_dispositions", None)
+        if pw and fin is not None:
+            try:
+                n = fin(inc, pw, state.get("approver"), state.get("approver_role"))
+                log.info(f"wafer 처분 확정 {n}건 (잠정→확정): {inc}")
+            except Exception:                     # noqa: BLE001 — 확정 실패가 발행을 막지 않게
+                log.exception(f"처분 확정 실패 — 잠정 행 유지, 수동 재실행 필요: {inc}")
+        elif pw:
+            log.warning("store가 finalize_dispositions 미지원 — 장별 확정 미기록 (구형 stub)")
     payload = build_correction_payload(inc, option, report=report, modified_value=state.get("modified_value"))
     event = "CorrectionApplied" if target.get("topic") == "fdc.correction" else target.get("event", "Applied")
     emit(event, payload)

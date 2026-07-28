@@ -285,12 +285,14 @@ class IncidentGrouper:
         return cur.rowcount > 0
 
     def _hold_crazy_wafer(self, cur, incident_id: str, alert: dict) -> bool:
-        """B9 crazy wafer → wafer_dispositions HOLD 행 INSERT (P6-1 · 기획서 v4.5 라우팅 룰).
+        """B9 crazy wafer → wafer_dispositions **잠정** 행 INSERT (P6-1 · 처분 행 상태 전이 모델).
 
-        "1장 튀면 자동 HOLD → 승인 스크랩": HOLD 행 생성은 자동(보호 조치 — 물리 조치 아님),
-        SCRAP/RELEASE 확정은 사람(S6 — 헌법 1-1). system_recommendation='SCRAP' 근거는
-        B9 arm 정보를 코드로 인용(crazy_hold_basis — agent 미가동 케이스라 C 리포트 없음).
-        멱등: 같은 (wafer_id, incident_id) HOLD 행 존재 시 skip (Kafka 재전달 방어).
+        처분 행 생애주기 = 잠정(여기) → 확정(승인 게이트의 per_wafer — 계약 §4-B/§6):
+          · 잠정: status='HOLD' + `hold_reason`에 격리 사유·B9 arm 수치(crazy_hold_basis) 기록.
+            system_recommendation='SCRAP'은 판정 트리 STEP4와 동일한 코드 판정 후보(창작 아님).
+          · **`recommendation_basis`·`decided_*`는 채우지 않는다** — 확정(승인 per_wafer) 몫.
+            같은 컬럼을 두 작성자가 경쟁하지 않게 하는 역할 분리 (2026-07-28 설계).
+        멱등: 같은 (wafer_id, incident_id) 행 존재 시 skip (Kafka 재전달 방어).
         """
         wafer_id = alert.get("wafer_id")
         if not wafer_id:
@@ -303,11 +305,10 @@ class IncidentGrouper:
         cur.execute(
             """INSERT INTO wafer_dispositions
                    (wafer_id, lot_id, chamber_id, incident_id, status, hold_reason,
-                    system_recommendation, recommendation_basis)
-               VALUES (%s, %s, %s, %s, 'HOLD', %s, 'SCRAP', %s)""",
+                    system_recommendation)
+               VALUES (%s, %s, %s, %s, 'HOLD', %s, 'SCRAP')""",
             (wafer_id, alert.get("lot_id"), alert.get("chamber_id"), incident_id,
-             "B9 crazy wafer 자동 격리 (1장 스팟 — 승인 전 투입 보류)",
-             crazy_hold_basis(alert)))
+             f"B9 crazy 자동 격리(잠정 — 승인 전 투입 보류): {crazy_hold_basis(alert)}"))
         return True
 
     def sweep_verifying(self) -> int:

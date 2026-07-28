@@ -24,9 +24,30 @@ class FakeStore:
         self.records = {}      # incident_id -> row dict
         self.lifecycle = {}    # incident_id -> lifecycle
         self.reopen = {}       # incident_id -> reopen_count
+        self.dispo = {}        # (incident_id, wafer_id) -> 처분 행 dict (잠정→확정 전이 시뮬)
 
     def set_lifecycle(self, incident_id, lifecycle):
         self.lifecycle[incident_id] = lifecycle
+
+    def seed_provisional(self, incident_id, wafer_id):
+        """그루퍼 B9 잠정 HOLD 행 선행 시뮬 — recommendation_basis·decided_*는 비움."""
+        self.dispo[(incident_id, wafer_id)] = {
+            "status": "HOLD", "system_recommendation": "SCRAP",
+            "hold_reason": "B9 crazy 자동 격리(잠정)", "recommendation_basis": None,
+            "decided_by": None}
+
+    def finalize_dispositions(self, incident_id, per_wafer, approver, approver_role):
+        n = 0
+        for it in per_wafer:
+            wid, rec = it.get("wafer_id"), it.get("recommendation")
+            if not wid or rec not in ("SCRAP", "RELEASE", "HOLD"):
+                continue
+            row = self.dispo.get((incident_id, wid), {"hold_reason": None})   # UPDATE or INSERT
+            row.update(status=rec, system_recommendation=rec,
+                       recommendation_basis=it.get("reason"), decided_by=approver)
+            self.dispo[(incident_id, wid)] = row
+            n += 1
+        return n
 
     def open_pending(self, incident_id, request_type, selected_option, original_value):
         rec = self.records.get(incident_id)
@@ -111,6 +132,51 @@ def test_apply_manual_option_disposition():
     apply_correction(st2, s, emit)
     assert "WaferDispositioned" in [e[0] for e in ev]
     assert s.lifecycle[inc] == "verifying"   # P6-1 — 정비/처분 발행도 관측 창 진입 (sweep이 종결)
+
+
+def _manual_report_per_wafer():
+    """per_wafer 담은 manual Brief (계약 §6) — 7장 중 1장 SCRAP 케이스."""
+    r = _report("manual_option")
+    r["wafer_disposition"] = {
+        "held_wafers": ["C64_995", "C64_1001"], "recommendation": "SCRAP",
+        "reason": "HOLD 2장 중 1장 초과",
+        "per_wafer": [
+            {"wafer_id": "C64_995", "recommendation": "RELEASE",
+             "reason": "predicted_c65 701.3 ≤ B9 1572 — 근거 없음"},
+            {"wafer_id": "C64_1001", "recommendation": "SCRAP",
+             "reason": "predicted_c65 1650 > B9 1572 · anomaly 0.83 — 이중 확인(1장 spot)"}]}
+    return r
+
+
+def test_per_wafer_finalize_promotes_provisional():
+    """P6-1 커밋2 — B9 잠정 HOLD 행이 있으면 승인 시 UPDATE(잠정→확정), basis·decided 채움."""
+    s, ev = FakeStore(), []
+    emit = _emit_into(ev)
+    inc = "INC-2c"
+    s.seed_provisional(inc, "C64_1001")                        # 그루퍼가 미리 만든 잠정 HOLD
+    st = {"incident_id": inc, "report": _manual_report_per_wafer()}
+    gate_ensure(st, s, emit)
+    st2 = {**st, **gate_parse(st, {"action": "approve", "approver": "eng9"})}
+    apply_correction(st2, s, emit)
+    scrap = s.dispo[(inc, "C64_1001")]
+    assert scrap["status"] == "SCRAP" and scrap["decided_by"] == "eng9"
+    assert scrap["recommendation_basis"] and "1650" in scrap["recommendation_basis"]  # 확정 basis 채워짐
+    assert scrap["hold_reason"] == "B9 crazy 자동 격리(잠정)"    # 잠정 사유 보존(경쟁 안 함)
+    rel = s.dispo[(inc, "C64_995")]                            # 잠정 없던 wafer → INSERT
+    assert rel["status"] == "RELEASE" and rel["decided_by"] == "eng9"
+
+
+def test_per_wafer_finalize_insert_when_no_provisional():
+    """비-B9 경로(잠정 행 없음) — per_wafer가 확정 상태로 INSERT (2장 전부 신규)."""
+    s, ev = FakeStore(), []
+    emit = _emit_into(ev)
+    inc = "INC-2d"
+    st = {"incident_id": inc, "report": _manual_report_per_wafer()}
+    gate_ensure(st, s, emit)
+    st2 = {**st, **gate_parse(st, {"action": "approve", "approver": "eng1"})}
+    apply_correction(st2, s, emit)
+    assert len(s.dispo) == 2                                    # 2장 전부 생성
+    assert {s.dispo[(inc, w)]["status"] for w in ("C64_995", "C64_1001")} == {"RELEASE", "SCRAP"}
 
 
 def test_modify_records_value():
