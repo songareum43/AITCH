@@ -555,6 +555,58 @@ def test_number_guard_passes_faithful_citation() -> None:
     assert out.value_proposed == 39.2 and out.escalate_reason is None  # 통과
 
 
+def test_number_guard_fills_missing_value_current_for_temp_target() -> None:
+    """[2단계] 목표 지정형(temp_target·BL8)에 value_current 가 없으면 tuning 값으로 채운다(⑤).
+
+    시뮬(`recipe_applier.py:100`)은 target 모드에서 value_current·value_proposed 를 **둘 다**
+    요구하고 없으면 조용히 스킵한다 — 승인까지 통과한 뒤 아무 일도 안 일어나는 것을 막는다.
+    """
+    from src.agent_service.app.tools import recipe as R
+
+    tuning = {"value_current": 60.5, "value_proposed": 58.2, "delta_pct": -1.2}
+    r = R.RecipeOption(report_id="RCP-T1", confidence=0.7, rationale="r", uncertainty="u",
+                       parameter_id=R.TEMP_KNOB, value_proposed=58.2, delta_pct=-1.2)  # current 누락
+    out = R.enforce_number_guard(r, tuning)
+    assert out.value_current == 60.5           # tuning 에서 채움
+    assert out.value_proposed == 58.2          # 나머지 수치는 그대로
+    assert out.escalate_reason is None         # 채웠으므로 강등하지 않는다
+
+
+def test_number_guard_demotes_temp_target_when_current_unavailable() -> None:
+    """[2단계] tuning 에도 value_current 가 없으면 목표 지정형은 강등한다(⑤) — 스킵될 안을 막는다."""
+    from src.agent_service.app.tools import recipe as R
+
+    tuning = {"value_proposed": 58.2, "delta_pct": -1.2}  # value_current 없음
+    r = R.RecipeOption(report_id="RCP-T2", confidence=0.7, rationale="r", uncertainty="u",
+                       parameter_id=R.TEMP_KNOB, value_proposed=58.2, delta_pct=-1.2)
+    out = R.enforce_number_guard(r, tuning)
+    assert out.value_proposed is None and out.delta_pct is None
+    assert out.escalate_reason and "value_current" in out.escalate_reason
+
+
+def test_number_guard_value_current_check_skips_non_target_knobs() -> None:
+    """[2단계] 증분형 손잡이(C4 등)는 value_current 가 없어도 강등하지 않는다 — delta 로 적용된다."""
+    from src.agent_service.app.tools import recipe as R
+
+    tuning = {"value_proposed": 39.2, "delta_pct": -2.0}  # value_current 없음
+    r = R.RecipeOption(report_id="RCP-T3", confidence=0.7, rationale="r", uncertainty="u",
+                       parameter_id="C4", value_proposed=39.2, delta_pct=-2.0)
+    out = R.enforce_number_guard(r, tuning)
+    assert out.value_proposed == 39.2 and out.escalate_reason is None  # 통과
+
+
+def test_number_guard_value_current_checked_before_tamper_correction() -> None:
+    """[2단계] ⑤가 ④보다 먼저 — 변조 교정이 즉시 반환하므로 뒤에 두면 value_current 검사를 건너뛴다."""
+    from src.agent_service.app.tools import recipe as R
+
+    tuning = {"value_current": 60.5, "value_proposed": 58.2, "delta_pct": -1.2}
+    r = R.RecipeOption(report_id="RCP-T4", confidence=0.7, rationale="r", uncertainty="u",
+                       parameter_id=R.TEMP_KNOB, value_proposed=57.0, delta_pct=-2.9)  # 변조 + 누락
+    out = R.enforce_number_guard(r, tuning)
+    assert out.value_current == 60.5           # ⑤가 채웠고
+    assert out.value_proposed == 58.2 and out.delta_pct == -1.2  # ④도 교정됐다
+
+
 def test_delta_guard_demotes_over_limit(monkeypatch) -> None:
     """[2단계] LLM 이 D6(±3%) 초과 튜닝안을 내면 코드가 강등한다 — 승인 큐로 못 감(헌법 1-1)."""
     from src.agent_service.app.tools import recipe as R

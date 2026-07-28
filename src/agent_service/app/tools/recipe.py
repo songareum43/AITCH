@@ -387,9 +387,12 @@ def enforce_temp_pattern_guard(report: RecipeOption, alert: AlertModel) -> Recip
 def enforce_number_guard(
     report: RecipeOption, tuning: dict[str, Any] | None
 ) -> RecipeOption:
-    """LLM 이 tuning 수치를 창작(③)·변조(④)하지 않았는지 검문한다.
+    """LLM 이 tuning 수치를 창작(③)·변조(④)하지 않았는지, 목표 지정형에 필요한 값이
+    빠지지 않았는지(⑤) 검문한다.
 
     ③ tuning 이 None/빈값인데 report 에 value_proposed 가 있으면 창작 → 수치 무효화 + 에스컬레이션.
+    ⑤ 목표 지정형 손잡이(temp_target·BL8)인데 value_current 가 없으면 → tuning 값으로 채우고,
+       tuning 에도 없으면 강등. **④보다 먼저** 본다 — ④는 교정 후 즉시 반환하므로 뒤에 두면 건너뛴다.
     ④ tuning 값과 report 의 value_proposed/delta_pct 가 다르면 변조 → B 값으로 교정(경고).
     report 에 튜닝 수치가 없으면(이미 강등됨 등) 검사할 게 없어 통과.
     """
@@ -413,6 +416,33 @@ def enforce_number_guard(
             "value_proposed": None, "delta_pct": None, "expected_effect": None,
             "escalate_reason": merged,
         })
+
+    # ⑤ 목표 지정형(BL8) 필수값: temp_target 은 delta 가 아니라 value_current→value_proposed 로
+    #   운전점을 옮긴다. 시뮬(`recipe_applier.py:100`)이 target 모드에서 **두 값을 모두** 요구하고
+    #   없으면 **조용히 스킵**한다 — 승인까지 통과한 뒤 아무 일도 일어나지 않는 게 최악이라
+    #   승인 큐 앞에서 막는다. tuning 이 value_current 를 주므로 우선 채우고(교정), 그마저 없으면 강등.
+    if report.parameter_id == TEMP_KNOB and report.value_current is None:
+        tc = (tuning or {}).get("value_current")
+        if tc is not None:
+            logger.warning(
+                "숫자 가드(목표 지정형 보정): report=%s value_current 누락 → tuning 값 %s 로 채움",
+                report.report_id, tc,
+            )
+            report = report.model_copy(update={"value_current": tc})
+        else:
+            reason = (
+                f"목표 지정형 손잡이({TEMP_KNOB})인데 value_current(현 정착 레벨)가 없음 — "
+                "시뮬레이터 target 모드가 스킵한다(BL8). 값 무효화·에스컬레이션."
+            )
+            merged = reason if not report.escalate_reason else f"{report.escalate_reason} / {reason}"
+            logger.warning(
+                "숫자 가드(목표 지정형) 강등: report=%s value_current 없음 (tuning 에도 없음)",
+                report.report_id,
+            )
+            return report.model_copy(update={
+                "value_proposed": None, "delta_pct": None, "expected_effect": None,
+                "escalate_reason": merged,
+            })
 
     # ④ 변조: 정답지와 다른 값 → B 값으로 교정(근거 서술은 유지, 숫자만 정정)
     if report.value_proposed != tv or report.delta_pct != td:
@@ -475,6 +505,7 @@ async def run(
     # 2단계: 코드 강제 가드 4종 (LLM 이 규칙을 어겨도 위험한 튜닝안은 승인 큐로 못 간다, 헌법 1-1).
     # 순서 = 숫자 → 손잡이 → 온도패턴 → delta:
     #   ① 숫자 가드(규칙1·6): tuning 수치 창작·변조를 먼저 정정 — 이후 가드가 정답 정렬된 값을 본다.
+    #      목표 지정형(temp_target)의 value_current 누락도 여기서 채우거나 강등한다(BL8·⑤).
     #   ② 손잡이 가드(규칙4): 손잡이가 아니면 delta 를 볼 필요도 없이 레짐으로 강등.
     #   ③ 온도 패턴 가드(규칙4-1): 손잡이는 맞되(temp_target) 급변·C12 동반이면 강등.
     #      ②의 뒤여야 한다 — ②를 통과해 "진짜 온도 손잡이"로 확정된 건만 패턴을 따진다.
