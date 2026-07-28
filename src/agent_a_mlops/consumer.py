@@ -14,7 +14,9 @@
     LEAN85_MODEL_DIR           모델 stamp 폴더 직접 지정 (기본: params.yaml model_search_glob 최신)
     LEAN85_PM_LOG              운영 pm_log.json 경로 (기본: find_file 탐색) — §6-2 확정 전 임시
     LEAN85_TIME_SOURCE         wall_clock(기본) | src_ts — C40 시간 소스 (fdc.raw에 C40 부재: §6-2 안건)
-    LEAN85_AE_MODE             dummy(기본) — drift/anomaly 임시값 (A3-3 AE 연동 전, TODO)
+    LEAN85_AE_MODE             dummy(기본) | live — live면 ae_v3 실추론(drift/anomaly 실값). 로드 실패 시 더미 폴백 (A3-3)
+    AE_BUNDLE_DIR              AE 번들 폴더 직접 지정 (기본: params.yaml anomaly_ae.bundle_search_glob 최신)
+    AE_PUBLISH_EXT             0(기본) | 1 — 🆕 AE 확장 필드(ae_raw·ae_top_channels 등) 계약 §2-2 승인 후 발행
     LEAN85_PUBLISH_LOW_CONFIDENCE  0(기본) | 1 — 🆕 계약 필드 §2-2 승인 후 1로 (승인 전 로그만)
 
 주의:
@@ -52,7 +54,9 @@ PREDICTION_MODE = os.environ.get("PREDICTION_MODE", "lean85")
 MODEL_DIR = os.environ.get("LEAN85_MODEL_DIR", "")
 PM_LOG_PATH = os.environ.get("LEAN85_PM_LOG", "")
 TIME_SOURCE = os.environ.get("LEAN85_TIME_SOURCE", "wall_clock")
-AE_MODE = os.environ.get("LEAN85_AE_MODE", "dummy")
+AE_MODE = os.environ.get("LEAN85_AE_MODE", "dummy")            # dummy | live (A3-3 실연동)
+AE_BUNDLE_DIR = os.environ.get("AE_BUNDLE_DIR", "")
+AE_PUBLISH_EXT = os.environ.get("AE_PUBLISH_EXT", "0") == "1"   # AE 확장 필드 발행 게이트 (계약 §2-2 승인 후)
 PUBLISH_LOW_CONF = os.environ.get("LEAN85_PUBLISH_LOW_CONFIDENCE", "0") == "1"
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -120,6 +124,34 @@ class Lean85Predictor:
                 for s, c in top]
 
 
+class AEPredictor:
+    """ae_v3 AE 래퍼 — 번들 로드 + wafer 스코어링(anomaly·drift). 로드 실패 시 None.
+
+    per-chamber 드리프트 EWMA 상태는 AEModel 인스턴스가 보유 — 이 래퍼는 프로세스
+    수명 동안 단일 인스턴스로 유지돼야 한다(챔버별 drift 연속성 — 계획 §4 D-2).
+    AE는 직접 알람권 없음 — fdc.prediction 발행만 (헌법 1-2).
+    """
+
+    def __init__(self, bundle_dir: str):
+        # 지연 import (torch 의존 — 기동 안전망: 실패 시 상위에서 더미 폴백)
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "Autoencoder"))
+        from ae_pipeline.infer import AEModel
+        self.ae = AEModel.from_bundle(bundle_dir)
+        self.bundle_version = Path(bundle_dir).name
+        log.info("AE 번들 로드: %s (model=%s, calib=%s)", bundle_dir,
+                 self.ae.model_version, self.ae.calib_version)
+
+    def score_wafer(self, trace_ae: pd.DataFrame) -> dict:
+        """wafer 1장 트레이스 → AE 출력 레코드(ae_score·ae_drift_score·ae_raw·...).
+
+        빈 트레이스(파싱 0건)면 {} 반환 → 상위에서 더미 폴백.
+        """
+        if trace_ae.empty:
+            return {}
+        recs = self.ae.score_wafers(trace_ae, chamber_col="C24")
+        return recs[0] if recs else {}
+
+
 def rows_to_trace(wafer_id: str, rows: list) -> pd.DataFrame:
     """fdc.raw 버퍼 → lean85_pipeline이 요구하는 트레이스 스키마 [C64,C20,C6,C7,C33,C40,센서…].
 
@@ -144,6 +176,35 @@ def rows_to_trace(wafer_id: str, rows: list) -> pd.DataFrame:
     return pd.DataFrame(recs)
 
 
+def rows_to_trace_ae(wafer_id: str, meta: dict, rows: list) -> pd.DataFrame:
+    """fdc.raw 버퍼 → ae_pipeline 트레이스 스키마 [C64,C7,C42,C46,C10,C24 + 물리센서].
+
+    lean-85 rows_to_trace와 별개 (AE는 C42·C46·C24가 추가로 필요 — 계획 §2-3 매핑):
+      · C64 ← wafer_id · C7 ← step · C42 ← stabilization_flag · C46 ← seq_in_step
+      · C10 ← 수신 timestamp (정렬 전용 — AE는 시간 피처 없음) · C24 ← chamber_id
+    C24는 원본이 상수라 fdc.raw에서 드롭됨 → 가상 챔버(SIM_CH_N)를 DriftTracker 키로.
+    C42(stabilization_flag) 결측 row는 마스크 판정 불능 → 스킵+로그 (헌법 6-2 준용, §5-6).
+    """
+    chamber = meta.get("chamber_id", "default")
+    recs, skipped = [], 0
+    for r in rows:
+        if r.get("stabilization_flag") is None:      # C42 결측 → 정착/과도 마스크 불능
+            skipped += 1
+            continue
+        rec = dict(r["sensors"])                     # 물리센서 C코드 (C33 포함)
+        rec["C64"] = wafer_id
+        rec["C7"] = r.get("step")
+        rec["C42"] = int(r["stabilization_flag"])
+        rec["C46"] = r.get("seq_in_step")
+        rec["C24"] = chamber
+        ts = pd.Timestamp(r["timestamp"])
+        rec["C10"] = ts.tz_localize(None) if ts.tzinfo else ts   # 정렬용 tz-naive
+        recs.append(rec)
+    if skipped:
+        log.warning("AE trace: C42 결측 %d row 스킵 (wafer=%s)", skipped, wafer_id)
+    return pd.DataFrame(recs)
+
+
 def dummy_prediction(rows: list) -> dict:
     """더미 폴백 (시연 안전망 — 계획 §3-2 ①). 기존 mock 로직 유지."""
     df = pd.DataFrame([{"step": r.get("step"), **r["sensors"]} for r in rows])
@@ -158,15 +219,24 @@ def dummy_prediction(rows: list) -> dict:
                 {"sensor": "C61", "name": SENSOR_MAP.get("C61", "C61"), "contribution": 0.15}]}
 
 
-def build_message(wafer_id: str, meta: dict, pred: dict) -> dict:
-    """fdc.prediction 페이로드 (API Contract §2 — 변경 금지 필드 준수)."""
+def build_message(wafer_id: str, meta: dict, pred: dict, ae_rec: dict | None = None) -> dict:
+    """fdc.prediction 페이로드 (API Contract §2 — 변경 금지 필드 준수).
+
+    drift_score·anomaly_score는 ae_rec(실값) 있으면 실값, 없으면 더미 폴백(안전망).
+    1단계는 기존 필드에 주입(스키마 불변). AE 확장 필드는 AE_PUBLISH_EXT 승인 후에만 발행.
+    """
+    if ae_rec:                          # AE 실값 (A3-3 실연동 — TODO 해소)
+        drift_score = round(float(ae_rec["ae_drift_score"]), 4)
+        anomaly_score = round(float(ae_rec["ae_score"]), 4)
+    else:                               # 더미 폴백 (AE 미가동/실패 — 파이프라인 생존)
+        drift_score = round(random.uniform(0.1, 0.4), 2)
+        anomaly_score = round(random.uniform(0.01, 0.15), 2)
     msg = {
         "wafer_id": wafer_id,
         "chamber_id": meta.get("chamber_id"),
         "predicted_c65": pred["pred_c65"],
-        # TODO(A3-3): AE 연동 후 실값 — 그 전까지 기존 더미 유지 (소비자 B 다운스트림 보존, 계획 §7)
-        "drift_score": round(random.uniform(0.1, 0.4), 2),
-        "anomaly_score": round(random.uniform(0.01, 0.15), 2),
+        "drift_score": drift_score,       # ae_drift_score [0,1] (EWMA) — 실값(live) 또는 더미
+        "anomaly_score": anomaly_score,   # ae_score [0,1] (0.2=Qual 임계) — 실값(live) 또는 더미
         "shap_top3": pred["shap_top3"],
         "spc_flags": [],   # TODO(A3-2): Nelson 병렬 채널 — SHAP 독립 (헌법 3-3)
         "is_qual": bool(meta.get("is_qual", False)),
@@ -177,15 +247,22 @@ def build_message(wafer_id: str, meta: dict, pred: dict) -> dict:
     }
     if PUBLISH_LOW_CONF:               # 🆕 필드 — 계약 §2-2 승인 후에만 발행
         msg["low_confidence"] = pred["low_confidence"]
+    if AE_PUBLISH_EXT and ae_rec:      # 🆕 AE 확장 필드 (2단계 — 계약 §2-2 승인 후에만 발행)
+        msg["ae_raw"] = round(float(ae_rec["ae_raw"]), 4)
+        msg["ae_top_channels"] = ae_rec.get("ae_top_channels")
+        msg["ae_model_version"] = ae_rec.get("ae_model_version")
+        msg["ae_calib_version"] = ae_rec.get("ae_calib_version")
+        msg["transient_context"] = ae_rec.get("transient_context")
     return msg
 
 
-def flush_wafer(wafer_id: str, predictor, producer) -> None:
-    """완료 wafer 예측·발행. 실패 시 더미 폴백(발행 유지 — 파이프라인 생존, 헌법 6-2 정신)."""
+def flush_wafer(wafer_id: str, predictor, ae_predictor, producer) -> None:
+    """완료 wafer 예측·발행. lean-85·AE 각각 독립 폴백(한쪽 실패가 다른쪽을 죽이지 않음 — 헌법 6-2)."""
     rows = wafer_buffer.pop(wafer_id, [])
     meta = chamber_meta.pop(wafer_id, {})
     if not rows:
         return
+    # ── lean-85 C65 예측 (독립 폴백) ──
     mode = "lean85"
     try:
         if predictor is None:
@@ -196,22 +273,33 @@ def flush_wafer(wafer_id: str, predictor, producer) -> None:
         log.warning("lean-85 추론 실패 → 더미 폴백 (wafer=%s): %s", wafer_id, e)
         pred = dummy_prediction(rows)
 
-    msg = build_message(wafer_id, meta, pred)
+    # ── AE drift/anomaly 스코어링 (독립 폴백 — lean-85와 무관) ──
+    ae_rec, ae_mode = None, "dummy"
+    if ae_predictor is not None:
+        try:
+            ae_rec = ae_predictor.score_wafer(rows_to_trace_ae(wafer_id, meta, rows))
+            ae_mode = "live" if ae_rec else "dummy(빈trace)"
+        except Exception as e:
+            log.warning("AE 스코어링 실패 → drift/anomaly 더미 폴백 (wafer=%s): %s", wafer_id, e)
+            ae_rec = None
+
+    msg = build_message(wafer_id, meta, pred, ae_rec)
     producer.produce(TOPIC_OUT, key=wafer_id.encode(),
                      value=json.dumps(msg, ensure_ascii=False).encode())
     producer.poll(0)
     lc = pred["low_confidence"]
-    log.info("🤖 [%s] %s | rows=%d | C65=%.1f%s → %s", mode, wafer_id, len(rows),
-             msg["predicted_c65"],
+    log.info("🤖 [%s] %s | rows=%d | C65=%.1f | ae=%.3f drift=%.3f (%s)%s → %s",
+             mode, wafer_id, len(rows), msg["predicted_c65"],
+             msg["anomaly_score"], msg["drift_score"], ae_mode,
              " | low_confidence=1 (레짐-온셋 — 참고용)" if lc else "", TOPIC_OUT)
 
 
-def handle_message(data: dict, predictor, producer) -> None:
+def handle_message(data: dict, predictor, ae_predictor, producer) -> None:
     """fdc.raw 1건 처리: 버퍼링 + 같은 chamber에서 wafer 교체 감지 시 이전 wafer flush."""
     wafer_id, chamber = data["wafer_id"], data["chamber_id"]
     prev = chamber_current.get(chamber)
     if prev is not None and prev != wafer_id:
-        flush_wafer(prev, predictor, producer)     # 이전 wafer 완료로 간주
+        flush_wafer(prev, predictor, ae_predictor, producer)     # 이전 wafer 완료로 간주
     chamber_current[chamber] = wafer_id
     chamber_meta.setdefault(wafer_id, {"chamber_id": chamber,
                                        "is_qual": data.get("is_qual", False)})
@@ -219,6 +307,8 @@ def handle_message(data: dict, predictor, producer) -> None:
         "step": data["step"], "sensors": data["sensors"],
         "lot_id": data.get("lot_id"), "recipe_id": data.get("recipe_id"),
         "timestamp": data["timestamp"], "src_ts": data.get("src_ts"),
+        "seq_in_step": data.get("seq_in_step"),               # AE: C46 (dedup 가드·정렬)
+        "stabilization_flag": data.get("stabilization_flag"),  # AE: C42 (정착/과도 마스크)
     })
 
 
@@ -255,6 +345,40 @@ def _init_predictor():
         return None
 
 
+def _resolve_ae_bundle() -> str:
+    """AE 번들 폴더 경로 해석 (헌법 6-4: 경로 하드코딩 금지).
+    우선순위: env AE_BUNDLE_DIR > params.yaml[anomaly_ae].bundle_search_glob > 기본 glob.
+    타입-우선 구조(헌법 4-1): models/anomaly_ae/ae_* 중 최신."""
+    if AE_BUNDLE_DIR:
+        return AE_BUNDLE_DIR
+    glob_pat = "models/anomaly_ae/ae_*"
+    try:
+        import yaml
+        with open(REPO_ROOT / "config" / "params.yaml", encoding="utf-8") as f:
+            g = ((yaml.safe_load(f) or {}).get("anomaly_ae") or {}).get("bundle_search_glob")
+        if g:
+            glob_pat = g
+    except Exception as e:
+        log.warning("params.yaml anomaly_ae.bundle_search_glob 로드 실패 → 기본 glob 사용: %s", e)
+    matches = sorted(REPO_ROOT.glob(glob_pat))
+    if not matches:
+        raise FileNotFoundError(f"AE 번들 폴더 없음 (glob={glob_pat})")
+    return str(matches[-1])
+
+
+def _init_ae_predictor():
+    """LEAN85_AE_MODE·번들 경로 해석 → AEPredictor 또는 None(더미 drift/anomaly).
+    로드 실패해도 기동은 계속 (더미 폴백 — 시연 안전망, 계획 §3-2 ①)."""
+    if AE_MODE != "live":
+        log.info("LEAN85_AE_MODE=%s → drift/anomaly 더미값 (AE 미가동)", AE_MODE)
+        return None
+    try:
+        return AEPredictor(_resolve_ae_bundle())
+    except Exception as e:
+        log.error("AE 번들 로드 실패 → drift/anomaly 더미 폴백 기동: %s", e)
+        return None
+
+
 def _shutdown(signum, frame):
     """SIGINT/SIGTERM graceful shutdown (헌법 6-2)."""
     global running
@@ -264,6 +388,7 @@ def _shutdown(signum, frame):
 
 def main():
     predictor = _init_predictor()
+    ae_predictor = _init_ae_predictor()
     if TIME_SOURCE == "wall_clock":
         log.warning("TIME_SOURCE=wall_clock — 데모 압축시간에선 시간 피처(days_since_last_pm 등) "
                     "왜곡 가능. 원본 C40 소스(src_ts)는 §6-2 회의 결정 대기.")
@@ -274,8 +399,8 @@ def main():
     consumer.subscribe([TOPIC_IN])
     signal.signal(signal.SIGINT, _shutdown)
     signal.signal(signal.SIGTERM, _shutdown)
-    log.info("🎧 구독 시작: %s (그룹: %s, mode=%s)", TOPIC_IN, CONSUMER_GROUP,
-             "lean85" if predictor else "dummy")
+    log.info("🎧 구독 시작: %s (그룹: %s, C65=%s, AE=%s)", TOPIC_IN, CONSUMER_GROUP,
+             "lean85" if predictor else "dummy", "live" if ae_predictor else "dummy")
 
     try:
         while running:
@@ -287,7 +412,7 @@ def main():
                 continue
             try:                                    # 역직렬화 실패 = 스킵 + 로그 (헌법 6-2)
                 data = json.loads(msg.value().decode("utf-8"))
-                handle_message(data, predictor, producer)
+                handle_message(data, predictor, ae_predictor, producer)
             except Exception as e:
                 log.warning("메시지 스킵 (역직렬화/처리 실패): %s", e)
     finally:

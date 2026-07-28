@@ -82,9 +82,22 @@
 
 ## 이상탐지 AE (`models/anomaly_ae/`)
 
-### (미배치) — A3-3 Autoencoder
-- **목적**: `fdc.prediction`의 `drift_score`·`anomaly_score` 산출. C65 예측과 다른 목적 → 별도 타입 그룹.
-- **상태**: 모델 생성 2026-07-18, repo 이관 예정. 배치 시 `ae_v1/` 등 버전 폴더 + 본 섹션 등재.
+### ae_v1 — z16_rev3_seg1 / calib_v1 (ae_v3 실연동 배치)
+- **날짜**: 2026-07-23
+- **담당자**: 팀원 A (김민지)
+- **아키텍처**: 집계 MLP-AE (D→64→32→z16→32→64→D · GELU·LayerNorm·dropout 0.05) + 조건화 잔차 Mahalanobis 스코어 (단일 `ae_raw` 계약 · 불가침 12)
+- **번들 7파일**(한 몸·버전 동기): `model_seed42.pt · scaler.pkl · scorer.npz · calib.json · drift.json · feature_spec.json · manifest.json`
+- **핵심 지표** (회귀 RMSE 해당 없음 — 이상탐지 모델):
+  | 항목 | 값 | 비고 |
+  |---|---|---|
+  | ae_score Qual 임계 | **0.2** | VAL P98.5 (calib_v1) · `qual.pass_ae_max`·`ct.ae_anomaly_threshold` 연동 |
+  | L5 오경보율 (VAL ae_score>0.2) | **1.53%** | ≤2% 목표 충족 (REPORT_05) |
+  | drift baseline_B0 | **0.130** | 정상 EWMA P99 · per-chamber · α=0.05 |
+  | 입력 피처 수 | **83** | 물리신호만(부록 A) · C65 입력금지(불가침 1·7) |
+- **게이트**: G1 PASS(REPORT_03) · G3 PASS(REPORT_05) · FINAL CONFIRMED(REPORT_06) · CT② 정상화(seg2 recon 1.046→0.332) 검증
+- **배치 경로**: `models/anomaly_ae/ae_v1/` — config `anomaly_ae.bundle_search_glob: models/anomaly_ae/ae_*` 로 자동 선택
+- **변경 사유**: ae_v3 최종 모델 실연동 — consumer `fdc.prediction`의 drift_score·anomaly_score 실값 소스 (계획 `AE_실연동_구현계획_v1`)
+- **⚠ 배치 절차**: frozen 번들은 scorer.npz(`build-scorer`)·drift.json+manifest.json(`make_drift`) 생성 후 `models/anomaly_ae/deploy_bundle.py`로 `ae_v1/`에 복사(로컬 실행). 개별 파일 교체 금지 — 세트 단위(불가침 12).
 - 상세: `models/anomaly_ae/README.md`.
 
 ---
