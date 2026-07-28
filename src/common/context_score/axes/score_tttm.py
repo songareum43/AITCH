@@ -25,7 +25,9 @@ def score_tttm(tttm: dict | None, cfg: ContextScoreConfig) -> float:
     """
     if not tttm:
         return 0.0
-    score = tttm.get("score") or 0.0
+    raw = tttm.get("score")
+    # 비수치(str 등)·bool·결측은 0 취급 — `>=` 비교 TypeError 방지(§4-3 total 계약·방어 깊이)
+    score = raw if isinstance(raw, (int, float)) and not isinstance(raw, bool) else 0.0
     if score >= cfg.tttm_critical:
         e4 = cfg.tttm_critical_pts
     elif score >= cfg.tttm_warning:

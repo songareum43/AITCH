@@ -79,5 +79,10 @@ def score_spc(violations: list, cfg: ContextScoreConfig) -> float:
         return 0.0
     streams: dict[tuple, list] = {}
     for v in violations:
+        if not isinstance(v, dict):             # 비-dict 원소(None 등) → skip(§4-4 방어 깊이·total 계약)
+            logger.warning("score_spc: 비-dict 위반 원소 skip: %r", v)
+            continue
         streams.setdefault(_stream_key(v), []).append(v)
+    if not streams:                              # 전부 오염 → 기여 0 (max(빈) ValueError 회피)
+        return 0.0
     return max(_stream_score(vs, cfg) for vs in streams.values())

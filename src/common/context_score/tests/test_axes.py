@@ -34,6 +34,8 @@ def _cfg(**over) -> ContextScoreConfig:
         reference_suspect_penalty=20.0,
         transient_discount=0.5,          # combine 소비(축은 안 씀)
         k_sigma=3.0,
+        clip_min=0.0,                    # B0 — orchestrator clip 경계(축 테스트엔 무영향)
+        clip_max=100.0,
     )
     base.update(over)
     return ContextScoreConfig(**base)
@@ -164,6 +166,27 @@ def test_axes_run_with_loaded_config():
     cfg = ContextScoreConfig.load()
     assert score_spc([_v("N1", 115.0)], cfg) == pytest.approx(17.5)
     assert score_tttm({"score": 3.5, "reference_suspect": True}, cfg) == 10.0
+
+
+def test_config_loads_clip_bounds():
+    """B0 — combine/orchestrator clip 경계를 params에서 로드(6-1, 0·100 하드코딩 금지)."""
+    cfg = ContextScoreConfig.load()
+    assert cfg.clip_min == 0.0 and cfg.clip_max == 100.0
+
+
+def test_score_spc_non_dict_violation_skipped_no_crash():
+    """B3(§4-4) — 비-dict 위반 원소(None 등)는 crash 대신 skip(total 계약)."""
+    cfg = _cfg()
+    assert score_spc([None], cfg) == 0.0                     # 전부 오염 → 0
+    clean = score_spc([_v("N1", 115.0)], cfg)
+    assert score_spc([None, _v("N1", 115.0)], cfg) == clean  # 오염 원소만 skip·정상 집계
+
+
+def test_score_tttm_non_numeric_score_no_crash():
+    """B3(§4-3) — score 비수치(str 등)는 0 취급(>= TypeError 방지, total 계약)."""
+    cfg = _cfg()
+    assert score_tttm({"score": "3.5"}, cfg) == 0.0
+    assert score_tttm({"score": None}, cfg) == 0.0
 
 
 # ── score_pred (e8 예측 P95 방향 가중항 · A) ─────────────────────────────────

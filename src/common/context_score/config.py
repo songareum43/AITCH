@@ -35,6 +35,8 @@ class ContextScoreConfig:
     reference_suspect_penalty: float        # reference_suspect=true 감점(양수 — e4에서 뺀다)
     transient_discount: float               # m1 — combine(공동)이 소비(과도 ×0.5). 축은 안 씀
     k_sigma: float                          # σ 유도 상수 (기존 limit_engine.control_limit_k_sigma 재사용)
+    clip_min: float                         # 최종 점수 하한 (orchestrator clip — 0 하드코딩 금지, B0)
+    clip_max: float                         # 최종 점수 상한 (alert.py int 0~100 정합)
     # --- e6·e7 AE 축 (score_ae) — D1 확정 2026-07-28: anomaly 입력 = ae_score([0,1] 캘리) ---
     #   z 경로 미채택 근거·실측은 Docs/score_ae_z발행_전환_변경점검_v1.md §8·§9.
     ae_band_edges: tuple = ()               # e6 anomaly 밴드 경계(오름차순, `>=` 포함). calib 앵커 눈금
@@ -90,6 +92,8 @@ class ContextScoreConfig:
                 _key(spc, "context_score_reference_suspect_penalty", "spc", path)),
             transient_discount=float(_key(spc, "context_score_transient_discount", "spc", path)),
             k_sigma=float(_key(le, "control_limit_k_sigma", "limit_engine", path)),   # 재사용
+            clip_min=float(_key(spc, "context_score_clip_min", "spc", path)),         # B0 — combine 선행
+            clip_max=float(_key(spc, "context_score_clip_max", "spc", path)),
             ae_band_edges=tuple(float(e) for e in _key(spc, "context_score_ae_band_edges", "spc", path)),
             ae_band_pts=tuple(float(p) for p in _key(spc, "context_score_ae_band_pts", "spc", path)),
             ae_drift_lo=float(_key(spc, "context_score_ae_drift_lo", "spc", path)),
