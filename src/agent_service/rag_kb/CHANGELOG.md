@@ -25,8 +25,20 @@
 | 모드 | `hybrid` (dense 1024dim Cosine + sparse) — sparse 가 C코드·에러코드 정확 매칭에 이점 |
 | 스키마 버전 | `v1` |
 
-> **로그 2컬렉션은 벡터 미적재**: `recipe_r2r_log`·`limit_change_log` 는 2026-07-10 Postgres 전환으로
-> 벡터 검색 대상이 아니다(테이블형 조회). `rag_kb/` 아래 jsonl 은 시딩 소스로만 유지.
+**로그 2컬렉션 — 벡터 미적재, Postgres 테이블**
+
+`recipe_r2r_log`·`limit_change_log` 는 2026-07-10 Postgres 전환으로 벡터 검색 대상이 아니다(테이블형 조회).
+`rag_kb/` 아래 jsonl 은 시딩 소스로 유지한다.
+
+| 논리 KB | Postgres 테이블 | 행수 (2026-07-28) | 백업 도구 |
+|---|---|---|---|
+| `limit_change_log` | `limit_corrections` | 1,775 | **`pg_dump -t`** |
+| `recipe_r2r_log` | `recipe_corrections` | 648 | **`pg_dump -t`** |
+
+⚠️ **"벡터가 아니다"가 "백업이 불필요하다"는 뜻이 아니다** — 도구가 다를 뿐이다.
+git 의 jsonl 은 **소스**이고 백업해야 하는 것은 **적재된 상태**다. 둘이 일치한다는 보장이 없다:
+2026-07-28 에 Qdrant 가 파일보다 12일 뒤처져 있었는데 **건수로는 안 잡혔다**(카드 수정은 건수 불변).
+같은 함정이 Postgres 에도 성립하며, 대조할 기준점이 없으면 알 수가 없다. **"파일이 맞다 ≠ 서비스가 맞다".**
 
 ---
 
@@ -92,11 +104,29 @@ python -m src.agent_service.qdrant_ingest --collection process_knowledge
 (`recipe.allowed_knobs`, 정확 일치 화이트리스트)와 판정이 어긋나는 구멍이었다.
 반증 확인: 카드를 `temp_setpoint` 로 되돌리면 F 가 **위반으로 잡는다**(이전에는 8/8 통과).
 
-**미이행 (후속)**
+**백업 (헌법 4-2 이행 — 2026-07-28 14:33 KST)**
 
-- 🟡 **스냅샷 백업 없음** — 헌법 4-2 *"스냅샷으로 백업 후 변경한다"* 미이행. seed 로 재현 가능해
-  실무 위험은 낮으나 규약 미충족. S3(`s3://aitch-agent-service/`)에 `kb_snapshots/` prefix 로
-  보관하는 것을 후속으로 잡는다. (버킷은 EC2 destroy 와 무관하게 존속)
+```
+s3://aitch-agent-service/kb_snapshots/20260728/
+├── manifest.md                   (4.9 KB)  ← 이 백업의 상태·복원법·제외 항목
+├── process_knowledge.snapshot    (3.0 MB)  106건 — temp_target 반영된 첫 스냅샷
+├── error_manual.snapshot         (6.8 MB)  586건
+├── historical_case.snapshot      (110 MB)  10,000건
+└── kb_logs.sql                   (460 KB)  limit_corrections 1,775 + recipe_corrections 648행
+```
+
+- 총 120 MB. 버킷은 EC2 destroy 와 무관하게 존속한다.
+- **소스 커밋 `3973197`** 시점의 상태다. 매니페스트에 카드 5장의 `knob_param` 표를 함께 남겼다.
+- 도구가 타입별로 다르다: 벡터 3종 = **Qdrant 스냅샷 API** / 로그 2종 = **`pg_dump -t`**.
+- ⚠️ **스냅샷은 볼륨에 없다.** compose 가 `/qdrant/storage` 만 매핑하고 스냅샷은
+  `/qdrant/snapshots`(컨테이너 레이어)에 생긴다 — 컨테이너를 지우면 사라진다.
+  생성 → **다운로드** → S3 3단계를 반드시 거쳐야 한다.
+- 백업에서 제외: `agent_reports`·`incidents`(런타임 산출물 — 다음 E2E 전 TRUNCATE 대상) ·
+  KB 개요 xlsx(재생성이 싸고 diff 불가) · 임베딩 모델 가중치(이미 `hf_cache/` 에 있음).
+
+**다음 변경 시 순서** (헌법 4-2 *"스냅샷으로 백업 **후** 변경"*)
+이번엔 재적재를 먼저 하고 사후 백업했다. 다음부터는 **변경 전에** 스냅샷을 뜬다 —
+그러면 되돌릴 지점이 생긴다.
 
 ---
 
