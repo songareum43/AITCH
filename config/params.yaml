@@ -70,6 +70,13 @@ spc:
                                         #   단독 알람 불가·센서 알람에만 가산 + 가한계 Phase 0~1 구간 가중 0 (2026-07-10 확정).
                                         #   ※ B 제안의 별도 context_score: 섹션 대신 spc 내 등재 — context_score_agent_min(B7)과 나란히 (섹션 통일)
 
+# pm_log — A 예측(lean-85) 메타 피처·이벤트 재학습의 입력 파일 (B6-3-f, 2026-07-28)
+#   작성자 = B 1곳(spc_consumer, 요란 판정 확정 시 append) · A는 읽기 전용 (계약 §8-B)
+pm_log:
+  path: pm_log.json                     # 리포 루트 상대 = **정본**. README §2 "운영은 루트 최신본".
+                                        #   ⚠️ lean85/pm_log.json 사본이 생기면 A find_file이 먼저 집어
+                                        #   split-brain — 기동 시 경고(pm_log_writer.warn_if_shadow_copy)
+
 incident:                               # PM 권한
   merge_window_wafers: 20               # B5 같은 chamber 병합 창
   reopen_window_wafers: 30              # B6 verifying 내 동일 센서·룰 재발

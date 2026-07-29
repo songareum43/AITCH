@@ -240,6 +240,8 @@ test: SPC 단위 테스트 추가
 - ❌ 발표용 센서명(DC_Bias)을 판정 로직에 하드코딩 → ✅ C코드(sensor_id='C11') 사용, 표시 계층만 변환 (6-4)
 - ❌ 한글 들어간 `.ps1`을 BOM 없는 UTF-8로 저장 → ✅ **UTF-8 with BOM**으로 저장 (Windows PowerShell 5.1은 BOM이 없으면 시스템 ANSI 코드페이지(한국어=cp949)로 읽어 한글이 깨진다. PowerShell 7은 안 깨져서 못 보고 지나치기 쉽다)
 - ❌ torch/임베딩 쓰는 실 LLM 평가 라운드(`run_round.ps1`)를 **백그라운드(detached) 프로세스로 실행** → Windows 앱 제어 정책(WDAC)이 `_C` DLL을 차단해 KB 임베딩이 죽고 근거 0장으로 "성공"해 측정 무효 → ✅ 실측 라운드는 **사용자 인터랙티브 터미널에서 foreground로 실행**한다 (foreground는 torch·FlagEmbedding 정상. 상세 `docs/adr/TSR-0001`)
+- ❌ `pm_log.json`에 tz-aware 시각 기입 → ✅ **naive UTC `"%Y-%m-%d %H:%M:%S"` 고정** (A `_parse_pm_entries`가 legacy 날짜문자열(naive)과 함께 `sorted` → aware/naive 비교 **TypeError로 A 추론 전체 다운**. 계약 §8-B-1)
+- ❌ 공유 JSON 파일을 열어놓고 제자리 덮어쓰기 → ✅ 같은 디렉토리 tmp + `os.replace` 원자 교체 (읽는 쪽이 mtime+size 캐시라 부분 쓰기가 그대로 노출된다. Windows는 잠금 대비 짧은 backoff 재시도도 필요)
 - ❌ "대시보드가 목업만 나옴" → `frontend/vite.config.js`가 없다고 판단해 재생성 → ✅ 정본은 `vite.config.ts`(react()+tailwindcss() 플러그인 포함, `/api` 프록시 동일). Vite는 설정파일 탐색 시 `.js`를 `.ts`보다 먼저 찾아 로드하므로, `.js`가 존재하면 플러그인 없는 부실 설정이 `.ts`를 조용히 가린다. **2026-07-22 한 번 삭제(5f4e80d)한 뒤 2026-07-24 리허설 중 "유실"로 오판되어 재발** — 증상 발생 시 먼저 `ls frontend/vite.config.*`로 중복 존재부터 확인할 것 (재발 원인은 미상 — 조사 필요, `docs/회의_브리핑_2026-07-24.md` §4-1 참조)
 
 ---

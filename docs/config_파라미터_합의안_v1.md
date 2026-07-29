@@ -145,6 +145,7 @@
 | TTTM 신규 2종 (B4-2) | ✅ **등재 (2026-07-14 PM, 출처: B)** | `tttm_window_wafers: 20` — fleet median rolling window (Incident 병합창 20 정합) / `tttm_window_min_fill: 10` — warmup 최소 충전(⌈W/2⌉), 미충전 챔버 판정 유예. params.yaml·코드는 B 직접 반영 |
 | wafer flush 안전망 (D0-2) | ✅ **등재 (2026-07-21 PM, 출처: B)** | `wafer_idle_flush_sec: 30` **[잠정]** — 웨이퍼 완성 tail flush 임계(초). 종료 마커 부재로 "다음 웨이퍼 시작(경계 감지)"이 1차 신호이고, 이 키는 마지막 웨이퍼·유휴 구간용 안전망. dry-run 실측(행間 0.05s·웨이퍼間 1.75s) 대비 안전하나 **실장비 사이클 기준 확정값 재확인 필요**. params.yaml·코드는 B 직접 반영 |
 | incident 신규 2종 (P4-3, PM 권한) | ✅ **등재 (2026-07-13 PM)** | `merge_gap_sec: 300` — 그루퍼 병합축(시간): mock timestamp=wall-clock이라 wafer 창(B5) literal 불가 → dev 시간축, 실물 정합식 ≈ merge_window_wafers×86400/231 (mock 캐던스 실측 후 튜닝). `initial_lifecycle: open` — 신규 incident 초기 상태 (open→analyzing→pending→actioned→verifying→closed) |
+| pm_log 경로 1종 (B6-3-f) | ✅ **등재 (2026-07-28, 출처: B)** | `pm_log.path: pm_log.json` — **리포 루트 상대 = 정본**(lean85 README §2 "운영은 루트 최신본"). 요란 판정 확정 시 B(`spc_consumer`)가 여기에 append하고 A(lean-85)는 읽기 전용(계약 §8-B, 단일 작성자). 경로 하드코딩 금지(헌법 6-1)라 키화 — 코드는 `pm_log_writer.resolve_pm_log_path()` 경유. ⚠️ `lean85/pm_log.json` 사본이 생기면 A `find_file`이 루트보다 먼저 집어 split-brain → 기동 시 경고 |
 | D1~D6 | ✅ **확정 (C 신은비, 2026-07-06)** | |
 | D7·D8 | ✅ **확정 (C 벤치 2026-07-09~11)** | **D7 = bge-m3 hybrid**(골든셋 47문항 MRR 0.901 1위, Qwen3-4B 0.887·KORPatent 0.808 탈락) / **D8 = 13,481청크 시딩 완료** (목표 1만 3주 선행). params.yaml 반영 완료 |
 | D9·D20·D21 | ✅ **확정 (C 재대결 2026-07-10)** | D9=qwen3:30b-a3b / D20=g5.xlarge 단일 / D21=벤치 Ollama·운영 vLLM 전환 검증만 잔여(C4-3) |
