@@ -1550,6 +1550,192 @@ def test_c_recalc_buf_bounded_to_window():
     assert len(c._recalc_buf["SIM_CH_1"]) == 3
 
 
+# ── Step7 S6c: _reload_after_commit + 재시도 최소 간격 (D5) ──────
+
+class _Clk:
+    def __init__(self, t=0.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def test_c_reload_after_commit_success(monkeypatch):
+    """load 성공 → reload_limits 호출·_reload_pending False."""
+    c, _ = _make([], clock=_Clk())
+    got = {}
+    monkeypatch.setattr(sc.control_limits_loader, "load", lambda e: ({"x": 1}, set()))
+    monkeypatch.setattr(c, "reload_limits", lambda lim: got.update(lim=lim))
+    c._reload_pending = True
+    c._reload_after_commit()
+    assert got["lim"] == {"x": 1} and c._reload_pending is False
+
+
+def test_c_reload_after_commit_failure_sets_pending(monkeypatch):
+    """load 실패(DB down) → _reload_pending True·무크래시(루프 생존)."""
+    c, _ = _make([], clock=_Clk(5.0))
+
+    def _boom(_e):
+        raise RuntimeError("db down")
+    monkeypatch.setattr(sc.control_limits_loader, "load", _boom)
+    c._reload_after_commit()
+    assert c._reload_pending is True and c._last_reload_try_at == 5.0
+
+
+def test_c_retry_reload_respects_min_interval(monkeypatch):
+    """🔴 매 wafer 재시도 금지 — 최소 간격 전엔 load 미호출, 경과 후에만 재시도."""
+    clk = _Clk()
+    c, _ = _make([], clock=clk)
+    calls = []
+    monkeypatch.setattr(sc.control_limits_loader, "load",
+                        lambda e: (calls.append(1), ({}, set()))[1])
+    monkeypatch.setattr(c, "reload_limits", lambda lim: None)
+    c._reload_pending = True
+    c._last_reload_try_at = 0.0
+    clk.t = 10.0                                  # < 30s
+    c._retry_reload_if_pending()
+    assert calls == []                            # 간격 미달 → 재시도 안 함
+    clk.t = 40.0                                  # ≥ 30s
+    c._retry_reload_if_pending()
+    assert calls == [1] and c._reload_pending is False
+
+
+def test_c_retry_reload_noop_when_not_pending(monkeypatch):
+    """보류 없으면 no-op (load 미호출)."""
+    c, _ = _make([], clock=_Clk(1000.0))
+    calls = []
+    monkeypatch.setattr(sc.control_limits_loader, "load", lambda e: calls.append(1))
+    c._reload_pending = False
+    c._retry_reload_if_pending()
+    assert calls == []
+
+
+# ── Step7 S6b/S6e: _maybe_periodic_recalc 3분기·게이팅 + 트리거·kill switch ──────
+
+from collections import deque as _deque
+
+from sqlalchemy import create_engine as _ce
+
+_GKR = ("SIM_CH_1", "C6_0", 4, "settled", "C11")
+
+
+class _TTk:
+    k_sigma = 3.0
+
+
+class _Prop:
+    def __init__(self, decision):
+        self.decision = decision
+
+
+def _sqlite():
+    return _ce("sqlite://")
+
+
+def _setup_recalc(monkeypatch, decision, blocked=False, proposed=None):
+    """오케스트레이션 격리 — recompute/apply/record/reset_ref/게이팅을 spy·주입."""
+    c, _ = _make([], engine=_sqlite(), clock=_Clk())
+    c.tttm = _TTk()
+    c._recalc_cfg = object()
+    c._resolutions = {}
+    c.limits = {_GKR: {"center": 100.0, "method": "sigma"}}
+    c._recalc_buf["SIM_CH_1"] = _deque([{_GKR: 100.0}, {_GKR: 101.0}])
+    calls = {"auto": [], "prop": [], "reload": 0}
+    monkeypatch.setattr(sc, "reset_ref",
+                        lambda conn, g, k: {"center": 100.0, "sigma_ref": 10.0, "limit_version": "v1"})
+    monkeypatch.setattr(sc, "recompute_group", lambda *a: _Prop(decision))
+    monkeypatch.setattr(sc, "_incident_blocked", lambda conn, ch: blocked)
+    monkeypatch.setattr(sc, "_proposed_groups", lambda conn, ch: proposed or set())
+    monkeypatch.setattr(sc, "apply_auto", lambda conn, p: calls["auto"].append(p))
+    monkeypatch.setattr(sc, "record_proposed", lambda conn, p: calls["prop"].append(p))
+    monkeypatch.setattr(c, "_reload_after_commit",
+                        lambda: calls.__setitem__("reload", calls["reload"] + 1))
+    return c, calls
+
+
+def test_c_recalc_auto_applied_applies_and_reloads(monkeypatch):
+    """auto_applied → apply_auto + 커밋 후 리로드."""
+    c, calls = _setup_recalc(monkeypatch, "auto_applied")
+    c._maybe_periodic_recalc("SIM_CH_1")
+    assert len(calls["auto"]) == 1 and calls["reload"] == 1 and calls["prop"] == []
+
+
+def test_c_recalc_needs_approval_records_no_reload(monkeypatch):
+    """needs_approval → record_proposed(PROPOSED 기록)·리로드 없음."""
+    c, calls = _setup_recalc(monkeypatch, "needs_approval")
+    c._maybe_periodic_recalc("SIM_CH_1")
+    assert len(calls["prop"]) == 1 and calls["reload"] == 0 and calls["auto"] == []
+
+
+def test_c_recalc_no_change_no_writes(monkeypatch):
+    """no_change → 쓰기·리로드 없음."""
+    c, calls = _setup_recalc(monkeypatch, "no_change")
+    c._maybe_periodic_recalc("SIM_CH_1")
+    assert calls["auto"] == [] and calls["prop"] == [] and calls["reload"] == 0
+
+
+def test_c_recalc_g3_blocked_skips_all(monkeypatch):
+    """G3(미종결 incident) → recompute 진입 전 skip."""
+    c, calls = _setup_recalc(monkeypatch, "auto_applied", blocked=True)
+    c._maybe_periodic_recalc("SIM_CH_1")
+    assert calls["auto"] == [] and calls["prop"] == []
+
+
+def test_c_recalc_g2_group_skipped(monkeypatch):
+    """G2 — PROPOSED 미결 그룹은 자기 경로 중복 방지로 skip."""
+    c, calls = _setup_recalc(monkeypatch, "auto_applied", proposed={_GKR[1:]})
+    c._maybe_periodic_recalc("SIM_CH_1")
+    assert calls["auto"] == []
+
+
+def test_c_recalc_g1_non_normal_skips(monkeypatch):
+    """G1 — phase가 NORMAL 아니면 skip (provisional 주입 후 PM으로 PHASE_0)."""
+    c, calls = _setup_recalc(monkeypatch, "auto_applied")
+    prov = _prov2(2)
+    c.provisional = prov
+    prov.on_pm("SIM_CH_1", 4)                         # → PHASE_0
+    c._maybe_periodic_recalc("SIM_CH_1")
+    assert calls["auto"] == []
+
+
+def test_c_trigger_fires_at_stagger_interval(monkeypatch):
+    """트리거 — 카운터가 스태거 임계(첫 발동=interval+0) 도달 시 발동·0 리셋."""
+    c, _ = _make([], engine=_sqlite(), clock=_Clk())
+    c._periodic_enabled = True
+    c._recalc_interval = 3
+    c.limits = {_GKR: {}}
+    fired = []
+    monkeypatch.setattr(c, "_maybe_periodic_recalc", lambda ch: fired.append(ch))
+    for _ in range(3):
+        c._trigger_periodic_recalc("SIM_CH_1")
+    assert fired == ["SIM_CH_1"] and c._recalc_count["SIM_CH_1"] == 0
+    assert c._first_fire_done["SIM_CH_1"] is True
+
+
+def test_c_trigger_kill_switch_off_never_fires(monkeypatch):
+    """kill switch off → 트리거 발동 0 (매 wafer no-op)."""
+    c, _ = _make([], engine=_sqlite(), clock=_Clk())
+    c._periodic_enabled = False
+    c._recalc_interval = 3
+    c.limits = {_GKR: {}}
+    fired = []
+    monkeypatch.setattr(c, "_maybe_periodic_recalc", lambda ch: fired.append(ch))
+    for _ in range(10):
+        c._trigger_periodic_recalc("SIM_CH_1")
+    assert fired == []
+
+
+def test_c_trigger_noop_when_engine_none(monkeypatch):
+    """engine 미주입 → 트리거 skip (순수 구성)."""
+    c, _ = _make([], clock=_Clk())                   # engine=None
+    c._periodic_enabled = True
+    c._recalc_interval = 1
+    fired = []
+    monkeypatch.setattr(c, "_maybe_periodic_recalc", lambda ch: fired.append(ch))
+    c._trigger_periodic_recalc("SIM_CH_1")
+    assert fired == []
+
+
 # ── c-3: fdc.agent 배선 (QualVerdictConfirmed → on_qual_verdict) ──────
 
 _LIMC = {_GKC: {"center": 100.0, "sigma": 5.0, "ucl": 115.0, "lcl": 85.0,
