@@ -654,13 +654,17 @@ def process(joined: dict, context_score: int, verdict, deps: PublisherDeps,
                 insert_violations(conn, joined, alert_id, context_score)
             except Exception:                        # noqa: BLE001
                 counters.insert_failed += 1
-                # ⚠️ TODO(합의 필요): SEQ 는 spc_violations max+1 이라, 적재가 실패하면 이
-                #   alert_id 를 받쳐줄 행이 없어 **다음 알람이 같은 SEQ 를 재채번**한다.
-                #   그러면 하류 `incident_alerts.alert_id`(UNIQUE)가 두 번째를
-                #   `ON CONFLICT DO NOTHING` 으로 삼켜 조용한 알람 유실이 된다(V9 경로).
-                #   선택지 ⓐ 적재 실패 시 발행도 skip(일관성 우선) ⓑ 현행 유지 + 카운터 감시
-                #   ⓒ 채번을 DB 시퀀스로 분리(D-10 TODO 와 동시 해소). 계획서 미기재라
-                #   동작 변경은 팀 합의 후 — 지금은 현행(ⓑ) 유지하고 표면화만 한다.
+                # ⚠️ 알려진 한계(SEQ 재사용) — **합의 완료: ⓑ 현행 유지 + 카운터 감시** (2026-07-28, B).
+                #   현상: SEQ 는 spc_violations max+1 이라, 적재가 실패하면 이 alert_id 를 받쳐줄
+                #   행이 없어 **다음 알람이 같은 SEQ 를 재채번**한다. 그러면 하류
+                #   `incident_alerts.alert_id`(UNIQUE)가 두 번째를 `ON CONFLICT DO NOTHING` 으로
+                #   삼켜 **조용한 알람 유실**이 된다(V9 경로).
+                #   채택 근거: 적재 실패 빈도가 낮고, 발행을 막는 ⓐ 는 D-12("발행=best-effort")를
+                #   뒤집는데다 데이터 결함 시 해당 wafer 알람이 영구 차단된다.
+                #   후속(고도화 시): **ⓓ 인메모리 하이워터마크** — `(날짜,챔버)` 별 마지막 발급 SEQ 를
+                #   들고 `max(DB+1, 메모리+1)` 로 채번. 스키마 변경·승인 없이 중복을 막는다
+                #   (단일 컨슈머 전제 유지 — 멀티 컨슈머로 가면 ⓒ DB 시퀀스, D-10 TODO 와 동시 해소).
+                #   감시 지표: `counters.insert_failed` — 0 이 아니면 위 경로가 열린 것이다.
                 logger.error("spc_violations 적재 실패 — SEQ 재사용 위험 (alert_id=%s)",
                              alert_id, exc_info=True)
         alert = build_alert(joined, context_score, alert_id, deps.sensor_map)
@@ -674,6 +678,7 @@ def process(joined: dict, context_score: int, verdict, deps: PublisherDeps,
                 insert_spc_violation(conn, joined, aid, context_score, verdict)
             except Exception:                        # noqa: BLE001
                 counters.insert_failed += 1
+                # SEQ 재사용 한계는 Nelson 경로와 동일(위 주석 참조) — ⓑ 유지·후속 ⓓ.
                 logger.error("crazy spc_violations 적재 실패 — SEQ 재사용 위험 (alert_id=%s)",
                              aid, exc_info=True)
         alert = build_crazy_violation(verdict, joined, context_score, aid, deps.sensor_map)

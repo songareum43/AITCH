@@ -79,9 +79,16 @@ def make_alert_collector(consumer, engine, cs_cfg, crazy_cfg: CrazyConfig,
             #   pred 축은 v0-off(pred_weight=null → score_pred 0)라 현재 무영향이나, Step6 활성 시 방향 정합.
             pred["p95_threshold"] = y_cache.p95(chamber_id, recipe_id)
 
-        if joined.get("is_qual"):                        # Q3 v0 — is_qual wafer 발행 skip(보수 기본값)
+        # Q3 **확정: skip 유지** (2026-07-28, B). Qual wafer 는 챔버 개방(PM) 직후 5장
+        #   (`qual.wafer_count`) 발행되고, 새 레짐의 첫 wafer 를 리샘플한 것이라 관리선을 벗어나는
+        #   게 정상이다 → 알람을 내면 PM 마다 오탐 5장.
+        #   감시 공백 아님: Qual 합불은 `qual_engine` 이 `qual.pass_*` 기준으로 **별도 판정**한다.
+        #   적재·발행 둘 다 skip 이라 Phase 0 억제(D-8)와 규칙이 같다(예외 하나로 통일).
+        #   ※ 시뮬레이터의 "Qual 전용 코드 경로 없음" 원칙과 상충하지 않는다 — 그건 발행·소비
+        #     **파이프라인 구조** 얘기이고, 여기는 알람을 낼지 마는지의 **정책 분기**다.
+        if joined.get("is_qual"):
             counters.qual_skipped += 1
-            logger.debug("is_qual wafer — 발행 skip: wafer=%s chamber=%s", wafer_id, chamber_id)
+            logger.debug("is_qual wafer — 적재·발행 skip: wafer=%s chamber=%s", wafer_id, chamber_id)
             return
 
         score = int(round(context_score(joined, cs_cfg)))   # int 변환 단일 지점(D-5)
