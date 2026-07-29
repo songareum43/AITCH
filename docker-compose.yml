@@ -160,9 +160,14 @@ services:
   #   📦 볼륨     : 임베딩 모델 가중치 bge-m3 약 2GB (HF_HOME=/models)
   #   🌐 이미지 밖: LLM. vLLM/Ollama 는 별도 서버라 AGENT_LLM_BASE_URL 만 주면 된다
   #
-  # 모델 볼륨 최초 채우기 (HF 재다운로드 2GB 회피 — EC2 부트스트랩과 같은 S3 사본):
+  # 모델 볼륨 최초 채우기 (HF 재다운로드 회피 — EC2 부트스트랩과 같은 S3 사본):
+  #   docker volume create aitch_hf_cache
   #   docker run --rm -v aitch_hf_cache:/models -v ~/.aws:/root/.aws:ro amazon/aws-cli \
-  #     s3 sync s3://aitch-agent-service/hf_cache/ /models/hub/
+  #     s3 sync s3://aitch-agent-service/hf_cache/ /models/hub/ --exclude "*model.onnx*"
+  #   · ONNX 2.1GB 는 FlagEmbedding 이 안 쓴다(우리는 pytorch_model.bin) → 6.9GB에서 4.7GB로.
+  #   · ⚠️ Git Bash 에서는 `MSYS_NO_PATHCONV=1` 을 앞에 붙일 것 — 안 붙이면 /models 가
+  #     C:/Program Files/Git/models 로 치환돼 볼륨이 아닌 컨테이너 내부에 받고 사라진다
+  #     (2026-07-29 실측). PowerShell·cmd 는 그대로.
   #   비워둬도 기동은 된다 — FlagEmbedding 이 HuggingFace 에서 자동으로 받는다(느릴 뿐).
   agent-service:
     build:
@@ -174,14 +179,28 @@ services:
       # --- 스위치 3종 (RUN_MODES.md) ---
       AGENT_SOURCE_MODE: kafka                    # fdc.alert 실구독 (replay 로 바꾸면 fixtures 재생)
       AGENT_API_MODE: mock                        # B 정량 API 미대조 구간 — 스텁 유지
-      AGENT_LLM_MODE: vllm
+      AGENT_LLM_MODE: api                         # ⚠️ LlmMode 는 ollama|api 뿐이다. vLLM 은 api(D13 guided_json)
       AGENT_LLM_BASE_URL: ${AGENT_LLM_BASE_URL:?EC2 vLLM 엔드포인트 필요 — .env 에 설정}
+      # ⚠️ **서버 실제값과 반드시 일치**시킬 것. 클라이언트 기본값은 8192 인데 서버(terraform
+      #    vllm_max_model_len)는 12288 이다. 안 넘기면 컨테이너가 예산을 8192−2048=6144 로
+      #    잡아 recipe 프롬프트(중위 6,439 토큰)가 **전건 예산 초과 경고** → 불필요한 재시도·
+      #    fallback 이 난다(2026-07-29 실측: recipe 실패 16건 vs limit 4·manual 2).
+      #    확인: curl -s $AGENT_LLM_BASE_URL/v1/models | jq '.data[0].max_model_len'
+      AGENT_LLM_MAX_MODEL_LEN: ${AGENT_LLM_MAX_MODEL_LEN:-12288}
       # --- 인프라 ---
       KAFKA_BOOTSTRAP_SERVERS: kafka:9093         # 내부 리스너 (호스트 실행 시 localhost:9092)
-      DATABASE_URL: postgresql://fdc_admin:fdc_pass_2026@postgres:5432/fdc_platform
       QDRANT_URL: http://qdrant:6333
+      # ⚠️ DSN 환경변수가 **둘**이다 (2026-07-29 실측 — 하나만 주면 조용히 localhost 로 붙는다):
+      #   · AGENT_PG_DSN  — app/db.py (조치로그 페어링·wafer_predictions 조회)
+      #   · DATABASE_URL  — app/run.py 의 그루퍼 연결(psycopg2, PM 규약 승계)
+      AGENT_PG_DSN: postgresql://fdc_admin:fdc_pass_2026@postgres:5432/fdc_platform
+      DATABASE_URL: postgresql://fdc_admin:fdc_pass_2026@postgres:5432/fdc_platform
       # --- 임베딩 모델 위치 (볼륨 마운트 지점. Dockerfile ENV 와 동일 — 명시로 남긴다) ---
       HF_HOME: /models
+      # 볼륨에 모델이 이미 있으므로 HF 조회를 끈다. 안 끄면 매 기동마다 파일 목록·해시를
+      # HEAD 로 확인하러 나가 느리고(2026-07-29 실측 수십 초) 네트워크가 없으면 더 오래 끈다.
+      # ⚠️ 볼륨이 비어 있으면 **명시적으로 실패**한다 — 조용히 4GB 를 받는 것보다 낫다.
+      HF_HUB_OFFLINE: "1"
     volumes:
       - hf_cache:/models                          # 모델 가중치 — 컨테이너를 지워도 남는다
     depends_on:
@@ -197,4 +216,10 @@ volumes:
   # kafka_data:
   pg_data:
   qdrant_data:
-  hf_cache:        # 임베딩 모델 가중치(bge-m3 ~2GB) — 이미지에 굽지 않고 여기 둔다 (C6-2)
+  # 임베딩 모델 가중치(bge-m3) — 이미지에 굽지 않고 여기 둔다 (C6-2).
+  # ⚠️ `name:` 을 **반드시 고정**한다. 안 그러면 compose 가 프로젝트명을 붙여
+  #    `aitch-agent_service_hf_cache` 라는 **다른 빈 볼륨**을 만들고, 위 안내대로 채운
+  #    `aitch_hf_cache` 는 안 붙는다 → 매 기동마다 HF 에서 4GB 를 새로 받는다
+  #    (2026-07-29 실측 — 로그에 huggingface.co 요청이 뜨면 이 증상이다).
+  hf_cache:
+    name: aitch_hf_cache

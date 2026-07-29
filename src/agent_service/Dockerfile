@@ -15,9 +15,16 @@
 # 같이 봉인하면 매번 2GB 를 다시 굽고 전송하게 된다. EC2 부트스트랩도 같은 전략을 쓴다
 # (user_data.sh.tftpl → `aws s3 sync ${hf_cache_s3_uri} /root/.cache/huggingface/hub/`).
 #
-# 볼륨 채우는 법 (최초 1회 · HF 재다운로드 2GB 회피):
+# 볼륨 채우는 법 (최초 1회 · HF 재다운로드 회피):
+#     docker volume create aitch_hf_cache
 #     docker run --rm -v aitch_hf_cache:/models -v ~/.aws:/root/.aws:ro amazon/aws-cli \
-#       s3 sync s3://aitch-agent-service/hf_cache/ /models/hub/
+#       s3 sync s3://aitch-agent-service/hf_cache/ /models/hub/ --exclude "*model.onnx*"
+#   · `--exclude "*model.onnx*"` — ONNX 런타임용 2.1GB 로 FlagEmbedding 은 쓰지 않는다.
+#     우리가 쓰는 건 같은 스냅샷의 `pytorch_model.bin`(2.1GB). 제외하면 6.9GB → 4.7GB.
+#   · ⚠️ **Git Bash(MSYS)에서는 `MSYS_NO_PATHCONV=1` 을 앞에 붙일 것.** 안 붙이면 `/models`
+#     가 `C:/Program Files/Git/models` 로 치환되어 **볼륨이 아니라 컨테이너 내부에 받고
+#     `--rm` 으로 사라진다**(2026-07-29 실측 — 4.7GB 를 받고도 볼륨이 비어 있었다).
+#     PowerShell·cmd 는 그대로 써도 된다.
 #   비워둬도 동작은 한다 — FlagEmbedding 이 HuggingFace 에서 자동으로 받는다(느릴 뿐).
 # =============================================================================
 
