@@ -84,7 +84,7 @@ if ($r2) {
     if ($r2.mode -eq "injected" -and $r2.pid -eq $pid1) { Log "  -> PASS: persistent world kept (carry-over intact)" }
     else { Log "  -> FAIL: world respawned or mode wrong (carry-over broken)" }
 }
-Start-Sleep -Seconds 15
+Start-Sleep -Seconds 30   # full-stack: allow alert->incident path to land
 Log ""
 
 # --- 6. inject control dir --------------------------------------------------
@@ -136,6 +136,19 @@ if ($pr -and $pr.items) {
 }
 Log ""
 
+# --- 8b. DB-side pipeline counts (full-stack only meaningful) ----------------
+Log "[8b] DB-side counts (docker psql) - alert->incident->approval landed?"
+$q = "SELECT 'incidents='||COUNT(*) FROM incidents UNION ALL SELECT 'incident_alerts='||COUNT(*) FROM incident_alerts UNION ALL SELECT 'wafer_dispositions='||COUNT(*) FROM wafer_dispositions UNION ALL SELECT 'approval_records='||COUNT(*) FROM approval_records;"
+try {
+    docker exec fdc-postgres psql -U fdc_admin -d fdc_platform -t -A -c $q 2>&1 |
+        Where-Object { $_ -ne "" } | ForEach-Object { Log ("  " + $_) }
+    $q2 = "SELECT incident_id||' | '||chamber_id||' | '||COALESCE(status,'-')||' | '||COALESCE(incident_type,'-') FROM incidents ORDER BY created_at DESC LIMIT 3;"
+    Log "  recent incidents:"
+    docker exec fdc-postgres psql -U fdc_admin -d fdc_platform -t -A -c $q2 2>&1 |
+        Where-Object { $_ -ne "" } | ForEach-Object { Log ("    " + $_) }
+} catch { Log ("  ! psql failed: " + $_.Exception.Message) }
+Log ""
+
 # --- 9. stop ----------------------------------------------------------------
 Log "[9] STOP (end the world)"
 $sp = Post-Json "/simulator/stop" @{}
@@ -145,4 +158,4 @@ Log "=== END ==="
 
 $lines | Set-Content -Path $out -Encoding UTF8
 Write-Host ""
-Write-Host "report sav
+Write-Host "report saved: $out"
