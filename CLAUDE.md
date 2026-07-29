@@ -240,6 +240,11 @@ test: SPC 단위 테스트 추가
 - ❌ 발표용 센서명(DC_Bias)을 판정 로직에 하드코딩 → ✅ C코드(sensor_id='C11') 사용, 표시 계층만 변환 (6-4)
 - ❌ 한글 들어간 `.ps1`을 BOM 없는 UTF-8로 저장 → ✅ **UTF-8 with BOM**으로 저장 (Windows PowerShell 5.1은 BOM이 없으면 시스템 ANSI 코드페이지(한국어=cp949)로 읽어 한글이 깨진다. PowerShell 7은 안 깨져서 못 보고 지나치기 쉽다)
 - ❌ torch/임베딩 쓰는 실 LLM 평가 라운드(`run_round.ps1`)를 **백그라운드(detached) 프로세스로 실행** → Windows 앱 제어 정책(WDAC)이 `_C` DLL을 차단해 KB 임베딩이 죽고 근거 0장으로 "성공"해 측정 무효 → ✅ 실측 라운드는 **사용자 인터랙티브 터미널에서 foreground로 실행**한다 (foreground는 torch·FlagEmbedding 정상. 상세 `docs/adr/TSR-0001`)
+- ❌ `json.loads` 성공을 dict로 가정 (`"123"`·`[1,2]`·`null` 전부 유효 JSON) → ✅ 파싱 직후 `isinstance(dict)` 가드. **예외 핸들러 안에서도 `data.get()` 금지** — 핸들러가 다시 예외를 던지면 루프 밖으로 탈출해 프로세스가 죽는다 (6-2)
+- ❌ 영속화 consumer를 자동 offset 커밋으로 운용 → ✅ `enable.auto.commit=False` + 적재 성공 후 커밋. 실패 경로는 커밋하지 않고 `seek` 되감기 (자동 커밋이면 DB 실패분이 조용히 유실)
+- ❌ 누수·계약 가드를 `assert`로 작성 → ✅ 명시적 `raise ValueError` (`python -O` 실행 플래그 하나로 헌법 1-3 방어선이 통째로 사라진다)
+- ❌ NaN/Inf를 그대로 Kafka에 발행 → ✅ 발행 길목에서 유한값 정규화 + `json.dumps(..., allow_nan=False)` (NaN은 표준 JSON이 아니라 대시보드 `JSON.parse`와 DB NOT NULL을 동시에 깨뜨린다)
+- ❌ 분모가 되는 baseline·임계를 검증 없이 사용 → ✅ 산출·로드 양쪽에 캡+경고 (0 분모 → 매 건 예외 → 전량 폴백 = 조용한 기능 정지)
 - ❌ "대시보드가 목업만 나옴" → `frontend/vite.config.js`가 없다고 판단해 재생성 → ✅ 정본은 `vite.config.ts`(react()+tailwindcss() 플러그인 포함, `/api` 프록시 동일). Vite는 설정파일 탐색 시 `.js`를 `.ts`보다 먼저 찾아 로드하므로, `.js`가 존재하면 플러그인 없는 부실 설정이 `.ts`를 조용히 가린다. **2026-07-22 한 번 삭제(5f4e80d)한 뒤 2026-07-24 리허설 중 "유실"로 오판되어 재발** — 증상 발생 시 먼저 `ls frontend/vite.config.*`로 중복 존재부터 확인할 것 (재발 원인은 미상 — 조사 필요, `docs/회의_브리핑_2026-07-24.md` §4-1 참조)
 
 ---

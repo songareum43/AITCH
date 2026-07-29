@@ -160,6 +160,53 @@ def test_call_retries_are_separate_from_parse() -> None:
     assert len(backend.calls) == 2
 
 
+# --- 프롬프트 예산 가드 (400 조기 경고) — 2026-07-28 -----------------------------
+# 사고 3건: 07-21 recipe 18/25 · 07-23 fewshot2 41/41 · 07-28 round9 42/42.
+# 전부 vLLM max_model_len 초과 → 400 인데, 응답에 원인이 없어 "LLM 실패"로만 보였다.
+def test_over_budget_warns_before_call(caplog) -> None:
+    """예산을 넘는 프롬프트면 호출 **전에** 경고한다 — 400 의 원인을 즉시 특정."""
+    import logging
+
+    from agent_service.app.llm import client as C
+
+    long_payload = "가" * 60_000        # ≈27k 토큰(2.2자/토큰) — 어떤 예산도 초과
+    backend = MockBackend([_valid_limit_json()])
+    with caplog.at_level(logging.WARNING, logger=C.__name__):
+        asyncio.run(generate_structured(
+            backend, "role", long_payload, LimitOption, fallback=_fallback
+        ))
+    assert any("프롬프트 예산 초과 추정" in r.message for r in caplog.records)
+
+
+def test_within_budget_does_not_warn(caplog) -> None:
+    """정상 길이엔 경고하지 않는다 — 오탐이 나면 경고가 무시된다."""
+    import logging
+
+    from agent_service.app.llm import client as C
+
+    backend = MockBackend([_valid_limit_json()])
+    with caplog.at_level(logging.WARNING, logger=C.__name__):
+        asyncio.run(generate_structured(backend, "role", "짧은 입력", LimitOption,
+                                        fallback=_fallback))
+    assert not any("예산 초과" in r.message for r in caplog.records)
+
+
+def test_over_budget_call_failure_adds_hint(caplog) -> None:
+    """예산 초과 + 호출만 실패(파싱 시도 0) = 400 의 전형 → fallback 로그에 원인 힌트."""
+    import logging
+
+    from agent_service.app.llm import client as C
+
+    long_payload = "가" * 60_000
+    backend = MockBackend([RuntimeError("400 Bad Request"), RuntimeError("400 Bad Request")])
+    with caplog.at_level(logging.ERROR, logger=C.__name__):
+        rep = asyncio.run(generate_structured(
+            backend, "role", long_payload, LimitOption, fallback=_fallback, call_retries=1
+        ))
+    assert rep.confidence == 0.0                                    # fallback
+    assert any("프롬프트 예산 초과 추정" in r.message for r in caplog.records)
+
+
 def test_fallback_report_shape() -> None:
     """§6 fallback: action 계열 None·confidence 0·escalate_reason 존재."""
     rep = make_fallback_report(LimitOption, _alert())

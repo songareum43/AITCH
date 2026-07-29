@@ -130,27 +130,83 @@ def find_file(name: str, extra_dirs=()) -> Path:
     raise FileNotFoundError(f"'{name}' 을 찾지 못함. 탐색 위치: {[str(d) for d in dirs]}")
 
 
+def _read_json(path):
+    """JSON 읽기 — 파일 핸들을 반드시 닫는다 (`with`, 리뷰 §2-4)."""
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _write_json(obj, path) -> None:
+    """JSON 쓰기 — 버퍼 flush·핸들 종료 보장 (잘린 manifest 방지, 리뷰 §2-4)."""
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, indent=2)
+
+
+def check_feature_contract(lean) -> None:
+    """lean-85 피처 계약 검증 — R2(누수)·R10(floor).
+
+    ⚠️ `assert` 가 아니라 **명시적 예외**다 (리뷰 §2-2). 누수 차단은 헌법 1-3 "PR 즉시 차단"
+    등급 원칙인데, `assert` 는 `python -O` 실행 하나로 통째로 사라진다 — 방어선이 실행
+    플래그에 좌우되면 안 된다.
+
+    Raises:
+        ValueError: 피처 수 불일치 · R10 floor 위반 · R2 식별자 유입.
+    """
+    if len(lean) != 85:
+        raise ValueError(f"lean-85 아님: {len(lean)}")
+    ok, have = floor_ok(lean)
+    if not ok:
+        raise ValueError(f"R10 floor 위반 (필수 5센서 각 ≥1): {have}")
+    banned = {ID_COL, LOT_COL, TARGET_COL, "fold_kf5", "wf_ts", "lot_ts"}
+    leaked = set(lean) & banned
+    if leaked:
+        raise ValueError(f"R2 위반 (헌법 1-3 데이터 누수): 식별자 유입 {leaked}")
+
+
 def load_frozen():
     """동결 스펙 로드: (lean_features 85, xgb_params, n_estimators)."""
-    lean = json.load(open(FROZEN_DIR / "lean85_features.json", encoding="utf-8"))["lean_features"]
-    xgj = json.load(open(FROZEN_DIR / "tuned_params_xgb.json", encoding="utf-8"))
+    lean = _read_json(FROZEN_DIR / "lean85_features.json")["lean_features"]
+    xgj = _read_json(FROZEN_DIR / "tuned_params_xgb.json")
     params, rounds = xgj["params"], int(xgj["n_estimators"])
 
-    assert len(lean) == 85, f"lean-85 아님: {len(lean)}"
-    ok, have = floor_ok(lean)
-    assert ok, f"R10 floor 위반: {have}"
-    banned = {ID_COL, LOT_COL, TARGET_COL, "fold_kf5", "wf_ts", "lot_ts"}
-    assert not (set(lean) & banned), f"R2 위반: 식별자 유입 {set(lean) & banned}"
+    check_feature_contract(lean)          # R2·R10 (명시적 예외 — 리뷰 §2-2)
     return lean, params, rounds
+
+
+# pm_log 파싱 캐시: 경로 → (mtime, size, events). 추론은 wafer 1장마다 build_wafer_table 을
+# 호출하므로, 캐시가 없으면 wafer 마다 디스크를 다시 읽는다 (리뷰 §3-3).
+_PM_CACHE: dict = {}
 
 
 def parse_pm_log(pm_log):
     """pm_log(list | 경로) → 시간순 [(Timestamp, type)]. 요란(loud) PM만 기입하는 규약.
-    레거시 ["2018-12-24"] / 신규 [{"date": ..., "type": ...}] 모두 지원."""
+    레거시 ["2018-12-24"] / 신규 [{"date": ..., "type": ...}] 모두 지원.
+
+    경로로 주면 **mtime+size 기준 캐시**를 쓴다 — 파일이 갱신되면(요란 PM 기입) 자동으로
+    무효화되므로 "최신 pm_log 사용" 규약(README §예측 SOP)은 그대로 유지된다.
+    """
     if isinstance(pm_log, (str, Path)):
-        pm_log = json.load(open(pm_log, encoding="utf-8"))
+        path = Path(pm_log)
+        try:
+            st = path.stat()
+            key = (str(path.resolve()), st.st_mtime_ns, st.st_size)
+        except OSError:                    # stat 실패 → 캐시 없이 정공법
+            key = None
+        if key is not None and key in _PM_CACHE:
+            return list(_PM_CACHE[key])    # 방어적 복사 — 호출자의 in-place 정렬이 캐시를 오염시키지 않게
+        events = _parse_pm_entries(_read_json(path))
+        if key is not None:
+            _PM_CACHE.clear()              # 경로당 최신 1개만 유지 (무한 성장 방지)
+            _PM_CACHE[key] = events
+            return list(events)
+        return events
+    return _parse_pm_entries(pm_log)
+
+
+def _parse_pm_entries(entries):
+    """pm_log 엔트리 리스트 → 시간순 [(Timestamp, type)]."""
     out = []
-    for e in pm_log:
+    for e in entries:
         if isinstance(e, dict):
             out.append((pd.Timestamp(e["date"]), e.get("type", "major")))
         else:
@@ -198,18 +254,20 @@ def _meta_features(raw: pd.DataFrame, pm_log):
     meta[LOT_COL] = wf[LOT_COL].first().to_numpy()          # CV/정렬 메타 — 피처 아님
     meta["hour"] = pd.Series(meta["wf_ts"]).dt.hour
 
+    # 직전 요란 PM 탐색 — searchsorted (구: wafer마다 events 전체 선형 스캔 = O(n_wf × n_ev),
+    # 리뷰 §3-3). events 는 시간 정렬돼 있고 판정식(e <= d)은 side="right" 와 동일하다.
     events = parse_pm_log(pm_log)
-    days, flag = [], []
-    for d in meta["wf_ts"]:
-        past = [e for e in events if e[0] <= d]
-        if past:
-            days.append((d - past[-1][0]).total_seconds() / 86400.0)
-            flag.append(1)
-        else:
-            days.append((d - REF_DATE).total_seconds() / 86400.0)
-            flag.append(0)
-    meta["days_since_last_pm"] = days
-    meta["is_high_regime"] = flag
+    wf_ts = pd.DatetimeIndex(meta["wf_ts"]).values
+    if events:
+        ev = pd.DatetimeIndex([e[0] for e in events]).values
+        idx = np.searchsorted(ev, wf_ts, side="right") - 1
+        has_pm = idx >= 0
+        last_pm = np.where(has_pm, ev[np.clip(idx, 0, None)], REF_DATE.to_datetime64())
+    else:
+        has_pm = np.zeros(len(wf_ts), dtype=bool)
+        last_pm = np.full(len(wf_ts), REF_DATE.to_datetime64())
+    meta["days_since_last_pm"] = (wf_ts - last_pm) / np.timedelta64(1, "D")
+    meta["is_high_regime"] = has_pm.astype(int)
     meta["high_regime_days"] = meta["days_since_last_pm"] * meta["is_high_regime"]
     meta["dslp_x_hour"] = meta["days_since_last_pm"] * meta["hour"]
     meta["hour_x_c33"] = meta["hour"] * meta[C33_COL]
@@ -225,7 +283,8 @@ def build_wafer_table(raw: pd.DataFrame, pm_log, lean) -> pd.DataFrame:
     train(타깃 有)·신규 X(타깃 無) 공용. 인과: 웨이퍼 시점 기지값만 사용."""
     sens_cols, sensors = _lean_sensor_cols(lean)
     missing = [s for s in sensors if s not in raw.columns]
-    assert not missing, f"raw 에 센서 누락: {missing}"
+    if missing:                                   # 명시적 예외 (리뷰 §2-2 — `-O` 무력화 방지)
+        raise ValueError(f"raw 에 센서 누락: {missing}")
 
     fdc = _fdc_aggregate(raw, sensors, sens_cols)
     meta = _meta_features(raw, pm_log)
@@ -236,10 +295,9 @@ def build_wafer_table(raw: pd.DataFrame, pm_log, lean) -> pd.DataFrame:
         tbl = tbl.merge(tgt, on=ID_COL, how="left")
 
     absent = [c for c in lean if c not in tbl.columns]
-    assert not absent, f"lean-85 컬럼 누락: {absent[:5]}"
-    ok, have = floor_ok(lean)
-    assert ok, f"R10 floor 위반: {have}"
-    assert LOT_COL not in lean and ID_COL not in lean, "R2 위반"
+    if absent:
+        raise ValueError(f"lean-85 컬럼 누락: {absent[:5]} (총 {len(absent)}개)")
+    check_feature_contract(lean)                  # R2 누수·R10 floor 재확인 (헌법 1-3)
 
     order = [ID_COL, LOT_COL, "wf_ts"] + lean + ([TARGET_COL] if TARGET_COL in tbl.columns else [])
     return tbl[order].reset_index(drop=True)
@@ -256,22 +314,34 @@ def make_model(params, rounds) -> xgb.XGBRegressor:
 
 
 def fit_lean85(table: pd.DataFrame, lean, params, rounds) -> xgb.XGBRegressor:
-    assert TARGET_COL in table.columns, "학습에는 C65 필요"
+    """lean-85 학습 (동결 파라미터). 타깃(C65) 없는 테이블은 명시적 예외."""
+    if TARGET_COL not in table.columns:
+        raise ValueError(f"학습에는 타깃 {TARGET_COL} 컬럼이 필요합니다")
     m = table[TARGET_COL].notna()
     model = make_model(params, rounds)
     model.fit(table.loc[m, lean], table.loc[m, TARGET_COL].to_numpy(float))
     return model
 
 
+def low_confidence_flags(table: pd.DataFrame) -> pd.Series:
+    """레짐-온셋 `low_confidence` 판정 (단일 소스).
+
+    1 = 요란 PM 후 ONSET_DAYS 이내. B2′ 실증상 이 구간은 어떤 모델도 오차가 급증한다
+    (온셋 주 RMSE 147/113/109) — 예측은 참고용으로만 쓴다.
+
+    `predict_lean85` 와 실시간 consumer(`Lean85Predictor.predict_wafer`)가 이 함수를
+    공유한다 — consumer 는 SHAP 기여도로 예측값을 얻어 `predict()` 를 호출하지 않으므로
+    (리뷰 §3-2), 판정식이 두 벌로 갈라지지 않게 여기로 뽑았다.
+    """
+    return ((table["is_high_regime"] == 1) &
+            (table["days_since_last_pm"] <= ONSET_DAYS)).astype(int)
+
+
 def predict_lean85(model, table: pd.DataFrame, lean) -> pd.DataFrame:
-    """예측 + 레짐-온셋 low_confidence 플래그.
-    low_confidence=1: 요란 PM 후 ONSET_DAYS 이내 — B2′ 실증상 어떤 모델도 오차 급증
-    (온셋 주 RMSE 147/113/109). 이 구간 예측은 참고용으로만."""
+    """예측 + 레짐-온셋 low_confidence 플래그 (판정식은 `low_confidence_flags`)."""
     pred = model.predict(table[lean])
-    low = ((table["is_high_regime"] == 1) &
-           (table["days_since_last_pm"] <= ONSET_DAYS)).astype(int)
     return pd.DataFrame({ID_COL: table[ID_COL], "pred_C65": pred,
-                         "low_confidence": low.to_numpy()})
+                         "low_confidence": low_confidence_flags(table).to_numpy()})
 
 
 def evaluate_rmse(model, table: pd.DataFrame, lean):
@@ -300,12 +370,19 @@ def _default_store_dir() -> Path:
 
 
 def retrain(raw_all: pd.DataFrame, pm_log, out_dir=None, tag: str | None = None,
-            lean=None, params=None, rounds=None):
+            lean=None, params=None, rounds=None, return_table: bool = False):
     """누적 raw 전체 + 최신 pm_log 로 lean-85 재적합 후 버전 저장.
 
     저장 위치: out_dir=None → config canonical(`models/c65_predictor/v2_lean85`, 4-1).
       명시적 상대경로(예: 노트북 "models")는 PKG_DIR 스크래치 유지(재현 실험용).
-    반환: (버전 폴더 Path, 학습된 모델, manifest dict)
+
+    Args:
+        return_table: True 면 빌드한 웨이퍼 테이블을 함께 반환한다. 수용검사(`--acceptance`)
+            처럼 같은 raw 로 다시 `build_wafer_table` 을 부르는 호출자가 **누적 raw 전체
+            집계를 두 번** 하지 않게 하려는 것 (리뷰 §3-4). 기본 False = 기존 3-튜플 유지
+            (노트북 등 기존 호출부 호환).
+
+    반환: (버전 폴더 Path, 학습된 모델, manifest dict) — `return_table=True` 면 + table
     산출: lean85_model.json (XGB 네이티브 포맷) + manifest.json (재현 메타)
     """
     if lean is None:
@@ -344,16 +421,16 @@ def retrain(raw_all: pd.DataFrame, pm_log, out_dir=None, tag: str | None = None,
                       "lot_cv_seed_mean": 66.956,
                       "note": "시간축 수치만 현업 인용 (REPORT_01 §5)"},
     }
-    json.dump(manifest, open(vdir / "manifest.json", "w", encoding="utf-8"),
-              ensure_ascii=False, indent=2)
-    return vdir, model, manifest
+    _write_json(manifest, vdir / "manifest.json")      # with-open (리뷰 §2-4)
+    return (vdir, model, manifest, table) if return_table else (vdir, model, manifest)
 
 
 def load_model(version_dir) -> tuple[xgb.XGBRegressor, dict]:
+    """버전 폴더 → (XGB 모델, manifest). 네이티브 json 로더 (헌법 3-3)."""
     vdir = Path(version_dir)
     model = xgb.XGBRegressor()
     model.load_model(str(vdir / "lean85_model.json"))
-    manifest = json.load(open(vdir / "manifest.json", encoding="utf-8"))
+    manifest = _read_json(vdir / "manifest.json")
     return model, manifest
 
 
@@ -436,6 +513,11 @@ def walkforward_acceptance(table: pd.DataFrame, lean, params, rounds,
                         str(T)[:10], int(te.sum()), int(tr.sum()), r)
         T += H
 
+    if not ys:                                   # 진단 가능한 예외 (리뷰 §2-3)
+        raise ValueError(
+            f"유효 fold 0개 — 데이터 기간이 짧거나 min_test({min_test})가 큽니다. "
+            f"(기간 {t0.date()}~{end.date()}, init_weeks={init_weeks}, h_days={h_days}, "
+            f"n_wafers={len(df)})")
     pooled = _rmse(np.concatenate(ys), np.concatenate(ps))
     out = {"pooled_rmse": round(pooled, 3), "R2_honest": r2_honest(pooled),
            "n_folds": len(folds), "folds": folds,

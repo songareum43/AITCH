@@ -47,8 +47,10 @@ def test_exactly_one_broken_and_it_fails() -> None:
 
 
 def test_fixture_total_count() -> None:
-    """fixtures는 30건이어야 한다 (DoD)."""
-    assert len(ALL) == 46  # BANDS 6→10 확장 (2026-07-21) — 코어 40 + 엣지 6
+    """fixtures 총 건수 — 생성기(generate_fixtures) 와 어긋나면 stale 픽스처를 의심한다."""
+    # 코어 40(trigger 4 × band 10) + 엣지 7. BANDS 6→10 확장(2026-07-21),
+    # 엣지 6→7: temp_drift 추가(2026-07-26 온도 가변 축 — 신규 경로 커버리지).
+    assert len(ALL) == 47
 
 
 # --- 게이트(B7=31) 분기 --------------------------------------------------------

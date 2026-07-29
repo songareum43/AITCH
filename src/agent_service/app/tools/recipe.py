@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 name = "recipe"
 
 # --- few-shot 정답 사례 (라이브러리 §1 — 문서가 단일 소스, 개정 시 문서 먼저) --------
-# 대조쌍: 조정 가능한 손잡이(knob_map 등재)면 튜닝안을 내고, 원인이 레짐 신호(C12·C17)면 물러선다.
+# 대조쌍: 조정 가능한 손잡이(knob_map 등재)면 튜닝안을 내고, 원인이 레짐 신호(C12)면 물러선다.
 # 한 방향만 넣으면 쏠린다(maintenance few-shot 과 같은 취지 — TSR/학습노트). 값은 학습용 가공치.
 FEWSHOT_EXAMPLES = """
 [학습 예시 — 판단 보정] 아래는 "입력 상황 → 올바른 리포트"다. 수치를 베끼지 말고 **언제 튜닝안을 내고 언제 물러서는지**를 배워라.
@@ -37,11 +37,15 @@ FEWSHOT_EXAMPLES = """
 입력 요지: SHAP 상위 C15(가스 측정) · knob_map 가스 축 knob_param=C4/C5 · tuning delta_pct=-2.0(D6 ±3% 이내) · process_shift 신호
 올바른 출력: {"parameter_id":"C4","value_proposed":39.2,"delta_pct":-2.0,"hypothesis":"process_condition_shift","rationale":"① N3 추세가 가스 계열에서 시작 [SPC] ② SHAP 상위 축=가스 → knob_map 손잡이 C4 [KB] ③ 유사 사례 소폭 튜닝으로 개선 [CASE]","escalate_reason":null,"confidence":0.78}
 
-# 예시 B — 원인이 레짐 신호(C12·C17) → 물러섬(손잡이 아님)
-입력 요지: SHAP 상위 C12/C17(레짐·측정/상태값) · knob_map 어느 축 knob_param 에도 없음 · 압력 축은 knob_param='미확정'
-올바른 출력: {"parameter_id":null,"value_proposed":null,"delta_pct":null,"hypothesis":"regime_signal","rationale":"① 원인 후보 상위가 C12·C17 — 조정 손잡이가 아니라 레짐(챔버 상태) 신호 [SPC] ② knob_map 어느 축에도 등재 안 됨 — 튜닝 대상 없음 [KB] ③ 이건 손잡이로 되돌릴 문제가 아니다","escalate_reason":"레짐 신호(C12·C17) — 레시피 튜닝 대상 아님. 상태 점검/에스컬레이션.","confidence":0.35}
+# 예시 B — 원인이 레짐 신호(C12) → 물러섬(손잡이 아님)
+입력 요지: SHAP 상위 C12(Vdc 연동 기준값 = 레짐 도장) · knob_map 어느 축 knob_param 에도 없음 · 압력 축은 knob_param='미확정'
+올바른 출력: {"parameter_id":null,"value_proposed":null,"delta_pct":null,"hypothesis":"regime_signal","rationale":"① 원인 후보 상위가 C12 — 조정 손잡이가 아니라 레짐(챔버 상태) 신호 [SPC] ② knob_map 어느 축에도 등재 안 됨 — 튜닝 대상 없음 [KB] ③ 이건 손잡이로 되돌릴 문제가 아니다","escalate_reason":"레짐 신호(C12) — 레시피 튜닝 대상 아님. 상태 점검/에스컬레이션.","confidence":0.35}
 
-⚠️ 핵심: "knob_param 에 없다"만으로 레짐이라 단정하지 말 것(측정 센서는 원래 knob_param 에 없다). 하지만 원인 후보 **상위가 레짐(C12·C17)·온도·압력뿐**이면 튜닝안을 내지 말고 물러선다.
+# 예시 C — 온도 축 완만 드리프트 → 목표 지정형 튜닝안 (2026-07-26 멘토 확정: 온도는 레짐이 아니라 가변 축)
+입력 요지: SHAP 상위 C17(척 온도 실측) · rule_id=N3 추세(급변 없음) · C12 미동반 · knob_map 온도 축 knob_param='temp_target' · tuning delta_pct=-1.2
+올바른 출력: {"parameter_id":"temp_target","value_proposed":58.2,"delta_pct":-1.2,"hypothesis":"process_condition_shift","rationale":"① N3 추세만·급변 없음 — 이벤트가 아니라 이동 [SPC] ② SHAP 상위 C17 → 온도 축, 손잡이는 temp_target(목표 지정형) [KB] ③ 유사 사례에서 목표 온도 소폭 하향으로 개선 [CASE]","escalate_reason":null,"confidence":0.7}
+
+⚠️ 핵심: "knob_param 에 없다"만으로 레짐이라 단정하지 말 것(측정 센서는 원래 knob_param 에 없다). 하지만 원인 후보 **상위가 레짐(C12)·압력뿐**이면 튜닝안을 내지 말고 물러선다.
 """
 
 # --- 역할 프롬프트 (라이브러리 §1 — 문서가 단일 소스, 개정 시 문서 먼저) ------------
@@ -68,9 +72,17 @@ SYSTEM_PROMPT = (
       예: SHAP이 C15·C16(가스 측정)이면 가스 축 → 손잡이는 그 축의 knob_param(C4·C5·C48).
           SHAP이 C31(RF 측정)이면 플라즈마 축 → 손잡이는 C1(RF_Power_Set).
    ② 그 축의 knob_param에서 조정할 파라미터를 고르고, parameter_id에는 **setpoint C코드**를 쓴다(측정 C코드 아님).
-   ※ 어느 축의 related_sensors에도 없거나 그 축 knob_param이 '미확정'이면(예: C12·C17 레짐, 압력 축)
+   ※ 어느 축의 related_sensors에도 없거나 그 축 knob_param이 '미확정'이면(예: C12 레짐 도장, 압력 축)
      튜닝안을 만들지 않는다 — 레짐 신호로 명시하고 hypothesis를 regime_signal로 준다.
      "knob_param 목록에 SHAP 센서가 없다"는 것만으로 레짐이라 단정하지 말 것 — 측정 센서는 원래 거기 없다.
+4-1. **온도 축은 손잡이가 있다** (2026-07-26 멘토 확정 — "온도는 레짐이 아니라 가변 축").
+   C17(척/히터 온도)은 그 축의 **측정 센서**이고, 조정 손잡이는 knob_map 온도 축의 `temp_target`
+   (목표 지정형·BL8 — C코드가 아니라 이름이다). SHAP 상위가 C17이면 parameter_id에 "temp_target"을
+   쓴다(C17을 그대로 쓰지 않는다). C17을 레짐이라는 이유로 물러서지 마라.
+   ※ 단 다음이면 온도여도 튜닝안을 내지 않는다 — 손잡이로 되돌릴 문제가 아니다:
+     ⓐ 급변: violations에 rule_id=N1 또는 severity=CRITICAL이 있다 (장비 이상 가능 — 정비/에스컬 소관)
+     ⓑ C12 동반: violations·shap_top3에 C12가 함께 있다 (레짐 도장이 찍힘 — 챔버 상태가 바뀐 것)
+   두 경우 escalate_reason에 그 사유를 쓴다.
 5. 이 레시피 튜닝은 "크기를 한 번에 맞추는 시스템"이 아니라 보수 스텝→검증→재조정 루프다(F16). expected_effect에 "1스텝 기대 효과"로 서술하고 단정하지 않는다.
 6. tuning 이 null 이면 튜닝 수치를 창작하지 말고 hypothesis=insufficient_evidence + escalate_reason 에 사유를 쓴다.
 """
@@ -225,20 +237,34 @@ def enforce_delta_guard(report: RecipeOption, max_pct: float) -> RecipeOption:
 
 
 # --- 2단계: 손잡이 가드 — 튜닝 대상이 진짜 조정 가능한 손잡이인지 검문 (규칙4, 헌법 1-1) ----
-# LLM 이 낸 parameter_id 가 knob_map 의 실제 손잡이 C코드에 없으면 강등한다(=레짐 신호).
+# LLM 이 낸 parameter_id 가 knob_map 의 실제 손잡이에 없으면 강등한다(=레짐 신호).
 # **화이트리스트 방식**: 데이터 종류를 완전히 파악하지 못해 "확실한 손잡이"만 knob_map 에
-#   등재했으므로(현 C1·C4·C5·C48·C41), 목록에 없는 센서는 전부 튜닝 불가로 막는다 —
+#   등재했으므로(현 C1·C4·C5·C48·C41 + temp_target), 목록에 없는 센서는 전부 튜닝 불가로 막는다 —
 #   측정값(C17)·상태값(C12)·미등록·존재안함(C99)까지 다 걸러 안전측으로 판정한다.
 #   knob_map 확장(데이터 파악 진전) 시 허용 집합이 자동으로 넓어진다(별도 코드 수정 불요).
 _C_CODE_RE = re.compile(r"C\d+")
 
+# 명명 손잡이(C코드가 없는 정식 손잡이) 화이트리스트. temp 축은 setpoint 컬럼이 데이터 수집
+# 밖이라 C코드가 없지만, BL8(목표 지정형, 2026-07-11 PM 확정)으로 temp_target 을 조작한다
+# (recipe_applier.TEMP_TARGET_PARAM). C코드만 뽑으면 이게 걸러져 온도가 강등되므로 명시 등재.
+# ⚠️ **화이트리스트 정신 유지**: 여기 든 정확한 문자열만 통과. '미확정'·'temp_setpoint'(옛 이름)·
+#   오타는 여전히 막힌다. 새 명명 손잡이가 확정되면 이 집합에 추가한다.
+# ※ "언제 그 출구로 보내나"(C17 → 온도 튜닝 vs 레짐 에스컬)는 2026-07-26 멘토 확정으로 해소 —
+#   "온도는 레짐이 아니라 가변 축". 기본 경로 = 튜닝이고, 물러서는 예외는 아래 온도 패턴 가드가 강제한다.
+TEMP_KNOB = "temp_target"
+_NAMED_KNOBS = frozenset({TEMP_KNOB})
+# 온도 축의 **측정 센서**(히터/척 온도). 손잡이가 아니라 결과가 찍히는 모니터 채널이다 —
+# parameter_id 로 쓰는 것은 금지(§0). Supervisor 의 레짐 도장 가드가 "위반 센서가 이것인가"를
+# 판단할 때 재사용한다(같은 개념을 두 곳에 따로 구현하면 갈라진다 — 라운드 10 비대칭의 교훈).
+TEMP_MONITOR_SENSOR = "C17"
+
 
 def allowed_knobs(knob_map: list[dict[str, Any]] | None) -> set[str]:
-    """knob_map 카드들의 knob_param 에서 실제 손잡이 C코드만 추출한 집합.
+    """knob_map 카드들의 knob_param 에서 실제 손잡이(C코드 + 명명 손잡이)를 추출한 집합.
 
-    knob_param 은 형태가 섞여 있다: 'step_time(C41)' · ['C4(...)', 'C5(...)'] · '미확정' · 'temp_setpoint'.
-    여기서 C코드 패턴(C\\d+)만 뽑는다 → '미확정'·'temp_setpoint'(C코드 없음)는 자연히 제외되어
-    그 축 센서는 손잡이 집합에 안 들어간다(=튜닝 불가). knob_map 이 None/빈 값이면 빈 집합.
+    knob_param 은 형태가 섞여 있다: 'step_time(C41)' · ['C4(...)', 'C5(...)'] · '미확정' · 'temp_target'.
+    C코드 패턴(C\\d+)을 뽑고, 문자열 전체가 명명 손잡이 화이트리스트(_NAMED_KNOBS)면 그 이름도
+    더한다 → '미확정'·'temp_setpoint'(옛 이름)은 어느 쪽에도 안 걸려 제외(=튜닝 불가). None/빈 값이면 빈 집합.
     """
     knobs: set[str] = set()
     for card in knob_map or []:
@@ -247,6 +273,8 @@ def allowed_knobs(knob_map: list[dict[str, Any]] | None) -> set[str]:
         for item in items:
             if isinstance(item, str):
                 knobs.update(_C_CODE_RE.findall(item))
+                if item.strip() in _NAMED_KNOBS:
+                    knobs.add(item.strip())
     return knobs
 
 
@@ -283,6 +311,78 @@ def enforce_knob_guard(
     })
 
 
+# --- 2단계: 온도 패턴 가드 — 온도 손잡이는 "추세"에만 열린다 (규칙4-1, 헌법 1-1) -----------
+# 2026-07-26 멘토 확정으로 온도는 레짐이 아니라 가변 축이 됐다(기본 경로 = temp_target 튜닝).
+# 다만 **온도가 급변으로 뛴 것**은 손잡이로 되돌릴 문제가 아니다 — 히터/척 냉각 계통 이상일 수
+# 있고, 거기에 목표값 튜닝안을 얹으면 장비 이상을 손잡이로 덮는다(불가역 오답의 전형).
+# 판정은 센서 신원이 아니라 **패턴**으로 가른다(§0 2026-07-22 원칙)는 것을 온도에 그대로 적용한 것.
+# ※ 이 가드는 프롬프트 규칙4-1의 사후 검문이다 — "판정은 코드, 서술은 LLM"(2026-07-24 PM 승인).
+_SHIFT_RULE_ID = "N1"          # 급변 룰 — 관리선 밖 단발 (추세 룰 N2·N3·N5 와 대비)
+_SHIFT_SEVERITY = "CRITICAL"   # 급변 심각도
+_REGIME_STAMP_SENSOR = "C12"   # Vdc 연동 기준값 = 레짐 도장 (손잡이 절대 금지 — 7/10 확정)
+
+
+def has_shift(alert: AlertModel) -> bool:
+    """급변(shift) 위반이 하나라도 있나 — N1 또는 CRITICAL. 없으면 추세(drift)로 본다."""
+    return any(
+        v.rule_id == _SHIFT_RULE_ID or v.severity == _SHIFT_SEVERITY
+        for v in alert.violations
+    )
+
+
+def has_regime_stamp(alert: AlertModel) -> bool:
+    """레짐 도장(C12)이 위반·SHAP 상위·spc_flags 어디에든 함께 찍혔나."""
+    if any(v.sensor == _REGIME_STAMP_SENSOR for v in alert.violations):
+        return True
+    pc = alert.prediction_context
+    if _REGIME_STAMP_SENSOR in pc.shap_top3:
+        return True
+    return any(f.sensor == _REGIME_STAMP_SENSOR for f in pc.spc_flags)
+
+
+def enforce_temp_pattern_guard(report: RecipeOption, alert: AlertModel) -> RecipeOption:
+    """온도 손잡이(temp_target) 튜닝안을 급변·레짐 도장 동반 시 강등한다.
+
+    온도 손잡이가 아닌 튜닝안(가스·파워·시간)이나 튜닝안 없음은 그대로 통과 — 이 가드는
+    temp_target 한 축만 본다. 강등 시 hypothesis 처리가 두 갈래인 이유:
+      · C12 동반 → `regime_signal`. 레짐 도장이 실제로 찍혔으므로 원인 가설을 바꾸는 게 정확하다.
+      · 급변 → hypothesis 를 손대지 않는다. "급변이다"는 적용 가능 여부 판정이지 원인 가설이
+        아니고(급변의 원인은 Supervisor 급변 관문이 TTTM 갭으로 가른다 — 헌법 1-4),
+        여기서 regime_signal 을 찍으면 트리를 ④로 밀어 ①(정비)을 가린다. delta 가드와 같은 취지.
+    """
+    if report.parameter_id != TEMP_KNOB:
+        return report  # 온도 손잡이 건이 아님 — 통과
+
+    if has_regime_stamp(alert):
+        reason = (
+            f"레짐 도장({_REGIME_STAMP_SENSOR}) 동반 — 챔버 상태가 바뀐 신호다. "
+            "온도 손잡이로 되돌릴 문제가 아님 → 상태 점검/에스컬레이션."
+        )
+        update: dict[str, Any] = {"hypothesis": "regime_signal"}
+    elif has_shift(alert):
+        reason = (
+            f"급변 위반({_SHIFT_RULE_ID}/{_SHIFT_SEVERITY}) 동반 — 온도가 이동이 아니라 튄 것. "
+            "장비 이상(히터·척 냉각 계통) 가능성이 있어 목표값 튜닝으로 덮지 않는다 → 정비/에스컬레이션 판정 대상."
+        )
+        update = {}
+    else:
+        return report  # 급변 없음 + C12 없음 = 추세성 온도 드리프트 — 튜닝안 통과 (기본 경로)
+
+    merged = reason if not report.escalate_reason else f"{report.escalate_reason} / {reason}"
+    logger.warning(
+        "온도 패턴 가드 강등: report=%s (급변=%s, C12동반=%s) — temp_target 튜닝안 제거",
+        report.report_id, has_shift(alert), has_regime_stamp(alert),
+    )
+    return report.model_copy(update={
+        "parameter_id": None,
+        "value_proposed": None,
+        "delta_pct": None,
+        "expected_effect": None,
+        "escalate_reason": merged,
+        **update,
+    })
+
+
 # --- 2단계: 숫자 가드 — LLM 이 tuning 수치를 창작·변조하지 않았는지 검문 (규칙1·6, 헌법 1-1) ---
 # 수치의 유일한 소스는 B(tuning)다. LLM 은 인용만 해야 하는데 두 가지로 어길 수 있다:
 #   ③ 창작: tuning=None(B가 값 없음)인데 value_proposed 를 지어냄 → 통째로 무효화·에스컬레이션.
@@ -291,9 +391,12 @@ def enforce_knob_guard(
 def enforce_number_guard(
     report: RecipeOption, tuning: dict[str, Any] | None
 ) -> RecipeOption:
-    """LLM 이 tuning 수치를 창작(③)·변조(④)하지 않았는지 검문한다.
+    """LLM 이 tuning 수치를 창작(③)·변조(④)하지 않았는지, 목표 지정형에 필요한 값이
+    빠지지 않았는지(⑤) 검문한다.
 
     ③ tuning 이 None/빈값인데 report 에 value_proposed 가 있으면 창작 → 수치 무효화 + 에스컬레이션.
+    ⑤ 목표 지정형 손잡이(temp_target·BL8)인데 value_current 가 없으면 → tuning 값으로 채우고,
+       tuning 에도 없으면 강등. **④보다 먼저** 본다 — ④는 교정 후 즉시 반환하므로 뒤에 두면 건너뛴다.
     ④ tuning 값과 report 의 value_proposed/delta_pct 가 다르면 변조 → B 값으로 교정(경고).
     report 에 튜닝 수치가 없으면(이미 강등됨 등) 검사할 게 없어 통과.
     """
@@ -317,6 +420,33 @@ def enforce_number_guard(
             "value_proposed": None, "delta_pct": None, "expected_effect": None,
             "escalate_reason": merged,
         })
+
+    # ⑤ 목표 지정형(BL8) 필수값: temp_target 은 delta 가 아니라 value_current→value_proposed 로
+    #   운전점을 옮긴다. 시뮬(`recipe_applier.py:100`)이 target 모드에서 **두 값을 모두** 요구하고
+    #   없으면 **조용히 스킵**한다 — 승인까지 통과한 뒤 아무 일도 일어나지 않는 게 최악이라
+    #   승인 큐 앞에서 막는다. tuning 이 value_current 를 주므로 우선 채우고(교정), 그마저 없으면 강등.
+    if report.parameter_id == TEMP_KNOB and report.value_current is None:
+        tc = (tuning or {}).get("value_current")
+        if tc is not None:
+            logger.warning(
+                "숫자 가드(목표 지정형 보정): report=%s value_current 누락 → tuning 값 %s 로 채움",
+                report.report_id, tc,
+            )
+            report = report.model_copy(update={"value_current": tc})
+        else:
+            reason = (
+                f"목표 지정형 손잡이({TEMP_KNOB})인데 value_current(현 정착 레벨)가 없음 — "
+                "시뮬레이터 target 모드가 스킵한다(BL8). 값 무효화·에스컬레이션."
+            )
+            merged = reason if not report.escalate_reason else f"{report.escalate_reason} / {reason}"
+            logger.warning(
+                "숫자 가드(목표 지정형) 강등: report=%s value_current 없음 (tuning 에도 없음)",
+                report.report_id,
+            )
+            return report.model_copy(update={
+                "value_proposed": None, "delta_pct": None, "expected_effect": None,
+                "escalate_reason": merged,
+            })
 
     # ④ 변조: 정답지와 다른 값 → B 값으로 교정(근거 서술은 유지, 숫자만 정정)
     if report.value_proposed != tv or report.delta_pct != td:
@@ -376,13 +506,17 @@ async def run(
     # 네이밍 규칙(6-4)·결정성은 우리 소관이므로 무조건 덮어쓴다.
     report = report.model_copy(update={"report_id": make_report_id(RCP_PREFIX, alert)})
 
-    # 2단계: 코드 강제 가드 3종 (LLM 이 규칙을 어겨도 위험한 튜닝안은 승인 큐로 못 간다, 헌법 1-1).
-    # 순서 = 숫자 → 손잡이 → delta:
+    # 2단계: 코드 강제 가드 4종 (LLM 이 규칙을 어겨도 위험한 튜닝안은 승인 큐로 못 간다, 헌법 1-1).
+    # 순서 = 숫자 → 손잡이 → 온도패턴 → delta:
     #   ① 숫자 가드(규칙1·6): tuning 수치 창작·변조를 먼저 정정 — 이후 가드가 정답 정렬된 값을 본다.
+    #      목표 지정형(temp_target)의 value_current 누락도 여기서 채우거나 강등한다(BL8·⑤).
     #   ② 손잡이 가드(규칙4): 손잡이가 아니면 delta 를 볼 필요도 없이 레짐으로 강등.
-    #   ③ delta 가드(규칙2): 손잡이는 맞되 변화폭이 상한(D6) 초과면 에스컬레이션.
+    #   ③ 온도 패턴 가드(규칙4-1): 손잡이는 맞되(temp_target) 급변·C12 동반이면 강등.
+    #      ②의 뒤여야 한다 — ②를 통과해 "진짜 온도 손잡이"로 확정된 건만 패턴을 따진다.
+    #   ④ delta 가드(규칙2): 손잡이는 맞되 변화폭이 상한(D6) 초과면 에스컬레이션.
     report = enforce_number_guard(report, tuning)
     report = enforce_knob_guard(report, knob_map)
+    report = enforce_temp_pattern_guard(report, alert)
     report = enforce_delta_guard(report, float(settings.require("agent.recipe_delta_max_pct")))
 
     logger.debug(
