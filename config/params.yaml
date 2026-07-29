@@ -101,6 +101,11 @@ ct:
     reset_on: loud_pm_verdict           # C8 요란 판정 PM에서만 bias=0 리셋, 소정비·조용 PM은 bias 연속 (신규 결정 5)
                                         #    ※ 구 placeholder 'reset_on_pm: bool'은 全PM 리셋 의미 — 신규 결정 5와 모순이라 키 교체
     min_labels_for_auto: 50             # 자동 적용 최소 표본 (SE≈σ/√50≈10.7 — 사이클_정의 §4). ✅ 회의 확정 (2026-07-11, C3478와 함께)
+  # --- CT²(AE) 자동 생성 (2026-07-29 — 헌법 3-3 ② 개정안 + CT2_배선_설계_v1. 개정 승인 전 발동 금지) ---
+  ct2_auto_generate: false              # 자동 생성 스위치 — 개정 승인 + 챔버 스코프 선결 + AE 재보정 착지 후 true
+  ct2_min_train_wafers: 1000            # 최소 표본 게이트 (원 학습 VAL ~980 실증 하한 — 설계 D5·D7)
+  ct2_require_converged: true           # converged=False(미수렴 폴백) 생성 금지 — limit_corrections.settle_converged 조회 (D8)
+  ct2_exclude_violation_wafers: true    # 소급 필터 (firm 한계 소급 재평가 — D6, scripts/ct2_assemble_trainset.py)
 
 # --- C-2. lean-85 C65 예측 모델 (A 김민지) — handoff v1.0 이관 (2026-07-20, PR① 정합화, 헌법 6-4) ---
 # 값은 handoff 동결 스펙과 동일(Phase 0 재현성). lean85_pipeline._load_lean85_config() 폴백 기본값과 일치.
