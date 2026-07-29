@@ -252,6 +252,7 @@ Dashboard(GW): consumer-group-dashboard-raw → fdc.raw  (읽기 전용 링버�
 
 - 전이 규칙 = **`finalize_dispositions`**: 행 있으면(잠정 선행) **UPDATE**, 없으면(비-B9 경로 — N3 추세 incident의 처분 등) 확정 상태로 **INSERT**. 멱등(같은 확정값 재기입 무해 — resume 재시도 안전). **두 작성자가 같은 컬럼을 경쟁하지 않는다** — grouper는 `hold_reason`만, 승인은 `recommendation_basis`만.
 - SCRAP/RELEASE **확정은 항상 사람**(승인 게이트 경유 — 헌법 1-1). 잠정 HOLD는 물리 조치가 아닌 보호 기록. DB 스키마 무변경(테이블 이미 wafer당 1행 grain).
+- **표시 규약 (C 소비자 리뷰 확인 2 — PM 채택 2026-07-29)**: 잠정/확정은 `decided_at IS NULL`로 구분한다. 잠정 행의 `system_recommendation`은 "STEP 4 **후보** 마커"지 판정이 아니다 — 최종 판정은 예측값 비교(STEP 2)를 거쳐 갈릴 수 있다(예: predicted_c65 ≤ 임계면 RELEASE). 표시 계층(S6)은 미확정 행을 **후보 표기**(예: 'SCRAP 후보' + 잠정 배지)로 렌더한다.
 
 ## 5. 🔧 [C 통합 Agent → Supervisor 노드] 병렬 리포트 3종 *(v4.5 / 2026-07-16 슬림화 — 스키마 정본 일원화, C 요청)*
 
@@ -291,14 +292,14 @@ Dashboard(GW): consumer-group-dashboard-raw → fdc.raw  (읽기 전용 링버�
       {"wafer_id": "C64_995",  "recommendation": "RELEASE", "predicted_c65": 701.3,
        "reason": "predicted_c65 701.3 ≤ B9 임계 1572 — 품질 근거 없음"},
       {"wafer_id": "C64_1001", "recommendation": "SCRAP", "predicted_c65": 1650.0, "anomaly_score": 0.83,
-       "reason": "predicted_c65 1650 > B9 임계 1572 · anomaly 0.83 동반 — 이중 확인 충족(1장 spot)"}
+       "reason": "predicted_c65 1650 > B9 임계 1572 · anomaly 0.83 ≥ 임계 0.5 동반 — 이중 확인 충족(1장 spot)"}
     ]
   },
   "approval_status": "PENDING"
 }
 ```
 
-> **`per_wafer` (2026-07-28 등재 — C 요청·PM 승인, 헌법 2-2 추가만·기존 3필드 불변)**: wafer별 개별 판정 목록 — 판정 트리(기획서 §4-3 정본) STEP 3·4가 "초과 **장수**"로 갈리므로 장별 판정이 구조적으로 필요 (crazy 1장=스크랩 / 여러 장=R2R). **top-level `recommendation`은 `per_wafer` 중 최중 판정(SCRAP>HOLD>RELEASE)을 코드가 파생**한 요약(파생 주체 = C `apply_disposition` 한 곳 — 어긋남 방지)이고, `per_wafer[].reason`은 **코드가 조립하는 정형 문구**(수치 인용 — 감사 추적, LLM 무관). top-level `reason`만 LLM 서술. 승인 시 게이트가 `per_wafer`를 순회해 처분 행을 **잠정→확정 전이**한다 (§4-B 상태 전이 모델 — wafer당 1행, DB 스키마 무변경). `predicted_c65`·`anomaly_score`는 대응 컬럼 없이 정형 문구에 인용(집계 쿼리 필요 시 ALTER는 3-2 허용 범위, 현 범위 밖). 미지원 소비자는 무시 가능(default `[]`).
+> **`per_wafer` (2026-07-28 등재 — C 요청·PM 승인, 헌법 2-2 추가만·기존 3필드 불변)**: wafer별 개별 판정 목록 — 판정 트리(기획서 §4-3 정본) STEP 3·4가 "초과 **장수**"로 갈리므로 장별 판정이 구조적으로 필요 (crazy 1장=스크랩 / 여러 장=R2R). **top-level `recommendation`은 `per_wafer` 중 최중 판정(SCRAP>HOLD>RELEASE)을 코드가 파생**한 요약(파생 주체 = C `apply_disposition` 한 곳 — 어긋남 방지)이고, `per_wafer[].reason`은 **코드가 조립하는 정형 문구**(수치 인용 — 감사 추적, LLM 무관). top-level `reason`만 LLM 서술. 승인 시 게이트가 `per_wafer`를 순회해 처분 행을 **잠정→확정 전이**한다 (§4-B 상태 전이 모델 — wafer당 1행, DB 스키마 무변경). `predicted_c65`·`anomaly_score`는 대응 컬럼 없이 정형 문구에 인용(집계 쿼리 필요 시 ALTER는 3-2 허용 범위, 현 범위 밖). 미지원 소비자는 무시 가능(default `[]`). **정형 문구 규약 (C 소비자 리뷰 2026-07-29 반영)**: SCRAP reason **형식**은 계약 고정 — `predicted_c65 {값} > B9 임계 {P99} · anomaly {값} ≥ 임계 {anomaly_score_min} 동반 — 이중 확인 충족(1장 spot)`. **임계 숫자는 config 현행값 인용**(계약이 숫자를 고정하지 않음 — 코드가 조립 시 반영). anomaly '동반'은 값 유무가 아니라 **임계 비교**다 — 유무 판정이면 anomaly 0.01(정상)도 동반이 되어 SCRAP 과잉 발동 (C 지적 승인).
 
 - 승인 액션: `POST /incidents/{id}/decision` `{action: approve|modify|reject|escalate, option, modified_value?(modify), reason(reject 필수), reanalyze?(reject 전용: true→analyzing 재분석 / false→closed 종료 — 엔지니어 선택, 자동 루프가드 없음)}` → LangGraph `Command(resume)`
 - 승인 시 → **`fdc.correction`에 CorrectionApplied 발행** (`correction_type` 포함): limit이면 **B가 한계 즉시 갱신**, recipe면 **시뮬레이터가 setpoint 반영 후 효과 검증 개시** (v4.5)
