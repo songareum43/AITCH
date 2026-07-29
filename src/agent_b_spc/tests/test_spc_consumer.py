@@ -2174,6 +2174,87 @@ def test_c_e2e_requalified_via_kafka_reestablishes():
         engine.dispose()
 
 
+# ── Step7 라이브 관통 (실 DB): 조용 wafer → 트리거 발동 → recompute → control_limits/PROPOSED ──
+
+from src.agent_b_spc.recalc_engine import RecalcConfig as _RecalcConfig
+
+
+def _seed_recalc_initial(engine, ch, gk, center=100.0, sigma=10.0):
+    """정기 리캘리 base — initial v1 활성 행(current + reset_ref 기저)."""
+    with engine.begin() as conn:
+        conn.execute(_text(
+            "INSERT INTO control_limits (chamber_id,recipe_id,step,sensor_window,sensor_id,"
+            "limit_version,method,center,sigma,ucl,lcl,k_sigma,q_low,q_high,trigger_type,is_active) "
+            "VALUES (:ch,:rc,:st,:win,:sn,'v1','sigma',:c,:s,:ucl,:lcl,3,NULL,NULL,'initial',true)"),
+            {"ch": ch, "rc": gk[1], "st": gk[2], "win": gk[3], "sn": gk[4],
+             "c": center, "s": sigma, "ucl": center + 3 * sigma, "lcl": center - 3 * sigma})
+
+
+def _wire_periodic(engine, ch):
+    """Step7 정기 리캘리 배선한 consumer — 작은 interval·seasoning·min_group_n."""
+    c, prov = _e2e_agent_consumer(engine, [])
+    c.establish_cfg = _dc.replace(c.establish_cfg, seasoning_quiet=2, rolling_window_n=100)
+    c._recalc_cfg = _dc.replace(_RecalcConfig.load(), min_group_n=5)
+    c._resolutions = {}
+    c._recalc_interval = 40                          # 챔버 1개 → 스태거 0 → 40장에 발동
+    c._periodic_enabled = True
+    return c
+
+
+def _feed_quiet(c, ch, gk, val_fn, n=40):
+    """조용(NORMAL) wafer n장 — PM 없음(pm_count 상수)·값은 val_fn(i)."""
+    for i in range(n):
+        c._drive_provisional(ch, f"W{i}", 3,
+                             [_Point(gk, f"W{i}", "2026-07-20T01:00:00+00:00", val_fn(i), 0, "v1")])
+
+
+@pytest.mark.skipif(not _e2e_db_available(), reason="DB/스키마 미반영 — skip")
+def test_c_e2e_periodic_recalc_auto_applies(monkeypatch):
+    """라이브 관통 — 상한 내 shift(Δ0.4σ) → 트리거 → auto_applied → control_limits 새 버전·리로드."""
+    monkeypatch.delenv("SPC_PERIODIC_RECALC_ENABLED", raising=False)
+    engine, ch, gk = _make_engine(), _E2E_CH, _E2E_GK
+    _clean_chamber(engine, ch)
+    try:
+        _seed_recalc_initial(engine, ch, gk, center=100.0, sigma=10.0)
+        c = _wire_periodic(engine, ch)
+        _feed_quiet(c, ch, gk, lambda i: 104.1 if i % 2 else 103.9)   # 평균 104 = 0.4σ 이동
+        with engine.connect() as conn:
+            row = conn.execute(_text(
+                "SELECT limit_version, trigger_type, center FROM control_limits "
+                "WHERE chamber_id=:ch AND is_active"), {"ch": ch}).mappings().first()
+        assert row["trigger_type"] == "periodic"          # 정기 리캘리로 적용됨
+        assert row["limit_version"] != "v1"               # 새 버전 INSERT(v1 deactivate)
+        assert abs(row["center"] - 104.0) < 1.0           # 새 center ≈ 104
+        assert abs(c.limits[gk]["center"] - 104.0) < 1.0  # 리로드로 메모리도 갱신(D5)
+    finally:
+        _clean_chamber(engine, ch)
+        engine.dispose()
+
+
+@pytest.mark.skipif(not _e2e_db_available(), reason="DB/스키마 미반영 — skip")
+def test_c_e2e_periodic_recalc_needs_approval_writes_proposed(monkeypatch):
+    """라이브 관통 — 상한 초과 shift(Δ0.8σ) → needs_approval → limit_corrections PROPOSED(Step7b 지점)."""
+    monkeypatch.delenv("SPC_PERIODIC_RECALC_ENABLED", raising=False)
+    engine, ch, gk = _make_engine(), _E2E_CH, _E2E_GK
+    _clean_chamber(engine, ch)
+    try:
+        _seed_recalc_initial(engine, ch, gk, center=100.0, sigma=10.0)
+        c = _wire_periodic(engine, ch)
+        _feed_quiet(c, ch, gk, lambda i: 108.1 if i % 2 else 107.9)   # 평균 108 = 0.8σ > cap 0.5
+        with engine.connect() as conn:
+            n_prop = conn.execute(_text(
+                "SELECT count(*) FROM limit_corrections WHERE chamber_id=:ch "
+                "AND status='PROPOSED' AND trigger_type='periodic'"), {"ch": ch}).scalar()
+            active_ver = conn.execute(_text(
+                "SELECT limit_version FROM control_limits WHERE chamber_id=:ch AND is_active"),
+                {"ch": ch}).scalar()
+        assert n_prop == 1                                # PROPOSED 기록(승인 하류)
+        assert active_ver == "v1"                         # 승인 전 — 관리선 미변경(1-1)
+    finally:
+        _clean_chamber(engine, ch)
+        engine.dispose()
+
+
 # ── c 실 Kafka 브로커 관통 (mock QualVerdictConfirmed 발행 → 실 Consumer → 가한계) ──
 
 def _clean_chamber(engine, ch):
