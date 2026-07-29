@@ -5,6 +5,7 @@
 # NOTE: ASCII-only on purpose (PS 5.1 reads non-BOM UTF-8 as ANSI - see CLAUDE.md sec.7).
 
 $ErrorActionPreference = "Continue"
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $API   = "http://localhost:8000"
 $stamp = Get-Date -Format "yyyyMMdd_HHmmss"
 $out   = Join-Path $PSScriptRoot "..\rehearsal_report_$stamp.txt"
@@ -15,7 +16,13 @@ function Log($msg) {
     [void]$lines.Add($msg)
 }
 function Get-Json($path) {
-    try   { return Invoke-RestMethod -Uri "$API$path" -TimeoutSec 10 -Method GET }
+    # PS 5.1 quirk: JSON without charset is decoded as ISO-8859-1 -> Korean mojibake.
+    # Re-decode raw bytes as UTF-8 before ConvertFrom-Json.
+    try {
+        $r = Invoke-WebRequest -Uri "$API$path" -TimeoutSec 10 -Method GET -UseBasicParsing
+        $txt = [System.Text.Encoding]::UTF8.GetString($r.RawContentStream.ToArray())
+        return $txt | ConvertFrom-Json
+    }
     catch { Log ("  ! GET {0} FAILED: {1}" -f $path, $_.Exception.Message); return $null }
 }
 function Post-Json($path, $body) {
