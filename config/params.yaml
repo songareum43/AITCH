@@ -125,6 +125,9 @@ incident:                               # PM 권한
   merge_gap_sec: 300                    # P4-3 그루퍼 구현축(시간) — dev 병합 기준. mock alert.timestamp=wall-clock-now.
                                         #   실물 정합 ≈ merge_window_wafers×86400/throughput(231)≈7480s (mock 캐던스로 튜닝).
   initial_lifecycle: open               # P4-3 신규 incident 초기 상태 (open→analyzing→pending→verifying→closed/reopened)
+  # --- P6-1 lifecycle 운영 키 (2026-07-28 · PM 결정 2건) ---
+  pending_timeout_sec: 86400            # PENDING 에이징 표시 기준(초) — 초과 시 /approvals/pending 응답 is_aged=true. 표시만·자동 조치 없음 (1-1 HITL — 결정은 사람). 잠정 24h
+  verify_close_sec: 600                 # verifying 자동 종결 sweep — 진입(updated_at) 후 이 시간 무재발이면 closed (그루퍼 sweep). 재발은 병합 시 reopened 전이가 담당. 잠정 10분=데모 배속 — 실물 환산 ≈ reopen_window_wafers(30)일치×86400/231 ≈ 11,220s (튜닝 대상)
 
 # --- C. Qual / CT (A 김민지) ---------------------------------------------------
 qual:

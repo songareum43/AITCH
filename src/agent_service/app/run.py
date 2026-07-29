@@ -89,20 +89,31 @@ async def run_kafka(settings: Settings) -> dict[str, int]:
     stop = {"flag": False}
 
     def _on_signal(signum, _frame):
+        # 두 번째 시그널 = 즉시 종료. 첫 신호는 "현재 alert 처리 후 종료"인데 LLM slow-path 는
+        # 수십 초가 걸려, 탈출구가 없으면 Ctrl+C 를 눌러도 멈추지 않는 것처럼 보인다.
+        if stop["flag"]:
+            logger.warning("시그널 %s 재수신 — 즉시 종료(현재 alert 중단)", signum)
+            raise KeyboardInterrupt
         stop["flag"] = True
-        logger.info("시그널 %s 수신 — graceful shutdown", signum)
+        logger.info("시그널 %s 수신 — graceful shutdown (한 번 더 누르면 즉시 종료)", signum)
 
     signal.signal(signal.SIGINT, _on_signal)
     signal.signal(signal.SIGTERM, _on_signal)
 
     grouper, gconn = _build_grouper()
     consumer = make_kafka_consumer()
-    consumed = grouped = briefs = 0
+    # 카운터를 4종으로 분리한다 — consumed 하나에 섞으면 "10건 소비"가 정상 10건인지
+    # 손상 3건 포함인지 구분되지 않아 지표로 못 쓴다.
+    #   consumed : 파싱 성공(정상 alert)   · skipped : 손상·계약위반(스킵)
+    #   grouped  : 그루퍼가 Incident 로 받음 · failed : 처리 중 예외
+    consumed = skipped = grouped = briefs = failed = 0
     try:
         for alert, record in iter_kafka_alerts(consumer, should_stop=lambda: stop["flag"]):
-            consumed += 1
-            try:
-                if alert is not None:
+            if alert is None:
+                skipped += 1          # 손상 메시지 — 이미 source 에서 로그됨(6-2)
+            else:
+                consumed += 1
+                try:
                     # 그루퍼로 Incident 묶기 — 중복이면 None (idempotent). 사건 단위 처리(1-4).
                     incident_id = grouper.handle_alert(alert.model_dump(mode="json"))
                     if incident_id is not None:
@@ -111,12 +122,23 @@ async def run_kafka(settings: Settings) -> dict[str, int]:
                             alert, settings, incident_id=incident_id)
                         if brief is not None and save_brief(brief):
                             briefs += 1
-            except Exception as exc:  # noqa: BLE001 — 파이프라인 생존 우선(6-2)
-                logger.exception("alert 처리 실패 — 스킵: %s", exc)
-            # 처리 완료(성공/스킵) 후 오프셋 전진 — at-least-once (6-2·1-2).
+                except Exception as exc:  # noqa: BLE001 — 파이프라인 생존 우선(6-2)
+                    failed += 1
+                    # ⚠️ 아래에서 오프셋은 전진한다 — 즉 이 alert 은 **재시도되지 않는다.**
+                    #   일시 장애(Postgres 재시작·LLM 5xx)여도 같다. 커밋을 보류하면 영구 장애에서
+                    #   무한 재시도 루프가 되므로 전진을 택했고, 대신 **조용히 넘어가지 않게**
+                    #   failed 카운터로 세어 종료 요약에 남긴다.
+                    #   복구 경로: 그루퍼가 먼저 실행돼 incident 행은 남으므로
+                    #   POST /incidents/{id}/analyze (trigger_type='manual') 로 재분석 가능.
+                    logger.exception(
+                        "alert 처리 실패 — 오프셋은 전진(재시도 없음). "
+                        "incident 행은 남으므로 수동 재분석으로 복구: alert=%s: %s",
+                        alert.alert_id, exc,
+                    )
+            # 처리 완료(성공/스킵/실패) 후 오프셋 전진 (6-2·1-2).
             # kafka-python: 다음에 읽을 오프셋 = 현재+1 을 커밋한다.
             # 커밋 실패(그룹 리밸런스로 쫓겨남 등)는 삼킨다 — 다음 poll 에서 재조인하고,
-            # 미커밋분은 at-least-once 로 재전달돼 그루퍼가 idempotent 스킵한다(무중단, 6-2).
+            # 미커밋분은 재전달돼 그루퍼가 idempotent 스킵한다(무중단, 6-2).
             tp = TopicPartition(record.topic, record.partition)
             try:
                 consumer.commit({tp: OffsetAndMetadata(record.offset + 1, None, -1)})
@@ -125,9 +147,17 @@ async def run_kafka(settings: Settings) -> dict[str, int]:
     finally:
         consumer.close()
         gconn.close()
-    summary = {"consumed": consumed, "grouped": grouped, "briefs": briefs}
-    logger.info("kafka done: consumed=%d, grouped=%d, briefs=%d",
-                consumed, grouped, briefs)
+    summary = {"consumed": consumed, "skipped": skipped, "grouped": grouped,
+               "briefs": briefs, "failed": failed}
+    # failed>0 은 Brief 없는 incident 가 남았다는 뜻 — INFO 에 묻히지 않게 따로 경고한다.
+    log = logger.warning if failed else logger.info
+    log("kafka done: consumed=%d, skipped=%d, grouped=%d, briefs=%d, failed=%d",
+        consumed, skipped, grouped, briefs, failed)
+    if failed:
+        logger.warning(
+            "⚠️ 처리 실패 %d 건 — 해당 incident 는 Brief 가 없다. "
+            "POST /incidents/{id}/analyze 로 재분석 필요.", failed,
+        )
     return summary
 
 

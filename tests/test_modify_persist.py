@@ -35,6 +35,9 @@ class Store:
         self.seq.append(("commit",))
         return True
 
+    def set_lifecycle(self, *a, **k):
+        pass    # P6-1 actioned→verifying — 이 테스트 관심사 아님 (seq 순서 보존 위해 미기록)
+
 
 class LegacyStore:
     """write_modified_fields 부재 — 구형 stub 하위호환 경로."""
@@ -44,6 +47,9 @@ class LegacyStore:
     def commit_decision(self, *a, **k):
         self.seq.append(("commit",))
         return True
+
+    def set_lifecycle(self, *a, **k):
+        pass    # P6-1 — Store와 동일 (미기록)
 
 
 def _emit_into(seq):

@@ -385,6 +385,110 @@ def test_allowed_knobs_extracts_c_codes() -> None:
     assert R.allowed_knobs(None) == set()  # 재료 없음 → 빈 집합
 
 
+def test_allowed_knobs_admits_named_knob_temp_target() -> None:
+    """[2단계] 명명 손잡이 temp_target(BL8) 은 C코드가 없어도 인정 — 화이트리스트 등재.
+    옛 이름 temp_setpoint·미확정·오타는 여전히 제외(정합성만 열고 안전장치 유지)."""
+    from src.agent_service.app.tools import recipe as R
+
+    km = [
+        {"knob_param": "C1(RF_Power_Set)"},
+        {"knob_param": "temp_target"},       # 명명 손잡이 → 인정
+        {"knob_param": "temp_setpoint"},     # 옛 이름 → 여전히 제외
+        {"knob_param": "미확정"},             # 제외
+        {"knob_param": "temp_targett"},       # 오타 → 제외(정확 일치만)
+    ]
+    assert R.allowed_knobs(km) == {"C1", "temp_target"}
+
+
+def test_knob_guard_admits_temp_target_report() -> None:
+    """[2단계] parameter_id=temp_target 인 튜닝안은 강등되지 않고 통과 — 온도 튜닝 출구 개방.
+    (언제 이 출구로 보낼지 = 2026-07-26 멘토 확정 후 아래 온도 패턴 가드가 강제한다.)"""
+    from src.agent_service.app.tools import recipe as R
+
+    km = [{"knob_param": "temp_target"}, {"knob_param": "C1(RF_Power_Set)"}]
+    r = R.RecipeOption(report_id="RCP-T", confidence=0.7, rationale="r", uncertainty="u",
+                       parameter_id="temp_target", value_proposed=250.0,
+                       hypothesis="process_condition_shift")
+    assert R.enforce_knob_guard(r, km).parameter_id == "temp_target"  # 강등 안 됨
+
+
+# --- 온도 패턴 가드 (규칙4-1 · 2026-07-26 멘토 확정) ----------------------------------
+# "온도는 레짐이 아니라 가변 축" — 기본 경로는 튜닝이고, 급변·레짐 도장(C12)만 물러선다.
+# 가르는 건 센서 신원(C17)이 아니라 **패턴**이라는 §0 원칙을 온도에 적용한 것이다.
+def _temp_report(report_id: str = "RCP-T") -> "object":
+    """temp_target 튜닝안 1건 — 온도 패턴 가드 입력용."""
+    from src.agent_service.app.tools import recipe as R
+
+    return R.RecipeOption(report_id=report_id, confidence=0.7, rationale="r", uncertainty="u",
+                          parameter_id="temp_target", value_proposed=250.0, delta_pct=-1.2,
+                          expected_effect="1스텝 기대", hypothesis="process_condition_shift")
+
+
+def test_temp_pattern_guard_admits_drift_without_regime_stamp() -> None:
+    """[규칙4-1] 급변 없음 + C12 미동반 온도 추세 → temp_target 튜닝안 통과 (신규 개통 경로)."""
+    from src.agent_service.app.tools import recipe as R
+
+    alert = _alert("47_process_shift_temp_drift.json")
+    assert not R.has_shift(alert) and not R.has_regime_stamp(alert)  # 전제 확인
+    out = R.enforce_temp_pattern_guard(_temp_report(), alert)
+    assert out.parameter_id == "temp_target" and out.delta_pct == -1.2  # 무손상 통과
+    assert out.escalate_reason is None
+
+
+def test_temp_pattern_guard_demotes_when_regime_stamp_present() -> None:
+    """[규칙4-1ⓑ] C12(레짐 도장)가 SHAP 상위에 함께 있으면 온도여도 강등 → regime_signal.
+
+    기존 escalate fixture 10건(31~40)이 전부 이 모양이다 — 온도를 열어도 ④가 유지되는 근거.
+    """
+    from src.agent_service.app.tools import recipe as R
+
+    alert = _alert("40_escalate_critical.json")  # C17/N3 + shap_top3 에 C12
+    assert R.has_regime_stamp(alert)
+    out = R.enforce_temp_pattern_guard(_temp_report(), alert)
+    assert out.parameter_id is None and out.value_proposed is None and out.delta_pct is None
+    assert out.hypothesis == "regime_signal"          # 레짐 도장이 찍혔으니 원인 가설을 바꾼다
+    assert out.escalate_reason and "레짐 도장" in out.escalate_reason
+
+
+def test_temp_pattern_guard_demotes_on_shift_but_keeps_hypothesis() -> None:
+    """[규칙4-1ⓐ] 급변(N1/CRITICAL) 동반이면 온도 튜닝안 강등 — 단 hypothesis 는 손대지 않는다.
+
+    급변의 원인은 Supervisor 급변 관문이 TTTM 갭으로 가른다(헌법 1-4). 여기서 regime_signal 을
+    찍으면 트리를 ④로 밀어 ①(정비)을 가린다 — 가드는 '적용 가능 여부'만 판정한다(delta 가드와 동일).
+    """
+    from src.agent_service.app.tools import recipe as R
+
+    alert = _alert("43_edge_multi_violation.json")  # N1 CRITICAL + N3, C12 없음
+    assert R.has_shift(alert) and not R.has_regime_stamp(alert)
+    out = R.enforce_temp_pattern_guard(_temp_report(), alert)
+    assert out.parameter_id is None and out.value_proposed is None
+    assert out.hypothesis == "process_condition_shift"  # 원인 가설은 LLM 것 — 유지
+    assert out.escalate_reason and "급변" in out.escalate_reason
+
+
+def test_temp_pattern_guard_ignores_non_temp_knobs() -> None:
+    """[규칙4-1] 이 가드는 온도 축(temp_target)만 본다 — 가스·파워 튜닝안은 급변이어도 건드리지 않는다.
+
+    (급변한 가스/파워 튜닝안을 막는 건 이 가드가 아니라 Supervisor 급변 관문의 몫이다.)
+    """
+    from src.agent_service.app.tools import recipe as R
+
+    alert = _alert("43_edge_multi_violation.json")  # 급변 있음
+    gas = R.RecipeOption(report_id="RCP-G", confidence=0.7, rationale="r", uncertainty="u",
+                         parameter_id="C4", value_proposed=39.2, delta_pct=-2.0,
+                         hypothesis="process_condition_shift")
+    assert R.enforce_temp_pattern_guard(gas, alert).parameter_id == "C4"  # 무개입
+
+
+def test_has_regime_stamp_reads_violations_and_spc_flags() -> None:
+    """[규칙4-1ⓑ] 레짐 도장은 SHAP 뿐 아니라 위반 센서·spc_flags 에서도 잡는다(어디 실려도 동일)."""
+    from src.agent_service.app.tools import recipe as R
+
+    alert = _alert("45_edge_regime_signal_only.json")  # C12 가 위반 센서
+    assert R.has_regime_stamp(alert)
+    assert not R.has_regime_stamp(_alert("47_process_shift_temp_drift.json"))
+
+
 def test_knob_guard_demotes_non_knob_sensor() -> None:
     """[2단계] parameter_id 가 허용 손잡이(화이트리스트)에 없으면 강등 → regime_signal."""
     from src.agent_service.app.tools import recipe as R
@@ -449,6 +553,58 @@ def test_number_guard_passes_faithful_citation() -> None:
                        parameter_id="C4", value_proposed=39.2, delta_pct=-2.0)
     out = R.enforce_number_guard(r, tuning)
     assert out.value_proposed == 39.2 and out.escalate_reason is None  # 통과
+
+
+def test_number_guard_fills_missing_value_current_for_temp_target() -> None:
+    """[2단계] 목표 지정형(temp_target·BL8)에 value_current 가 없으면 tuning 값으로 채운다(⑤).
+
+    시뮬(`recipe_applier.py:100`)은 target 모드에서 value_current·value_proposed 를 **둘 다**
+    요구하고 없으면 조용히 스킵한다 — 승인까지 통과한 뒤 아무 일도 안 일어나는 것을 막는다.
+    """
+    from src.agent_service.app.tools import recipe as R
+
+    tuning = {"value_current": 60.5, "value_proposed": 58.2, "delta_pct": -1.2}
+    r = R.RecipeOption(report_id="RCP-T1", confidence=0.7, rationale="r", uncertainty="u",
+                       parameter_id=R.TEMP_KNOB, value_proposed=58.2, delta_pct=-1.2)  # current 누락
+    out = R.enforce_number_guard(r, tuning)
+    assert out.value_current == 60.5           # tuning 에서 채움
+    assert out.value_proposed == 58.2          # 나머지 수치는 그대로
+    assert out.escalate_reason is None         # 채웠으므로 강등하지 않는다
+
+
+def test_number_guard_demotes_temp_target_when_current_unavailable() -> None:
+    """[2단계] tuning 에도 value_current 가 없으면 목표 지정형은 강등한다(⑤) — 스킵될 안을 막는다."""
+    from src.agent_service.app.tools import recipe as R
+
+    tuning = {"value_proposed": 58.2, "delta_pct": -1.2}  # value_current 없음
+    r = R.RecipeOption(report_id="RCP-T2", confidence=0.7, rationale="r", uncertainty="u",
+                       parameter_id=R.TEMP_KNOB, value_proposed=58.2, delta_pct=-1.2)
+    out = R.enforce_number_guard(r, tuning)
+    assert out.value_proposed is None and out.delta_pct is None
+    assert out.escalate_reason and "value_current" in out.escalate_reason
+
+
+def test_number_guard_value_current_check_skips_non_target_knobs() -> None:
+    """[2단계] 증분형 손잡이(C4 등)는 value_current 가 없어도 강등하지 않는다 — delta 로 적용된다."""
+    from src.agent_service.app.tools import recipe as R
+
+    tuning = {"value_proposed": 39.2, "delta_pct": -2.0}  # value_current 없음
+    r = R.RecipeOption(report_id="RCP-T3", confidence=0.7, rationale="r", uncertainty="u",
+                       parameter_id="C4", value_proposed=39.2, delta_pct=-2.0)
+    out = R.enforce_number_guard(r, tuning)
+    assert out.value_proposed == 39.2 and out.escalate_reason is None  # 통과
+
+
+def test_number_guard_value_current_checked_before_tamper_correction() -> None:
+    """[2단계] ⑤가 ④보다 먼저 — 변조 교정이 즉시 반환하므로 뒤에 두면 value_current 검사를 건너뛴다."""
+    from src.agent_service.app.tools import recipe as R
+
+    tuning = {"value_current": 60.5, "value_proposed": 58.2, "delta_pct": -1.2}
+    r = R.RecipeOption(report_id="RCP-T4", confidence=0.7, rationale="r", uncertainty="u",
+                       parameter_id=R.TEMP_KNOB, value_proposed=57.0, delta_pct=-2.9)  # 변조 + 누락
+    out = R.enforce_number_guard(r, tuning)
+    assert out.value_current == 60.5           # ⑤가 채웠고
+    assert out.value_proposed == 58.2 and out.delta_pct == -1.2  # ④도 교정됐다
 
 
 def test_delta_guard_demotes_over_limit(monkeypatch) -> None:
@@ -531,7 +687,7 @@ def test_recipe_falls_back_when_llm_unparseable() -> None:
 def test_replay_skips_broken_and_parses_all() -> None:
     """파손 1건(BROKEN)은 스킵되고 나머지만 방출된다 (파이프라인 무중단)."""
     alerts = list(iter_replay_alerts(FIXTURES))
-    assert len(alerts) == 45  # 46건 중 파손 1건 제외 (BANDS 6→10 확장, 2026-07-21)
+    assert len(alerts) == 46  # 47건 중 파손 1건 제외 (엣지 7 — temp_drift 추가 2026-07-26)
 
 
 def test_replay_end_to_end_report_count() -> None:

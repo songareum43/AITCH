@@ -6,12 +6,12 @@
 
 ## 매트릭스
 - **코어 24** = trigger 4종 × context_score 구간 6종
-- **엣지 6** = trigger_signal · reference_suspect · multi-violation · crazy_wafer · regime_signal_only · **BROKEN(의도적 파손 1건)**
+- **엣지 7** = trigger_signal · reference_suspect · multi-violation · crazy_wafer · regime_signal_only · **BROKEN(의도적 파손 1건)** · temp_drift(온도 가변 축 — 2026-07-26)
 - context 게이트(B7): `context_score < 31` = Agent 미가동(기록만). `below_gate(22)`가 이 경로.
 - ⚠️ 코어는 **조합형 커버리지**(파서·게이트 분기 검증 우선) — 물리적 대표성보다 필드 커버리지 목적.
 
 ## 검증
-`python scripts/validate_fixtures.py` → 30건 중 **BROKEN 1건만 실패**하면 통과.
+`python scripts/validate_fixtures.py` → 전체 중 **BROKEN 1건만 실패**하면 통과.
 
 ## 케이스표
 
@@ -63,3 +63,4 @@
 | 44 | `44_edge_crazy_wafer.json` | edge | crazy_wafer | 92 | OPEN | SIM_CH_4 | predicted_c65 1650 > 1572(B9) | equipment_fault + HOLD | ✅ | crazy wafer(B9 초과) — disposition HOLD 후보 |
 | 45 | `45_edge_regime_signal_only.json` | edge | regime_signal_only | 60 | OPEN | SIM_CH_1 | SHAP 전부 레짐 신호(C12/C17/C33) | escalate(튜닝 금지) | ✅ | 레짐 신호 단독 — recipe hypothesis=regime_signal |
 | 46 | `46_edge_BROKEN.json` | edge | BROKEN | 130 | - | SIM_CH_2 | context_score=130 (범위 초과) | ❌ 검증 실패(의도적) | ❌(의도) | ★의도적 파손 — validate 가 이 1건만 실패시켜야 통과 |
+| 47 | `47_process_shift_temp_drift.json` | process_shift | temp_drift | 64 | OPEN | SIM_CH_3 | C17/N3 settled · C12 미동반 | process_shift → recipe_option(temp_target) | ✅ | 온도 가변 축(2026-07-26 멘토 확정) — 급변·C12 없는 온도 추세는 temp_target 튜닝 |

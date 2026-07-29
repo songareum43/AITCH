@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from typing import Any, Callable, Optional, Protocol, TypeVar
 
 from pydantic import BaseModel, ValidationError
@@ -20,6 +21,40 @@ from .prompts import build_messages
 logger = logging.getLogger(__name__)
 
 M = TypeVar("M", bound=BaseModel)
+
+# --- 프롬프트 예산 (400 Bad Request 조기 경고) ----------------------------------
+# vLLM `--max-model-len` 은 **프롬프트 + 생성** 합계다. 프롬프트가 그 안에 안 들어가면
+# 서버가 400 을 돌려주는데, 응답 본문에 원인이 없어 "LLM 실패"로만 보인다.
+#   실측 사고 3건: 2026-07-21 recipe 18/25 · 07-23 fewshot2 41/41 · 07-28 round9 42/42
+# 여기서는 **토크나이저 없이** 문자수로 어림잡아 경고만 한다(런타임에 토크나이저를 올릴 수 없다).
+#   문자/토큰 비율은 2026-07-28 실측 역산값의 하한(안전측): limit 2.27·maint 2.49·recipe 2.23
+_CHARS_PER_TOKEN = 2.2
+# 서버 설정과 맞춰야 하는 값 — .env 로 덮어쓸 수 있게 둔다(인프라 변경 시 코드 수정 불필요).
+_MAX_MODEL_LEN = int(os.environ.get("AGENT_LLM_MAX_MODEL_LEN", "8192"))
+_DEFAULT_OUTPUT_RESERVE = 2048   # max_output_tokens 미지정 시 가정하는 생성 여유
+
+
+def _warn_if_over_budget(
+    messages: list[dict[str, str]], model_name: str, max_output_tokens: Optional[int]
+) -> bool:
+    """프롬프트가 max_model_len 예산을 넘을 것으로 보이면 경고하고 True 를 돌려준다.
+
+    어림값이라 판정에 쓰지 않는다 — **원인 특정용 신호**다. 정확한 게이트는
+    `scripts/measure_prompt_budget.py`(토크나이저 실측, exit 1)가 담당한다.
+    """
+    chars = sum(len(m.get("content", "")) for m in messages)
+    est_tokens = int(chars / _CHARS_PER_TOKEN + 0.5)
+    reserve = max_output_tokens or _DEFAULT_OUTPUT_RESERVE
+    budget = _MAX_MODEL_LEN - reserve
+    if est_tokens <= budget:
+        return False
+    logger.warning(
+        "프롬프트 예산 초과 추정 (%s): ~%d 토큰 > 예산 %d "
+        "(max_model_len %d − 출력 %d). 400 Bad Request 가 예상된다 — "
+        "max_model_len 상향 또는 재료 축소 필요.",
+        model_name, est_tokens, budget, _MAX_MODEL_LEN, reserve,
+    )
+    return True
 
 
 # --- 백엔드 계약 --------------------------------------------------------------
@@ -148,12 +183,20 @@ async def generate_structured(
     call_fails = 0
     parse_fails = 0
     last_error: Optional[str] = None
+    over_budget = False          # 프롬프트 예산 초과 추정 — 400 의 원인 특정용
 
     while True:
         # 직전 '응답'이 있었을 때(=파싱 실패)만 재시도 지시를 붙인다. 호출 실패엔 붙이지 않는다.
         messages = build_messages(
             system_prompt, user_payload, schema_example=schema_example, retry=(parse_fails > 0)
         )
+        # 프롬프트 예산 사전 검사 — 초과하면 vLLM 이 **400** 을 돌려주는데 그 응답에는
+        # 원인이 안 실려 "LLM 실패"로만 보인다. 세 번 당했다(2026-07-21 recipe 18/25 ·
+        # 07-23 fewshot2 41/41 · 07-28 round9 42/42) — 전부 EC2 를 켜고 전건 돌린 뒤에 발견.
+        # 여기서 미리 경고해 400 의 원인을 즉시 특정한다. 정밀 측정은
+        # `scripts/measure_prompt_budget.py`(토크나이저 실측·CI 게이트)가 담당한다.
+        if call_fails == 0 and parse_fails == 0:
+            over_budget = _warn_if_over_budget(messages, model_cls.__name__, max_output_tokens)
         try:
             raw = await backend.complete(
                 messages,
@@ -186,8 +229,13 @@ async def generate_structured(
                 break
             continue
 
+    hint = ""
+    if over_budget and call_fails and not parse_fails:
+        # 호출만 실패(파싱 시도조차 못 함) + 예산 초과 추정 = 400 의 전형적 모양.
+        hint = (" ⚠️ 프롬프트 예산 초과 추정 — vLLM max_model_len 상향 또는 재료 축소 필요."
+                " `python -m src.agent_service.scripts.measure_prompt_budget` 로 확인할 것.")
     logger.error(
-        "LLM 구조화 응답 실패 → fallback (%s). call_fails=%d parse_fails=%d last_error=%s",
-        model_cls.__name__, call_fails, parse_fails, last_error,
+        "LLM 구조화 응답 실패 → fallback (%s). call_fails=%d parse_fails=%d last_error=%s%s",
+        model_cls.__name__, call_fails, parse_fails, last_error, hint,
     )
     return fallback()
