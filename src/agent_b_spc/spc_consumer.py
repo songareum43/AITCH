@@ -46,7 +46,7 @@ from src.agent_b_spc.provisional_mode import Phase
 from src.agent_b_spc.recalc_engine import RecalcConfig, recompute_group
 from src.agent_b_spc.recalc_writer import apply_auto, record_proposed
 from src.agent_b_spc.seed_qual_snapshots import write_sensor_stats
-from src.agent_b_spc.shadow_eval import ShadowConfig, VerifyConfig
+from src.agent_b_spc.shadow_eval import ShadowConfig, VerifyConfig, evaluate_shadow
 from src.agent_b_spc.tttm_engine import TTTMEngine
 from src.agent_b_spc.tttm_writer import rollups_to_rows, write_comparisons
 from src.common.context_score.prediction_cache import PredictionCache   # B4-1 Step3b — 예측 캐시(A)
@@ -218,6 +218,7 @@ def _proposed_groups(conn, chamber: str) -> set:
 _RELOAD_RETRY_MIN_SEC = 30.0    # Step7 D5 — 리로드 재시도 최소 간격(매 wafer 재시도 시 DB 다운→Kafka 리밸런스)
 _PERIODIC_ENABLED_ENV = "SPC_PERIODIC_RECALC_ENABLED"   # Step7 §4 kill switch (기본 on)
 _GATE_STALE_WARN_SEC = 3 * 86400.0   # Step7 D2 — G2/G3 장기 봉쇄 경고 임계(관측 전용·판정 미개입·튜닝 대상)
+_SHADOW_MIN_POINTS = 10   # Step7b D1 — shadow 채점 최소 표본(미만=None/미채점, 경계선상·실측 후 params 이관 검토)
 
 
 class SpcConsumer:
@@ -258,6 +259,7 @@ class SpcConsumer:
         self._last_wafer: dict[str, str] = {}   # 재전달 dedup(a.on_wafer 정합) — 중복 카운트 방지
         self._backward: dict[str, deque] = {}   # 정착 backward 버퍼(WaferSample, provisional 챔버)
         self._recalc_buf: dict[str, deque] = {}  # Step7 D3 — 조용(NORMAL) 정기 리캘리 backward({gk:val})
+        self._shadow_buf: dict[str, deque] = {}  # Step7b D3 — needs_approval 소급 채점용 Point 30장 버퍼
         self._reload_pending = False             # Step7 D5 — 커밋됐으나 리로드 실패(DB=신규/메모리=구)
         self._last_reload_try_at = 0.0           # Step7 D5 — 리로드 재시도 최소 간격 게이트(monotonic)
         self._settled_at: dict[str, int] = {}   # B6-3-e — 챔버별 표본 컷오프(Phase2Signal.settled_at)
@@ -266,7 +268,8 @@ class SpcConsumer:
         self._verify: dict[str, list] = {}      # firm 후 forward tally: chamber → [seen, flagged]
         # verify 합격선·창(결정3 라이브 tally) — provisional 늦은 바인딩(main·테스트) 대비 무조건 로드
         self._verify_max_pct = VerifyConfig.load().false_alarm_max_pct
-        self._verify_n = ShadowConfig.load().n_wafers
+        self._shadow_cfg = ShadowConfig.load()           # Step7b — 소급 채점 설정(n_wafers=shadow_eval_wafers 30)
+        self._verify_n = self._shadow_cfg.n_wafers
         self.limits = limits or {}
         self.whitelist = set(whitelist) if whitelist is not None else set(self.limits)
         self.nelson = nelson if nelson is not None else NelsonEngine(self.limits, self.whitelist)
@@ -551,6 +554,7 @@ class SpcConsumer:
             self._post_pm[chamber] = 0
             self._last_wafer.pop(chamber, None)               # PM 리셋 시 dedup 마커도 리셋
             self._recalc_buf.pop(chamber, None)               # Step7 D3 — 옛 레짐 조용 표본 폐기
+            self._shadow_buf.pop(chamber, None)               # Step7b D3 — shadow 표본도 폐기(레짐 전환)
             self._recalc_count[chamber] = 0                   # Step7 D1 — PM 시 트리거 카운터 리셋(20장 버퍼 오발동 방지)
         signal = self.provisional.on_wafer(chamber, wafer_id, points)
         # Step7 D3 — "PM 이후 n번째 wafer" 단일화: dedup+카운터를 phase 밖으로(구: 요란 전용).
@@ -569,6 +573,8 @@ class SpcConsumer:
                     self._recalc_buf.setdefault(
                         chamber, deque(maxlen=self.establish_cfg.rolling_window_n)).append(
                         {p.group_key: p.value for p in points})
+                    self._shadow_buf.setdefault(       # Step7b D3 — 소급 채점용 Point 30장(나란히·별도 maxlen)
+                        chamber, deque(maxlen=self._shadow_cfg.n_wafers)).append(list(points))
         if signal is not None:
             self._settled_at[chamber] = signal.settled_at     # B6-3-e — 표본 컷오프 기준점 저장
             self._converged[chamber] = signal.converged       #   미수렴(폴백) 경고용 기록
@@ -594,6 +600,31 @@ class SpcConsumer:
             self._recalc_count[chamber] = 0
             self._first_fire_done[chamber] = True
             self._maybe_periodic_recalc(chamber)
+
+    def _eval_shadow(self, chamber: str, gk: tuple, cur: dict, proposal):
+        """needs_approval 소급 채점 (Step7b D1) — DB 미접촉·순수. 실패·UNKNOWN·소표본 → None(NULL).
+
+        `_shadow_buf`(최근 30장 Point)에서 이 그룹 값을 뽑아 구/신 관리선으로 replay(evaluate_shadow).
+        `cur`는 **loader dict**(D2 — `_current()` 행 금지: ucl/lcl 없어 KeyError). new는 `**cur`
+        오버레이라 limit_version·method 자동 승계. verdict는 게이트 아님(D5) — 값만 반환(없으면 None).
+        승인 화면에 "이 재설정 시 오탐 N% 감소"를 붙여 HITL 판단에 근거를 준다.
+        """
+        try:
+            pts = [p for w in self._shadow_buf.get(chamber, ()) for p in w
+                   if p.group_key == gk and p.value is not None and p.value == p.value]  # None·NaN 제외
+            if len(pts) < _SHADOW_MIN_POINTS:
+                return None
+            if len({p.limit_version for p in pts}) > 1:      # 창 내 버전 혼재 — replay 잣대 불일치
+                logger.warning("shadow 창에 limit_version 혼재 — 채점 skip: %s", gk)
+                return None
+            old_l = {gk: cur}
+            new_l = {gk: {**cur, "center": proposal.new_center, "ucl": proposal.new_ucl,
+                          "lcl": proposal.new_lcl, "sigma": proposal.new_sigma}}
+            r = evaluate_shadow(old_l, new_l, pts, self._shadow_cfg, group_key=gk)
+            return None if r["verdict"] == "UNKNOWN" else r["false_alarm_reduction_pct"]  # D4 UNKNOWN=NULL
+        except Exception:                                    # noqa: BLE001 — 컬럼 NULL로 진행(무크래시)
+            logger.exception("shadow 채점 실패 — NULL로 진행: %s", gk)
+            return None
 
     def _maybe_periodic_recalc(self, chamber: str) -> None:
         """정기 자동 리캘리브레이션 발동 (Step7 D4) — **전용 헬퍼**(인라인 금지).
@@ -638,7 +669,8 @@ class SpcConsumer:
                             apply_auto(conn, proposal)
                             any_auto = True
                         elif proposal.decision == "needs_approval":
-                            record_proposed(conn, proposal)   # PROPOSED 기록(승인 하류)
+                            far = self._eval_shadow(chamber, gk, current, proposal)  # Step7b — 소급 채점(순수)
+                            record_proposed(conn, proposal, shadow_far_pct=far)      # PROPOSED 기록(승인 하류)
                         ran += 1
                     if ran == 0 and proposed:                 # 대상 전부 G2로 막힘(진행 0)
                         blocked = True

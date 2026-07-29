@@ -378,3 +378,37 @@ def test_record_proposed_settle_converged_defaults_null():
             assert sc is None
         finally:
             trans.rollback()
+
+
+def test_record_proposed_writes_shadow_far_pct():
+    """Step7b D6 — 오탐 감소율이 shadow_false_alarm_reduction_pct 컬럼에 기록된다."""
+    from sqlalchemy import text as _text
+    engine = make_engine()
+    with engine.connect() as conn:
+        trans = conn.begin()
+        try:
+            _seed_initial(conn, center=100.0)
+            rw.record_proposed(conn, _proposed(new_center=106.0), shadow_far_pct=41.0)
+            far = conn.execute(_text(
+                "SELECT shadow_false_alarm_reduction_pct FROM limit_corrections "
+                "WHERE status='PROPOSED' ORDER BY id DESC LIMIT 1")).scalar()
+            assert far == 41.0
+        finally:
+            trans.rollback()
+
+
+def test_record_proposed_shadow_defaults_null():
+    """shadow 미전달(UNKNOWN/미채점) → NULL(0.0 아님·D4). 기존 호출부 무변경."""
+    from sqlalchemy import text as _text
+    engine = make_engine()
+    with engine.connect() as conn:
+        trans = conn.begin()
+        try:
+            _seed_initial(conn, center=100.0)
+            rw.record_proposed(conn, _proposed(new_center=106.0))
+            far, missed = conn.execute(_text(
+                "SELECT shadow_false_alarm_reduction_pct, shadow_missed_detection "
+                "FROM limit_corrections WHERE status='PROPOSED' ORDER BY id DESC LIMIT 1")).first()
+            assert far is None and missed is None
+        finally:
+            trans.rollback()

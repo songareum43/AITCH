@@ -81,10 +81,12 @@ _INSERT_CORRECTION = text(
       (correction_id, chamber_id, recipe_id, step, sensor_window, sensor_id,
        limit_version_before, limit_version_after, center_before, center_after,
        ucl_after, lcl_after, delta_pct, delta_sigma, trigger_type, settle_converged,
+       shadow_false_alarm_reduction_pct, shadow_missed_detection,
        calc_window_n, status, effective_from)
     VALUES
       (:correction_id, :ch, :rc, :st, :win, :sn, :vb, :va, :center_before, :center_after,
        :ucl_after, :lcl_after, :delta_pct, :delta_sigma, :trigger_type, :settle_converged,
+       :shadow_far, :shadow_missed,
        :calc_window_n, :status, :effective_from)
     """
 )
@@ -109,11 +111,14 @@ def _delta_pct(center_before, center_after):
     return (center_after - center_before) / center_before * 100.0
 
 
-def _insert_correction(conn, proposal, cur, status, version_after, now, settle_converged=None):
+def _insert_correction(conn, proposal, cur, status, version_after, now, settle_converged=None,
+                       shadow_far_pct=None, shadow_missed=None):
     """limit_corrections 1행 INSERT. correction_id 경합 시 SAVEPOINT 안에서 +1 재시도(H-B).
 
     `settle_converged`(B6-3-e): incident 재수립 제안의 정착이 σ-수렴(True)/상한 폴백(False)인지.
-    비-재수립 경로는 None(NULL) — 기본값이라 기존 호출부 무변경.
+    `shadow_far_pct`·`shadow_missed`(Step7b D6): 정기 리캘리 needs_approval 소급 채점 —
+    오탐 감소율(FLOAT)·미탐(SMALLINT, 미채점=NULL). settle_converged와 동형 positional-default라
+    기존 호출부(apply_auto 등)는 무변경(전부 NULL). UNKNOWN은 0.0 아닌 NULL로 저장(D4).
     """
     ch = proposal.group_key[0]
     date = now.strftime("%Y%m%d")
@@ -126,6 +131,8 @@ def _insert_correction(conn, proposal, cur, status, version_after, now, settle_c
         "delta_pct": _delta_pct(cur["center"], proposal.new_center),
         "delta_sigma": proposal.delta_sigma, "trigger_type": proposal.trigger_type,  # 결정5(B6-3-b)
         "settle_converged": settle_converged,        # B6-3-e — 미수렴 폴백 경고(NULL=비-재수립)
+        "shadow_far": shadow_far_pct,                 # Step7b D6 — 오탐 감소율(NULL=미채점/UNKNOWN)
+        "shadow_missed": shadow_missed,               # Step7b — 미탐(미채점=NULL, seam)
         "calc_window_n": proposal.n_used, "status": status, "effective_from": now,
     }
     for _ in range(_SEQ_MAX_RETRY):
@@ -182,12 +189,14 @@ def apply_auto(conn, proposal) -> None:
                 proposal.new_center, sigma_before, proposal.new_sigma, band_ratio, proposal.delta_sigma)
 
 
-def record_proposed(conn, proposal, settle_converged=None) -> None:
+def record_proposed(conn, proposal, settle_converged=None,
+                    shadow_far_pct=None, shadow_missed=None) -> None:
     """승인대기 케이스: limit_corrections status=PROPOSED 1행만. control_limits 불변 (M6).
 
     감사 추적(헌법 1-1 ⓑ) + 승인 게이트(B5-1)가 읽을 DB 소스. center_after 등엔 제안값을
     채우되 관리선은 승인 후에야 바뀐다. 전이(PROPOSED→APPROVED_APPLIED/REJECTED)는 B5-1.
     `settle_converged`(B6-3-e): Phase 2 재수립 제안의 정착 수렴 여부(미수렴 폴백 경고, NULL=비-재수립).
+    `shadow_far_pct`(Step7b): 정기 리캘리 소급 오탐 감소율(승인 Brief 표시·NULL=미채점/UNKNOWN).
     """
     if proposal.decision != "needs_approval":
         logger.warning("record_proposed: decision=%s (needs_approval 아님) — 쓰기 생략 %s",
@@ -199,4 +208,5 @@ def record_proposed(conn, proposal, settle_converged=None) -> None:
         return
     now = datetime.now(timezone.utc)
     # version_after=None — 아직 적용 안 함(control_limits 불변)
-    _insert_correction(conn, proposal, cur, STATUS_PROPOSED, None, now, settle_converged)
+    _insert_correction(conn, proposal, cur, STATUS_PROPOSED, None, now, settle_converged,
+                       shadow_far_pct, shadow_missed)

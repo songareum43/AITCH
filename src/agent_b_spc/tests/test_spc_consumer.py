@@ -1647,7 +1647,8 @@ def _setup_recalc(monkeypatch, decision, blocked=False, proposed=None):
     monkeypatch.setattr(sc, "_incident_blocked", lambda conn, ch: blocked)
     monkeypatch.setattr(sc, "_proposed_groups", lambda conn, ch: proposed or set())
     monkeypatch.setattr(sc, "apply_auto", lambda conn, p: calls["auto"].append(p))
-    monkeypatch.setattr(sc, "record_proposed", lambda conn, p: calls["prop"].append(p))
+    monkeypatch.setattr(sc, "record_proposed",
+                        lambda conn, p, **kw: calls["prop"].append((p, kw.get("shadow_far_pct"))))
     monkeypatch.setattr(c, "_reload_after_commit",
                         lambda: calls.__setitem__("reload", calls["reload"] + 1))
     return c, calls
@@ -1799,6 +1800,62 @@ def test_c_recalc_progress_clears_block(monkeypatch):
     c._gate_blocked_since["SIM_CH_1"] = 0.0          # 이전 봉쇄 흔적
     c._maybe_periodic_recalc("SIM_CH_1")
     assert "SIM_CH_1" not in c._gate_blocked_since    # 진행으로 리셋
+
+
+# ── Step7b: _eval_shadow (needs_approval 소급 채점·순수·DB 미접촉) ──────
+
+class _SP:
+    def __init__(self, center, ucl, lcl, sigma):
+        self.new_center, self.new_ucl, self.new_lcl, self.new_sigma = center, ucl, lcl, sigma
+
+
+_SHCUR = {"center": 100.0, "sigma": 10.0, "ucl": 130.0, "lcl": 70.0,
+          "method": "sigma", "limit_version": "v1"}
+
+
+def _shadow_buf(gk, vals, ver="v1"):
+    from collections import deque as _dq
+    return _dq([[_Point(gk, f"S{i}", f"2026-07-20T01:{i:02d}:00+00:00", float(v), 0, ver)]
+                for i, v in enumerate(vals)])
+
+
+def test_c_eval_shadow_returns_reduction():
+    """구 관리선 한쪽 이탈(N2 발동)·신 관리선 감소 → far_pct 실수."""
+    c, _ = _make([])
+    c._shadow_buf[_GKC[0]] = _shadow_buf(_GKC, [108.0] * 15)   # 구 center 100 대비 전부 위 → N2
+    far = c._eval_shadow(_GKC[0], _GKC, _SHCUR, _SP(108.0, 138.0, 78.0, 10.0))
+    assert far is not None and far > 0
+
+
+def test_c_eval_shadow_unknown_is_none(monkeypatch):
+    """evaluate_shadow verdict=UNKNOWN(구 위반 0·측정 불가) → None(NULL·D4)."""
+    c, _ = _make([])
+    c._shadow_buf[_GKC[0]] = _shadow_buf(_GKC, [108.0] * 12)
+    monkeypatch.setattr(sc, "evaluate_shadow",
+                        lambda *a, **k: {"verdict": "UNKNOWN", "false_alarm_reduction_pct": 0.0})
+    assert c._eval_shadow(_GKC[0], _GKC, _SHCUR, _SP(108.0, 138.0, 78.0, 10.0)) is None
+
+
+def test_c_eval_shadow_small_sample_none():
+    """표본 < _SHADOW_MIN_POINTS(10) → None."""
+    c, _ = _make([])
+    c._shadow_buf[_GKC[0]] = _shadow_buf(_GKC, [108.0] * 5)
+    assert c._eval_shadow(_GKC[0], _GKC, _SHCUR, _SP(108.0, 138.0, 78.0, 10.0)) is None
+
+
+def test_c_eval_shadow_version_mixed_none():
+    """창 내 limit_version 혼재 → 잣대 불일치 skip → None."""
+    c, _ = _make([])
+    buf = _shadow_buf(_GKC, [108.0] * 10, ver="v1")
+    buf.extend(_shadow_buf(_GKC, [108.0] * 5, ver="v2"))
+    c._shadow_buf[_GKC[0]] = buf
+    assert c._eval_shadow(_GKC[0], _GKC, _SHCUR, _SP(108.0, 138.0, 78.0, 10.0)) is None
+
+
+def test_c_eval_shadow_empty_buf_none():
+    """버퍼 없음(재시작) → None(무크래시)."""
+    c, _ = _make([])
+    assert c._eval_shadow("SIM_CH_9", _GKC, _SHCUR, _SP(108.0, 138.0, 78.0, 10.0)) is None
 
 
 # ── c-3: fdc.agent 배선 (QualVerdictConfirmed → on_qual_verdict) ──────
@@ -2248,8 +2305,12 @@ def test_c_e2e_periodic_recalc_needs_approval_writes_proposed(monkeypatch):
             active_ver = conn.execute(_text(
                 "SELECT limit_version FROM control_limits WHERE chamber_id=:ch AND is_active"),
                 {"ch": ch}).scalar()
+            far = conn.execute(_text(
+                "SELECT shadow_false_alarm_reduction_pct FROM limit_corrections "
+                "WHERE chamber_id=:ch AND status='PROPOSED'"), {"ch": ch}).scalar()
         assert n_prop == 1                                # PROPOSED 기록(승인 하류)
         assert active_ver == "v1"                         # 승인 전 — 관리선 미변경(1-1)
+        assert far is not None                            # Step7b — 소급 오탐 감소율 함께 기록됨
     finally:
         _clean_chamber(engine, ch)
         engine.dispose()
