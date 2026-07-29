@@ -171,11 +171,13 @@ def decide_wafer(
     #   싣지 않아 항상 None → 항상 HOLD 라 문제가 드러나지 않지만, **필드가 붙는 순간**
     #   `anomaly=0.01`(정상)도 "동반 충족"으로 읽혀 SCRAP 이 과잉 발동한다. 그러면 이중 확인이
     #   "A 가 숫자를 보냈나"로 변질된다.
-    #   임계값은 **확정됐다 (B 회신 2026-07-28)** — `anomaly_score` 는 A `ae_score` 를 ECDF
-    #   캘리브레이션한 [0,1] 이고 `0.2 = VAL P98.5 = Qual 임계`(`qual.pass_ae_max`·
-    #   `ct.ae_anomaly_threshold` 와 동일 눈금)라 config 임계와 직접 비교가 성립한다.
-    #   → `spc.crazy_wafer.anomaly_score_min: 0.2`. 구 B9 원문 `3×기준`은 그 "기준"이 미정의라
-    #   폐기하지 않고 별도 키(`anomaly_score_multiplier`)로 보존만 한다.
+    #   임계값 자체는 **미결**이다 — config B9 원문이 `anomaly_score > 3×기준`인데 그 "기준"이
+    #   정의돼 있지 않고(A: ae_raw 인가 ae_score 임계의 3배인가), A 규격은 `ae_score [0,1]`이라
+    #   `3.0` 직접 비교는 성립하지 않는다. 확정 전까지 여기서 임의값을 쓰지 않고 **판정을 보류**한다.
+    #   ⚠️ B 회신(2026-07-28)으로 **눈금은 확인**됐다 — `anomaly_score` = `ae_score` 의 ECDF
+    #   캘리브레이션 [0,1] 이라 config 임계와 직접 비교는 성립한다. 다만 **하한을 얼마로 둘지**는
+    #   별개이고(Qual 통과 기준 = 챔버·가역 vs SCRAP 동반 하한 = wafer·불가역), 예측 배선이
+    #   붙어 실측이 가능해진 뒤 조정 권한자(B, 합의안 B절)와 확정한다. 그때까지 미등재.
     if anomaly is not None and anomaly_min is not None and anomaly >= anomaly_min:
         return WaferVerdict(
             wafer_id=wafer_id, recommendation="SCRAP",
@@ -224,8 +226,9 @@ def decide_dispositions(
     threshold = float(settings.require("spc.crazy_wafer.predicted_c65_threshold"))
     # anomaly 인정 하한 — **선택적**이다(`require` 아님). 미설정이면 SCRAP 을 내지 않는다(fail-safe).
     #   구 `anomaly_score_multiplier`(=3.0)를 쓰지 않는 이유: "3×기준"의 기준이 미정의고 A 규격이
-    #   ae_score [0,1] 이라 직접 비교가 성립하지 않는다. B 회신(2026-07-28)으로 눈금이 확정돼
-    #   `anomaly_score_min` 을 등재했다 — `require` 로 올리지 않는 것은 fail-safe 를 남겨두기 위함.
+    #   ae_score [0,1] 이라 직접 비교가 성립하지 않는다 → 하한 확정 후 이 키를 등재한다.
+    #   **현재 params.yaml 에 이 키는 없다**(의도) — 없으면 `settings.get` 이 None 을 주고
+    #   SCRAP 이 발동하지 않는다. 값이 정해지기 전까지 판정을 보류하는 것이 안전측이다.
     anomaly_min = _num(settings.get("spc.crazy_wafer.anomaly_score_min"))
     src = predictions or {}
     sw = alert.suspect_window

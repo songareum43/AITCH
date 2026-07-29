@@ -51,12 +51,6 @@ spc:
   crazy_wafer:                          # B9 [데이터확정] 1장 spot → 자동 HOLD → 승인 스크랩
     predicted_c65_threshold: 1572       #    train P99 (오발동 실측 후 P99.9=상향 재검토)
     anomaly_score_multiplier: 3.0       #    OR 조건 유지 (미탐 비용 > 오탐 비용)
-    # anomaly '동반' 인정 하한 (C 등재 2026-07-28 — B 회신 `B4-1_계약필드_반영요청_C_v1`).
-    #   alert `prediction_context.anomaly_score` = A `ae_score` 의 ECDF 캘리브레이션 [0,1] 이고
-    #   0.2 = VAL P98.5 = Qual 임계(`qual.pass_ae_max`·`ct.ae_anomaly_threshold` 와 동일 눈금).
-    #   위 `anomaly_score_multiplier`(B9 원문 "3×기준")는 그 "기준"이 미정의라 비교에 쓰지 않는다.
-    #   미설정 시 `decide_wafer` 가 SCRAP 을 내지 않는다(fail-safe) — 지우면 판정이 보류된다.
-    anomaly_score_min: 0.2
   # --- B 신규 등재 (2026-07-10 PM 승인 — 코드 상수 → config 이관, 헌법 6-1. 출처: B 목록) ---
   trim_quantile: 0.01                   # 그룹 내 극단치 트림 비율 (양쪽 각 1% — σ 부풀림 방지, initial_limits)
   min_trim_n: 100                       # 트림 적용 최소 표본 수 (이하면 원본 그대로)

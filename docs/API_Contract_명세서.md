@@ -219,7 +219,7 @@ Dashboard(GW): consumer-group-dashboard-raw → fdc.raw  (읽기 전용 링버�
 > | `suspect_window.member_wafers` | `list[str]` (optional) | 구간 내 **실재** wafer 목록 — **끝점 포함 · 여러 위반 창의 합집합 · dedup · wafer 번호(=시간) 오름차순**. 번호를 연번 전개한 값이 **아니다**(실데이터 결손률 62.4%). Nelson 엔진이 위반 판정에 실제로 쓴 룰 창의 레코드 목록이다. |
 > | `prediction_context.anomaly_score` | `float` (optional) | **[0,1]** — A `ae_score` 를 ECDF 캘리브레이션한 값. **`0.2` = VAL P98.5 = Qual 임계**로 `qual.pass_ae_max`·`ct.ae_anomaly_threshold` 와 **동일 눈금**이라 config 임계와 직접 비교가 성립한다. B9 원문의 `3×기준`(`spc.crazy_wafer.anomaly_score_multiplier`)과는 **다른 축**이므로 3.0 과 비교하지 않는다. |
 >
-> **소비자(C) 동작**: `member_wafers` 는 wafer별 처분 대상 목록의 **1순위 출처**(미도착 시 A 예측 ∩ 구간 → 끝점 폴백). `anomaly_score` 는 `spc.crazy_wafer.anomaly_score_min`(=0.2) 이상일 때만 "이중 확인 동반"으로 인정한다 — **값의 유무가 아니라 임계 비교**다(키 미설정 시 SCRAP 미발행 fail-safe).
+> **소비자(C) 동작**: `member_wafers` 는 wafer별 처분 대상 목록의 **1순위 출처**(미도착 시 A 예측 ∩ 구간 → 끝점 폴백). `anomaly_score` 는 **값의 유무가 아니라 임계 비교**로 "이중 확인 동반"을 판정한다(`spc.crazy_wafer.anomaly_score_min`). ⚠️ **그 하한은 현재 미확정이라 config 미등재** — 확정 전까지 SCRAP 을 내지 않는다(fail-safe, 합의안 B9-a).
 
 ## 4. 🧩 [PM 백엔드] Incident 그룹핑 — DB `incidents`
 
