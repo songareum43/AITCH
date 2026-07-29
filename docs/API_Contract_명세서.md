@@ -414,7 +414,7 @@ S7 판정(조용/요란)이 엔지니어 승인으로 확정되는 순간, 승�
 - **멱등 키 = `incident_id`** — Incident당 정확히 1회 발행, 소비자는 재수신 시 skip
 - `requalified_at` = **verify 창(firm 적용 후 30장 — B6)의 카운트 시작 경계이자 Y-임계 1회 write의 권위 신호**
 - `corrections_applied` = 함께 적용된 firm correction ID 목록 (B 채번 승계값 — 수신 측 크로스체크용)
-- 소비: **B**(verify 경계·`y_thresholds` write) · **Dashboard**(S7 복귀 표시·F8 진행바 종결) · *(후속·선택)* 시뮬레이터(QUAL→RUN 게이팅 — 시뮬 스펙 §93. 현 시뮬은 대기 없이 재개하므로 데모 영향 없음)
+- 소비: **B**(verify 경계·`y_thresholds` write) · **Dashboard**(S7 복귀 표시·F8 진행바 종결) · **A — CT² 오케스트레이터**(자동 생성 트리거 — §8-E, 2026-07-29) · *(후속·선택)* 시뮬레이터(QUAL→RUN 게이팅 — 시뮬 스펙 §93. 현 시뮬은 대기 없이 재개하므로 데모 영향 없음)
 - **발행 구현 = P6-1 (7/28, orchestrator — PM)**. 그 전 소비자 배선 테스트는 콘솔 프로듀서 수동 발행으로 (개발 가이드 1 참조)
 
 ### 8-D. R9(신규 기준선 수립) 승인 페이로드 — 정본 규약 *(P6-1 신설 2026-07-28 — 구 "잠정안" 확정. 이 절이 명문 정본)*
@@ -443,6 +443,14 @@ S7 판정(조용/요란)이 엔지니어 승인으로 확정되는 순간, 승�
 
 - **`settle_converged` 경고 규약** (#53 연동): 패키지 대표값 = 행들의 AND. **`false`(상한 폴백 — 미수렴)면 승인 화면(S7)에 경고 배지 필수** — "정착 미수렴 상태의 재수립 제안, 승인 검토 주의" (B 로그와 동일 문구 계열). `null`=비-재수립 경로(해당 없음).
 - **승인 후**: resume이 firm corrections를 `fdc.correction`으로 그룹별 발행 → 전부 완료 후 **`ChamberRequalified` 1회**(§8-C) → B가 firm apply + verify 경계 + Y-임계 write. 거부 시 PROPOSED 유지(재검토) 또는 폐기 = 엔지니어 선택 (reject 규약 준용).
+
+### 8-E. CT²(AE) 배포 승인 — 모델 게이트 규약 *(2026-07-29 신설 — 헌법 3-3② 개정·1-4 파생 thread. 설계 정본 = `docs/CT2_배선_설계_v1.md`)*
+
+- **분류**: Incident 알람 승인이 아니라 **모델 게이트 승인** — 종결(R9 완료)된 Incident의 후속. `approval_records`에 `request_type='ct2_deploy'` 적재 (incident_id 참조 = 감사 연결, 헌법 1-1).
+- **thread**: LangGraph `thread_id = <incident_id>-CT2` (파생 — 본편 thread 무접촉·재invoke 불요, C 확인 2026-07-29). 그래프 = `src/orchestrator/ct2_deploy_approval.build_ct2_graph` (gate→promote/reject **2지선다, modify 불허**).
+- **resume**: 기존 `POST /approvals/{incident_id}` 재사용 — gateway가 PENDING row의 `request_type`을 보고 ct2 그래프+파생 thread로 라우팅. `incidents.lifecycle`은 **무접촉** (종결 상태기계 보호 — P6-1).
+- **promote 효과**: `control/ct2/promote_<incident>.json` 신호 드롭 → A consumer가 스캔 주기마다 감지해 **관리형 리로드** (AE 번들 재적재 = DriftTracker 리셋) + `ct_decisions` PROMOTED + `models/CHANGELOG.md` 기록. reject = challenger 보존·미배포.
+- **생성 동의 (v1)**: R9 승인 실존 = 동의 승계. R9 페이로드(§8-D)에 `ct2_consent` 명시 필드 추가는 후속 (2-2 절차 — S7 표시 포함).
 
 
 ---
