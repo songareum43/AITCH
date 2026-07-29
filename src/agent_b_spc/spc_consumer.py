@@ -221,9 +221,10 @@ class SpcConsumer:
             EstablishConfig.load() if provisional is not None else None)
         # 가한계 라이브 상태(결정2 ⓓ 파생·결정3 인메모리 버퍼) — chamber별
         self._prov_pm: dict[str, int] = {}      # 직전 관측 pm_count(PM↑ 감지)
-        self._post_pm: dict[str, int] = {}      # PM 이후 wafer 카운터(버퍼 인덱싱)
+        self._post_pm: dict[str, int] = {}      # PM 이후 wafer 카운터(버퍼 인덱싱·Step7 단일화)
         self._last_wafer: dict[str, str] = {}   # 재전달 dedup(a.on_wafer 정합) — 중복 카운트 방지
         self._backward: dict[str, deque] = {}   # 정착 backward 버퍼(WaferSample, provisional 챔버)
+        self._recalc_buf: dict[str, deque] = {}  # Step7 D3 — 조용(NORMAL) 정기 리캘리 backward({gk:val})
         self._settled_at: dict[str, int] = {}   # B6-3-e — 챔버별 표본 컷오프(Phase2Signal.settled_at)
         self._converged: dict[str, bool] = {}   # B6-3-e — σ 수렴 정착(True)/상한 폴백(False) 기록
         self._phase2_pending: set[str] = set()  # PHASE2_SIGNAL 후 제안 재시도 대상
@@ -502,17 +503,24 @@ class SpcConsumer:
             self._backward[chamber] = deque(maxlen=self.establish_cfg.rolling_window_n)
             self._post_pm[chamber] = 0
             self._last_wafer.pop(chamber, None)               # PM 리셋 시 dedup 마커도 리셋
+            self._recalc_buf.pop(chamber, None)               # Step7 D3 — 옛 레짐 조용 표본 폐기
         signal = self.provisional.on_wafer(chamber, wafer_id, points)
-        # 재전달 dedup(#3) — a.on_wafer는 자체 dedup하나 c 카운터·버퍼는 별도라 여기서 방어
-        if (self.provisional.get_phase(chamber) is not Phase.NORMAL
-                and wafer_id != self._last_wafer.get(chamber)):
+        # Step7 D3 — "PM 이후 n번째 wafer" 단일화: dedup+카운터를 phase 밖으로(구: 요란 전용).
+        #   재전달 dedup(#3) — a.on_wafer는 자체 dedup하나 c 카운터·버퍼는 별도라 여기서 방어.
+        if wafer_id != self._last_wafer.get(chamber):
             self._last_wafer[chamber] = wafer_id
             self._post_pm[chamber] = self._post_pm.get(chamber, 0) + 1
-            if self._post_pm[chamber] > self._settled_cutoff(chamber):   # B6-3-e — 컷오프=settled_at(조기 정착 반영)
-                buf = self._backward.setdefault(
-                    chamber, deque(maxlen=self.establish_cfg.rolling_window_n))
-                buf.append(WaferSample(post_pm_count=self._post_pm[chamber],
-                                       values={p.group_key: p.value for p in points}))
+            if points:                                        # 🔴 빈 points는 **버퍼만** skip — return 금지(아래 signal 처리 유지)
+                if self.provisional.get_phase(chamber) is not Phase.NORMAL:   # 요란 → 정착 backward(B6-3-e)
+                    if self._post_pm[chamber] > self._settled_cutoff(chamber):   # 컷오프=settled_at(조기 정착)
+                        self._backward.setdefault(
+                            chamber, deque(maxlen=self.establish_cfg.rolling_window_n)).append(
+                            WaferSample(post_pm_count=self._post_pm[chamber],
+                                        values={p.group_key: p.value for p in points}))
+                elif self._post_pm[chamber] > self.establish_cfg.seasoning_quiet:   # 조용/정상 → 정기 리캘리 backward(Step7)
+                    self._recalc_buf.setdefault(
+                        chamber, deque(maxlen=self.establish_cfg.rolling_window_n)).append(
+                        {p.group_key: p.value for p in points})
         if signal is not None:
             self._settled_at[chamber] = signal.settled_at     # B6-3-e — 표본 컷오프 기준점 저장
             self._converged[chamber] = signal.converged       #   미수렴(폴백) 경고용 기록

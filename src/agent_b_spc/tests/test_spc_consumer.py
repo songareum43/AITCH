@@ -1373,13 +1373,15 @@ def _pcfg(seasoning_loud=2, W=200, M=2, settle_min=600):
 
 
 def _ecfg(seasoning_loud=2, rolling_window_n=3, min_establishment_wafers=2,
-          min_group_n=None, snapshot_min_n=None):
+          min_group_n=None, snapshot_min_n=None, seasoning_quiet=None):
     kw = dict(seasoning_loud=seasoning_loud, rolling_window_n=rolling_window_n,
               min_establishment_wafers=min_establishment_wafers)
     if min_group_n is not None:
         kw["min_group_n"] = min_group_n
     if snapshot_min_n is not None:
         kw["snapshot_min_n"] = snapshot_min_n
+    if seasoning_quiet is not None:
+        kw["seasoning_quiet"] = seasoning_quiet
     return _dc.replace(EstablishConfig.load(), **kw)
 
 
@@ -1462,6 +1464,90 @@ def test_c_phase2_signal_marks_pending():
         c._drive_provisional("SIM_CH_1", f"W{i}", 4, _pts(100, f"W{i}"))
     assert "SIM_CH_1" in c._phase2_pending
     assert c.get_phase("SIM_CH_1") == Phase.AWAITING_PHASE2
+
+
+# ── Step7 S5: _post_pm 단일화 + _recalc_buf 적재 (조용 정기 리캘리 backward) ──────
+
+def _cons_sq(sq=1, rw=10, sl=2):
+    """seasoning_quiet 오버라이드 소비자 (Step7 정기 리캘리 backward 테스트용)."""
+    prov = _prov2(sl)
+    c, _ = _make([], provisional=prov, establish_cfg=_ecfg(sl, rw, seasoning_quiet=sq))
+    return c, prov
+
+
+def test_c_post_pm_counts_in_normal():
+    """S5 단일화 — NORMAL(무PM)에서도 _post_pm 증가(구: 요란 전용). 첫 wafer=베이스라인도 카운트."""
+    c, _ = _cons_sq(sq=10, rw=10)                    # sq 커서 버퍼 미적재, 카운터만 관찰
+    c._drive_provisional("SIM_CH_1", "W0", 3, _pts(100, "W0"))
+    c._drive_provisional("SIM_CH_1", "W1", 3, _pts(100, "W1"))
+    assert c._post_pm["SIM_CH_1"] == 2               # NORMAL 카운트
+    assert c.get_phase("SIM_CH_1") == Phase.NORMAL   # PM 없어 NORMAL 유지
+
+
+def test_c_recalc_buf_fills_in_normal_after_seasoning():
+    """조용 구간에서 _post_pm > seasoning_quiet 부터 _recalc_buf 적재(head skip·D3)."""
+    c, _ = _cons_sq(sq=2, rw=10)
+    for i in range(5):                               # _post_pm 1..5, sq=2 → 3·4·5만 적재
+        c._drive_provisional("SIM_CH_1", f"W{i}", 3, _pts(100 + i, f"W{i}"))
+    buf = c._recalc_buf["SIM_CH_1"]
+    assert len(buf) == 3
+    assert all(_GKC in row for row in buf)           # {group_key: value} dict
+
+
+def test_c_recalc_buf_empty_points_increments_but_no_append():
+    """🔴 빈 points → _post_pm는 증가하되 버퍼는 skip, return 금지(무크래시·signal 경로 유지)."""
+    c, _ = _cons_sq(sq=0, rw=10)                     # sq=0 → 전 wafer 적재 자격
+    c._drive_provisional("SIM_CH_1", "W0", 3, [])    # 감시 밖 wafer(빈 points)
+    assert c._post_pm["SIM_CH_1"] == 1               # 카운터는 증가
+    assert len(c._recalc_buf.get("SIM_CH_1", [])) == 0   # 버퍼는 skip
+    c._drive_provisional("SIM_CH_1", "W1", 4, _pts(100, "W1"))   # 이후 PM 정상 동작(경로 안 죽음)
+    assert c.get_phase("SIM_CH_1") == Phase.PHASE_0
+
+
+def test_c_recalc_buf_setdefault_no_keyerror():
+    """🔴 fresh _recalc_buf(빈 dict) → setdefault로 KeyError 0 (재시작 안전)."""
+    c, _ = _cons_sq(sq=0, rw=10)
+    assert c._recalc_buf == {}                       # 시작은 빈 dict
+    c._drive_provisional("SIM_CH_1", "W0", 3, _pts(100, "W0"))   # KeyError 없이 생성
+    assert len(c._recalc_buf["SIM_CH_1"]) == 1
+
+
+def test_c_loud_fills_backward_not_recalc_buf():
+    """무회귀 — 요란(non-NORMAL)은 여전히 _backward, _recalc_buf엔 안 들어감."""
+    c, _ = _cons_sq(sq=1, rw=10, sl=1)
+    c._drive_provisional("SIM_CH_1", "W0", 3, _pts(100, "W0"))   # 베이스라인 NORMAL
+    c._drive_provisional("SIM_CH_1", "W1", 4, _pts(100, "W1"))   # PM↑ → PHASE_0
+    for i in range(2, 6):
+        c._drive_provisional("SIM_CH_1", f"W{i}", 4, _pts(100, f"W{i}"))
+    assert len(c._backward["SIM_CH_1"]) > 0          # 요란 → backward
+    assert "SIM_CH_1" not in c._recalc_buf           # recalc_buf 미적재
+
+
+def test_c_recalc_buf_popped_on_pm():
+    """PM 감지 시 _recalc_buf.pop — 옛 레짐 조용 표본 폐기(D3)."""
+    c, _ = _cons_sq(sq=1, rw=10)
+    for i in range(4):
+        c._drive_provisional("SIM_CH_1", f"W{i}", 3, _pts(100, f"W{i}"))
+    assert len(c._recalc_buf["SIM_CH_1"]) > 0
+    c._drive_provisional("SIM_CH_1", "WPM", 4, _pts(100, "WPM"))   # PM↑
+    assert "SIM_CH_1" not in c._recalc_buf            # 폐기
+
+
+def test_c_recalc_buf_dedup_redelivery():
+    """재전달(같은 wafer) → 중복 카운트·적재 없음(dedup)."""
+    c, _ = _cons_sq(sq=0, rw=10)
+    c._drive_provisional("SIM_CH_1", "W0", 3, _pts(100, "W0"))
+    n1 = len(c._recalc_buf["SIM_CH_1"])
+    c._drive_provisional("SIM_CH_1", "W0", 3, _pts(100, "W0"))     # 재전달
+    assert len(c._recalc_buf["SIM_CH_1"]) == n1
+
+
+def test_c_recalc_buf_bounded_to_window():
+    """maxlen = rolling_window_n (인메모리 바운드)."""
+    c, _ = _cons_sq(sq=0, rw=3)
+    for i in range(6):
+        c._drive_provisional("SIM_CH_1", f"W{i}", 3, _pts(100, f"W{i}"))
+    assert len(c._recalc_buf["SIM_CH_1"]) == 3
 
 
 # ── c-3: fdc.agent 배선 (QualVerdictConfirmed → on_qual_verdict) ──────

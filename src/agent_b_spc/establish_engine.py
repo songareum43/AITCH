@@ -50,6 +50,7 @@ class EstablishConfig:
     limit: LimitConfig
     min_group_n: int                        # 소표본 가드 (spc 절 재활용)
     seasoning_loud: int                     # A7 요란 과도 제외 창(1,000) — 초과분만 정착
+    seasoning_quiet: int                    # A7 조용 과도 제외 창(10) — Step7 정기 리캘리 backward head skip (D3)
     min_establishment_wafers: int           # 재수립 최소 정착 표본(하한 가드, Review1)
     rolling_window_n: int                   # 재수립 표본 최근 창(N=500)
     snapshot_min_n: int                     # 리베이스 그룹별 최소 유효 표본(붕괴 skip, Review3)
@@ -64,6 +65,7 @@ class EstablishConfig:
             limit=LimitConfig.load(path),
             min_group_n=int(_key(spc, "min_group_n", "spc", path)),
             seasoning_loud=int(_key(le, "seasoning_exclude_wafers_loud", "limit_engine", path)),
+            seasoning_quiet=int(_key(le, "seasoning_exclude_wafers", "limit_engine", path)),
             min_establishment_wafers=int(
                 _key(le, "min_establishment_wafers", "limit_engine", path)),
             rolling_window_n=int(_key(le, "rolling_window_n", "limit_engine", path)),
