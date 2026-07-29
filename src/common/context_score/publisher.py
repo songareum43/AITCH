@@ -728,7 +728,12 @@ def process(joined: dict, context_score: int, verdict, deps: PublisherDeps,
 # B9 crazy 발행 (M3) — 마커 조립·적재·발행. M2 골격(build_alert·insert_violations·_send) 재사용.
 # =============================================================================
 # 마커 필드 형태(PM-4 확정 = 합성 Violation 마커). PM 1급필드 전환 시 build_crazy_violation만 스왑(격리).
-_MARKER_RULE_ID = "B9"                    # 종류 마커(Nelson 룰 아님 — C 통보 대상)
+# ⚠️ 하류 계약 — 이 값은 **바꾸지 말 것**. 두 소비자가 이 문자열로 crazy 를 식별한다:
+#   ① orchestrator `incident_grouper.is_crazy_alert()` → `incidents.incident_type='crazy_spot'` 분리(P6-1)
+#   ② agent_service tool 들이 대표 위반 선정에서 B9 를 **제외**(2026-07-29 C 결정 ⓐ — `violations[0]`
+#      이 마커면 `sensor="C65"` 를 실센서로 오인해 무의미한 재산정·정비 대상이 잡히는 문제)
+#   값 변경 시 두 소비자가 조용히 crazy 를 놓친다(예외 없이 일반 SPC 사건으로 처리됨).
+_MARKER_RULE_ID = "B9"                    # 종류 마커(Nelson 룰 아님)
 _MARKER_SENSOR_ID = "C65"                 # 예측 타겟 마커(sensor_map 미등록 허용)
 _MARKER_WINDOW = "settled"                # alert.py Violation 필수(누락 시 C ValidationError·리뷰2)
 _MARKER_LIMIT_LOWER = 0.0                 # 비Optional float 센티넬(null 금지·리뷰2)
