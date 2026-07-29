@@ -142,7 +142,7 @@ $q = "SELECT 'incidents='||COUNT(*) FROM incidents UNION ALL SELECT 'incident_al
 try {
     docker exec fdc-postgres psql -U fdc_admin -d fdc_platform -t -A -c $q 2>&1 |
         Where-Object { $_ -ne "" } | ForEach-Object { Log ("  " + $_) }
-    $q2 = "SELECT incident_id||' | '||chamber_id||' | '||COALESCE(status,'-')||' | '||COALESCE(incident_type,'-') FROM incidents ORDER BY created_at DESC LIMIT 3;"
+    $q2 = "SELECT incident_id||' | '||chamber_id||' | '||lifecycle||' | '||COALESCE(incident_type,'-')||' | '||to_char(created_at,'MM-DD HH24:MI') FROM incidents ORDER BY created_at DESC LIMIT 3;"
     Log "  recent incidents:"
     docker exec fdc-postgres psql -U fdc_admin -d fdc_platform -t -A -c $q2 2>&1 |
         Where-Object { $_ -ne "" } | ForEach-Object { Log ("    " + $_) }
