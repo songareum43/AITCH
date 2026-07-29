@@ -51,8 +51,12 @@ def _exceedance_sigma(v: dict, cfg: ContextScoreConfig) -> float:
     return exceed / sigma
 
 
-def _stream_score(vs: list, cfg: ContextScoreConfig) -> float:
-    """단일 스트림 위반들 → e1(대표 룰점) + e3(최대 초과σ×배점). e2=0(v0 보류)."""
+def _stream_parts(vs: list, cfg: ContextScoreConfig) -> tuple:
+    """단일 스트림 위반들 → `(e1, e3)` — **산식 단일 소스**.
+
+    `_stream_score`(점수)와 `explain_spc`(계측)가 공유한다. element 를 따로 계산하면
+    두 곳이 어긋나므로 여기 한 곳에서만 만든다(Step 6 P0-1).
+    """
     for v in vs:                                    # 미등록/결측 rule_id는 0점 — 조용히 삼키지 말고 경고
         rid = v.get("rule_id")                      # 부록B 1-2② — 직접 인덱싱 대신 .get(결측 무크래시)
         if rid not in cfg.rule_base:
@@ -63,7 +67,27 @@ def _stream_score(vs: list, cfg: ContextScoreConfig) -> float:
                 logger.debug("score_spc: 미등록 rule_id=%r → 기본점 0", rid)
     e1 = max(cfg.rule_base.get(v.get("rule_id"), 0.0) for v in vs)
     e3 = cfg.size_per_sigma * max(_exceedance_sigma(v, cfg) for v in vs)
-    return e1 + e3                                  # e2(지속성) = 0 (스펙 결정1)
+    return e1, e3                                   # e2(지속성) = 0 (스펙 결정1)
+
+
+def _stream_score(vs: list, cfg: ContextScoreConfig) -> float:
+    """단일 스트림 점수 = e1(대표 룰점) + e3(최대 초과σ×배점)."""
+    e1, e3 = _stream_parts(vs, cfg)
+    return e1 + e3
+
+
+def _group_streams(violations: list) -> dict:
+    """위반 리스트 → 스트림키별 그룹. `score_spc`·`explain_spc` 공용(그룹핑 단일 소스).
+
+    비-dict 원소는 skip(§4-4 방어 깊이·total 계약).
+    """
+    streams: dict[tuple, list] = {}
+    for v in violations:
+        if not isinstance(v, dict):
+            logger.warning("score_spc: 비-dict 위반 원소 skip: %r", v)
+            continue
+        streams.setdefault(_stream_key(v), []).append(v)
+    return streams
 
 
 def score_spc(violations: list, cfg: ContextScoreConfig) -> float:
@@ -77,12 +101,44 @@ def score_spc(violations: list, cfg: ContextScoreConfig) -> float:
     """
     if not violations:
         return 0.0
-    streams: dict[tuple, list] = {}
-    for v in violations:
-        if not isinstance(v, dict):             # 비-dict 원소(None 등) → skip(§4-4 방어 깊이·total 계약)
-            logger.warning("score_spc: 비-dict 위반 원소 skip: %r", v)
-            continue
-        streams.setdefault(_stream_key(v), []).append(v)
+    streams = _group_streams(violations)
     if not streams:                              # 전부 오염 → 기여 0 (max(빈) ValueError 회피)
         return 0.0
     return max(_stream_score(vs, cfg) for vs in streams.values())
+
+
+def explain_spc(violations: list, cfg: ContextScoreConfig) -> dict:
+    """SPC 축 element 분해 — 계측 전용(Step 6 P0-1). **점수에 영향 없음·순수**.
+
+    `score_spc`가 고른 **대표 스트림**(스트림 간 max)의 `e1`·`e3`와 그 스트림 메타를 낸다.
+    산식은 `_group_streams`·`_stream_parts`를 그대로 재사용하므로 로직 복제가 없다 —
+    축 함수 시그니처(`-> float`)는 불변이고 이 함수는 **병렬 추가**다(계약 §4-② 보존).
+
+    `rule_ids`는 대표 스트림이 아니라 **전체 위반**의 룰 목록이다(T11 공발화 매트릭스 입력) —
+    "이 wafer에서 어떤 룰들이 같이 터졌나"가 관심사이므로 스트림 경계를 넘어 모은다.
+
+    Returns:
+        `{e1, e3, top_rule_id, top_sensor_id, top_step, top_sensor_window, rule_ids}`.
+        위반이 없거나 전부 오염이면 element 0·메타 None·빈 목록.
+    """
+    empty = {"e1": 0.0, "e3": 0.0, "top_rule_id": None, "top_sensor_id": None,
+             "top_step": None, "top_sensor_window": None, "rule_ids": []}
+    if not violations:
+        return empty
+    streams = _group_streams(violations)
+    if not streams:
+        return empty
+
+    key, vs = max(streams.items(), key=lambda kv: _stream_score(kv[1], cfg))
+    e1, e3 = _stream_parts(vs, cfg)
+    # 대표 룰 = 그 스트림에서 e1(최대 기본점)을 달성한 룰. 동점이면 먼저 나온 것.
+    top_rule = next((v.get("rule_id") for v in vs
+                     if cfg.rule_base.get(v.get("rule_id"), 0.0) == e1), None)
+    _chamber, _recipe, step, window, sensor = key
+    return {
+        "e1": e1, "e3": e3,
+        "top_rule_id": top_rule, "top_sensor_id": sensor,
+        "top_step": step, "top_sensor_window": window,
+        "rule_ids": sorted({v.get("rule_id") for vs_ in streams.values() for v in vs_
+                            if v.get("rule_id") is not None}),
+    }

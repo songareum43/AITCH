@@ -57,7 +57,8 @@ def contrib_log(tmp_path, monkeypatch):
     import src.common.context_score.context_score as cs_mod
     path = tmp_path / "contrib.jsonl"
     monkeypatch.setattr(cs_mod, "log_contribution",
-                        lambda j, s, r, f: instr_log(j, s, r, f, path=path))
+                        lambda j, s, r, f, **kw: instr_log(j, s, r, f, path=path,
+                                                           cfg=kw.get("cfg")))
     return path
 
 

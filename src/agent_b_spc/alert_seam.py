@@ -57,6 +57,13 @@ def make_alert_collector(consumer, engine, cs_cfg, crazy_cfg: CrazyConfig,
     """
     join_counter = join_counter if join_counter is not None else JoinCounter()
     counters = counters if counters is not None else PublisherCounters()
+    # Step 6 P0-1 — 챔버별 wafer 순번(1-based). 계측 로그의 `chamber_wafer_index` 로 실려
+    #   답안지(`sim_events.injected_at_wafer_index`)와 조인된다. 이 필드가 없으면 "이 wafer가
+    #   주입 구간인가"를 판정할 수 없어 오탐·미탐 자체를 셀 수 없다(실행계획 R2 ⓒ).
+    #   ⚠️ **PM 에도 리셋하지 않는다** — 답안지가 "리플레이 시작부터의 통산 순번"이므로
+    #      PM 마다 0 으로 돌리면 매핑이 어긋난다(Step 7 D1 의 리캘리 카운터와는 별개 개념).
+    #   인메모리·무영속: 재시작하면 1 부터 다시 센다 → 그 구간 로그는 채점에서 제외한다.
+    wafer_seq: dict = {}
     deps = PublisherDeps(engine=engine, producer=producer, pub_cfg=pub_cfg,
                          sensor_map=sensor_map if sensor_map is not None else {},
                          get_phase=consumer.get_phase, next_id=next_id)
@@ -65,6 +72,11 @@ def make_alert_collector(consumer, engine, cs_cfg, crazy_cfg: CrazyConfig,
         wafer_id, chamber_id, ts, violations, tttm_obj, recipe_id = payload
         joined = build_joined(wafer_id, chamber_id, ts, violations, tttm_obj,
                               consumer.prediction_cache, recipe_id=recipe_id)
+
+        # P0-1 — 챔버별 wafer 순번 부여(1-based). `build_joined` 는 순수 함수라 카운터를
+        #   갖지 않으므로 seam 이 주입한다(collector 계약 무변경).
+        wafer_seq[chamber_id] = wafer_seq.get(chamber_id, 0) + 1
+        joined["chamber_wafer_index"] = wafer_seq[chamber_id]
 
         join_counter.record(joined)                      # P2 — 예측 조인 hit/miss 계측
         if join_counter.total % _JOIN_LOG_EVERY == 0:
@@ -97,4 +109,5 @@ def make_alert_collector(consumer, engine, cs_cfg, crazy_cfg: CrazyConfig,
 
     collect.counters = counters                          # 관측 노출(테스트·리허설 계측)
     collect.join_counter = join_counter
+    collect.wafer_seq = wafer_seq                        # P0-1 — 챔버별 순번(채점 매핑 검증용)
     return collect

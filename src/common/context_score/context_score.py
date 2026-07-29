@@ -97,7 +97,7 @@ def _clip(value: float, low: float, high: float) -> float:
     return float(max(low, min(high, value)))
 
 
-def _log_contribution(joined: dict, scores: dict, raw: float, final: float) -> None:
+def _log_contribution(joined: dict, scores: dict, raw: float, final: float, cfg=None) -> None:
     """계측 훅 호출을 격리 (D-6) — 로그 실패가 점수 반환을 막지 않는다.
 
     contribution_log 는 side-channel(Step 6 분석 입력)이라, 디스크 오류·권한 문제로
@@ -105,7 +105,7 @@ def _log_contribution(joined: dict, scores: dict, raw: float, final: float) -> N
     warning 으로 표면화한다.
     """
     try:
-        log_contribution(joined, scores, raw, final)
+        log_contribution(joined, scores, raw, final, cfg=cfg)   # cfg → element 분해(P0-1)
     except Exception:                                  # noqa: BLE001 — side-channel 격리
         logger.warning("contribution_log 기록 실패 — 점수 산출은 계속 (wafer=%s)",
                        joined.get("wafer_id"), exc_info=True)
@@ -139,5 +139,5 @@ def context_score(joined: dict, cfg) -> float:
     scores = _apply_transient_discount(scores, bool(joined.get("is_transient", False)), cfg)
     raw = combine(scores, cfg)
     final = _clip(raw, cfg.clip_min, cfg.clip_max)
-    _log_contribution(joined, scores, raw, final)
+    _log_contribution(joined, scores, raw, final, cfg)
     return final

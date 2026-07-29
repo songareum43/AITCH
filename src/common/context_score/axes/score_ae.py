@@ -83,6 +83,47 @@ def _band_points(value: float, edges, points) -> float:
     return pts
 
 
+def _parts(prediction: dict | None, cfg: ContextScoreConfig) -> tuple:
+    """예측 → `(e6, e7)` — **산식 단일 소스**(`score_ae`·`explain_ae` 공용).
+
+    e6 = anomaly 밴드(`>=` 포함) · e7 = drift 밴드(`>` 초과). 집계(max)는 소비 측에서.
+    """
+    if not prediction:
+        return 0.0, 0.0
+    anomaly = _as_unit_interval(prediction.get("anomaly_score"), "anomaly_score")
+    drift = _as_unit_interval(prediction.get("drift_score"), "drift_score")
+
+    # e6 — 순간·다변량 이상 (per-wafer ae_score 밴드)
+    e6 = 0.0 if anomaly is None else _band_points(anomaly, cfg.ae_band_edges, cfg.ae_band_pts)
+
+    # e7 — 완만·누적 드리프트 (per-chamber EWMA 밴드)
+    if drift is None:
+        e7 = 0.0
+    elif drift > cfg.ae_drift_hi:
+        e7 = cfg.ae_pts_drift_hi
+    elif drift > cfg.ae_drift_lo:
+        e7 = cfg.ae_pts_drift_lo
+    else:
+        e7 = 0.0
+    return e6, e7
+
+
+def explain_ae(prediction: dict | None, cfg: ContextScoreConfig) -> dict:
+    """AE 축 element 분해 — 계측 전용(Step 6 P0-1). **점수 무영향·순수**.
+
+    e6·e7을 **따로** 남긴다. 축 값은 `max(e6, e7)`이라 합산 시 이중계상(+72% 실측)이지만,
+    계측에서는 두 채널의 **공발화 여부**가 관심사다(T12: e6·e7 동시 발화율·max 채택 근거 재현).
+    원값(`anomaly_score`·`drift_score`)도 함께 실어 밴드 경계 튜닝의 입력으로 쓴다.
+    """
+    e6, e7 = _parts(prediction, cfg)
+    p = prediction if isinstance(prediction, dict) else {}
+    return {
+        "e6": e6, "e7": e7,
+        "ae_anomaly_raw": p.get("anomaly_score"),
+        "ae_drift_raw": p.get("drift_score"),
+    }
+
+
 def score_ae(prediction: dict | None, cfg: ContextScoreConfig) -> float:
     """AE 축(A3) 기여 점수 — anomaly·drift 두 채널을 밴드 매핑 후 max 집계 (순수·부작용 0).
 
@@ -97,25 +138,8 @@ def score_ae(prediction: dict | None, cfg: ContextScoreConfig) -> float:
     Returns:
         AE 축 기여 float (0.0 이상).
     """
-    if not prediction:
-        return 0.0
-
-    anomaly = _as_unit_interval(prediction.get("anomaly_score"), "anomaly_score")
-    drift = _as_unit_interval(prediction.get("drift_score"), "drift_score")
-
-    # e6 — 순간·다변량 이상 (per-wafer ae_score 밴드)
-    s_anomaly = 0.0 if anomaly is None else _band_points(
-        anomaly, cfg.ae_band_edges, cfg.ae_band_pts)
-
-    # e7 — 완만·누적 드리프트 (per-chamber EWMA 밴드)
-    if drift is None:
-        s_drift = 0.0
-    elif drift > cfg.ae_drift_hi:
-        s_drift = cfg.ae_pts_drift_hi
-    elif drift > cfg.ae_drift_lo:
-        s_drift = cfg.ae_pts_drift_lo
-    else:
-        s_drift = 0.0
+    # 밴드 매핑은 `_parts`(산식 단일 소스 — explain_ae 와 공용, Step 6 P0-1).
+    s_anomaly, s_drift = _parts(prediction, cfg)
 
     # 집계 = max 고정. `cfg.ae_aggregate` 를 여기서 분기하지 않는 대신, 지원하지 않는 값은
     # ContextScoreConfig.__post_init__ 이 기동 시점에 실패시킨다(코드리뷰 §3-5 — 조용한 max 방지).

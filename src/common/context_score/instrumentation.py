@@ -38,6 +38,9 @@ from pathlib import Path
 import yaml
 
 from src.common.config_util import _key, _section   # 부재 시 명시 실패(헌법 6-1)
+from src.common.context_score.axes.score_ae import explain_ae
+from src.common.context_score.axes.score_spc import explain_spc
+from src.common.context_score.axes.score_tttm import explain_tttm
 
 logger = logging.getLogger(__name__)
 
@@ -46,9 +49,31 @@ CONFIG_PATH = REPO_ROOT / "config" / "params.yaml"
 
 # contribution_log 1행의 필드 순서(고정) — Step 6 분석 스크립트가 이 키로 읽는다.
 #   축 키(spc·tttm·ae·pred)는 `s_<축>` 으로 접두해 결합·후처리 필드와 구분한다.
+#
+# [Step 6 P0-1 확장 — 2026-07-29]
+#   ① **element 단위**(e1·e3·e4·e5·e6·e7) + 대표 스트림 메타 + `rule_ids`
+#      → 축 단위만으로는 "s_spc=20 이 N3+1σ 인지 N1+2σ 인지"를 구분할 수 없어
+#        T11(룰 공발화)·T18(프루닝)·T3(e3 별도 집계)·T5(e5 상쇄 추적)가 불가능하다.
+#   ② **`chamber_wafer_index`** — 라벨 매핑의 유일한 수단(실행계획 R2 ⓒ).
+#      답안지(`sim_events`)는 "그 챔버의 N번째"로 기록되는데 로그는 `wafer_id`뿐이라
+#      이 필드가 없으면 **주입 구간 판정 자체가 불가** → 오탐·미탐을 셀 수 없다.
+#      대안 ⓐ(사후 정렬)는 리플레이·중복에 취약, ⓑ(시각 매칭)는 눈금 상이(발행 now vs wafer t0).
+#
+#   ⚠️ 이 상수와 `build_record` 는 **항상 함께** 수정한다 — 드리프트 가드 테스트가 강제.
 LOG_FIELDS: tuple[str, ...] = (
-    "wafer_id", "chamber_id", "ts",
+    # --- 식별 ---
+    "wafer_id", "chamber_id", "chamber_wafer_index", "ts",
+    # --- element (축 내부 분해) ---
+    "e1", "e3",                       # SPC — 대표 룰점 · 위반 크기
+    "e4", "e5",                       # TTTM — 밴드 가점 · 참조오염 감점(양수 크기)
+    "e6", "e7",                       # AE — anomaly 밴드 · drift 밴드
+    # --- 대표 스트림·원값 메타 ---
+    "top_rule_id", "top_sensor_id", "top_step", "top_sensor_window", "rule_ids",
+    "tttm_score", "tttm_top_sensor", "reference_suspect",
+    "ae_anomaly_raw", "ae_drift_raw",
+    # --- 축 단위(기존) ---
     "s_spc", "s_tttm", "s_ae", "s_pred",
+    # --- 결합·후처리 ---
     "raw_combined", "final",
     "is_transient", "prediction_present",
 )
@@ -73,20 +98,45 @@ def _configured_log_path(config_path: Path = CONFIG_PATH) -> Path:
     return path if is_abs else REPO_ROOT / path
 
 
-def build_record(joined: dict, scores: dict, raw_combined: float, final: float) -> dict:
+def build_record(joined: dict, scores: dict, raw_combined: float, final: float,
+                 cfg=None) -> dict:
     """계측 1행(dict) 조립 — 순수·IO 없음 (테스트·다른 싱크에서 재사용).
 
     `scores` 는 **할인 적용 후**(= combine 입력) 값이다. 원본 축 산출과 할인분을
     구분해야 하면 Step 6 에서 필드를 추가한다(스키마는 additive 로 열어둔다).
     `joined` 접근은 전부 `.get()` — 키 결측이 계측을 죽이지 않게 한다.
 
+    Args:
+        cfg: `ContextScoreConfig`. 주면 **element 분해**(`explain_*`)를 채우고, None 이면
+            element 필드는 전부 None 이다 — 계측이 없어도 점수 경로는 돌아야 하므로
+            **선택 인자**로 둔다(cfg 부재가 알람을 막지 않게).
+
     반환 dict 의 키 집합·순서는 `LOG_FIELDS` 와 일치한다(테스트로 강제 — 스키마 드리프트
     가드). 필드를 늘릴 땐 두 곳을 함께 고친다.
     """
+    spc = explain_spc(joined.get("violations") or [], cfg) if cfg else {}
+    tttm = explain_tttm(joined.get("tttm"), cfg) if cfg else {}
+    ae = explain_ae(joined.get("prediction"), cfg) if cfg else {}
     return {
         "wafer_id": joined.get("wafer_id"),
         "chamber_id": joined.get("chamber_id"),
+        # seam(`alert_seam`)이 주입한 챔버별 wafer 순번. 미주입이면 None —
+        #   그 로그는 라벨 매핑이 불가하므로 채점기가 제외한다(조용한 오라벨 방지).
+        "chamber_wafer_index": joined.get("chamber_wafer_index"),
         "ts": joined.get("ts"),
+        "e1": spc.get("e1"), "e3": spc.get("e3"),
+        "e4": tttm.get("e4"), "e5": tttm.get("e5"),
+        "e6": ae.get("e6"), "e7": ae.get("e7"),
+        "top_rule_id": spc.get("top_rule_id"),
+        "top_sensor_id": spc.get("top_sensor_id"),
+        "top_step": spc.get("top_step"),
+        "top_sensor_window": spc.get("top_sensor_window"),
+        "rule_ids": spc.get("rule_ids", []),
+        "tttm_score": tttm.get("tttm_score"),
+        "tttm_top_sensor": tttm.get("tttm_top_sensor"),
+        "reference_suspect": tttm.get("reference_suspect"),
+        "ae_anomaly_raw": ae.get("ae_anomaly_raw"),
+        "ae_drift_raw": ae.get("ae_drift_raw"),
         "s_spc": scores.get("spc"),
         "s_tttm": scores.get("tttm"),
         "s_ae": scores.get("ae"),
@@ -99,7 +149,7 @@ def build_record(joined: dict, scores: dict, raw_combined: float, final: float) 
 
 
 def log_contribution(joined: dict, scores: dict, raw_combined: float, final: float,
-                     path: Path | None = None) -> None:
+                     path: Path | None = None, cfg=None) -> None:
     """축 기여 1행을 contribution_log(JSONL)에 append.
 
     파일은 append 모드로만 열어 기존 이력을 덮어쓰지 않는다(4-1 "덮어쓰지 않는다" 정신).
@@ -111,6 +161,7 @@ def log_contribution(joined: dict, scores: dict, raw_combined: float, final: flo
         raw_combined: combine 반환값(후처리 전).
         final: clip 까지 끝난 최종 점수.
         path: 덤프 경로. None 이면 params.yaml 설정값(테스트 주입용 인자).
+        cfg: `ContextScoreConfig` — element 분해용(Step 6 P0-1). None 이면 element 는 None.
 
     Raises:
         예외를 삼키지 않는다 — 호출자(오케스트레이터)가 격리·warning 한다(D-6).
@@ -118,5 +169,5 @@ def log_contribution(joined: dict, scores: dict, raw_combined: float, final: flo
     target = path if path is not None else _configured_log_path()
     target.parent.mkdir(parents=True, exist_ok=True)
     with open(target, "a", encoding="utf-8") as f:
-        f.write(json.dumps(build_record(joined, scores, raw_combined, final),
+        f.write(json.dumps(build_record(joined, scores, raw_combined, final, cfg),
                            ensure_ascii=False) + "\n")
