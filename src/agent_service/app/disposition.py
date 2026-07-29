@@ -171,10 +171,11 @@ def decide_wafer(
     #   싣지 않아 항상 None → 항상 HOLD 라 문제가 드러나지 않지만, **필드가 붙는 순간**
     #   `anomaly=0.01`(정상)도 "동반 충족"으로 읽혀 SCRAP 이 과잉 발동한다. 그러면 이중 확인이
     #   "A 가 숫자를 보냈나"로 변질된다.
-    #   임계값 자체는 **미결**이다 — config B9 원문이 `anomaly_score > 3×기준`인데 그 "기준"이
-    #   정의돼 있지 않고(A: ae_raw 인가 ae_score 임계의 3배인가), A 규격은 `ae_score [0,1]`이라
-    #   `3.0` 직접 비교는 성립하지 않는다. 확정 전까지 여기서 임의값을 쓰지 않고 **판정을 보류**한다.
-    #   근거·트리거는 시작메모 "[트리거 대기] B9 재대조" 참조.
+    #   임계값은 **확정됐다 (B 회신 2026-07-28)** — `anomaly_score` 는 A `ae_score` 를 ECDF
+    #   캘리브레이션한 [0,1] 이고 `0.2 = VAL P98.5 = Qual 임계`(`qual.pass_ae_max`·
+    #   `ct.ae_anomaly_threshold` 와 동일 눈금)라 config 임계와 직접 비교가 성립한다.
+    #   → `spc.crazy_wafer.anomaly_score_min: 0.2`. 구 B9 원문 `3×기준`은 그 "기준"이 미정의라
+    #   폐기하지 않고 별도 키(`anomaly_score_multiplier`)로 보존만 한다.
     if anomaly is not None and anomaly_min is not None and anomaly >= anomaly_min:
         return WaferVerdict(
             wafer_id=wafer_id, recommendation="SCRAP",
@@ -223,7 +224,8 @@ def decide_dispositions(
     threshold = float(settings.require("spc.crazy_wafer.predicted_c65_threshold"))
     # anomaly 인정 하한 — **선택적**이다(`require` 아님). 미설정이면 SCRAP 을 내지 않는다(fail-safe).
     #   구 `anomaly_score_multiplier`(=3.0)를 쓰지 않는 이유: "3×기준"의 기준이 미정의고 A 규격이
-    #   ae_score [0,1] 이라 직접 비교가 성립하지 않는다 → B9 재대조 확정 후 이 키를 등재한다.
+    #   ae_score [0,1] 이라 직접 비교가 성립하지 않는다. B 회신(2026-07-28)으로 눈금이 확정돼
+    #   `anomaly_score_min` 을 등재했다 — `require` 로 올리지 않는 것은 fail-safe 를 남겨두기 위함.
     anomaly_min = _num(settings.get("spc.crazy_wafer.anomaly_score_min"))
     src = predictions or {}
     sw = alert.suspect_window
@@ -232,7 +234,8 @@ def decide_dispositions(
     elif sw is not None and sw.member_wafers:
         # alert 이 목록을 실어준 경우 — 가장 정확하다. B 가 **위반 판정에 실제로 쓴 레코드**라
         # 예측 조회 실패분이 빠지지 않는다(A 경로는 예측이 있는 wafer 만 나온다).
-        # 그래서 A 예측 경로보다 우선한다. [B 요청 대기 2026-07-28 — 계약 §3]
+        # 그래서 A 예측 경로보다 우선한다. B 는 합집합·dedup·numeric 정렬을 마쳐 보내지만
+        # (B 회신 2026-07-28), 여기서 다시 정렬하는 것은 발행자 규약에 판정을 의존시키지 않기 위함.
         wafers = sorted(set(sw.member_wafers), key=_by_number)
     elif src:
         # A 예측 API 응답이 곧 "실재 wafer 목록"이다 — 거기서 구간만 거른다(차선 경로).
