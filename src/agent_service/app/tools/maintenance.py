@@ -28,7 +28,7 @@ from ..llm.client import LlmBackend, generate_structured
 from ..schemas.alert import AlertModel
 from ..schemas.report import MNT_PREFIX, ManualOption, make_fallback_report, make_report_id
 
-from .base import EVIDENCE_CARD_RULES
+from .base import EVIDENCE_CARD_RULES, primary_violation
 
 logger = logging.getLogger(__name__)
 
@@ -108,19 +108,20 @@ def build_manual_query(alert: AlertModel) -> str:
     """Error Manual 검색어 — 증상 서술 중심(매뉴얼이 증상→원인→조치 구조라 서술이 매칭 키).
 
     severity 를 포함해 급변/CRITICAL 계열 증상 문서로 유도한다.
+    B9 crazy 마커는 배제한다 — 'C65' 로 정비 매뉴얼을 뒤지면 엉뚱한 문서가 걸린다.
     """
-    if not alert.violations:
+    v = primary_violation(alert)
+    if v is None:
         return ""
-    v = alert.violations[0]
     parts = (v.sensor, v.sensor_name or "", v.description or "", v.severity)
     return " ".join(str(t) for t in parts if t).strip()
 
 
 def build_case_query(alert: AlertModel) -> str:
     """historical_case 검색어 — 룰+서술 포함(recipe 1-3 실측과 동일 성질의 컬렉션)."""
-    if not alert.violations:
+    v = primary_violation(alert)  # B9 마커 배제 (rule_id='B9' 는 사례 매칭 키가 아님)
+    if v is None:
         return ""
-    v = alert.violations[0]
     parts = (v.sensor, v.sensor_name or "", v.rule_id or "", v.description or "")
     return " ".join(t for t in parts if t).strip()
 
