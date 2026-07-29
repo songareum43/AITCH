@@ -156,13 +156,22 @@ def _teardown_approval_gate() -> None:
             pass
 
 
+def _pending_timeout_sec():
+    """params.incident.pending_timeout_sec — 에이징 표시 기준 (P6-1, 미설정=표시 생략)."""
+    try:
+        from ..orchestrator.incident_grouper import load_params
+        return (load_params().get("incident", {}) or {}).get("pending_timeout_sec")
+    except Exception:                                # noqa: BLE001 — 표시용이라 실패해도 목록은 산다
+        return None
+
+
 @app.get("/approvals/pending")
 def approvals_pending() -> dict:
-    """승인 대기 목록 (S3 큐) — approval_records PENDING."""
+    """승인 대기 목록 (S3 큐) — approval_records PENDING (+ age_sec/is_aged 에이징 표시, P6-1)."""
     if _gate["conn"] is None:
         raise HTTPException(status_code=503, detail="approval gate not wired (DATABASE_URL/langgraph 필요)")
     from .approvals import fetch_pending
-    return {"pending": fetch_pending(_gate["conn"])}
+    return {"pending": fetch_pending(_gate["conn"], pending_timeout_sec=_pending_timeout_sec())}
 
 
 @app.post("/approvals/{incident_id}")
@@ -181,6 +190,44 @@ def approvals_decide(incident_id: str, body: dict = Body(...)) -> dict:
         raise HTTPException(status_code=409,
                             detail=f"재개할 PENDING 없음 — 이미 결정됐거나 그래프 미시작: {incident_id} ({type(e).__name__})")
     return {"incident_id": incident_id, "action": payload["action"], "status": "resumed"}
+
+
+@app.post("/corrections/{correction_id}/retry")
+def corrections_retry(correction_id: str, body: dict = Body(...)) -> dict:
+    """APPLY_FAILED correction 재처리 (P6-1 — B5-1 스펙 §5-3 오케스트레이터 몫).
+
+    엔지니어 재입력값(*_modified) 갱신 + status→PROPOSED + 감사 행(단일 트랜잭션) 후
+    **fdc.correction 재발행** — B는 재발행분을 받아 apply_approved 재실행(재검증 루프).
+    body: {modified_value: {center|ucl|lcl}, approver, approver_role?, reason?}.
+    대상이 APPLY_FAILED가 아니면 409 (이미 처리/오타 — 멱등).
+    """
+    if _gate["conn"] is None:
+        raise HTTPException(status_code=503, detail="approval gate not wired (DATABASE_URL 필요)")
+    from .approvals import retry_failed_correction
+    try:
+        info = retry_failed_correction(
+            _gate["conn"], correction_id, (body or {}).get("modified_value"),
+            approver=(body or {}).get("approver"), approver_role=(body or {}).get("approver_role"),
+            reason=(body or {}).get("reason"))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if info is None:
+        raise HTTPException(status_code=409,
+                            detail=f"APPLY_FAILED 상태 아님 — 이미 처리됐거나 correction_id 오타: {correction_id}")
+    # 재발행 — 발행 스키마는 계약 §6 fdc.correction 정합 (정량은 B: 값은 DB에서 재조회하므로 정보성)
+    from ..orchestrator.approval_graph import emit_event
+    from ..orchestrator.events import make_kafka_emit
+    emit = make_kafka_emit(_gate["producer"]) if _gate.get("producer") else emit_event
+    emit("CorrectionApplied", {                  # 계약 §6 형태 정합 — 미사용 필드 null 유지(이름 삭제 금지)
+        "incident_id": info.get("incident_id"), "correction_type": "limit",
+        "correction_id": correction_id, "sensor": info.get("sensor_id"),
+        "limit_version": info.get("limit_version"), "effective_from": None,
+        "parameter_id": None, "delta_pct": None, "recipe_correction_id": None,
+        "value_proposed": (body or {}).get("modified_value"),   # 정보성 — 정본은 *_modified (B COALESCE)
+        "retry_of": "APPLY_FAILED",              # 신규 정보성 필드 — 재처리 식별 (계약 §6 각주 동기)
+    })
+    return {"correction_id": correction_id, "status": "PROPOSED", "republished": True,
+            "incident_id": info.get("incident_id")}
 
 
 # ---------------------------------------------------------------------------

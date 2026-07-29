@@ -51,14 +51,21 @@ def resume_decision(graph_app, incident_id: str, resume_payload: dict) -> dict:
     return graph_app.invoke(Command(resume=resume_payload), cfg)
 
 
-def fetch_pending(conn) -> list:
-    """대시보드 승인 대기 목록 — approval_records PENDING + incidents 조인 (우선순위순)."""
+def fetch_pending(conn, pending_timeout_sec: float | None = None) -> list:
+    """대시보드 승인 대기 목록 — approval_records PENDING + incidents 조인 (우선순위순).
+
+    P6-1 에이징(2026-07-28, PM 결정: **표시만·자동 조치 없음** — 1-1 HITL): 각 행에
+    `age_sec`(요청 후 경과 초)와, pending_timeout_sec 주입 시 `is_aged`(초과 여부)를 동봉.
+    UI(S3)가 배지로 노출 — 상태 전이·자동 escalate는 하지 않는다.
+    incident_type(P6-1)도 동봉 — S3/S6 분기 소스(crazy_spot=처분 건).
+    """
     with conn.cursor() as cur:
         cur.execute(
             """
-            SELECT ar.incident_id, i.chamber_id, ar.request_type, ar.selected_option,
-                   ar.requested_at, i.priority_score, i.severity_max,
-                   ar.original_value
+            SELECT ar.incident_id, i.chamber_id, i.incident_type, ar.request_type,
+                   ar.selected_option, ar.requested_at, i.priority_score, i.severity_max,
+                   ar.original_value,
+                   EXTRACT(EPOCH FROM (NOW() - ar.requested_at)) AS age_sec
               FROM approval_records ar
               JOIN incidents i ON i.incident_id = ar.incident_id
              WHERE ar.status = 'PENDING'
@@ -66,4 +73,60 @@ def fetch_pending(conn) -> list:
             """
         )
         cols = [d[0] for d in cur.description]
-        return [dict(zip(cols, row)) for row in cur.fetchall()]
+        rows = [dict(zip(cols, row)) for row in cur.fetchall()]
+    for r in rows:
+        r["age_sec"] = float(r["age_sec"]) if r.get("age_sec") is not None else None
+        if pending_timeout_sec is not None and r["age_sec"] is not None:
+            r["is_aged"] = r["age_sec"] >= float(pending_timeout_sec)
+    return rows
+
+
+# APPLY_FAILED 재처리 (P6-1 — B5-1 스펙 §5-3 "재처리 규약"의 오케스트레이터 몫)
+_RETRY_UPDATE_SQL = """
+    UPDATE limit_corrections
+       SET center_modified = COALESCE(%(center)s, center_modified),
+           ucl_modified    = COALESCE(%(ucl)s,    ucl_modified),
+           lcl_modified    = COALESCE(%(lcl)s,    lcl_modified),
+           status = 'PROPOSED'
+     WHERE correction_id = %(cid)s AND status = 'APPLY_FAILED'
+ RETURNING incident_id, chamber_id, sensor_id, limit_version_before
+"""
+
+
+def retry_failed_correction(conn, correction_id: str, modified_value: dict,
+                            approver: str, approver_role: str | None = None,
+                            reason: str | None = None) -> dict | None:
+    """APPLY_FAILED correction 재처리 — [*_modified 갱신 + status→PROPOSED + 감사 행] 단일 트랜잭션.
+
+    B5-1 스펙 §5-3 규약(2026-07-24 PM 확정)의 오케스트레이터 구현: 엔지니어가 값을 재입력하면
+    되돌리고, **호출자가 fdc.correction을 재발행**한다(B는 PROPOSED+*_modified를 다시 읽어
+    재검증 — B 코드 무변경). 감사: approval_records에 MODIFIED 행 추가(재입력도 승인 행위 —
+    헌법 1-1). 대상이 APPLY_FAILED가 아니면 None(멱등·경합 안전 — 라우트가 409로 변환).
+    commit은 호출자(라우트) 몫이 아니라 여기서 즉시(conn.autocommit 아님 전제 → with conn).
+    """
+    mv = modified_value or {}
+    bad = [k for k, v in mv.items()
+           if k not in ("center", "ucl", "lcl") or isinstance(v, bool) or not isinstance(v, (int, float))]
+    if bad or not mv:
+        raise ValueError(f"modified_value는 {{center|ucl|lcl: 숫자}} 1개 이상: {bad or 'empty'}")
+    if not approver:
+        raise ValueError("approver required (감사 추적, 헌법 1-1)")
+    import json                                       # 표준 lib — 감사 스냅샷 직렬화
+    with conn:
+        with conn.cursor() as cur:
+            cur.execute(_RETRY_UPDATE_SQL, {"cid": correction_id,
+                                            "center": mv.get("center"),
+                                            "ucl": mv.get("ucl"), "lcl": mv.get("lcl")})
+            row = cur.fetchone()
+            if row is None:
+                return None                            # APPLY_FAILED 아님 (이미 처리/오타)
+            incident_id, chamber_id, sensor_id, ver = row
+            cur.execute(
+                """INSERT INTO approval_records
+                       (incident_id, request_type, status, selected_option,
+                        modified_value, decision_reason, approver, approver_role, decided_at)
+                   VALUES (%s, 'correction', 'MODIFIED', 'limit_option', %s::jsonb, %s, %s, %s, NOW())""",
+                (incident_id or correction_id, json.dumps(mv),
+                 reason or f"APPLY_FAILED 재입력 ({correction_id})", approver, approver_role))
+    return {"correction_id": correction_id, "incident_id": incident_id,
+            "chamber_id": chamber_id, "sensor_id": sensor_id, "limit_version": ver}
