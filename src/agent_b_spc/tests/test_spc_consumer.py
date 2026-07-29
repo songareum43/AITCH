@@ -1736,6 +1736,71 @@ def test_c_trigger_noop_when_engine_none(monkeypatch):
     assert fired == []
 
 
+# ── Step7 D2: 장기 봉쇄 방치 경고 (_note_gate_block·관측 전용) ──────
+
+from src.agent_b_spc.spc_consumer import _GATE_STALE_WARN_SEC as _STALE
+
+
+def test_c_gate_stale_no_warn_before_threshold(caplog):
+    """봉쇄 임계 미달 → 추적만·경고 없음."""
+    clk = _Clk(100.0)
+    c, _ = _make([], clock=clk)
+    c._note_gate_block("SIM_CH_1", True)             # 봉쇄 시작
+    clk.t = 100.0 + _STALE - 1
+    with caplog.at_level("WARNING"):
+        c._note_gate_block("SIM_CH_1", True)
+    assert "SIM_CH_1" in c._gate_blocked_since
+    assert not any("장기 봉쇄" in r.getMessage() for r in caplog.records)
+
+
+def test_c_gate_stale_warns_after_threshold(caplog):
+    """봉쇄 임계 초과 → WARNING 1건 (자동 해소 없음)."""
+    clk = _Clk(0.0)
+    c, _ = _make([], clock=clk)
+    c._note_gate_block("SIM_CH_1", True)
+    clk.t = _STALE + 10
+    with caplog.at_level("WARNING"):
+        c._note_gate_block("SIM_CH_1", True)
+    assert any("장기 봉쇄" in r.getMessage() for r in caplog.records)
+
+
+def test_c_gate_stale_warns_only_once(caplog):
+    """챔버당 1회 throttle — 반복 봉쇄에도 경고 1건."""
+    clk = _Clk(0.0)
+    c, _ = _make([], clock=clk)
+    c._note_gate_block("SIM_CH_1", True)
+    clk.t = _STALE + 10
+    with caplog.at_level("WARNING"):
+        c._note_gate_block("SIM_CH_1", True)
+        c._note_gate_block("SIM_CH_1", True)
+    assert sum("장기 봉쇄" in r.getMessage() for r in caplog.records) == 1
+
+
+def test_c_gate_block_cleared_on_progress():
+    """봉쇄 풀림(진행) → 추적·경고 리셋."""
+    c, _ = _make([], clock=_Clk(5.0))
+    c._note_gate_block("SIM_CH_1", True)
+    c._gate_warned.add("SIM_CH_1")
+    assert "SIM_CH_1" in c._gate_blocked_since
+    c._note_gate_block("SIM_CH_1", False)
+    assert "SIM_CH_1" not in c._gate_blocked_since and "SIM_CH_1" not in c._gate_warned
+
+
+def test_c_recalc_g3_block_tracked(monkeypatch):
+    """G3 봉쇄가 _note_gate_block로 추적된다(통합)."""
+    c, calls = _setup_recalc(monkeypatch, "auto_applied", blocked=True)
+    c._maybe_periodic_recalc("SIM_CH_1")
+    assert "SIM_CH_1" in c._gate_blocked_since and calls["auto"] == []
+
+
+def test_c_recalc_progress_clears_block(monkeypatch):
+    """정상 진행(auto) → 봉쇄 추적 없음/리셋."""
+    c, calls = _setup_recalc(monkeypatch, "auto_applied")
+    c._gate_blocked_since["SIM_CH_1"] = 0.0          # 이전 봉쇄 흔적
+    c._maybe_periodic_recalc("SIM_CH_1")
+    assert "SIM_CH_1" not in c._gate_blocked_since    # 진행으로 리셋
+
+
 # ── c-3: fdc.agent 배선 (QualVerdictConfirmed → on_qual_verdict) ──────
 
 _LIMC = {_GKC: {"center": 100.0, "sigma": 5.0, "ucl": 115.0, "lcl": 85.0,

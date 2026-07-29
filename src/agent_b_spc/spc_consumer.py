@@ -217,6 +217,7 @@ def _proposed_groups(conn, chamber: str) -> set:
 
 _RELOAD_RETRY_MIN_SEC = 30.0    # Step7 D5 — 리로드 재시도 최소 간격(매 wafer 재시도 시 DB 다운→Kafka 리밸런스)
 _PERIODIC_ENABLED_ENV = "SPC_PERIODIC_RECALC_ENABLED"   # Step7 §4 kill switch (기본 on)
+_GATE_STALE_WARN_SEC = 3 * 86400.0   # Step7 D2 — G2/G3 장기 봉쇄 경고 임계(관측 전용·판정 미개입·튜닝 대상)
 
 
 class SpcConsumer:
@@ -290,6 +291,8 @@ class SpcConsumer:
         self._first_fire_done: dict[str, bool] = {}  # 스태거 첫 발동 여부(D6-c)
         self._resolutions: dict = {}                 # main 주입 — σ-단위 자 분해능(load_resolutions)
         self._recalc_cfg = None                      # main 주입 — RecalcConfig(재산정 산식)
+        self._gate_blocked_since: dict[str, float] = {}  # Step7 D2 — G2/G3 최초 봉쇄 시각(장기 방치 경고)
+        self._gate_warned: set = set()               # Step7 D2 — 챔버당 WARNING 1회 throttle
         self.idle_flush_sec = (idle_flush_sec if idle_flush_sec is not None
                                else load_idle_flush_sec())
         self.clock = clock
@@ -614,30 +617,56 @@ class SpcConsumer:
             for gk, val in row.items():
                 per_group.setdefault(gk, []).append(val)
         any_auto = False
+        blocked = False                                       # D2 — G2/G3로 하나도 못 돌린 봉쇄 상태
         try:
             with self.engine.begin() as conn:                 # 챔버 그룹 원자적
                 if _incident_blocked(conn, chamber):          # G3 — 미종결 incident(관측 창 오염 방지)
-                    return
-                proposed = _proposed_groups(conn, chamber)    # G2 — 자기 경로 중복(1쿼리)
-                for gk, values in per_group.items():
-                    if gk[1:] in proposed:                    # G2 그룹 skip
-                        continue
-                    current = self.limits.get(gk)
-                    if current is None:
-                        continue
-                    proposal = recompute_group(
-                        gk, values, current, reset_ref(conn, gk, self.tttm.k_sigma),
-                        resolution_for(self._resolutions, gk), self._recalc_cfg)
-                    if proposal.decision == "auto_applied":
-                        apply_auto(conn, proposal)
-                        any_auto = True
-                    elif proposal.decision == "needs_approval":
-                        record_proposed(conn, proposal)       # PROPOSED 기록(승인 하류)
+                    blocked = True
+                else:
+                    proposed = _proposed_groups(conn, chamber)   # G2 — 자기 경로 중복(1쿼리)
+                    ran = 0
+                    for gk, values in per_group.items():
+                        if gk[1:] in proposed:                # G2 그룹 skip
+                            continue
+                        current = self.limits.get(gk)
+                        if current is None:
+                            continue
+                        proposal = recompute_group(
+                            gk, values, current, reset_ref(conn, gk, self.tttm.k_sigma),
+                            resolution_for(self._resolutions, gk), self._recalc_cfg)
+                        if proposal.decision == "auto_applied":
+                            apply_auto(conn, proposal)
+                            any_auto = True
+                        elif proposal.decision == "needs_approval":
+                            record_proposed(conn, proposal)   # PROPOSED 기록(승인 하류)
+                        ran += 1
+                    if ran == 0 and proposed:                 # 대상 전부 G2로 막힘(진행 0)
+                        blocked = True
         except Exception:                                     # noqa: BLE001 — 오프셋·SPC·alert 무영향
             logger.exception("정기 리캘리 실패 — skip: %s", chamber)
             return
+        self._note_gate_block(chamber, blocked)               # D2 — 장기 봉쇄 방치 경고(관측 전용)
         if any_auto:
             self._reload_after_commit()                       # 커밋 후 내부 리로드(baseline 재빌드 겸)
+
+    def _note_gate_block(self, chamber: str, blocked: bool) -> None:
+        """G2/G3 장기 봉쇄 방치 가드 (Step7 D2·관측 전용·판정 미개입).
+
+        봉쇄가 `_GATE_STALE_WARN_SEC` 초과 지속되면 WARNING 1회(챔버당 throttle). **자동 해소는
+        하지 않는다**(헌법 1-1 — 승인 없이 관리선 못 바꿈). 봉쇄 풀리면 추적·경고를 리셋한다.
+        경고 목적: PROPOSED 미승인(X5)·미종결 incident로 챔버가 리캘리를 오래 못 받으면 관리선이
+        노후되므로, 엔지니어가 조기 포착·조사하게 한다.
+        """
+        if not blocked:
+            self._gate_blocked_since.pop(chamber, None)
+            self._gate_warned.discard(chamber)
+            return
+        since = self._gate_blocked_since.setdefault(chamber, self.clock())
+        elapsed = self.clock() - since
+        if elapsed >= _GATE_STALE_WARN_SEC and chamber not in self._gate_warned:
+            self._gate_warned.add(chamber)
+            logger.warning("정기 리캘리 장기 봉쇄 — %.1f일째 방치(G2 PROPOSED 미승인/G3 미종결 incident). "
+                           "자동 해소 안 함(헌법 1-1) — 조사 필요: %s", elapsed / 86400.0, chamber)
 
     def _try_phase2_proposal(self, chamber: str) -> None:
         """PHASE2_SIGNAL 후 정착 표본 충분해지면 **firm 관리선만** 제안(record_proposed) — C-2.
