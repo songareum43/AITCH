@@ -25,6 +25,7 @@ CLI 예:
 from __future__ import annotations
 
 import argparse
+import logging
 import platform
 import time
 from pathlib import Path
@@ -40,6 +41,11 @@ from .model import ADOPTED_CFG, train_ae, build_scorer
 from .calibration import fit_calibration, apply_calibration, false_alarm_rate
 from .drift import fit_drift_baseline
 from . import io_bundle
+
+log = logging.getLogger("ae.retrain")   # 헌법 6-1: print() 금지 — logging 사용
+
+L5_FALSE_ALARM_MAX = 0.02      # DoD5 오경보 상한 (REPORT_05 실측 1.53%) — 헌법 6-1 매직넘버 금지
+MIN_NORMAL_WAFERS = 20         # 재학습 가능 최소 정상셋 크기
 
 
 # ── 데이터 로딩 ────────────────────────────────────────────────────────────
@@ -105,8 +111,8 @@ def run_ct2(data_path, out_dir, regime=None, normal_col=None, normal_value=None,
 
     # ② 정상셋 선택 + 시간순 split
     normal_ordered = select_normal_wafers(df, regime, normal_col, normal_value, wafers)
-    if len(normal_ordered) < 20:
-        raise ValueError(f"정상셋이 너무 작음(n={len(normal_ordered)}). 재학습 불가.")
+    if len(normal_ordered) < MIN_NORMAL_WAFERS:
+        raise ValueError(f"정상셋이 너무 작음(n={len(normal_ordered)} < {MIN_NORMAL_WAFERS}). 재학습 불가.")
     train_w, val_w = time_split(normal_ordered, val_frac)
 
     # ③ 피처 추출 (TRAIN 컬럼을 스펙 기준으로)
@@ -181,13 +187,23 @@ def run_ct2(data_path, out_dir, regime=None, normal_col=None, normal_value=None,
     manifest = io_bundle.write_manifest(out_dir, meta)
 
     if verbose:
-        print(f"── CT② 재학습 완료 ({dt:.1f}s · {n_ep}ep · device={scorer.device}) ──")
-        print(f"  정상셋: TRAIN {len(train_w)} / VAL {len(val_w)} (dedup -{n_dedup})")
-        print(f"  VAL loss {val_loss:.5f} · recon RMSE {recon_val:.3f} · eff_rank {scorer.eff_rank:.2f} · cond {scorer.cond_used:.1f}")
-        print(f"  calib 앵커 raw={[round(x,1) for x in calib['anchors_x']]} → {calib['anchors_y']}")
-        print(f"  L5 오경보(VAL>0.2) {l5:.3f} {'≤2% OK' if l5 <= 0.02 else '★>2% 앵커 조정 검토'} · drift B0 {drift_cfg['baseline_B0']:.3f}")
-        print(f"  번들: {out_dir}  (버전 {model_version} / {calib_version})")
-        print(f"  ※ 다음: 새 정상 recon 정상화 확인 + Qual 5기준 재확인(REPORT 절차) 후 운영 승격.")
+        log.info("── CT② 재학습 완료 (%.1fs · %dep · device=%s) ──", dt, n_ep, scorer.device)
+        log.info("  정상셋: TRAIN %d / VAL %d (dedup -%d)", len(train_w), len(val_w), n_dedup)
+        log.info("  VAL loss %.5f · recon RMSE %.3f · eff_rank %.2f · cond %.1f",
+                 val_loss, recon_val, scorer.eff_rank, scorer.cond_used)
+        log.info("  calib 앵커 raw=%s → %s",
+                 [round(x, 1) for x in calib["anchors_x"]], calib["anchors_y"])
+        log.info("  L5 오경보(VAL>%.1f) %.3f %s · drift B0 %.3f",
+                 calib["qual_threshold"], l5,
+                 "≤2% OK" if l5 <= L5_FALSE_ALARM_MAX else "★>2% 앵커 조정 검토",
+                 drift_cfg["baseline_B0"])
+        log.info("  번들: %s  (버전 %s / %s)", out_dir, model_version, calib_version)
+        log.info("  ※ 다음: 새 정상 recon 정상화 확인 + Qual 5기준 재확인(REPORT 절차) 후 운영 승격.")
+    # 헌법 3-3: 재학습 시 models/CHANGELOG.md 기록 의무 (7장 "자주 하는 실수" 등재 항목).
+    # verbose 와 무관하게 항상 띄운다 — 기록 누락은 verbose 설정으로 면제되지 않는다.
+    log.warning("⚠️ 잊지 말 것 — models/CHANGELOG.md 에 즉시 기록 (헌법 3-3): "
+                "버전 %s | 날짜 %s | 담당 A | recon RMSE %.3f · L5 %.3f | 피처 %d개 | 변경 사유",
+                model_version, time.strftime("%Y-%m-%d"), recon_val, l5, len(feat_cols))
     return {"out_dir": str(out_dir), "manifest": manifest}
 
 
@@ -222,6 +238,10 @@ def build_argparser():
 
 
 def main(argv=None):
+    """CLI 진입점 — logging 구성 후 CT② 실행 (헌법 6-1: print 금지)."""
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s │ %(levelname)-7s │ [ae.retrain] %(message)s")
     args = build_argparser().parse_args(argv)
     run_ct2(
         data_path=args.data, out_dir=args.out,

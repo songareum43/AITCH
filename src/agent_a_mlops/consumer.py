@@ -18,19 +18,33 @@
     AE_BUNDLE_DIR              AE 번들 폴더 직접 지정 (기본: params.yaml anomaly_ae.bundle_search_glob 최신)
     AE_PUBLISH_EXT             0(기본) | 1 — 🆕 AE 확장 필드(ae_raw·ae_top_channels 등) 계약 §2-2 승인 후 발행
     LEAN85_PUBLISH_LOW_CONFIDENCE  0(기본) | 1 — 🆕 계약 필드 §2-2 승인 후 1로 (승인 전 로그만)
+    LEAN85_IDLE_FLUSH_SEC      300(기본) — 이 시간 동안 새 row가 없는 wafer는 완료로 간주해 flush.
+                               0이면 비활성(구 동작 = 같은 chamber 다음 wafer 도착 시에만 flush)
 
 주의:
+- ⚠️ **전제: `fdc.raw` 파티션 = 1.** wafer 교체 감지(`handle_message`)는 토픽 전역 순서에
+  의존하므로, 파티션을 늘리려면 **wafer_id 키 파티셔닝 + 파티션별 상태 분리**가 선행돼야 한다.
+  (파티션 간 순서 보장이 없으면 같은 chamber의 row가 섞여 들어와 ⓐ 불완전 wafer 조기 flush,
+  ⓑ 같은 wafer 중복 발행이 발생한다. 현재 `docker-compose.yml` 은 `--partitions 1` 로 생성.)
 - SHAP-Nelson 독립 채널 (헌법 3-3): SHAP 순위에 룰 개입 금지. spc_flags는 별도 병렬 필드(A3-2 TODO).
 - 센서명은 C코드 사용, 표시명은 config/sensor_map.yaml 단일 소스 (헌법 6-4).
+- **shap_top3 정렬은 발행 측(A)이 보장**한다 — `|contribution|` 내림차순 상위 3
+  (`shap_contract.normalize_shap_top3`, 계약 §2). 소비자는 재정렬 금지·순서 그대로 신뢰.
+  ⚠️ `contribution` 은 부호가 있어 **raw 값으로 재정렬하면 순서가 달라진다.**
+- **발행 페이로드는 표준 JSON 만 낸다** — NaN/Inf 는 `json.dumps` 가 비표준 리터럴(`NaN`)로
+  직렬화해 대시보드(JS `JSON.parse`)와 DB(NOT NULL 수치 컬럼)를 동시에 깨뜨린다.
+  `_finite()` 로 발행 길목에서 일괄 방어한다 (2026-07-28 코드리뷰 §1-5).
 """
 
 import json
 import logging
+import math
 import os
 import random
 import signal
 import sys
-from collections import defaultdict
+import time
+from collections import OrderedDict, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -39,6 +53,11 @@ from confluent_kafka import Consumer, Producer
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lean85"))
 import lean85_pipeline as lp  # noqa: E402  (피처·모델 단일 소스)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from shap_contract import (  # noqa: E402  (발행 정렬 계약 — 순수·stdlib 전용)
+    SHAP_TOP_N, normalize_shap_top3,
+)
 
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s │ %(levelname)-7s │ [Team A] %(message)s")
@@ -58,6 +77,20 @@ AE_MODE = os.environ.get("LEAN85_AE_MODE", "dummy")            # dummy | live (A
 AE_BUNDLE_DIR = os.environ.get("AE_BUNDLE_DIR", "")
 AE_PUBLISH_EXT = os.environ.get("AE_PUBLISH_EXT", "0") == "1"   # AE 확장 필드 발행 게이트 (계약 §2-2 승인 후)
 PUBLISH_LOW_CONF = os.environ.get("LEAN85_PUBLISH_LOW_CONFIDENCE", "0") == "1"
+# 유휴 wafer flush 임계(초) — 0이면 비활성. 버퍼 무한 성장 차단 (리뷰 §3-1).
+IDLE_FLUSH_SEC = float(os.environ.get("LEAN85_IDLE_FLUSH_SEC", "300"))
+PRODUCER_FLUSH_SEC = 5.0              # 큐 포화 시 flush 대기(초) — 발행 재시도 전
+IDLE_CHECK_INTERVAL_SEC = 5.0         # 유휴 wafer 점검 주기(초) — poll 반환 여부와 무관하게 수행
+CONTRIB_IDENTITY_RTOL = 1e-4          # SHAP 기여도 합 vs predict 상대 허용 오차 (float32 누적오차)
+FLUSHED_MEMORY_MAX = 2000             # 유휴 flush 기억 개수 (지각 row 중복 발행 차단)
+FLUSHED_MEMORY_TTL_FACTOR = 2.0       # 기억 유지 시간 = IDLE_FLUSH_SEC × 이 값 (재기동 후 차단 방지)
+
+# 더미 폴백 상수 (헌법 6-1: 매직 넘버 금지) — AE 미가동/실패 시 발행 범위
+DUMMY_C65_BASE = 100.0
+DUMMY_C65_JITTER = 10.0
+DUMMY_C17_COEF = 0.5
+DUMMY_DRIFT_RANGE = (0.1, 0.4)
+DUMMY_ANOMALY_RANGE = (0.01, 0.15)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SENSOR_MAP_PATH = REPO_ROOT / "config" / "sensor_map.yaml"
@@ -66,6 +99,35 @@ running = True          # graceful shutdown 플래그 (헌법 6-2)
 wafer_buffer = defaultdict(list)      # wafer_id → rows
 chamber_current = {}                  # chamber_id → 현재 진행 중 wafer_id
 chamber_meta = {}                     # wafer_id → {chamber_id, is_qual, ...}
+wafer_last_seen = {}                  # wafer_id → 마지막 row 수신 monotonic 시각 (유휴 flush 판정)
+# **유휴 flush 로** 발행을 마친 wafer_id → (발행 monotonic 시각, 경고 로그 여부).
+# 유휴 flush 뒤 지각 row 가 도착하면 버퍼가 다시 쌓여 같은 wafer 가 부분 트레이스로
+# 재발행되고, sink 의 COALESCE UPSERT 가 정상 예측값을 덮어쓴다 → 그걸 막는 기억장치.
+#
+# ⚠️ 정상 flush(같은 chamber 다음 wafer 도착)는 **등록하지 않는다.** 시뮬레이터가
+# 결정적 wafer_id 를 쓰기 때문에(재기동·리플레이 시 동일 id 재등장) 정상 경로까지 기억하면
+# 재기동 후 트래픽이 통째로 차단된다. 상한과 별개로 TTL 도 둬서 오래된 기억은 스스로 지운다.
+flushed_wafers = OrderedDict()
+
+
+def _finite(value, default=None):
+    """수치를 표준 JSON 안전값으로 정규화 — NaN·Inf·비수치는 `default` (리뷰 §1-5).
+
+    `json.dumps` 는 NaN/Infinity 를 **비표준 JSON 리터럴**로 직렬화한다. 소비자
+    (대시보드 JS `JSON.parse`, sink 의 NOT NULL 수치 컬럼)가 그대로 깨지므로,
+    발행 길목에서 한 번에 막는다.
+
+    `float()` 로 변환을 시도하므로 **numpy 스칼라(np.float32 등)도 통과**한다 — AE·XGB
+    산출값이 numpy 타입으로 올라오는 순간 "비정상"으로 오판해 실측값을 더미로 바꿔버리는
+    사고를 막기 위함. `bool` 은 `int` 서브클래스라, `str` 은 수치 계약 위반이라 먼저 거른다.
+    """
+    if isinstance(value, (bool, str, bytes)) or value is None:
+        return default
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return default
+    return v if math.isfinite(v) else default
 
 
 def _load_sensor_map() -> dict:
@@ -88,7 +150,12 @@ class Lean85Predictor:
     def __init__(self, model_dir: str):
         self.model, self.mani = lp.load_model(model_dir)
         self.lean, _, _ = lp.load_frozen()
-        assert self.mani["features_n"] == len(self.lean) == 85, "모델-피처 스펙 불일치"
+        # 명시적 예외 — assert 는 `python -O` 에서 사라진다 (리뷰 §2-2)
+        if not (self.mani["features_n"] == len(self.lean) == 85):
+            raise ValueError(
+                f"모델-피처 스펙 불일치: manifest {self.mani['features_n']} vs frozen {len(self.lean)} (기대 85)")
+        self.booster = self.model.get_booster()      # 재사용 (wafer 마다 재취득 방지)
+        self._identity_checked = False               # SHAP 합 = 예측값 자기검증 (첫 wafer 1회)
         # SHAP 센서 전용(B안, 2026-07-21): 센서 집계 컬럼(Cxx_stat_stepN)만 — 메타/파생 제외
         self.sensor_cols = set(lp._lean_sensor_cols(self.lean)[0])
         self.model_version = Path(model_dir).name   # 재학습 stamp 폴더명 = 버전 추적 단위 (헌법 4-1·계약 §2-2)
@@ -97,31 +164,74 @@ class Lean85Predictor:
                  model_dir, self.mani["created_at_local"][:10], len(self.lean), self.pm_log)
 
     def predict_wafer(self, trace: pd.DataFrame) -> dict:
-        """wafer 1장 트레이스 → {pred_c65, low_confidence, shap_top3}."""
+        """wafer 1장 트레이스 → {pred_c65, low_confidence, shap_top3}.
+
+        **모델 forward 는 1회다** (리뷰 §3-2). `pred_contribs=True` 의 결과는
+        `[기여도…, bias]` 이고 **전체 합 = 예측값**이므로, 별도 `predict()` 호출 없이
+        예측값과 SHAP 기여도를 한 번에 얻는다. `low_confidence` 판정식은
+        `lean85_pipeline.low_confidence_flags()` 단일 소스를 그대로 쓴다.
+        """
         table = lp.build_wafer_table(trace, self.pm_log, self.lean)
-        out = lp.predict_lean85(self.model, table, self.lean)
-        shap_top3 = self._shap_top3(table)
-        return {"pred_c65": round(float(out["pred_C65"].iloc[0]), 2),
-                "low_confidence": int(out["low_confidence"].iloc[0]),
-                "shap_top3": shap_top3,
+        contribs = self._contribs(table)                    # [기여도…, bias]
+        pred = float(contribs.sum())                        # = model.predict(table)[0]
+        self._verify_contrib_identity(table, pred)          # 최초 1회 자기검증
+        low = int(lp.low_confidence_flags(table).iloc[0])
+        return {"pred_c65": round(pred, 2),
+                "low_confidence": low,
+                "shap_top3": self._shap_top3(contribs[:-1]),
                 "model_version": self.model_version}
 
-    def _shap_top3(self, table: pd.DataFrame) -> list:
-        """XGB native pred_contribs → **센서 집계 피처만** 센서 단위 합산 상위 3.
-        메타/파생(is_high_regime·days_since_last_pm·C33·hour 등)은 제외 — shap_top3는
-        물리 센서 전용 (B안, 2026-07-21 결정). SHAP-Nelson 독립: 룰 개입 없음 (헌법 3-3)."""
+    def _contribs(self, table: pd.DataFrame):
+        """XGB native `pred_contribs` 1행 — `[피처별 기여도…, bias]`."""
         import xgboost as xgb
-        booster = self.model.get_booster()
         dm = xgb.DMatrix(table[self.lean], feature_names=list(self.lean))
-        contribs = booster.predict(dm, pred_contribs=True)[0][:-1]  # 마지막 = bias 제외
+        return self.booster.predict(dm, pred_contribs=True)[0]
+
+    def _verify_contrib_identity(self, table: pd.DataFrame, pred: float) -> None:
+        """`contribs.sum() == model.predict()` 를 **기동 후 첫 wafer 1회만** 대조한다.
+
+        XGBoost 계약상 기여도 총합(= bias 포함)은 raw margin 이고 `reg:squarederror`
+        에서는 곧 예측값이라 항상 같아야 한다. 그래도 한 번은 실측으로 확인해 두는 편이
+        낫다 — 라이브러리 업그레이드로 이 등식이 깨지면 예측값이 조용히 틀어지기 때문.
+        (매 wafer 검증하면 §3-2 절감이 사라지므로 1회로 제한한다.)
+        """
+        if self._identity_checked:
+            return
+        self._identity_checked = True
+        try:
+            ref = float(self.model.predict(table[self.lean])[0])
+        except Exception as e:                       # 검증 실패는 추론을 막지 않는다
+            log.warning("SHAP 합-예측 등식 자기검증 생략: %s", e)
+            return
+        if abs(ref - pred) > CONTRIB_IDENTITY_RTOL * max(1.0, abs(ref)):   # 상대 오차
+            log.error("⚠️ SHAP 기여도 합(%.6f)과 predict(%.6f) 불일치 — XGBoost 버전 확인 필요. "
+                      "발행값은 기여도 합 기준입니다.", pred, ref)
+        else:
+            log.info("SHAP 합-예측 등식 확인 (Δ=%.2e) — wafer 당 forward 1회로 운영",
+                     abs(ref - pred))
+
+    def _shap_top3(self, contribs) -> list:
+        """XGB native pred_contribs → **센서 집계 피처만** 센서 단위 합산 상위 N.
+        메타/파생(is_high_regime·days_since_last_pm·C33·hour 등)은 제외 — shap_top3는
+        물리 센서 전용 (B안, 2026-07-21 결정). SHAP-Nelson 독립: 룰 개입 없음 (헌법 3-3).
+
+        Args:
+            contribs: bias 를 제외한 피처별 기여도 (길이 = len(self.lean)).
+
+        정렬·절단은 `normalize_shap_top3`(계약 §2 — |contribution| 내림차순 상위 N)에
+        위임한다. **반올림 후 정렬**이라 발행되는 `contribution` 값과 순서가 정확히
+        일치한다(소비자가 값으로 순서를 검증할 수 있음)."""
         by_sensor = defaultdict(float)
         for feat, c in zip(self.lean, contribs):
             if feat not in self.sensor_cols:          # 메타/파생 제외 — 센서 집계 컬럼만 (B안)
                 continue
             by_sensor[lp.sensor_of(feat)] += float(c)
-        top = sorted(by_sensor.items(), key=lambda kv: abs(kv[1]), reverse=True)[:3]
-        return [{"sensor": s, "name": SENSOR_MAP.get(s, s), "contribution": round(c, 4)}
-                for s, c in top]
+        # 비유한 기여도는 발행에서 제외 — 표준 JSON 위반이라 wafer 전체 발행이 막힌다 (§1-5)
+        ranked = [{"sensor": s, "name": SENSOR_MAP.get(s, s), "contribution": round(c, 4)}
+                  for s, c in by_sensor.items() if math.isfinite(c)]
+        if len(ranked) < len(by_sensor):
+            log.warning("SHAP 기여도 비유한값 %d개 제외", len(by_sensor) - len(ranked))
+        return normalize_shap_top3(ranked)          # 정렬 규칙 단일 소스 (계약 §2)
 
 
 class AEPredictor:
@@ -152,27 +262,46 @@ class AEPredictor:
         return recs[0] if recs else {}
 
 
+def _parse_ts(value) -> pd.Timestamp:
+    """타임스탬프 1회 파싱 → tz-naive Timestamp (리뷰 §2-5·3-3 — 이중 파싱 제거).
+
+    파싱 실패는 호출측이 **행 단위로** 처리하도록 예외를 그대로 올린다.
+    """
+    ts = pd.Timestamp(value)
+    
+    if pd.isna(ts):                       # None/NaT → 행 스킵 경로로
+        raise ValueError("timestamp가 None/NaT")
+    
+    return ts.tz_localize(None) if ts.tzinfo is not None else ts
+
+
 def rows_to_trace(wafer_id: str, rows: list) -> pd.DataFrame:
     """fdc.raw 버퍼 → lean85_pipeline이 요구하는 트레이스 스키마 [C64,C20,C6,C7,C33,C40,센서…].
 
     C40(원본 타임스탬프)은 스트림에 없음(§6-2 안건) — TIME_SOURCE 스위치:
       · src_ts     : 시뮬레이터가 원본 시각 필드를 추가한 경우 (계약 §2-2 후)
       · wall_clock : 수신 timestamp 사용 (데모 압축시간에선 시간 피처 왜곡 가능 — 경고)
+
+    timestamp 가 깨진 row 는 **해당 행만 스킵 + 로그** 한다 (헌법 6-2 · `rows_to_trace_ae`
+    의 C42 결측 처리와 같은 패턴). 예전엔 wafer 전체가 더미 폴백으로 떨어졌다(리뷰 §2-5).
     """
-    recs = []
+    recs, skipped = [], 0
     for r in rows:
+        try:
+            src = r["src_ts"] if (TIME_SOURCE == "src_ts" and r.get("src_ts")) else r["timestamp"]
+            ts = _parse_ts(src)
+        except Exception:                              # 파싱 불능 → 행 스킵 (wafer 는 살린다)
+            skipped += 1
+            continue
         rec = dict(r["sensors"])                       # C33 포함 (message_builder 보장)
         rec["C64"] = wafer_id
         rec["C20"] = r.get("lot_id", "LOT_UNKNOWN")
         rec["C6"] = r.get("recipe_id", "C6_0")
         rec["C7"] = r.get("step")
-        if TIME_SOURCE == "src_ts" and r.get("src_ts"):
-            ts = pd.Timestamp(r["src_ts"])
-        else:
-            ts = pd.Timestamp(r["timestamp"]).tz_localize(None) \
-                if pd.Timestamp(r["timestamp"]).tzinfo else pd.Timestamp(r["timestamp"])
         rec["C40"] = ts.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]  # FMT 정합 (밀리초 3자리)
         recs.append(rec)
+    if skipped:
+        log.warning("lean85 trace: timestamp 파싱 실패 %d row 스킵 (wafer=%s)", skipped, wafer_id)
     return pd.DataFrame(recs)
 
 
@@ -184,12 +313,18 @@ def rows_to_trace_ae(wafer_id: str, meta: dict, rows: list) -> pd.DataFrame:
       · C10 ← 수신 timestamp (정렬 전용 — AE는 시간 피처 없음) · C24 ← chamber_id
     C24는 원본이 상수라 fdc.raw에서 드롭됨 → 가상 챔버(SIM_CH_N)를 DriftTracker 키로.
     C42(stabilization_flag) 결측 row는 마스크 판정 불능 → 스킵+로그 (헌법 6-2 준용, §5-6).
+    timestamp 파싱 실패 row 도 동일하게 스킵한다 (리뷰 §2-5).
     """
     chamber = meta.get("chamber_id", "default")
-    recs, skipped = [], 0
+    recs, skipped, bad_ts = [], 0, 0
     for r in rows:
         if r.get("stabilization_flag") is None:      # C42 결측 → 정착/과도 마스크 불능
             skipped += 1
+            continue
+        try:
+            ts = _parse_ts(r["timestamp"])           # 정렬용 tz-naive (1회 파싱)
+        except Exception:
+            bad_ts += 1
             continue
         rec = dict(r["sensors"])                     # 물리센서 C코드 (C33 포함)
         rec["C64"] = wafer_id
@@ -197,20 +332,25 @@ def rows_to_trace_ae(wafer_id: str, meta: dict, rows: list) -> pd.DataFrame:
         rec["C42"] = int(r["stabilization_flag"])
         rec["C46"] = r.get("seq_in_step")
         rec["C24"] = chamber
-        ts = pd.Timestamp(r["timestamp"])
-        rec["C10"] = ts.tz_localize(None) if ts.tzinfo else ts   # 정렬용 tz-naive
+        rec["C10"] = ts
         recs.append(rec)
-    if skipped:
-        log.warning("AE trace: C42 결측 %d row 스킵 (wafer=%s)", skipped, wafer_id)
+    if skipped or bad_ts:
+        log.warning("AE trace: C42 결측 %d · timestamp 불량 %d row 스킵 (wafer=%s)",
+                    skipped, bad_ts, wafer_id)
     return pd.DataFrame(recs)
 
 
 def dummy_prediction(rows: list) -> dict:
-    """더미 폴백 (시연 안전망 — 계획 §3-2 ①). 기존 mock 로직 유지."""
+    """더미 폴백 (시연 안전망 — 계획 §3-2 ①). 기존 mock 로직 유지.
+
+    step4 rows 가 있어도 C17 이 전부 NaN 이면 `mean()` 이 NaN 이 된다 → 발행 페이로드가
+    비표준 JSON 이 되므로 `_finite()` 로 0.0 폴백한다 (리뷰 §1-5).
+    """
     df = pd.DataFrame([{"step": r.get("step"), **r["sensors"]} for r in rows])
-    s4 = df[df["step"] == 4]
-    base = 100.0 + (s4["C17"].mean() * 0.5 if not s4.empty and "C17" in s4 else 0.0)
-    return {"pred_c65": round(base + random.uniform(-10.0, 10.0), 2),
+    s4 = df[df["step"] == 4] if "step" in df.columns else df.iloc[0:0]
+    c17 = _finite(s4["C17"].mean() if (not s4.empty and "C17" in s4) else 0.0, default=0.0)
+    base = DUMMY_C65_BASE + c17 * DUMMY_C17_COEF
+    return {"pred_c65": round(base + random.uniform(-DUMMY_C65_JITTER, DUMMY_C65_JITTER), 2),
             "low_confidence": 0,
             "model_version": "dummy",              # 더미 폴백 식별 (실모델 아님)
             "shap_top3": [
@@ -224,20 +364,41 @@ def build_message(wafer_id: str, meta: dict, pred: dict, ae_rec: dict | None = N
 
     drift_score·anomaly_score는 ae_rec(실값) 있으면 실값, 없으면 더미 폴백(안전망).
     1단계는 기존 필드에 주입(스키마 불변). AE 확장 필드는 AE_PUBLISH_EXT 승인 후에만 발행.
+
+    **shap_top3 정렬 보장**: 여기가 발행 페이로드 조립의 단일 길목이라, 어떤 산출
+    경로(실모델·더미 폴백·향후 추가분)를 거쳤든 `normalize_shap_top3` 를 통과한다.
+    소비자(B publisher → `fdc.alert.prediction_context`)는 **재정렬 없이 순서를 그대로
+    신뢰**하면 된다 — 재정렬은 캐시 원본의 SHAP 순위를 건드릴 위험을 만든다(헌법 3-3).
+
+    **표준 JSON 보장**: 같은 이유로 수치 필드는 전부 `_finite()` 를 통과한다. NaN/Inf 가
+    실모델 경로(피처 전량 NaN 등)에서 새더라도 여기서 막힌다 (리뷰 §1-5 — 발행 길목 단일 지점).
     """
     if ae_rec:                          # AE 실값 (A3-3 실연동 — TODO 해소)
-        drift_score = round(float(ae_rec["ae_drift_score"]), 4)
-        anomaly_score = round(float(ae_rec["ae_score"]), 4)
-    else:                               # 더미 폴백 (AE 미가동/실패 — 파이프라인 생존)
-        drift_score = round(random.uniform(0.1, 0.4), 2)
-        anomaly_score = round(random.uniform(0.01, 0.15), 2)
+        drift_score = _finite(ae_rec.get("ae_drift_score"))
+        anomaly_score = _finite(ae_rec.get("ae_score"))
+        drift_score = round(drift_score, 4) if drift_score is not None else None
+        anomaly_score = round(anomaly_score, 4) if anomaly_score is not None else None
+        if drift_score is None or anomaly_score is None:
+            log.warning("AE 산출값 비정상(NaN/Inf) → 더미 폴백 (wafer=%s)", wafer_id)
+            ae_rec = None
+    if not ae_rec:                      # 더미 폴백 (AE 미가동/실패 — 파이프라인 생존)
+        drift_score = round(random.uniform(*DUMMY_DRIFT_RANGE), 2)
+        anomaly_score = round(random.uniform(*DUMMY_ANOMALY_RANGE), 2)
+
+    predicted_c65 = _finite(pred.get("pred_c65"))
+    if predicted_c65 is None:           # 표준 JSON 위반 차단 — 다운스트림 파싱·NOT NULL 보호
+        log.error("predicted_c65 가 비정상(NaN/Inf/비수치) → %s 로 대체 발행 (wafer=%s)",
+                  DUMMY_C65_BASE, wafer_id)
+        predicted_c65 = DUMMY_C65_BASE
+
     msg = {
         "wafer_id": wafer_id,
         "chamber_id": meta.get("chamber_id"),
-        "predicted_c65": pred["pred_c65"],
+        "predicted_c65": predicted_c65,
         "drift_score": drift_score,       # ae_drift_score [0,1] (EWMA) — 실값(live) 또는 더미
         "anomaly_score": anomaly_score,   # ae_score [0,1] (0.2=Qual 임계) — 실값(live) 또는 더미
-        "shap_top3": pred["shap_top3"],
+        # 정렬 보장 단일 지점 — |contribution| 내림차순 상위 N (shap_contract, 계약 §2)
+        "shap_top3": normalize_shap_top3(pred.get("shap_top3")),
         "spc_flags": [],   # TODO(A3-2): Nelson 병렬 채널 — SHAP 독립 (헌법 3-3)
         "is_qual": bool(meta.get("is_qual", False)),
         # 🆕 계약 §2-2 추가 필드 — 예측 출처 추적(4-1). lot_id·recipe_id는 wafer_id 종속이라
@@ -248,7 +409,8 @@ def build_message(wafer_id: str, meta: dict, pred: dict, ae_rec: dict | None = N
     if PUBLISH_LOW_CONF:               # 🆕 필드 — 계약 §2-2 승인 후에만 발행
         msg["low_confidence"] = pred["low_confidence"]
     if AE_PUBLISH_EXT and ae_rec:      # 🆕 AE 확장 필드 (2단계 — 계약 §2-2 승인 후에만 발행)
-        msg["ae_raw"] = round(float(ae_rec["ae_raw"]), 4)
+        ae_raw = _finite(ae_rec.get("ae_raw"))
+        msg["ae_raw"] = round(ae_raw, 4) if ae_raw is not None else None
         msg["ae_top_channels"] = ae_rec.get("ae_top_channels")
         msg["ae_model_version"] = ae_rec.get("ae_model_version")
         msg["ae_calib_version"] = ae_rec.get("ae_calib_version")
@@ -256,10 +418,67 @@ def build_message(wafer_id: str, meta: dict, pred: dict, ae_rec: dict | None = N
     return msg
 
 
-def flush_wafer(wafer_id: str, predictor, ae_predictor, producer) -> None:
-    """완료 wafer 예측·발행. lean-85·AE 각각 독립 폴백(한쪽 실패가 다른쪽을 죽이지 않음 — 헌법 6-2)."""
+def _on_delivery(err, m) -> None:
+    """Producer 전달 결과 콜백 — 실패를 가시화한다 (리뷰 §2-1).
+
+    콜백이 없으면 브로커 전달 실패가 아무 흔적 없이 사라진다(`flush()` 는 종료 시 1회뿐).
+    """
+    if err is not None:
+        key = m.key().decode("utf-8", "replace") if m and m.key() else None
+        log.error("발행 실패 (key=%s): %s", key, err)
+
+
+def _produce(producer, wafer_id: str, msg: dict) -> bool:
+    """`fdc.prediction` 발행 (BufferError 1회 재시도). 반환: 큐 적재 성공 여부.
+
+    `produce()` 는 로컬 큐 포화 시 `BufferError` 를 던진다 — 잡지 않으면 프로세스가 죽는다.
+    """
+    payload = json.dumps(msg, ensure_ascii=False, allow_nan=False).encode()
+    try:
+        producer.produce(TOPIC_OUT, key=wafer_id.encode(), value=payload,
+                         on_delivery=_on_delivery)
+    except BufferError:
+        log.error("Producer 큐 포화 → flush 후 1회 재시도 (wafer=%s)", wafer_id)
+        producer.flush(PRODUCER_FLUSH_SEC)
+        try:
+            producer.produce(TOPIC_OUT, key=wafer_id.encode(), value=payload,
+                             on_delivery=_on_delivery)
+        except BufferError as e:                     # 재시도도 실패 → 이 wafer 만 포기
+            log.error("Producer 큐 포화 지속 → 발행 포기 (wafer=%s): %s", wafer_id, e)
+            return False
+    except Exception as e:                           # 직렬화·기타 실패 → wafer 만 포기
+        log.error("발행 실패 (wafer=%s): %s", wafer_id, e)
+        return False
+    producer.poll(0)                                 # 전달 콜백 처리
+    return True
+
+
+def _remember_idle_flush(wafer_id: str, now: float | None = None) -> None:
+    """유휴 flush 로 발행한 wafer 를 기억 (지각 row 재발행 차단). 상한·TTL 로 스스로 정리."""
+    now = time.monotonic() if now is None else now
+    ttl = max(IDLE_FLUSH_SEC, 1.0) * FLUSHED_MEMORY_TTL_FACTOR
+    for wid in [w for w, (ts, _) in flushed_wafers.items() if now - ts > ttl]:
+        flushed_wafers.pop(wid, None)
+    flushed_wafers[wafer_id] = (now, False)
+    flushed_wafers.move_to_end(wafer_id)
+    while len(flushed_wafers) > FLUSHED_MEMORY_MAX:
+        flushed_wafers.popitem(last=False)
+
+
+def flush_wafer(wafer_id: str, predictor, ae_predictor, producer,
+                mark_flushed: bool = False) -> None:
+    """완료 wafer 예측·발행. lean-85·AE 각각 독립 폴백(한쪽 실패가 다른쪽을 죽이지 않음 — 헌법 6-2).
+
+    Args:
+        mark_flushed: True 면 발행 성공 후 `flushed_wafers` 에 등록해 지각 row 재발행을
+            막는다. **유휴 flush 경로 전용** — 정상 교체 flush 는 등록하지 않는다
+            (시뮬레이터 재기동 시 같은 wafer_id 가 다시 오면 정상 트래픽이 차단되므로).
+    """
     rows = wafer_buffer.pop(wafer_id, [])
     meta = chamber_meta.pop(wafer_id, {})
+    wafer_last_seen.pop(wafer_id, None)
+    if chamber_current.get(meta.get("chamber_id")) == wafer_id:
+        chamber_current.pop(meta["chamber_id"], None)   # 상태 딕셔너리 동반 정리 (리뷰 §3-1)
     if not rows:
         return
     # ── lean-85 C65 예측 (독립 폴백) ──
@@ -284,9 +503,10 @@ def flush_wafer(wafer_id: str, predictor, ae_predictor, producer) -> None:
             ae_rec = None
 
     msg = build_message(wafer_id, meta, pred, ae_rec)
-    producer.produce(TOPIC_OUT, key=wafer_id.encode(),
-                     value=json.dumps(msg, ensure_ascii=False).encode())
-    producer.poll(0)
+    if not _produce(producer, wafer_id, msg):
+        return                                          # 발행 실패 → 기억하지 않는다(만회 여지 유지)
+    if mark_flushed:
+        _remember_idle_flush(wafer_id)
     lc = pred["low_confidence"]
     log.info("🤖 [%s] %s | rows=%d | C65=%.1f | ae=%.3f drift=%.3f (%s)%s → %s",
              mode, wafer_id, len(rows), msg["predicted_c65"],
@@ -294,15 +514,45 @@ def flush_wafer(wafer_id: str, predictor, ae_predictor, producer) -> None:
              " | low_confidence=1 (레짐-온셋 — 참고용)" if lc else "", TOPIC_OUT)
 
 
+def flush_idle_wafers(predictor, ae_predictor, producer, now=None) -> int:
+    """`IDLE_FLUSH_SEC` 동안 새 row 가 없는 wafer 를 완료로 간주해 flush (리뷰 §3-1).
+
+    flush 는 원래 "같은 chamber 에 다음 wafer 가 도착"할 때만 일어나므로, 챔버가 멈추면
+    마지막 wafer 의 rows 가 영원히 메모리에 남는다(장기 실행 시 누적). 유휴 구간
+    (`consumer.poll()` 이 None)에 호출해 버퍼를 회수한다. `IDLE_FLUSH_SEC=0` 이면 비활성.
+
+    Returns:
+        flush 된 wafer 수.
+    """
+    if IDLE_FLUSH_SEC <= 0:
+        return 0
+    now = time.monotonic() if now is None else now
+    stale = [w for w, ts in wafer_last_seen.items() if now - ts >= IDLE_FLUSH_SEC]
+    for wafer_id in stale:
+        log.info("유휴 flush: %s (%.0fs 무수신 — 완료로 간주)",
+                 wafer_id, now - wafer_last_seen.get(wafer_id, now))
+        flush_wafer(wafer_id, predictor, ae_predictor, producer, mark_flushed=True)
+    return len(stale)
+
+
 def handle_message(data: dict, predictor, ae_predictor, producer) -> None:
     """fdc.raw 1건 처리: 버퍼링 + 같은 chamber에서 wafer 교체 감지 시 이전 wafer flush."""
     wafer_id, chamber = data["wafer_id"], data["chamber_id"]
+    if wafer_id in flushed_wafers:      # 유휴 flush 완료 → 지각 row (중복 발행·덮어쓰기 방지)
+        ts, logged = flushed_wafers[wafer_id]
+        if not logged:                  # wafer 당 1회만 경고 (row 수만큼 찍히면 로그 폭주)
+            log.warning("유휴 flush 완료 wafer 의 지각 row 무시: %s "
+                        "(이 wafer 의 후반부 트레이스는 예측에 반영되지 않음 — "
+                        "LEAN85_IDLE_FLUSH_SEC=%.0fs 상향 검토)", wafer_id, IDLE_FLUSH_SEC)
+            flushed_wafers[wafer_id] = (ts, True)
+        return
     prev = chamber_current.get(chamber)
     if prev is not None and prev != wafer_id:
         flush_wafer(prev, predictor, ae_predictor, producer)     # 이전 wafer 완료로 간주
     chamber_current[chamber] = wafer_id
     chamber_meta.setdefault(wafer_id, {"chamber_id": chamber,
                                        "is_qual": data.get("is_qual", False)})
+    wafer_last_seen[wafer_id] = time.monotonic()                 # 유휴 flush 판정 기준
     wafer_buffer[wafer_id].append({
         "step": data["step"], "sensors": data["sensors"],
         "lot_id": data.get("lot_id"), "recipe_id": data.get("recipe_id"),
@@ -399,12 +649,27 @@ def main():
     consumer.subscribe([TOPIC_IN])
     signal.signal(signal.SIGINT, _shutdown)
     signal.signal(signal.SIGTERM, _shutdown)
-    log.info("🎧 구독 시작: %s (그룹: %s, C65=%s, AE=%s)", TOPIC_IN, CONSUMER_GROUP,
-             "lean85" if predictor else "dummy", "live" if ae_predictor else "dummy")
+    log.info("🎧 구독 시작: %s (그룹: %s, C65=%s, AE=%s, 유휴flush=%s)",
+             TOPIC_IN, CONSUMER_GROUP,
+             "lean85" if predictor else "dummy", "live" if ae_predictor else "dummy",
+             f"{IDLE_FLUSH_SEC:.0f}s" if IDLE_FLUSH_SEC > 0 else "off")
 
+    last_idle_check = time.monotonic()
     try:
         while running:
             msg = consumer.poll(1.0)
+            # 유휴 점검은 **poll 결과와 무관하게 주기적으로** 수행한다 — 한 챔버만 멈추고
+            # 다른 챔버 트래픽이 계속되면 poll 이 None 을 반환하지 않아 멈춘 챔버의 마지막
+            # wafer 가 영원히 회수되지 않는다 (리뷰 §3-1). 예외는 여기서 흡수 — 이 블록은
+            # 아래 try/except 바깥이라 새는 순간 프로세스가 죽는다 (헌법 6-2).
+            now = time.monotonic()
+            if now - last_idle_check >= IDLE_CHECK_INTERVAL_SEC:
+                last_idle_check = now
+                try:
+                    flush_idle_wafers(predictor, ae_predictor, producer, now)
+                    producer.poll(0)                                   # 전달 콜백 소진
+                except Exception as e:
+                    log.warning("유휴 flush 실패(계속 진행): %s", e)
             if msg is None:
                 continue
             if msg.error():
