@@ -92,6 +92,11 @@ def _messages_text(messages: list[dict[str, str]]) -> str:
 # 각 tool 의 run() 이 실제로 만드는 payload 를 **같은 함수로** 만든다. 재료 배분도 pipeline 의
 # _tool_kwargs 를 그대로 써서 어긋남을 없앤다 — 여기서 재현이 틀리면 측정이 무의미하다.
 def _recipe_case(alert: AlertModel, kw: dict[str, Any]) -> tuple[str, str, str]:
+    """recipe tool 1건분 프롬프트 3조각 → (시스템, payload, 스키마 예시).
+
+    `tuning` 은 stub API 로 만든다 — 실측 대상은 B 엔진 값이 아니라 **프롬프트 길이**라
+    수치의 정확도보다 필드 구성이 운영과 같은지가 중요하다.
+    """
     payload = recipe_tool.build_payload(
         alert, tuning=recipe_tool._stub_tuning_api(alert),
         knob_map=kw.get("knob_map"), kb_hits=kw.get("kb_hits"),
@@ -101,6 +106,7 @@ def _recipe_case(alert: AlertModel, kw: dict[str, Any]) -> tuple[str, str, str]:
 
 
 def _limit_case(alert: AlertModel, kw: dict[str, Any]) -> tuple[str, str, str]:
+    """limit tool 1건분 프롬프트 3조각 → (시스템, payload, 스키마 예시)."""
     # limit 은 kb_hits 를 받지 않는다(§2). recalc 는 tool 자체 조회 — 실측에선 B stub 이라 None.
     payload = limit_tool.build_payload(
         alert, recalc=None, cases=kw.get("cases"), limit_logs=kw.get("limit_logs"),
@@ -109,6 +115,7 @@ def _limit_case(alert: AlertModel, kw: dict[str, Any]) -> tuple[str, str, str]:
 
 
 def _maint_case(alert: AlertModel, kw: dict[str, Any]) -> tuple[str, str, str]:
+    """maintenance tool 1건분 프롬프트 3조각 → (시스템, payload, 스키마 예시)."""
     payload = maint_tool.build_payload(
         alert, manual_hits=kw.get("manual_hits"), cases=kw.get("cases"),
     )
@@ -144,6 +151,13 @@ def _tool_inputs(alert: AlertModel) -> dict[str, dict[str, Any]]:
 
 
 def main() -> int:
+    """CLI 진입점 — tool 3종 프롬프트를 조립해 토큰을 재고 예산 초과를 판정한다.
+
+    Returns:
+        종료 코드. **예산 초과가 1건이라도 있으면 1** — CI 게이트로 쓰기 위함이다
+        (recipe 400 이 세 번 재발한 원인이 "EC2 를 켜고 전수를 돌린 뒤에야 알았다"라서,
+        길이 검문을 로컬·CI 로 앞당긴다).
+    """
     ap = argparse.ArgumentParser()
     ap.add_argument("--max-model-len", type=int, default=DEFAULT_MAX_MODEL_LEN)
     ap.add_argument("--reserve", type=int, default=DEFAULT_RESERVE,

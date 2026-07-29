@@ -35,7 +35,7 @@
 | B7 | Context Score → Agent 가동 | **≥ 31** (미만은 기록만) | v4.2 계약 유지 — LLM 비용 절감 |
 | B8 | 자동 inhibit 조건 | **severity = Critical (N1, TTTM > 3.0)** | 라우팅 매트릭스와 일치 |
 | B9 | crazy wafer 판정 | **predicted_c65 > 1572 (train P99) 또는 anomaly_score > 3×기준** (1장 spot) 📊 | **B 확정 — 데이터 기반 P99=1572로 시작.** PM의 P99.9 상향 제안은 시뮬에서 오발동(무승인 자동 HOLD) 실측 후 재검토. OR 유지 — 미탐(스크랩 누락, rework 불가) 비용 > 오탐(HOLD 후 RELEASE). 자동 HOLD → 승인 스크랩. 연속 2장 이상 = Incident 경로 (v4.5). 참고: Qual C2의 "C65 ≤ P95"는 P95=1404 (같은 분포) |
-| B9-a | anomaly '동반' 인정 하한 (`spc.crazy_wafer.anomaly_score_min`) | ✅ **0.2** *(2026-07-29 등재 — C 신은비, 근거는 B 회신)* | **B9 원문의 `3×기준`을 대체하는 비교축이다.** 그 "기준"이 문서에 정의된 적이 없고, A 규격이 `ae_score [0,1]`이라 `3.0` 직접 비교가 성립하지 않았다(라이브 전이라 미발동 상태로 잠복). B 회신(`B4-1_계약필드_반영요청_C_v1`, 2026-07-28)으로 **`fdc.alert prediction_context.anomaly_score` = `ae_score`의 ECDF 캘리브레이션 [0,1]**이고 **0.2 = VAL P98.5 = Qual 임계**임이 확인돼, `qual.pass_ae_max`(C2)·`ct.ae_anomaly_threshold`(C6)와 **같은 눈금**이 됐다 → 세 키가 동일값 0.2로 정렬. 구 `anomaly_score_multiplier: 3.0`은 **B9 원문 기록으로 보존만** 하고 비교에는 쓰지 않는다. ⚠️ **판정은 값의 유무가 아니라 이 임계 비교**다 — 유무 판정이면 `0.01`(정상)도 동반 충족이 돼 SCRAP이 과잉 발동한다. 키를 지우면 SCRAP 미발행(fail-safe) |
+| B9-a | anomaly '동반' 인정 하한 (`spc.crazy_wafer.anomaly_score_min`) | 🔧 **0.2 (출발값)** *(2026-07-29 등재 — C 신은비, 근거는 B 회신 눈금)* ⚠️ **하한값 자체는 C 추정 — 예측 배선 완료 후 실측으로 확정, 조정 권한은 B(B절)** | **B9 원문의 `3×기준`을 대체하는 비교축이다.** 그 "기준"이 문서에 정의된 적이 없고, A 규격이 `ae_score [0,1]`이라 `3.0` 직접 비교가 성립하지 않았다(라이브 전이라 미발동 상태로 잠복). B 회신(`B4-1_계약필드_반영요청_C_v1`, 2026-07-28)으로 **`fdc.alert prediction_context.anomaly_score` = `ae_score`의 ECDF 캘리브레이션 [0,1]**이고 **0.2 = VAL P98.5 = Qual 임계**임이 확인돼, `qual.pass_ae_max`(C2)·`ct.ae_anomaly_threshold`(C6)와 **같은 눈금**이 됐다 → 세 키가 동일값 0.2로 정렬. 구 `anomaly_score_multiplier: 3.0`은 **B9 원문 기록으로 보존만** 하고 비교에는 쓰지 않는다. ⚠️ **판정은 값의 유무가 아니라 이 임계 비교**다 — 유무 판정이면 `0.01`(정상)도 동반 충족이 돼 SCRAP이 과잉 발동한다. 키를 지우면 SCRAP 미발행(fail-safe) |
 
 ## C. Qual / CT (조정 권한: A 김민지)
 
@@ -137,7 +137,7 @@
 | B5·B6 (Incident — PM 권한) | ✅ **확정 (PM)** — 병합 20 wafer / reopen 30 wafer | |
 | A1~A8 | ✅ **확정 (B 송아름, 2026-07-06)** | A4 N=500·A8은 🔧/📊 (E2 확정·B3-1 산출 후 최종화) |
 | B1~B4·B7~B9 | ✅ **확정 (B 송아름)** | B9 = **P99(1572)로 시작** — PM P99.9 제안은 오발동 실측 후 재검토. B3·B4는 🔧 튜닝 예정 |
-| B9-a (anomaly 하한) | ✅ **등재 (C 신은비, 2026-07-29)** — `anomaly_score_min: 0.2` | B 회신으로 눈금 확정 → 비교 불가였던 B9 원문 `3×기준` 대체. **B 확인 요청** (판정 주인은 B) |
+| B9-a (anomaly 하한) | 🔧 **출발값 등재 (C 신은비, 2026-07-29)** — `anomaly_score_min: 0.2` | B 회신으로 **눈금**은 확정 → 비교 불가였던 B9 원문 `3×기준` 대체. **하한값 자체는 C 추정**(Qual 임계와 동일값 가정) — 예측 배선 완료 후 실측으로 확정, 조정 권한 B |
 | LLM 운용 방침 | ✅ **확정 (PM)** — 로컬 LLM, AWS GPU 셀프호스팅 | D9~D14의 전제. 기획서 반영 필요 (헌법 4-3) |
 | 정렬 필요 (미결) | ① B4(Drift)↔C6(AE) 신호 주체·용도 정렬 (A·B) | E6는 비율 정의로 재확정 (7차) |
 | C1·C2·C5·C6·C9 | ⬜ 제안 — **A(김민지) 확인 대기** | |
