@@ -432,14 +432,20 @@ def test_read_y_none_when_absent_or_recipe_missing():
 
 @pytest.mark.skipif(not _ydb_available(), reason="y_thresholds 미반영/DB 미접속 — skip")
 def test_read_y_thresholds_returns_pair():
-    """활성 행의 {p95, p99}를 1회 조회로 반환 (crazy=p99·Qual/pred enrichment=p95)."""
+    """활성 행의 {p95, p99, threshold_version}을 1회 조회로 반환.
+
+    crazy=p99 · Qual/pred enrichment=p95 · threshold_version=그 컷의 출처 버전(Q2 — crazy 마커
+    `limit_version`). 재수립하면 활성 행이 v2로 교체되므로 버전도 v2가 따라와야 한다
+    (고정 센티넬이면 재수립 후 crazy 가 실제 컷과 다른 버전으로 기록됨).
+    """
     engine = make_engine()
     with engine.connect() as conn:
         trans = conn.begin()
         try:
             ee.write_y_threshold(conn, _y(p95=1400.0, p99=1560.0))
             ee.write_y_threshold(conn, _y(p95=1123.0, p99=1250.0))   # v2 active
-            assert ee.read_y_thresholds(conn, _YCH, "C6_0") == {"p95": 1123.0, "p99": 1250.0}
+            assert ee.read_y_thresholds(conn, _YCH, "C6_0") == {
+                "p95": 1123.0, "p99": 1250.0, "threshold_version": "v2"}
             assert ee.read_y_thresholds(conn, _YCH, "C6_9") is None   # 미시딩 recipe
             assert ee.read_y_thresholds(conn, _YCH, None) is None     # recipe 결측
         finally:

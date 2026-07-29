@@ -229,3 +229,62 @@ def test_build_crazy_violation_anomaly_only_sentinel():
     m = alert["violations"][0]
     assert m["current_value"] == 0.7 and m["control_limit_upper"] == pytest.approx(0.6)
     assert m["limit_version"] == "v1"
+
+
+# ── Q2: threshold_version 승계 (2026-07-28 확정 — 고정 센티넬 → 실값) ──────────
+# 재수립(write_y_threshold)마다 v1→v2… 로 bump 되므로, 센티넬 고정이면 재수립 이후 crazy 가
+# **실제 판정 컷과 다른 버전**으로 기록된다(데모 2막 재수립 → 데모4 crazy 경로에서 실제 발생).
+
+class _VersionedYCache:
+    """threshold_version 까지 주는 y_cache fake (운영 YThresholdCache 인터페이스)."""
+
+    def __init__(self, p99, version):
+        self._p99, self._ver = p99, version
+
+    def p99(self, chamber_id, recipe_id):
+        return self._p99
+
+    def threshold_version(self, chamber_id, recipe_id):
+        return self._ver
+
+
+def test_verdict_carries_threshold_version():
+    """is_crazy 가 판정에 쓴 컷의 출처 버전을 verdict 에 승계한다."""
+    v = is_crazy(_pred(pc=1600.0), "SIM_CH_1", "C6_0", _CFG, _VersionedYCache(1572.0, "v2"))
+    assert v.threshold_version == "v2"
+
+
+def test_marker_limit_version_uses_real_version_after_reestablish():
+    """재수립 후(v2) crazy 마커의 limit_version 이 'v1' 이 아니라 실제 'v2' 여야 한다."""
+    verdict = is_crazy(_pred(pc=1600.0), "SIM_CH_1", "C6_0", _CFG, _VersionedYCache(1572.0, "v2"))
+    alert = build_crazy_violation(verdict, _joined_crazy(pc=1600.0), 55,
+                                  "ALERT-20260720-SIMCH1-0003")
+    AlertModel.model_validate(alert)
+    assert alert["violations"][0]["limit_version"] == "v2"
+
+
+def test_marker_falls_back_to_sentinel_when_no_y_row():
+    """y_thresholds 행 부재(config 1572 fallback) → 버전 미상이라 센티넬 유지."""
+    verdict = is_crazy(_pred(pc=1600.0), "SIM_CH_1", "C6_0", _CFG, _FakeYCache(None))
+    assert verdict.threshold_version is None
+    alert = build_crazy_violation(verdict, _joined_crazy(pc=1600.0), 55, "A")
+    assert alert["violations"][0]["limit_version"] == "v1"
+
+
+def test_version_lookup_failure_does_not_block_verdict():
+    """버전 조회가 터져도 판정은 살아야 한다(버전은 기록용 부가 정보)."""
+    class _Boom:
+        def p99(self, c, r):
+            return 1572.0
+
+        def threshold_version(self, c, r):
+            raise RuntimeError("db down")
+
+    v = is_crazy(_pred(pc=1600.0), "SIM_CH_1", "C6_0", _CFG, _Boom())
+    assert v is not None and v.pred_hit and v.threshold_version is None
+
+
+def test_legacy_cache_without_accessor_still_works():
+    """threshold_version 접근자가 없는 캐시(구버전·fake)도 무크래시 — 센티넬로 진행."""
+    v = is_crazy(_pred(pc=1600.0), "SIM_CH_1", "C6_0", _CFG, _FakeYCache(1572.0))
+    assert v.threshold_version is None

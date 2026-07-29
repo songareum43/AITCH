@@ -110,11 +110,31 @@ class CrazyVerdict:
     anomaly_score: Optional[float]
     threshold: float          # predicted arm 비교 컷 (챔버×recipe P99 or 1572 fallback)
     anomaly_cut: float        # anomaly arm 컷 (=0.6)
+    # Q2 — 위 `threshold` 의 출처 버전(`y_thresholds.threshold_version`). 마커 `limit_version` 에
+    #   실린다. None = y_thresholds 행 부재(config fallback) 또는 anomaly-only → 센티넬로 대체.
+    threshold_version: Optional[str] = None
 
 
 def _num(x) -> bool:
     """int/float(비-bool)·유한값이면 True. 비수치·NaN·inf → False (total 판정, raise 금지)."""
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _threshold_version(y_cache, chamber_id: str, recipe_id) -> Optional[str]:
+    """y_cache 에서 활성 임계의 `threshold_version` 조회 (Q2).
+
+    접근자가 없는 캐시 구현(구버전·테스트 fake)도 있으므로 `getattr` 로 관용 처리한다 —
+    버전은 **기록용 부가 정보**라 없다고 판정을 막으면 안 된다(판정 컷은 이미 확보된 상태).
+    """
+    getter = getattr(y_cache, "threshold_version", None)
+    if getter is None:
+        return None
+    try:
+        return getter(chamber_id, recipe_id)
+    except Exception:                              # noqa: BLE001 — 부가 정보 실패가 판정을 막지 않게
+        logger.warning("threshold_version 조회 실패 — 센티넬로 진행: %s/%s",
+                       chamber_id, recipe_id, exc_info=True)
+        return None
 
 
 def _anomaly_is_crazy(anomaly_score, cfg: CrazyConfig) -> bool:
@@ -139,8 +159,11 @@ def is_crazy(prediction, chamber_id, recipe_id, cfg: CrazyConfig, y_cache) -> Op
     pc = prediction.get("predicted_c65")
     an = prediction.get("anomaly_score")
     thr = y_cache.p99(chamber_id, recipe_id) if y_cache is not None else None
+    ver = None
     if thr is None:
         thr = cfg.predicted_c65_threshold          # 1572 fallback (y_thresholds·recipe 부재)
+    else:                                          # Q2 — 실제 컷의 출처 버전 승계(캐시 동일 행)
+        ver = _threshold_version(y_cache, chamber_id, recipe_id)
     pred_hit = _num(pc) and pc > thr
     an_hit = _anomaly_is_crazy(an, cfg)
     if not (pred_hit or an_hit):
@@ -150,6 +173,7 @@ def is_crazy(prediction, chamber_id, recipe_id, cfg: CrazyConfig, y_cache) -> Op
         predicted_c65=pc if _num(pc) else None,
         anomaly_score=an if _num(an) else None,
         threshold=float(thr), anomaly_cut=cfg.anomaly_cut,
+        threshold_version=ver,
     )
 
 
@@ -192,6 +216,15 @@ class YThresholdCache:
         """활성 P95(Qual·pred enrichment 임계). p99와 같은 행·1회 조회 공유. 부재=None."""
         rec = self._fetch(chamber_id, recipe_id)
         return rec["p95"] if rec is not None else None
+
+    def threshold_version(self, chamber_id: str, recipe_id: Optional[str]) -> Optional[str]:
+        """활성 행의 `threshold_version`(Q2 — crazy 마커 `limit_version` 출처). 같은 행·조회 공유.
+
+        재수립(`write_y_threshold`)마다 v1→v2… 로 bump 되므로, 고정 센티넬을 쓰면 재수립 이후
+        crazy 가 **실제 판정 컷과 다른 버전**으로 기록된다.
+        """
+        rec = self._fetch(chamber_id, recipe_id)
+        return rec.get("threshold_version") if rec is not None else None
 
     def invalidate(self, chamber_id: Optional[str] = None, recipe_id: Optional[str] = None) -> None:
         """재수립 시 캐시 무효화 — 인자 없으면 전체 clear, (ch,rc)면 해당 키만."""
@@ -711,11 +744,16 @@ def _build_crazy_marker(verdict) -> dict:
     """
     if verdict.pred_hit:                              # 대표 = predicted arm
         current, upper = verdict.predicted_c65, verdict.threshold
+        # Q2 확정(2026-07-28): 실제 판정에 쓴 컷의 출처 버전을 싣는다. 재수립마다 v1→v2… 로
+        #   bump 되므로 고정 센티넬은 **거짓 기록**이 된다(데모 2막 재수립 → 데모4 crazy 경로).
+        #   행 부재(config 1572 fallback) 시에만 센티넬.
+        version = verdict.threshold_version or _MARKER_LIMIT_VERSION_SENTINEL
         desc = f"B9 crazy: predicted_c65 {verdict.predicted_c65:.1f} > P99 {verdict.threshold:.1f}"
         if verdict.an_hit and verdict.anomaly_score is not None:
             desc += f" · anomaly {verdict.anomaly_score:.2f} > {verdict.anomaly_cut:.2f}"
     else:                                             # anomaly-only
         current, upper = verdict.anomaly_score, verdict.anomaly_cut
+        version = _MARKER_LIMIT_VERSION_SENTINEL      # anomaly arm 은 버전 테이블 없음(센티넬)
         desc = f"B9 crazy: anomaly_score {verdict.anomaly_score:.2f} > cut {verdict.anomaly_cut:.2f}"
     return {
         "rule_id": _MARKER_RULE_ID, "sensor_id": _MARKER_SENSOR_ID,
@@ -723,7 +761,7 @@ def _build_crazy_marker(verdict) -> dict:
         "current_value": float(current) if current is not None else 0.0,
         "control_limit_upper": float(upper),
         "control_limit_lower": _MARKER_LIMIT_LOWER,
-        "limit_version": _MARKER_LIMIT_VERSION_SENTINEL,
+        "limit_version": str(version),
         "description": desc,
     }
 

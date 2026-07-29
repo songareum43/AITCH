@@ -214,20 +214,26 @@ def write_y_threshold(conn, y: YThreshold) -> str:
 #   p95·p99는 같은 활성 행이라 1회 조회로 둘 다 반환한다(상위 YThresholdCache가 쌍으로 캐시 →
 #   DB 왕복 절약). 캐싱·무효화는 상위 — 여기는 순수 DB 1행 조회.
 _Y_SELECT_ACTIVE_PAIR = text(
-    "SELECT p95, p99 FROM y_thresholds "
+    "SELECT p95, p99, threshold_version FROM y_thresholds "
     "WHERE chamber_id = :ch AND recipe_id = :rc AND is_active LIMIT 1")
 
 
 def read_y_thresholds(conn, chamber_id: str, recipe_id) -> dict | None:
-    """활성(is_active) y_thresholds 행의 {p95, p99}를 반환 — 행 없거나 recipe 결측이면 None.
+    """활성(is_active) y_thresholds 행의 {p95, p99, threshold_version}을 반환.
 
-    crazy predicted arm 컷=p99 / Qual·pred enrichment 임계=p95 (둘 다 같은 행 → 1회 조회).
-    is_active 부분 유니크라 최대 1행. commit 불요(읽기). recipe_id None이면 조회 없이 None.
+    행 없거나 recipe 결측이면 None. crazy predicted arm 컷=p99 / Qual·pred enrichment 임계=p95 /
+    `threshold_version`=그 컷의 출처 버전(Q2 — crazy 마커 `limit_version` 에 실린다).
+    셋 다 같은 행이라 1회 조회로 끝난다. is_active 부분 유니크라 최대 1행. commit 불요(읽기).
+
+    `threshold_version` 이 필요한 이유: 재수립(`write_y_threshold`)마다 버전이 bump 되는데
+    (v1→v2…), 마커에 고정 센티넬을 실으면 **실제 판정에 쓴 컷과 다른 버전**이 기록된다.
     """
     if recipe_id is None:
         return None
     row = conn.execute(_Y_SELECT_ACTIVE_PAIR, {"ch": chamber_id, "rc": recipe_id}).first()
-    return {"p95": float(row[0]), "p99": float(row[1])} if row is not None else None
+    if row is None:
+        return None
+    return {"p95": float(row[0]), "p99": float(row[1]), "threshold_version": row[2]}
 
 
 def read_y_threshold(conn, chamber_id: str, recipe_id) -> float | None:
