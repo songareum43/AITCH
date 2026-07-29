@@ -97,7 +97,12 @@ def main():
 
     # ── F. 튜닝 카드 손잡이 ─────────────────────────────────────────────
     cards = json.load((HERE / "process_knowledge" / "tuning_axis_cards_raw.json").open(encoding="utf-8"))
-    ALLOW_MARKERS = {"미확정", "temp_setpoint"}   # 실측 미대응·미확정 축의 정직 표기
+    # 허용 마커 = C코드가 아닌 정당한 손잡이명·미확정 표기.
+    #   'temp_target'  : 목표 지정형 손잡이(BL8, 2026-07-26 개통). 온도 setpoint 컬럼이 수집 밖이라
+    #                    대응 C코드가 없다 — 코드측 화이트리스트 `recipe._NAMED_KNOBS` 와 같은 값.
+    #   '미확정'        : 압력 축(레시피 정의서 미입수) 정직 표기.
+    #   ⚠️ 옛 이름 'temp_setpoint' 는 폐기(2026-07-24 e40bebe) — 되살아나면 아래 else 가 잡는다.
+    ALLOW_MARKERS = {"미확정", "temp_target"}
     card_bad, pressure_ok = [], False
     for c in cards:
         kp = c["knob_param"]
@@ -107,7 +112,14 @@ def main():
         for v in vals:
             if v in ALLOW_MARKERS:
                 continue
-            for code in CCODE.findall(v):
+            codes = CCODE.findall(v)
+            # C코드도 아니고 허용 마커도 아니면 위반. 이 분기가 없으면 옛 이름('temp_setpoint')·
+            # 오타('temp_targt')가 **검사 대상에서 빠져 조용히 통과**한다 — 런타임 손잡이 가드
+            # (`recipe.allowed_knobs`, 정확 일치 화이트리스트)와 판정이 어긋나는 구멍이었다.
+            if not codes:
+                card_bad.append(f"{c.get('shap_axis')}:{v}(C코드도 허용 마커도 아님)")
+                continue
+            for code in codes:
                 if bad_knob(code, smap):
                     card_bad.append(f"{c.get('shap_axis')}:{v}({code})")
     add("F. 튜닝카드 손잡이 = setpoint·비금지", not card_bad, f"위반: {card_bad}")
