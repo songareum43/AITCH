@@ -111,7 +111,9 @@ def drop_promote_signal(incident_id: str, bundle: str) -> Path:
     sig = PROMOTE_DIR / f"promote_{incident_id}.json"
     tmp = sig.with_suffix(".json.tmp")                       # 원자 교체 (부분 읽기 방지)
     tmp.write_text(json.dumps({
-        "incident_id": incident_id, "bundle": bundle, "ct_id": ct_id_for(incident_id),
+        "incident_id": incident_id,
+        "bundle": str(Path(bundle).resolve()),           # 절대경로 — consumer cwd 무관 (스모크 교훈)
+        "ct_id": ct_id_for(incident_id),
         "promoted_at": datetime.now(timezone.utc).isoformat(timespec="seconds")},
         ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, sig)

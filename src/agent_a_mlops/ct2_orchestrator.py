@@ -79,15 +79,16 @@ def record_decision(conn, ct_id: str, status: str, reason: str,
     IFACE_WAIT/FAILED/PROMOTED/REJECTED.
     """
     with conn.cursor() as cur:
-        cur.execute(
+        cur.execute("SELECT 1 FROM ct_decisions WHERE ct_id=%s", (ct_id,))
+        existed = cur.fetchone() is not None          # rowcount 대신 명시 조회 — 스모크에서
+        cur.execute(                                   # ON CONFLICT rowcount가 신뢰 불가로 관측됨
             """INSERT INTO ct_decisions
                    (ct_id, ct_type, trigger_reason, qual_id, retrain_status, model_version_after)
                VALUES (%s, 'ct2_ae', %s, %s, %s, %s)
                ON CONFLICT (ct_id) DO NOTHING""",
             (ct_id, reason[:64], qual_id, status, after))
-        inserted = cur.rowcount > 0
     conn.commit()
-    return inserted
+    return not existed
 
 
 def guard_r9_approved(conn, incident_id: str) -> bool:
