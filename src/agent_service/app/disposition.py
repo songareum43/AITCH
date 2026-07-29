@@ -16,7 +16,13 @@ LLM 을 부를 이유가 없다. 헌법 1-4 의 "리포트 3종"도 tool 을 셋
     STEP 0. held_wafers ← 의심 윈도우 ∩ 실재 wafer 목록 (범위는 B, 목록은 A 예측 API)
             ※ 번호 연번 전개 금지 — 실데이터 결손률 62.4% (`endpoints_only` 참조)
     STEP 1. predicted_c65 조회 불가        → HOLD   (값 없으면 창작 금지 · 원위치 유지)
-    STEP 2. predicted_c65 ≤ B9(1572)       → RELEASE(품질 근거 없음 — 잡아둘 이유가 없다)
+    STEP 2. predicted_c65 ≤ B9(1572)
+            ├ anomaly ≥ 임계               → HOLD   (계측 대기 — anomaly 가드, B 요청 2026-07-29)
+            └ 그 외                         → RELEASE(품질 근거 없음 — 잡아둘 이유가 없다)
+            ※ 급변 wafer 는 예측이 정상에 머문다(실측: 부스트 20조합 전부 임계 미달).
+              가드가 없으면 센서가 튀고 AE 가 만점이어도 RELEASE 가 나온다.
+              SCRAP 이 자 2개(예측+이상)를 요구하듯 **RELEASE 도 자 2개가 정상**이어야 한다는 대칭.
+              임계 미등재 구간에는 발동하지 않는다(하한 0.5 확정·등재는 AE 재보정 후 — 아래 STEP 4 주).
     STEP 3. 초과 wafer 가 2장 이상          → HOLD   (공정 문제 — R2R 경로. "여러 장이면 R2R")
     STEP 4. 초과 1장(spot) + anomaly ≥ 임계  → SCRAP  ("한 장만 높게 나오면 스크랩")
             그 외                            → HOLD   (이중 확인 미충족 — 자 하나로는 못 버린다)
@@ -149,6 +155,25 @@ def decide_wafer(
         )
 
     if predicted <= threshold:
+        # ── anomaly 가드 (B 요청 2026-07-29) ──────────────────────────────────
+        # **실측 근거**: 급변 wafer 는 예측이 정상에 머문다(부스트 20조합 전부 임계 미달).
+        # 가드가 없으면 센서가 튀고 AE 가 만점이어도 "풀어줘라"가 나온다 — 예측이라는
+        # 자 하나만 보고 내보내는 구조다.
+        #
+        # **대칭 원리**: SCRAP 이 자 2개(예측 초과 + anomaly 동반)를 요구하듯, RELEASE 도
+        # 자 2개가 **모두 정상**이어야 한다. 한쪽만 정상이면 판정을 미룬다(HOLD = 계측 대기).
+        # RELEASE 는 wafer 가 라인을 떠나므로 되돌리기 어렵고, HOLD 는 원위치라 비용이 없다.
+        if anomaly is not None and anomaly_min is not None and anomaly >= anomaly_min:
+            return WaferVerdict(
+                wafer_id=wafer_id, recommendation="HOLD",
+                reason=(f"predicted_c65 {predicted:g} ≤ B9 임계 {threshold:g} 이나 "
+                        f"anomaly {anomaly:g} ≥ 임계 {anomaly_min:g} — 계측 대기"),
+                predicted_c65=predicted, anomaly_score=anomaly,
+            )
+        # ⚠️ 임계 미등재(anomaly_min=None) 구간에는 이 가드가 **발동하지 않는다** — 현행 RELEASE 유지.
+        #   하한 0.5 는 확정됐으나(B 동의 2026-07-29) params 등재는 AE 재보정(A, ~8/3) 후 일괄이다.
+        #   등재 전까지 위 실측 구멍은 열려 있다. 여기서 임의값을 쓰지 않는 이유는 SCRAP 쪽
+        #   fail-safe 와 같다 — 확정 전 임의 임계는 과잉/과소 발동 중 하나를 고르는 도박이다.
         return WaferVerdict(
             wafer_id=wafer_id, recommendation="RELEASE",
             reason=f"predicted_c65 {predicted:g} ≤ B9 임계 {threshold:g} — 품질 근거 없음",

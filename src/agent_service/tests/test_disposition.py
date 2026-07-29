@@ -162,6 +162,36 @@ def test_release_when_prediction_under_threshold() -> None:
     assert f"{B9:g}" in v.reason
 
 
+def test_hold_when_prediction_normal_but_anomaly_high() -> None:
+    """STEP 2 anomaly 가드 (B 요청 2026-07-29) — 예측이 정상이어도 anomaly 가 높으면 RELEASE 금지.
+
+    **왜**: 급변 wafer 는 예측이 정상에 머문다(실측 — 부스트 20조합 전부 임계 미달).
+    가드가 없으면 센서가 튀고 AE 가 만점이어도 "풀어줘라"가 나온다.
+    SCRAP 이 자 2개(예측 초과 + anomaly 동반)를 요구하듯 **RELEASE 도 자 2개가 정상**이어야 한다.
+    """
+    v = decide_wafer("C64_1", B9 - 1, 0.83, n_exceed=0, threshold=B9, anomaly_min=ANOM_MIN)
+    assert v.recommendation == "HOLD"
+    assert "계측 대기" in v.reason
+    assert v.predicted_c65 == B9 - 1 and v.anomaly_score == 0.83   # 두 자 모두 근거에 남는다
+
+
+def test_release_when_both_rulers_normal() -> None:
+    """대칭의 반대편 — 예측·anomaly 둘 다 정상이면 RELEASE (가드가 과잉 발동하지 않는다)."""
+    v = decide_wafer("C64_1", B9 - 1, 0.01, n_exceed=0, threshold=B9, anomaly_min=ANOM_MIN)
+    assert v.recommendation == "RELEASE"
+
+
+def test_release_guard_inactive_while_threshold_unset() -> None:
+    """임계 미등재 구간에는 가드가 발동하지 않는다 — 현행 RELEASE 유지.
+
+    하한 0.5 는 확정됐으나(B 동의 2026-07-29) params 등재는 AE 재보정(A, ~8/3) 후 일괄이다.
+    **등재 전까지 위 실측 구멍은 열려 있다**는 사실을 이 테스트가 명시적으로 고정한다 —
+    등재 시 이 테스트가 깨지면 그때 기대값을 HOLD 로 바꾸면 된다(가드 활성 신호).
+    """
+    v = decide_wafer("C64_1", B9 - 1, 0.83, n_exceed=0, threshold=B9)  # anomaly_min 미지정
+    assert v.recommendation == "RELEASE"
+
+
 def test_scrap_only_with_spot_and_anomaly() -> None:
     """'한 장만 높게 나오면 스크랩' — 초과 1장 + anomaly 가 인정 임계 이상(이중 확인)."""
     v = decide_wafer("C64_1", B9 + 100, 0.83, n_exceed=1, threshold=B9, anomaly_min=ANOM_MIN)
