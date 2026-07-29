@@ -93,30 +93,37 @@ export default function DispositionScreen({ onApprove }: { onApprove: (incidentI
             </tr>
           </thead>
           <tbody>
-            {rows.map((d) => (
+            {rows.map((d) => {
+              // 잠정(미확정) = decided_at IS NULL — 계약 §4-B 표시 규약 (C 소비자 리뷰 확인 2).
+              // 잠정 행의 rec은 "STEP 4 후보 마커"지 판정이 아님 → 후보 표기(amber)로 렌더.
+              const prov = live && d.status === "HOLD" && !d.decided;
+              return (
               <tr key={d.wafer + d.incident} className={sel.has(d.wafer) ? "on" : ""} onClick={() => toggle(d.wafer)}>
                 <td><span className={"cb" + (sel.has(d.wafer) ? " on" : "")} /></td>
                 <td className="num">{d.wafer}</td>
                 <td className="num">{d.lot}</td>
                 <td className="num">{d.chamber}</td>
-                <td className="num" style={{ fontWeight: 700, color: d.rec === "SCRAP" ? "var(--pink)" : "var(--text)" }}>
+                <td className="num" style={{ fontWeight: 700, color: d.rec === "SCRAP" && !prov ? "var(--pink)" : "var(--text)" }}>
                   {d.pred != null ? d.pred.toLocaleString() : "—"}
                 </td>
                 <td className="num" style={{ color: d.conf != null && d.conf < 0.8 ? "var(--alarm-deep)" : "var(--label)" }}>
                   {d.conf != null ? d.conf.toFixed(2) : "—"}
                 </td>
                 <td>
-                  <span className={"schip " + (d.rec === "SCRAP" ? "warn" : "ok")}
-                        style={d.rec === "SCRAP" ? { background: "var(--pink-soft)", color: "var(--pink-deep)" } : undefined}>
-                    {d.rec}
+                  <span className={"schip " + (d.rec === "SCRAP" && !prov ? "warn" : "ok")}
+                        title={prov ? "B9 자동 격리 후보 — 최종 판정은 승인 시 확정 (계약 §4-B)" : undefined}
+                        style={prov ? { background: "var(--amber-soft, #fef3e0)", color: "var(--amber-deep, #b8720f)" }
+                                    : d.rec === "SCRAP" ? { background: "var(--pink-soft)", color: "var(--pink-deep)" } : undefined}>
+                    {prov ? d.rec + " 후보" : d.rec}
                   </span>
-                  {live && d.status === "HOLD" && !d.decided &&
+                  {prov &&
                     <span className="schip" style={{ marginLeft: 4, background: "var(--amber-soft, #fef3e0)", color: "var(--amber-deep, #b8720f)", fontSize: 9 }}>잠정</span>}
                 </td>
                 <td style={{ fontSize: 11.5, color: "var(--label)" }}>{d.reason}</td>
                 <td className="num" style={{ fontSize: 10, color: "var(--faint)" }}>{d.incident.replace("INC-2026", "")}</td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       </div>
