@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 from .config import Settings
 from .llm.client import LlmBackend
@@ -300,6 +301,12 @@ async def handle_alert_with_brief(
     from .schemas.report import INC_PREFIX, make_report_id
     from .supervisor import run as supervisor_run
 
+    # 지연 계측 (C6-2) — DoD "slow-path 지연 목표 내". 예산은 params `agent.slow_path_max_sec`(D4).
+    # 단계를 쪼개 재는 이유: 총계만 보면 초과 시 **어디를 손댈지 모른다**. 실제로 후보가 셋이다 —
+    # 근거 준비(Qdrant+PG), 팬아웃(LLM 3콜 병렬), Supervisor(LLM 1콜). 첫 알람은 임베딩 모델
+    # 로딩(bge-m3 약 2GB)이 prep 에 얹혀 유난히 느리다 → 웜업 여부 판단도 이 로그로 한다.
+    t_start = time.perf_counter()
+
     # ⚠️ 재료를 **여기서 먼저 준비**한다. handle_alert 안에서 만들면 그건 지역 변수라
     #    Supervisor 인용 가드의 정답지(evidence_sources)가 비어 버린다 — 실존 문서 ID
     #    (PK-TUNE-PLASMA 등)가 "미확인 인용"으로 오탐됐다(2026-07-20 실측 10~11건).
@@ -313,10 +320,12 @@ async def handle_alert_with_brief(
             }
         if manual_inputs is None:
             manual_inputs = _search_manual_evidence(alert)
+    t_prep = time.perf_counter() - t_start
 
     reports = await handle_alert(
         alert, settings, tools, backend, recipe_inputs, manual_inputs
     )
+    t_fanout = time.perf_counter() - t_start - t_prep
     # ⚠️ 이 조건은 **"게이트 미통과"의 대용 표현**이다 (2026-07-28 명문화).
     #    `handle_alert` 가 빈 리스트를 내는 경우가 게이트 미통과뿐이라 지금은 두 조건이 등가다
     #    — tool 은 실패해도 fallback 리포트를 내므로 통과분은 항상 3건이다.
@@ -329,7 +338,13 @@ async def handle_alert_with_brief(
     #    하려면 supervisor 진입 조건까지 함께 바꿔야 한다 — 별건.
     #    (crazy 에 한해선 그루퍼가 게이트와 무관하게 선행 격리하므로 wafer 안전은 보장된다)
     if not reports:
-        return [], None  # 게이트 미통과 — Supervisor 도 돌리지 않는다
+        # 게이트 미통과 — Supervisor 도 돌리지 않는다.
+        # ⚠️ 여기서도 계측을 남긴다 (Claude 리뷰 #70, 2026-07-30): 이 return 이 `_log_latency`
+        #    보다 먼저라 **게이트-미스 케이스의 소요가 전혀 안 남던** 자리다. 게이트 판정 자체가
+        #    느려지는 회귀(예: alert 파싱·그루퍼 조회 지연)를 관측할 수단이 없어진다.
+        #    게이트 미통과분은 prep·fanout·supervisor 가 모두 0 이라 total 이 곧 게이트 소요다.
+        _log_latency(alert, t_start, t_prep, t_fanout, settings, gated=True)
+        return [], None
 
     if backend is None:
         backend = make_backend(settings)
@@ -359,4 +374,49 @@ async def handle_alert_with_brief(
         # 판정은 "예측 조회 불가 → HOLD"(원위치·가역)로 간다. 파이프라인은 멈추지 않는다.
         predictions=_fetch_predictions(alert),
     )
+
+    _log_latency(alert, t_start, t_prep, t_fanout, settings)
     return reports, brief
+
+
+def _log_latency(
+    alert: AlertModel, t_start: float, t_prep: float, t_fanout: float, settings: Settings,
+    *, gated: bool = False,
+) -> None:
+    """관통 1건의 단계별 소요를 남긴다 — C6-2 지연 실측 (params D4 예산 대비).
+
+    예산 초과는 **WARNING 으로만** 남기고 파이프라인은 건드리지 않는다. 늦었다고 중간에
+    끊으면 이미 쓴 LLM 비용을 버리면서 리포트도 못 내기 때문 — 지연은 관측 대상이지
+    차단 대상이 아니다. 초과가 반복되면 대응은 코드가 아니라 config 다:
+    일정표·params 주석대로 **게이트 점수 분포 재산정**(`fast_slow_cutoff`, B·C 공동)이 경로다.
+
+    예산 키가 없으면 조용히 넘어가지 않고 INFO 로만 남긴다 — 계측 자체는 살려둔다.
+
+    Args:
+        gated: 게이트 미통과분(LLM 미가동). `gated` 표지를 붙이고 **예산 판정은 하지 않는다** —
+            D4 는 slow-path(LLM 경로) 예산이라 미가동분에 적용하면 지표가 오염된다. 그래도
+            남기는 이유는 게이트 판정 자체가 느려지는 회귀를 관측하기 위함이다
+            (Claude 리뷰 #70 — 이 경로가 그동안 통째로 누락됐다).
+    """
+    total = time.perf_counter() - t_start
+    t_sup = total - t_prep - t_fanout
+    budget = settings.get("agent.slow_path_max_sec")
+
+    if gated:
+        logger.info(
+            "latency: alert=%s total=%.1fs [gated — LLM 미가동, D4 예산 판정 제외]",
+            alert.alert_id, total,
+        )
+        return
+
+    detail = (
+        "latency: alert=%s total=%.1fs (prep=%.1fs fanout=%.1fs supervisor=%.1fs)%s"
+    )
+    over = ""
+    if isinstance(budget, (int, float)) and total > float(budget):
+        over = f" ⚠️ D4 예산 {float(budget):g}s 초과"
+        logger.warning(detail, alert.alert_id, total, t_prep, t_fanout, t_sup, over)
+        return
+    if isinstance(budget, (int, float)):
+        over = f" [예산 {float(budget):g}s]"
+    logger.info(detail, alert.alert_id, total, t_prep, t_fanout, t_sup, over)

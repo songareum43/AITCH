@@ -1,0 +1,54 @@
+# =============================================================================
+# 빌드 컨텍스트에서 제외 — 이미지 크기·빌드 시간 방어 (C6-2, 2026-07-29)
+#
+# ⚠️ 이 파일이 없으면 `src/agent_service/infra/` 686MB(terraform 프로바이더 플러그인)가
+#    통째로 빌드 컨텍스트에 실린다. Dockerfile 이 COPY 하지 않아도 **컨텍스트 전송 자체가**
+#    느려지므로 여기서 자른다.
+# =============================================================================
+
+# --- VCS · 캐시 ---
+.git/
+.gitignore
+**/__pycache__/
+**/*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# --- 인프라 (terraform 플러그인 686MB · 상태파일에 자격 정보 가능) ---
+src/agent_service/infra/
+**/.terraform/
+**/*.tfstate*
+**/tfplan
+
+# --- 개인 노트 (독립 git 레포 · 이미지와 무관) ---
+src/agent_service/notes/
+
+# --- 원본 KB·산출물 (적재는 Qdrant, 이미지엔 불필요) ---
+src/agent_service/rag_kb/
+src/agent_service/benchmarks/
+src/agent_service/logs/
+src/agent_service/script/
+src/agent_service/scripts/
+
+# --- 타 팀원 코드 (agent_service 는 orchestrator 만 import) ---
+src/agent_a_mlops/
+src/agent_b_spc/
+src/simulator/
+src/gateway/
+frontend/
+models/
+notebooks/
+data/
+
+# --- 시크릿 (이미지에 절대 들어가면 안 됨) ---
+.env
+.env.*
+!.env.example
+*.pem
+**/terraform.tfvars
+
+# --- 문서 ---
+docs/
+*.md
+!src/agent_service/RUN_MODES.md
