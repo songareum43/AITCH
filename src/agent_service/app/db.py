@@ -126,16 +126,26 @@ def fetch_recipe_logs(incident_ids: list[str]) -> list[dict[str, Any]]:
 
 _PREDICTION_COLS = ("wafer_id", "predicted_c65", "anomaly_score")
 
-# 챔버 스캔 상한 — `member_wafers` 가 없을 때 최근 몇 행까지 훑을지.
-# 의심 윈도우는 소급 구간이라 과거 wafer 를 덮어야 하는데, 무한정 긁으면 오래된 레짐의
-# 수치가 섞인다. rolling window(A4 N=500)와 같은 눈금으로 둔다.
-PREDICTION_SCAN_LIMIT = 500
+
+def _scan_limit() -> int:
+    """챔버 스캔 상한 — params `agent.prediction_scan_limit` (D23).
+
+    `member_wafers` 가 없을 때 최근 몇 행까지 훑을지다. 의심 윈도우는 소급 구간이라 과거
+    wafer 를 덮어야 하는데, 무한정 긁으면 오래된 레짐의 수치가 섞인다.
+
+    ⚠️ 코드 상수로 두지 않는 이유(헌법 6-4 — 매직 넘버는 전부 params.yaml): 튜닝이 config PR
+    로 끝나야 한다(PM 권고 2026-07-30, PR #65). `require` 를 쓰므로 키가 없으면 명시적 에러다
+    — 조용한 기본값으로 전 이력을 훑는 쪽이 더 나쁘다(6-1).
+    """
+    from .config import load_settings
+
+    return int(load_settings().require("agent.prediction_scan_limit"))
 
 
 def fetch_predictions(
     chamber_id: str,
     wafer_ids: list[str] | None = None,
-    limit: int = PREDICTION_SCAN_LIMIT,
+    limit: int | None = None,
 ) -> dict[str, dict[str, Any]]:
     """wafer별 예측 수치 → `{wafer_id: {predicted_c65, anomaly_score}}`.
 
@@ -146,13 +156,19 @@ def fetch_predictions(
         wafer_ids: `suspect_window.member_wafers`(B 발행). 있으면 **이 목록만** 조회한다 —
             B 가 위반 판정에 실제로 쓴 레코드라 가장 정확하다.
             없으면 챔버 최근 `limit` 행을 훑고, 구간 필터는 `select_in_window` 가 한다.
-        limit: 챔버 스캔 모드에서만 쓰는 상한.
+        limit: 챔버 스캔 모드에서만 쓰는 상한. None 이면 params `agent.prediction_scan_limit`
+            (D23) 을 읽는다 — 호출측이 명시적으로 좁히고 싶을 때만 넘긴다.
 
     Returns:
         wafer당 **최신 1행**(`DISTINCT ON`). sink 가 부분 필드를 여러 번 병합할 수 있어
         (C65 먼저·AE 나중) 같은 wafer 에 행이 여러 개 생길 수 있다.
         조회 실패·미기동이면 **빈 dict** — 판정은 "예측 조회 불가 → HOLD"(원위치)로 간다.
     """
+    # 스캔 상한은 **try 밖에서** 해석한다 — params 누락(설정 오류)이 아래 except 에 삼켜지면
+    # "DB 조회 실패"로 오보되고, 원인이 로그 한 줄에도 안 남는다. 설정 오류는 시끄러워야 한다
+    # (헌법 6-1 조용한 기본값 금지). 목록 조회 모드는 상한을 쓰지 않으므로 읽지도 않는다.
+    scan_limit = None if wafer_ids else (int(limit) if limit is not None else _scan_limit())
+
     try:
         import psycopg
         from psycopg.rows import dict_row
@@ -172,7 +188,7 @@ def fetch_predictions(
                 "   WHERE chamber_id = %s ORDER BY id DESC LIMIT %s"
                 ") t ORDER BY wafer_id, id DESC"
             )
-            params = (chamber_id, int(limit))
+            params = (chamber_id, scan_limit)
 
         with psycopg.connect(
             dsn(), row_factory=dict_row, connect_timeout=CONNECT_TIMEOUT_SEC
