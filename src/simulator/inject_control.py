@@ -38,7 +38,7 @@ class InjectControl:
         self.control_dir = Path(control_dir)
         self.injector = injector
         self.min_interval = float(min_interval_sec)
-        self._last_scan = 0.0
+        self._last_scan: float | None = None      # None = 미스캔 (최초 poll은 항상 스캔)
         self.n_injected = 0
         self.n_failed = 0
         self.control_dir.mkdir(parents=True, exist_ok=True)
@@ -60,7 +60,9 @@ class InjectControl:
         따라잡는 wafer부터 k=0). 아직 스트림에 안 나온 챔버는 0으로 간주.
         """
         now = time.monotonic()
-        if now - self._last_scan < self.min_interval:
+        # ⚠ monotonic 원점은 플랫폼별(리눅스=부팅 후 초) — 0.0 초기값과 비교하면 갓 부팅한
+        # CI 머신에서 첫 스캔이 스로틀에 걸린다(실측: PR #61 CI 실패). None 센티넬로 분리.
+        if self._last_scan is not None and now - self._last_scan < self.min_interval:
             return []
         self._last_scan = now
 

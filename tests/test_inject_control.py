@@ -7,6 +7,7 @@
 
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -71,7 +72,7 @@ def test_scan_throttle():
     (d / "late.yaml").write_text(YAML_OK, encoding="utf-8")
     assert ctl.poll({"SIM_CH_3": 1}) == []                 # 간격 내 — 스킵
     assert (d / "late.yaml").exists()                      # 아직 대기
-    ctl._last_scan = 0.0                                   # 간격 경과 강제
+    ctl._last_scan = time.monotonic() - (60.0 + 1)         # 간격 경과 강제 (절대값 금지)
     assert len(ctl.poll({"SIM_CH_3": 1})) == 1
 
 
