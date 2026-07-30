@@ -74,6 +74,8 @@ MODEL_DIR = os.environ.get("LEAN85_MODEL_DIR", "")
 PM_LOG_PATH = os.environ.get("LEAN85_PM_LOG", "")
 TIME_SOURCE = os.environ.get("LEAN85_TIME_SOURCE", "wall_clock")
 AE_MODE = os.environ.get("LEAN85_AE_MODE", "dummy")            # dummy | live (A3-3 실연동)
+CT2_PROMOTE_DIR = Path(os.environ.get("LEAN85_CT2_PROMOTE_DIR", ""))  # CT² 승격 신호 채널 (§8-E) — 빈값 = REPO_ROOT/control/ct2
+CT2_RELOAD_CHECK_EVERY = int(os.environ.get("LEAN85_CT2_CHECK_EVERY", "30"))  # poll N회(≈N초)마다 신호 스캔
 AE_BUNDLE_DIR = os.environ.get("AE_BUNDLE_DIR", "")
 AE_PUBLISH_EXT = os.environ.get("AE_PUBLISH_EXT", "0") == "1"   # AE 확장 필드 발행 게이트 (계약 §2-2 승인 후)
 PUBLISH_LOW_CONF = os.environ.get("LEAN85_PUBLISH_LOW_CONFIDENCE", "0") == "1"
@@ -629,6 +631,45 @@ def _init_ae_predictor():
         return None
 
 
+def _ct2_promote_dir() -> Path:
+    """CT² 승격 신호 디렉토리 (env 우선, 기본 control/ct2 — §8-E)."""
+    return CT2_PROMOTE_DIR if str(CT2_PROMOTE_DIR) not in ("", ".") else REPO_ROOT / "control" / "ct2"
+
+
+def _check_ct2_promote(ae_predictor):
+    """CT² 승격 신호(promote_*.json) 감지 → AE 번들 관리형 리로드 (설계 v1 D3·§8-E).
+
+    새 AEPredictor 생성 = DriftTracker(EWMA·B0) 상태 리셋 — 새 기준선에서 재출발.
+    실패 시 신호를 failed/로 옮기고 기존 predictor 유지 (6-2 — 서빙 보호).
+    처리 완료 신호는 processed/ 이동 (InjectControl 패턴)."""
+    d = _ct2_promote_dir()
+    try:
+        sigs = sorted(d.glob("promote_*.json"))
+    except Exception:
+        return ae_predictor
+    if not sigs:
+        return ae_predictor
+    sig = sigs[0]
+    try:
+        payload = json.loads(sig.read_text(encoding="utf-8"))
+        bundle = payload.get("bundle")
+        new_pred = AEPredictor(bundle)                     # 로드 성공 후에만 교체 (원자 스왑)
+        proc = d / "processed"
+        proc.mkdir(parents=True, exist_ok=True)
+        sig.rename(proc / sig.name)
+        log.info("CT² 번들 리로드: %s (drift 리셋 — incident=%s)", bundle, payload.get("incident_id"))
+        return new_pred
+    except Exception as e:                                 # noqa: BLE001
+        log.error("CT² 리로드 실패 — 기존 번들 유지: %s", e)
+        try:
+            fail = d / "failed"
+            fail.mkdir(parents=True, exist_ok=True)
+            sig.rename(fail / sig.name)
+        except Exception:
+            pass
+        return ae_predictor
+
+
 def _shutdown(signum, frame):
     """SIGINT/SIGTERM graceful shutdown (헌법 6-2)."""
     global running
@@ -655,9 +696,15 @@ def main():
              f"{IDLE_FLUSH_SEC:.0f}s" if IDLE_FLUSH_SEC > 0 else "off")
 
     last_idle_check = time.monotonic()
+    _ct2_polls = 0
     try:
         while running:
             msg = consumer.poll(1.0)
+            if ae_predictor is not None:                   # live 모드만 — CT² 승격 신호 스캔 (§8-E)
+                _ct2_polls += 1
+                if _ct2_polls >= CT2_RELOAD_CHECK_EVERY:
+                    _ct2_polls = 0
+                    ae_predictor = _check_ct2_promote(ae_predictor)
             # 유휴 점검은 **poll 결과와 무관하게 주기적으로** 수행한다 — 한 챔버만 멈추고
             # 다른 챔버 트래픽이 계속되면 poll 이 None 을 반환하지 않아 멈춘 챔버의 마지막
             # wafer 가 영원히 회수되지 않는다 (리뷰 §3-1). 예외는 여기서 흡수 — 이 블록은
