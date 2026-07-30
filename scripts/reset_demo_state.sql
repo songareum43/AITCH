@@ -7,9 +7,13 @@
 -- ⚠️ `docker compose down -v` 를 쓰지 말 것 — 볼륨을 통째로 날려 **Qdrant KB(C 스냅샷)**
 --    까지 사라진다. 이 스크립트는 Postgres 의 운영 테이블만 건드린다.
 --
--- 실행:
---   docker exec -i fdc-postgres psql -U fdc_admin -d fdc_platform < scripts/reset_demo_state.sql
---   (PowerShell:  Get-Content scripts\reset_demo_state.sql | docker exec -i fdc-postgres psql -U fdc_admin -d fdc_platform)
+-- 실행 (PowerShell — **stdin 파이프 금지**):
+--   docker cp scripts\reset_demo_state.sql fdc-postgres:/tmp/reset.sql
+--   docker exec fdc-postgres psql -U fdc_admin -d fdc_platform -v ON_ERROR_STOP=1 -f /tmp/reset.sql
+--
+-- Get-Content 파이프는 인코딩·개행이 변형돼 구문 오류를 만들 수 있고(2026-07-30 실측),
+-- ON_ERROR_STOP=1 이 없으면 BEGIN 안의 에러가 조용히 **전체 롤백**으로 끝나 초기화가
+-- 안 된 채 "완료"처럼 보인다.
 
 BEGIN;
 
@@ -21,7 +25,8 @@ BEGIN;
 
 -- ── 1. 판정·사건 계열 ────────────────────────────────────────────────────
 TRUNCATE TABLE incident_alerts, spc_violations, tttm_comparisons RESTART IDENTITY;
-TRUNCATE TABLE incidents RESTART IDENTITY CASCADE;      -- incident_alerts FK 이미 비움
+-- incident_alerts 는 위에서 이미 비움 (FK)
+TRUNCATE TABLE incidents RESTART IDENTITY CASCADE;
 
 -- ── 2. 승인·조치 계열 ────────────────────────────────────────────────────
 TRUNCATE TABLE approval_records, agent_reports, wafer_dispositions,
@@ -42,7 +47,8 @@ TRUNCATE TABLE quals RESTART IDENTITY CASCADE;
 -- 데모에서는 새 사건이 안 열리는 것처럼 보인다).
 DO $$
 BEGIN
-  IF to_regclass('public.checkpoints') IS NOT NULL THEN   -- TRUNCATE 에 IF EXISTS 가 없다
+  -- TRUNCATE 에는 IF EXISTS 가 없어 to_regclass 로 존재를 확인한다
+  IF to_regclass('public.checkpoints') IS NOT NULL THEN
     TRUNCATE TABLE checkpoint_writes, checkpoint_blobs, checkpoints;
   END IF;
 END $$;
@@ -55,25 +61,28 @@ END $$;
 --
 -- 순서 주의: 부분 유니크 인덱스 idx_control_limits_active_one 이 (chamber,recipe,step,
 -- window,sensor)당 active 1행만 허용하므로, **내린 뒤에 올려야** 한다.
+-- ⚠️ 문 안에는 주석을 넣지 않는다 — 인코딩/개행 처리에 따라 뒷줄이 삼켜져 구문 오류가 났다
+--    (2026-07-30 실측: CTE 마지막 줄 인라인 주석이 닫는 괄호를 먹어 "syntax error near UPDATE").
+--    같은 이유로 CTE 대신 서브쿼리를 쓴다.
+
 UPDATE control_limits SET is_active = FALSE
  WHERE is_active AND trigger_type = 'provisional';
 
-WITH firm_latest AS (
-    SELECT DISTINCT ON (chamber_id, recipe_id, step, sensor_window, sensor_id) id
-      FROM control_limits
-     WHERE trigger_type <> 'provisional'
-     ORDER BY chamber_id, recipe_id, step, sensor_window, sensor_id,
-              effective_from DESC, id DESC          -- 그룹별 가장 최근 firm 1행
-)
 UPDATE control_limits c SET is_active = TRUE
-  FROM firm_latest f
- WHERE c.id = f.id
-   AND NOT EXISTS (                                  -- 이미 active 인 형제가 있으면 건드리지 않음
+ WHERE c.id IN (
+        SELECT DISTINCT ON (chamber_id, recipe_id, step, sensor_window, sensor_id) id
+          FROM control_limits
+         WHERE trigger_type <> 'provisional'
+         ORDER BY chamber_id, recipe_id, step, sensor_window, sensor_id,
+                  effective_from DESC, id DESC
+       )
+   AND NOT EXISTS (
         SELECT 1 FROM control_limits o
          WHERE o.is_active
            AND o.chamber_id = c.chamber_id AND o.recipe_id = c.recipe_id
            AND o.step = c.step AND o.sensor_window = c.sensor_window
-           AND o.sensor_id = c.sensor_id);
+           AND o.sensor_id = c.sensor_id
+       );
 
 COMMIT;
 
