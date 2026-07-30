@@ -723,6 +723,54 @@ def dispositions_pending(chamber: str | None = None, n: int = 50) -> dict:
     return {"dispositions": rows}
 
 
+@app.get("/incidents/recent")
+def incidents_recent(n: int = 60, chamber: str | None = None) -> dict:
+    """S3 Incident 목록 — incidents + 알람 집계 + 최신 Agent 판정 (P6-2 후속).
+
+    화면이 목업이던 자리(2026-07-30 리허설 실측 — 백엔드는 관통했는데 S3 에 안 보였다).
+    · `alarms`/`context_score` = incident_alerts 집계. 멤버십 정본이 이 테이블이므로
+      spc_violations 가 아니라 여기서 센다(계약 §4 — 그룹핑=PM 소관).
+    · `title`/`verdict` = agent_reports 최신 1행(LATERAL). Agent 미가동 구간에는 NULL —
+      프론트가 incident_type 으로 대체 문구를 만든다(실값 위장 금지, 계약 §6 각주 준수).
+    · 정렬은 updated_at DESC — 그루퍼가 알람 편입마다 갱신하므로 "최근 움직인 사건" 순.
+    """
+    if _gate["conn"] is None:
+        raise HTTPException(status_code=503, detail="DB not wired (DATABASE_URL 필요)")
+    n = max(1, min(int(n), 200))
+    sql = """
+        SELECT i.incident_id, i.chamber_id, i.lifecycle, i.incident_type, i.severity_max,
+               i.priority_score, i.reopen_count, i.is_escalated, i.claimed_by,
+               i.created_at, i.updated_at, i.closed_at,
+               COALESCE(a.n, 0)          AS alarms,
+               COALESCE(a.max_score, 0)  AS context_score,
+               r.supervisor_reason        AS title,
+               r.supervisor_recommendation AS verdict,
+               EXTRACT(EPOCH FROM (NOW() - i.created_at)) AS age_sec
+          FROM incidents i
+          LEFT JOIN (SELECT incident_id, count(*) AS n, max(context_score) AS max_score
+                       FROM incident_alerts GROUP BY incident_id) a
+                 ON a.incident_id = i.incident_id
+          LEFT JOIN LATERAL (SELECT supervisor_reason, supervisor_recommendation
+                               FROM agent_reports ar
+                              WHERE ar.incident_id = i.incident_id
+                              ORDER BY ar.id DESC LIMIT 1) r ON TRUE
+    """
+    args: list = []
+    if chamber:
+        sql += " WHERE i.chamber_id = %s"
+        args.append(chamber)
+    sql += " ORDER BY i.updated_at DESC LIMIT %s"
+    args.append(n)
+    cur = _gate["conn"].cursor()
+    try:
+        cur.execute(sql, args)
+        rows = _rows_as_dicts(cur)
+    finally:
+        cur.close()
+        _gate["conn"].commit()
+    return {"incidents": rows}
+
+
 @app.get("/requalify/{incident_id}/package")
 def requalify_package(incident_id: str) -> dict:
     """R9 승인 패키지 (§8-D 정본) — 대상 챔버 limit_corrections PROPOSED 수합 + settle_converged 경고.

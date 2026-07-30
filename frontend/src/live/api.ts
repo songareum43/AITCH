@@ -59,6 +59,36 @@ export async function fetchPending(): Promise<unknown[] | null> {
   }
 }
 
+// ---- S3 Incidents 실배선 (2026-07-30) — GET /incidents/recent ----------------
+// 리허설 실측에서 백엔드는 관통(알람→Incident)했는데 S3 만 목업이라 아무것도 안 보였다.
+export interface LiveIncident {
+  incident_id: string;
+  chamber_id: string;
+  lifecycle: string;              // open|analyzing|pending|verifying|reopened|closed
+  incident_type: string | null;   // null=일반 / crazy_spot / regime_transition
+  severity_max: string | null;
+  priority_score: number | null;
+  reopen_count: number;
+  is_escalated: boolean;
+  claimed_by: string | null;
+  created_at: string;
+  updated_at: string;
+  alarms: number;
+  context_score: number;
+  title: string | null;           // agent_reports 최신 supervisor_reason (Agent 미가동이면 null)
+  verdict: string | null;
+  age_sec: number | null;
+}
+
+export async function fetchIncidents(n = 60): Promise<LiveIncident[] | null> {
+  try {
+    const r = await fetch(`/api/incidents/recent?n=${n}`, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (!r.ok) return null;
+    const b = await r.json();
+    return Array.isArray(b?.incidents) ? b.incidents : null;
+  } catch { return null; }
+}
+
 // ---------------------------------------------------------------------------
 // P6-3 — S11 시뮬레이터 실배선 (RUN = CLI와 동일 효과, 실패 시 목업 연출 폴백)
 // ---------------------------------------------------------------------------
