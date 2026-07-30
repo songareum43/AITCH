@@ -122,6 +122,12 @@ def _wire_approval_gate() -> None:
             emit = emit_event
         _gate.update(app=build_graph(ApprovalStore(pool=pool), cp, emit=emit),
                      conn=conn, pool=pool, cm=cm, producer=producer)
+        try:                                         # CT² 배포 승인 그래프 (파생 thread — §8-E)
+            from ..orchestrator.ct2_deploy_approval import build_ct2_graph
+            _gate["ct2_app"] = build_ct2_graph(pool, cp)
+            log.info("✅ CT² 배포 승인 그래프 배선 (ct2_deploy · 파생 thread)")
+        except Exception as ce:                      # noqa: BLE001 — 선택 기능, 본편 게이트는 유지
+            log.warning(f"CT² 승인 그래프 미배선(선택): {ce}")
         log.info("✅ 승인 게이트 배선 완료 (PostgresSaver)")
     except Exception as e:                           # noqa: BLE001 — /health는 살려둠
         log.warning(f"승인 게이트 미배선 → /approvals 503 (DATABASE_URL/langgraph 필요): {e}")
@@ -186,6 +192,34 @@ def approvals_decide(incident_id: str, body: dict = Body(...)) -> dict:
         payload = validate_decision(body)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    # CT² 배포(ct2_deploy)는 전용 그래프 + 파생 thread로 라우팅 (§8-E — 모델 게이트)
+    rtype = None
+    try:
+        if _gate["conn"] is not None:
+            with _gate["conn"].cursor() as _c:
+                _c.execute("SELECT request_type FROM approval_records "
+                           "WHERE incident_id=%s AND status='PENDING' LIMIT 1", (incident_id,))
+                _row = _c.fetchone()
+                rtype = _row[0] if _row else None
+    except Exception:                                 # noqa: BLE001 — 조회 실패 시 본편 경로
+        try:
+            _gate["conn"].rollback()
+        except Exception:
+            pass
+    if rtype == "ct2_deploy":
+        if _gate.get("ct2_app") is None:
+            raise HTTPException(status_code=503, detail="ct2 approval graph not wired")
+        if payload["action"] not in ("approve", "reject"):
+            raise HTTPException(status_code=400,
+                                detail="ct2_deploy는 approve/reject 2지선다 (번들 modify 불가 — §8-E)")
+        from ..orchestrator.ct2_deploy_approval import thread_id_for
+        try:
+            resume_decision(_gate["ct2_app"], thread_id_for(incident_id), payload)
+        except Exception as e:                        # noqa: BLE001
+            raise HTTPException(status_code=409,
+                                detail=f"재개할 CT² PENDING 없음: {incident_id} ({type(e).__name__})")
+        return {"incident_id": incident_id, "action": payload["action"],
+                "status": "resumed", "request_type": "ct2_deploy"}
     try:
         resume_decision(_gate["app"], incident_id, payload)
     except Exception as e:                        # noqa: BLE001 — 소진/미시작 스레드 재개 시도

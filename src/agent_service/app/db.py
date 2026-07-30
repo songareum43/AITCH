@@ -113,3 +113,102 @@ def fetch_limit_logs(incident_ids: list[str]) -> list[dict[str, Any]]:
 def fetch_recipe_logs(incident_ids: list[str]) -> list[dict[str, Any]]:
     """레시피 튜닝 조치로그 — recipe tool 의 근거 ③."""
     return _fetch("recipe_corrections", _RECIPE_COLS, incident_ids)
+
+
+# --- wafer 처분 입력: wafer별 예측 수치 (읽기 전용·무중단) ------------------------
+# `disposition.decide_wafer` 는 wafer **한 장마다** predicted_c65·anomaly_score 를 비교한다
+# (판정 트리 STEP 1~4). alert 의 `prediction_context` 는 **대표 wafer 1장** 스냅샷이라
+# 구간 전체를 판정할 수 없다 — 축이 다르다.
+#
+# 정본 소스는 `wafer_predictions`(A sink 가 `fdc.prediction`·`fdc.actual` 을 UPSERT 적재,
+# 계약 §0 consumer-group-db-sink). B 도 같은 테이블을 Y-임계 산출에 read 하므로
+# 타 팀 테이블 조회는 이미 팀 관행이다. 이 모듈은 **읽기 전용**이고 스키마를 건드리지 않는다.
+
+_PREDICTION_COLS = ("wafer_id", "predicted_c65", "anomaly_score")
+
+
+def _scan_limit() -> int:
+    """챔버 스캔 상한 — params `agent.prediction_scan_limit` (D23).
+
+    `member_wafers` 가 없을 때 최근 몇 행까지 훑을지다. 의심 윈도우는 소급 구간이라 과거
+    wafer 를 덮어야 하는데, 무한정 긁으면 오래된 레짐의 수치가 섞인다.
+
+    ⚠️ 코드 상수로 두지 않는 이유(헌법 6-4 — 매직 넘버는 전부 params.yaml): 튜닝이 config PR
+    로 끝나야 한다(PM 권고 2026-07-30, PR #65). `require` 를 쓰므로 키가 없으면 명시적 에러다
+    — 조용한 기본값으로 전 이력을 훑는 쪽이 더 나쁘다(6-1).
+    """
+    from .config import load_settings
+
+    return int(load_settings().require("agent.prediction_scan_limit"))
+
+
+def fetch_predictions(
+    chamber_id: str,
+    wafer_ids: list[str] | None = None,
+    limit: int | None = None,
+) -> dict[str, dict[str, Any]]:
+    """wafer별 예측 수치 → `{wafer_id: {predicted_c65, anomaly_score}}`.
+
+    조회 모드가 둘이다 — **목록을 알면 정확히, 모르면 최근분을 훑어** 호출측이 거른다.
+
+    Args:
+        chamber_id: 대상 챔버. 목록 조회일 때도 검증용으로 받는다.
+        wafer_ids: `suspect_window.member_wafers`(B 발행). 있으면 **이 목록만** 조회한다 —
+            B 가 위반 판정에 실제로 쓴 레코드라 가장 정확하다.
+            없으면 챔버 최근 `limit` 행을 훑고, 구간 필터는 `select_in_window` 가 한다.
+        limit: 챔버 스캔 모드에서만 쓰는 상한. None 이면 params `agent.prediction_scan_limit`
+            (D23) 을 읽는다 — 호출측이 명시적으로 좁히고 싶을 때만 넘긴다.
+
+    Returns:
+        wafer당 **최신 1행**(`DISTINCT ON`). sink 가 부분 필드를 여러 번 병합할 수 있어
+        (C65 먼저·AE 나중) 같은 wafer 에 행이 여러 개 생길 수 있다.
+        조회 실패·미기동이면 **빈 dict** — 판정은 "예측 조회 불가 → HOLD"(원위치)로 간다.
+    """
+    # 스캔 상한은 **try 밖에서** 해석한다 — params 누락(설정 오류)이 아래 except 에 삼켜지면
+    # "DB 조회 실패"로 오보되고, 원인이 로그 한 줄에도 안 남는다. 설정 오류는 시끄러워야 한다
+    # (헌법 6-1 조용한 기본값 금지). 목록 조회 모드는 상한을 쓰지 않으므로 읽지도 않는다.
+    scan_limit = None if wafer_ids else (int(limit) if limit is not None else _scan_limit())
+
+    try:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        cols = ", ".join(_PREDICTION_COLS)
+        if wafer_ids:
+            sql = (
+                f"SELECT DISTINCT ON (wafer_id) {cols} FROM wafer_predictions "
+                "WHERE wafer_id = ANY(%s) ORDER BY wafer_id, id DESC"
+            )
+            params: tuple[Any, ...] = (list(dict.fromkeys(wafer_ids)),)
+        else:
+            # 최근 N행을 먼저 자른 뒤 wafer 별 최신을 고른다 — 순서를 뒤집으면 전 이력을 훑는다.
+            sql = (
+                f"SELECT DISTINCT ON (wafer_id) {cols} FROM ("
+                f"  SELECT {cols}, id FROM wafer_predictions"
+                "   WHERE chamber_id = %s ORDER BY id DESC LIMIT %s"
+                ") t ORDER BY wafer_id, id DESC"
+            )
+            params = (chamber_id, scan_limit)
+
+        with psycopg.connect(
+            dsn(), row_factory=dict_row, connect_timeout=CONNECT_TIMEOUT_SEC
+        ) as conn, conn.cursor() as cur:
+            cur.execute(sql, params)
+            rows = cur.fetchall()
+    except Exception as exc:  # 미기동·조회 실패 — 전 wafer HOLD(가역)로 가고 파이프라인은 산다
+        logger.warning(
+            "wafer_predictions 조회 실패 — 처분은 '조회 불가'(HOLD) 경로로 진행 (%s)", exc
+        )
+        return {}
+
+    out: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        wid = r.get("wafer_id")
+        if isinstance(wid, str) and wid:
+            out[wid] = {
+                "predicted_c65": r.get("predicted_c65"),
+                "anomaly_score": r.get("anomaly_score"),
+            }
+    logger.debug("wafer_predictions 조회: chamber=%s 요청=%s → %d건",
+                 chamber_id, len(wafer_ids) if wafer_ids else "최근", len(out))
+    return out

@@ -22,7 +22,7 @@ import numpy as np
 import yaml
 from sqlalchemy import text
 
-from src.agent_b_spc.config_util import _key, _section
+from src.common.config_util import _key, _section
 from src.agent_b_spc.initial_limits import LimitConfig, compute_group_limits
 from src.agent_b_spc.recalc_engine import (
     STATUS_PROPOSED,
@@ -50,6 +50,7 @@ class EstablishConfig:
     limit: LimitConfig
     min_group_n: int                        # 소표본 가드 (spc 절 재활용)
     seasoning_loud: int                     # A7 요란 과도 제외 창(1,000) — 초과분만 정착
+    seasoning_quiet: int                    # A7 조용 과도 제외 창(10) — Step7 정기 리캘리 backward head skip (D3)
     min_establishment_wafers: int           # 재수립 최소 정착 표본(하한 가드, Review1)
     rolling_window_n: int                   # 재수립 표본 최근 창(N=500)
     snapshot_min_n: int                     # 리베이스 그룹별 최소 유효 표본(붕괴 skip, Review3)
@@ -64,6 +65,7 @@ class EstablishConfig:
             limit=LimitConfig.load(path),
             min_group_n=int(_key(spc, "min_group_n", "spc", path)),
             seasoning_loud=int(_key(le, "seasoning_exclude_wafers_loud", "limit_engine", path)),
+            seasoning_quiet=int(_key(le, "seasoning_exclude_wafers", "limit_engine", path)),
             min_establishment_wafers=int(
                 _key(le, "min_establishment_wafers", "limit_engine", path)),
             rolling_window_n=int(_key(le, "rolling_window_n", "limit_engine", path)),
@@ -208,6 +210,41 @@ def write_y_threshold(conn, y: YThreshold) -> str:
     conn.execute(_Y_INSERT, {"ch": y.chamber_id, "rc": y.recipe_id, "p95": y.p95, "p99": y.p99,
                              "ver": version, "n": y.calc_window_n, "tt": y.trigger_type})
     return version
+
+
+# B4-1 Step5b — read seam(신설). crazy predicted arm=P99 / Qual·pred enrichment=P95.
+#   p95·p99는 같은 활성 행이라 1회 조회로 둘 다 반환한다(상위 YThresholdCache가 쌍으로 캐시 →
+#   DB 왕복 절약). 캐싱·무효화는 상위 — 여기는 순수 DB 1행 조회.
+_Y_SELECT_ACTIVE_PAIR = text(
+    "SELECT p95, p99, threshold_version FROM y_thresholds "
+    "WHERE chamber_id = :ch AND recipe_id = :rc AND is_active LIMIT 1")
+
+
+def read_y_thresholds(conn, chamber_id: str, recipe_id) -> dict | None:
+    """활성(is_active) y_thresholds 행의 {p95, p99, threshold_version}을 반환.
+
+    행 없거나 recipe 결측이면 None. crazy predicted arm 컷=p99 / Qual·pred enrichment 임계=p95 /
+    `threshold_version`=그 컷의 출처 버전(Q2 — crazy 마커 `limit_version` 에 실린다).
+    셋 다 같은 행이라 1회 조회로 끝난다. is_active 부분 유니크라 최대 1행. commit 불요(읽기).
+
+    `threshold_version` 이 필요한 이유: 재수립(`write_y_threshold`)마다 버전이 bump 되는데
+    (v1→v2…), 마커에 고정 센티넬을 실으면 **실제 판정에 쓴 컷과 다른 버전**이 기록된다.
+    """
+    if recipe_id is None:
+        return None
+    row = conn.execute(_Y_SELECT_ACTIVE_PAIR, {"ch": chamber_id, "rc": recipe_id}).first()
+    if row is None:
+        return None
+    return {"p95": float(row[0]), "p99": float(row[1]), "threshold_version": row[2]}
+
+
+def read_y_threshold(conn, chamber_id: str, recipe_id) -> float | None:
+    """활성 y_thresholds 행의 P99만 반환 — 하위호환(crazy predicted arm 단건 조회). 부재=None.
+
+    `read_y_thresholds`(쌍) 위임. is_crazy fallback=config 1572. recipe None이면 None.
+    """
+    rec = read_y_thresholds(conn, chamber_id, recipe_id)
+    return rec["p99"] if rec is not None else None
 
 # 참고 (B6-3-b C-2 결정, 2026-07-22): 세 산출물을 한 패키지로 묶던 `assemble_package`는 제거됨.
 # c 오케스트레이션이 **관리선=제안 시점(record_proposed·승인값 그대로)** / **스냅샷·Y=apply 시점 재계산**

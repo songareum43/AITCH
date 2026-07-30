@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 # ⓐ 기저: initial v1 (is_active 조건 배제 — 재산정 후 false여도 조회돼야)
 _SELECT_BASE = text(
     """
-    SELECT center, sigma, ucl, lcl, method
+    SELECT center, sigma, ucl, lcl, method, limit_version
     FROM control_limits
     WHERE chamber_id = :ch AND recipe_id = :rc AND step = :st
       AND sensor_window = :win AND sensor_id = :sn
@@ -49,7 +49,7 @@ _SELECT_OVERRIDE_VERSION = text(
 # 덮어쓰기 버전의 control_limits 행 (is_active 무관 — 버전으로 특정)
 _SELECT_BY_VERSION = text(
     """
-    SELECT center, sigma, ucl, lcl, method
+    SELECT center, sigma, ucl, lcl, method, limit_version
     FROM control_limits
     WHERE chamber_id = :ch AND recipe_id = :rc AND step = :st
       AND sensor_window = :win AND sensor_id = :sn AND limit_version = :ver
@@ -65,13 +65,16 @@ def _params(group_key: tuple) -> dict:
 def resolve_reset_ref(base_row: dict | None, override_row: dict | None, k_sigma: float) -> dict | None:
     """순수 병합: override 있으면 그것, 없으면 base. 둘 다 없으면 None.
 
-    선택된 행의 center와 σ_ref(sigma_ref_of — quantile은 robust σ)를 반환한다. DB 미접촉이라
-    단위테스트가 쉽다(SQL 정확성은 reset_ref 실 DB 테스트가 담당).
+    선택된 행의 center·σ_ref(sigma_ref_of — quantile은 robust σ)·**limit_version**을 반환한다.
+    `limit_version`은 σ_ref 출처(=reference_id, B4-2:178)로, TTTM이 `tttm_comparisons`에 분모와
+    정합하는 버전을 기록하게 한다(S4·D6-a). DB 미접촉이라 단위테스트가 쉽다(SQL 정확성은
+    reset_ref 실 DB 테스트가 담당).
     """
     chosen = override_row if override_row is not None else base_row
     if chosen is None:
         return None
-    return {"center": chosen["center"], "sigma_ref": sigma_ref_of(chosen, k_sigma)}
+    return {"center": chosen["center"], "sigma_ref": sigma_ref_of(chosen, k_sigma),
+            "limit_version": chosen.get("limit_version")}
 
 
 def _fetch(conn, stmt, params) -> dict | None:

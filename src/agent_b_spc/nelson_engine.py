@@ -15,7 +15,7 @@ from pathlib import Path
 
 import yaml
 
-from src.agent_b_spc.config_util import _section, _key
+from src.common.config_util import _section, _key
 from src.agent_b_spc.nelson_rules import RULES, MAX_WINDOW, RuleSpec, Zones
 
 logger = logging.getLogger(__name__)
@@ -235,4 +235,7 @@ class NelsonEngine:
             "description": f"{spec.id}: {spec.window}점 창 ({w_range})",   # run 범위 = 자기완결
             "wafer_id": latest.wafer_id, "timestamp": latest.timestamp,
             "offending": offending,
+            # B4-1 suspect_window 소스 — 이 룰 창의 wafer_id(시간순·창 크기만큼). alert 레벨
+            #   합집합·정렬은 publisher(Step5) 몫(Q1 전 위반 합집합 / Q2 룰창 기준).
+            "member_wafers": [bp.wafer_id for bp in win],
         }

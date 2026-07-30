@@ -135,6 +135,29 @@ def test_broken_json_is_skipped_and_loop_survives():
     assert fake.closed is True
 
 
+@pytest.mark.parametrize("payload", [[1, 2, 3], "문자열", 123, True])
+def test_deserialize_rejects_non_dict_json(payload):
+    """dict 아닌 유효 JSON(list·str·숫자·bool)은 skip 처리(None 반환) — 7장 안티패턴 가드.
+
+    `json.loads` 성공을 dict로 가정하면 하류 `.get()`이 AttributeError로 컨슈머를 죽인다.
+    """
+    c, _ = _make([])
+    assert c._deserialize(FakeMsg(payload)) is None
+    assert c.stats["skipped_deserialize"] == 1
+
+
+def test_non_dict_json_payload_is_skipped_and_loop_survives():
+    """dict 아닌 유효 JSON(list) → skip+로그, 루프는 죽지 않고 다음 메시지 처리 (헌법 6-2·7장).
+
+    가드 없으면 `_valid([...])`의 `.get()`이 AttributeError로 새어 루프 전체가 죽는다.
+    """
+    c, fake = _make([FakeMsg([1, 2, 3]), FakeMsg(_row())])
+    c.run()
+    assert c.stats["skipped_deserialize"] == 1
+    assert c.stats["handled"] == 1          # 뒤 메시지는 정상 처리
+    assert fake.closed is True
+
+
 def test_invalid_row_is_skipped_not_handled():
     """필수 필드 결측 row는 핸들러까지 못 감."""
     bad = _row()
@@ -153,7 +176,7 @@ def test_subscribes_raw_topic():
 
 def test_unknown_topic_is_ignored():
     """디스패치 뼈대 — 미등록 토픽은 조용히 무시(핸들러 미호출)."""
-    c, _ = _make([FakeMsg(_row(), topic="fdc.prediction")])
+    c, _ = _make([FakeMsg(_row(), topic="fdc.other")])   # 실제 미등록 토픽(fdc.prediction은 이제 handled)
     c.run()
     assert c.stats["handled"] == 0
 
@@ -452,21 +475,22 @@ _TTTM_OBJ = {"reference": "fleet_median", "score": 3.4, "top_gap_sensor": "C11",
              "reference_suspect": False}
 
 
-def test_nelson_violations_become_spc_flags():
-    """계약 — Nelson 위반 → spc_flags [{sensor, rule}]."""
+def test_seam_emits_raw_violations_with_chamber_ts():
+    """계약(B4-1 Step3a) — seam은 원형 violations[] + chamber_id·ts(wafer t0)를 6-튜플로 emit."""
     c, collected = _fan(nelson=FakeNelson([_VIOL]))
     c._process_wafer(_wafer_rows(3))
-    wafer_id, spc_flags, _ = collected[0]
-    assert wafer_id == "W1"
-    assert {"sensor": "C11", "rule": "N1"} in spc_flags
+    wafer_id, chamber_id, ts, violations, *_ = collected[0]
+    assert wafer_id == "W1" and chamber_id == "SIM_CH_1"
+    assert ts.endswith("+00:00")                    # wafer t0 정규화(now() 아님)
+    assert _VIOL in violations                       # 축약(_to_spc_flags) 아님 — Nelson 원형 dict
 
 
-def test_tttm_feed_return_is_not_mixed_into_spc_flags():
-    """H1 — TTTM feed 반환은 텔레메트리라 spc_flags에 섞이면 안 된다."""
+def test_tttm_feed_return_is_not_mixed_into_violations():
+    """H1 — TTTM feed 반환은 텔레메트리라 violations에 섞이면 안 된다."""
     c, collected = _fan(nelson=FakeNelson([]), tttm=FakeTTTM(rollup=_TTTM_OBJ))
     c._process_wafer(_wafer_rows(3))
-    _, spc_flags, tttm_obj = collected[0]
-    assert spc_flags == []                          # Nelson 위반 0 → 비어야 함
+    _, _, _, violations, tttm_obj, _ = collected[0]
+    assert violations == []                          # Nelson 위반 0 → 비어야 함
     assert tttm_obj == _TTTM_OBJ                    # 판정은 chamber_rollup에서만
 
 
@@ -485,7 +509,7 @@ def test_nelson_failure_does_not_stop_tttm():
     c, collected = _fan(nelson=FakeNelson(boom=True), tttm=tttm)
     c._process_wafer(_wafer_rows(3))
     assert len(tttm.fed) == 2                       # TTTM은 정상 수급
-    assert collected[0][2] == _TTTM_OBJ
+    assert collected[0][4] == _TTTM_OBJ             # tttm_obj = 6-튜플 index 4
 
 
 def test_tttm_failure_does_not_stop_nelson():
@@ -494,7 +518,7 @@ def test_tttm_failure_does_not_stop_nelson():
     c, collected = _fan(nelson=nelson, tttm=FakeTTTM(boom=True))
     c._process_wafer(_wafer_rows(3))
     assert len(nelson.fed) == 2
-    assert collected[0][1]                          # spc_flags 정상 산출
+    assert collected[0][3]                          # violations 정상 산출(6-튜플 index 3)
 
 
 def test_no_findings_does_not_emit_to_collector():
@@ -504,6 +528,38 @@ def test_no_findings_does_not_emit_to_collector():
     assert collected == []
 
 
+class _FakePredCache:
+    """예측 캐시 스텁 — get(wafer_id) 인터페이스만(비파괴 peek 검증용)."""
+
+    def __init__(self, hits=None):
+        self._h = hits or {}
+
+    def get(self, wafer_id):
+        return self._h.get(wafer_id)
+
+
+def test_prediction_only_wafer_emits_for_crazy_reach():
+    """위반·tttm 0이어도 예측 있으면 collector로 태운다 (B4-1 Step5b 리뷰2 — crazy 판정 도달 보장).
+
+    진성 crazy(위반·tttm 0)가 seam early-return에 막혀 드롭되면 안 된다. 예측 존재 시 우회.
+    """
+    fake_pred = _FakePredCache({"W1": {"predicted_c65": 9999.0}})
+    c, collected = _fan(nelson=FakeNelson([]), tttm=FakeTTTM(rollup=None),
+                        prediction_cache=fake_pred)
+    c._process_wafer(_wafer_rows(3))
+    assert len(collected) == 1
+    _, _, _, violations, tttm_obj, recipe_id = collected[0]
+    assert violations == [] and tttm_obj is None
+    assert recipe_id == "C6_0"                       # seam이 raw row recipe_id 승계(리뷰②)
+
+
+def test_seam_carries_recipe_id_from_raw_row():
+    """seam이 wafer raw row recipe_id를 6-튜플 마지막에 실어 collector로 전달(리뷰②)."""
+    c, collected = _fan(nelson=FakeNelson([_VIOL]))
+    c._process_wafer(_wafer_rows(3))
+    assert collected[0][5] == "C6_0"                 # index 5 = recipe_id
+
+
 def test_flush_drives_fanout_end_to_end():
     """_flush → 브리지 → 팬아웃 → 수집까지 관통."""
     c, collected = _fan(nelson=FakeNelson([_VIOL]), tttm=FakeTTTM(rollup=_TTTM_OBJ))
@@ -511,6 +567,79 @@ def test_flush_drives_fanout_end_to_end():
         c._handle_raw(r, FakeMsg(r, offset=1))
     c._flush("SIM_CH_1")
     assert len(collected) == 1 and collected[0][0] == "W1"
+
+
+# ── B4-1 Step3b — 예측 캐시 배선 (구독→upsert · purge · 정규화 collector) ──────
+class FakePredictionCache:
+    """예측 캐시 fake — upsert/purge/get 호출 관측 (3b 배선 검증용)."""
+
+    def __init__(self, boom_upsert=False):
+        self.upserts: list = []
+        self.purge_calls = 0
+        self.boom_upsert = boom_upsert
+
+    def upsert(self, msg):
+        if self.boom_upsert:
+            raise RuntimeError("boom")
+        self.upserts.append(msg)
+        return True
+
+    def purge_expired(self):
+        self.purge_calls += 1
+        return 0
+
+    def get(self, wafer_id):
+        return None
+
+
+def _pred_consumer(cache, msgs=(), clock=None):
+    """예측 캐시 주입 컨슈머 (from_config 기본값 우회)."""
+    holder = {}
+    fake = FakeConsumer(list(msgs), on_exhausted=lambda: holder["c"].request_stop())
+    c = sc.SpcConsumer(consumer=fake, prediction_cache=cache, clock=clock or FakeClock(),
+                       limits=_limits(_GK_C11, _GK_DVDC), nelson=FakeNelson(), tttm=FakeTTTM(),
+                       idle_flush_sec=30.0, offset_factory=lambda t, p, o: [(t, p, o + 1)])
+    holder["c"] = c
+    return c, fake
+
+
+def test_handle_prediction_upserts_to_cache():
+    """fdc.prediction row → 예측 캐시 upsert."""
+    cache = FakePredictionCache()
+    c, _ = _pred_consumer(cache)
+    c._handle_prediction({"wafer_id": "W1", "predicted_c65": 1200.0})
+    assert cache.upserts == [{"wafer_id": "W1", "predicted_c65": 1200.0}]
+
+
+def test_handle_prediction_upsert_exception_isolated():
+    """캐시 upsert 예외가 루프를 못 죽인다 (헌법 6-2) — raise 없이 삼킴."""
+    cache = FakePredictionCache(boom_upsert=True)
+    c, _ = _pred_consumer(cache)
+    c._handle_prediction({"wafer_id": "W1"})     # 예외 전파 안 됨(정상 반환)
+
+
+def test_maybe_purge_on_monotonic_interval():
+    """purge 캐던스 — 인터벌 경과 시만 purge_expired(monotonic clock 기준)."""
+    clock = FakeClock()
+    cache = FakePredictionCache()
+    c, _ = _pred_consumer(cache, clock=clock)
+    c._purge_interval_sec = 60.0
+    c._last_purge_at = clock()
+    c._maybe_purge()                             # 경과 0 < 60 → skip
+    assert cache.purge_calls == 0
+    clock.t += 61
+    c._maybe_purge()                             # 경과 61 ≥ 60 → purge
+    assert cache.purge_calls == 1
+
+
+def test_run_subscribes_prediction_and_dispatches_before_valid():
+    """run() — fdc.prediction 4번째 구독 + _valid 우회 upsert(raw 필수필드 없어도)."""
+    cache = FakePredictionCache()
+    pred = FakeMsg({"wafer_id": "W1", "predicted_c65": 1200.0}, topic="fdc.prediction")
+    c, fake = _pred_consumer(cache, msgs=[pred])
+    c.run()
+    assert "fdc.prediction" in fake.subscribed          # 4토픽 구독
+    assert cache.upserts == [{"wafer_id": "W1", "predicted_c65": 1200.0}]  # _valid 우회 upsert
 
 
 def test_reload_limits_seam_updates_engines():
@@ -567,8 +696,8 @@ def test_real_engines_end_to_end_nelson_fires():
                                  offset_factory=lambda t, p, o: [(t, p, o + 1)])
     holder["c"].run()
 
-    flags = [f for _, sf, _ in collected for f in sf]
-    assert {"sensor": "C11", "rule": "N1"} in flags
+    viols = [v for _, _, _, vs, *_ in collected for v in vs]
+    assert any(v["sensor_id"] == "C11" and v["rule_id"] == "N1" for v in viols)
     assert fake.closed is True
 
 
@@ -633,8 +762,8 @@ def test_live_kafka_end_to_end_nelson_fires():
     c.request_stop()
     t.join(timeout=15)
 
-    flags = [f for _, sf, _ in collected for f in sf]
-    assert {"sensor": "C11", "rule": "N1"} in flags, f"수집 결과: {collected}"
+    viols = [v for _, _, _, vs, *_ in collected for v in vs]
+    assert any(v["sensor_id"] == "C11" and v["rule_id"] == "N1" for v in viols), f"수집 결과: {collected}"
     assert c.stats["flushed"] >= 2               # W1 경계 flush + W2 tail/shutdown flush
 
 
@@ -668,10 +797,10 @@ class _FakeTxn:
 
 
 def test_subscribes_both_raw_and_correction():
-    """§12-3 + B6-3-c — 구독 확장: fdc.raw + fdc.correction + fdc.agent 3토픽."""
+    """§12-3 + B6-3-c + B4-1 Step3b — 구독: raw + correction + agent + prediction 4토픽."""
     c, fake = _make([])
     c.run()
-    assert fake.subscribed == [sc.TOPIC_RAW, sc.TOPIC_CORRECTION, sc.TOPIC_AGENT]
+    assert fake.subscribed == [sc.TOPIC_RAW, sc.TOPIC_CORRECTION, sc.TOPIC_AGENT, sc.TOPIC_PREDICTION]
 
 
 def test_engine_is_stored_for_apply():
@@ -1082,6 +1211,24 @@ def test_collector_runs_before_persist(monkeypatch):
     assert order == ["collector", "persist"]
 
 
+def test_collector_exception_isolated_persist_and_counter():
+    """collector(오케스트레이터) 예외 격리 — 전파 X · 실패 카운터 · persist 계속 (§4-1 P1·개정안1-1).
+
+    체인 예외가 _persist_tttm 스킵·_flush except행(오프셋 미커밋→대량 리플레이)로 번지면 안 된다.
+    """
+    order = []
+    c, _ = _fan(nelson=FakeNelson([]), tttm=FakeTTTM(rollup=_TTTM_OBJ))
+
+    def _boom(_):
+        raise RuntimeError("orchestrator down")
+
+    c.collector = _boom
+    c._persist_tttm = lambda obj: order.append("persist")
+    c._process_wafer(_wafer_rows(3))                 # 전파되면 여기서 에러(격리 실패)
+    assert order == ["persist"]                      # collector 실패해도 persist 도달
+    assert c.stats["collector_failed"] == 1
+
+
 def test_persist_failure_still_commits_offset(monkeypatch):
     """L1 헤드라인 — persist 실패해도 _flush가 오프셋 커밋에 도달(로그가 SPC 소비 안 막음)."""
     def boom(conn, rows):
@@ -1208,11 +1355,11 @@ def _prov(tttm=None, writer=None, reloads=None):
                            tttm=tttm or _FakeTTTM(), persist=None)
 
 
-def test_c_subscribes_three_topics():
-    """c는 fdc.raw·fdc.correction·fdc.agent 3토픽 구독."""
+def test_c_subscribes_four_topics():
+    """구독 4토픽 — fdc.raw·fdc.correction·fdc.agent·fdc.prediction(B4-1 Step3b)."""
     c, fake = _make([], provisional=_prov())
     c.run()
-    assert set(fake.subscribed) == {"fdc.raw", "fdc.correction", "fdc.agent"}
+    assert set(fake.subscribed) == {"fdc.raw", "fdc.correction", "fdc.agent", "fdc.prediction"}
 
 
 def test_c_get_phase_delegates_to_provisional():
@@ -1249,13 +1396,15 @@ def _pcfg(seasoning_loud=2, W=200, M=2, settle_min=600):
 
 
 def _ecfg(seasoning_loud=2, rolling_window_n=3, min_establishment_wafers=2,
-          min_group_n=None, snapshot_min_n=None):
+          min_group_n=None, snapshot_min_n=None, seasoning_quiet=None):
     kw = dict(seasoning_loud=seasoning_loud, rolling_window_n=rolling_window_n,
               min_establishment_wafers=min_establishment_wafers)
     if min_group_n is not None:
         kw["min_group_n"] = min_group_n
     if snapshot_min_n is not None:
         kw["snapshot_min_n"] = snapshot_min_n
+    if seasoning_quiet is not None:
+        kw["seasoning_quiet"] = seasoning_quiet
     return _dc.replace(EstablishConfig.load(), **kw)
 
 
@@ -1338,6 +1487,398 @@ def test_c_phase2_signal_marks_pending():
         c._drive_provisional("SIM_CH_1", f"W{i}", 4, _pts(100, f"W{i}"))
     assert "SIM_CH_1" in c._phase2_pending
     assert c.get_phase("SIM_CH_1") == Phase.AWAITING_PHASE2
+
+
+# ── Step7 S5: _post_pm 단일화 + _recalc_buf 적재 (조용 정기 리캘리 backward) ──────
+
+def _cons_sq(sq=1, rw=10, sl=2):
+    """seasoning_quiet 오버라이드 소비자 (Step7 정기 리캘리 backward 테스트용)."""
+    prov = _prov2(sl)
+    c, _ = _make([], provisional=prov, establish_cfg=_ecfg(sl, rw, seasoning_quiet=sq))
+    return c, prov
+
+
+def test_c_post_pm_counts_in_normal():
+    """S5 단일화 — NORMAL(무PM)에서도 _post_pm 증가(구: 요란 전용). 첫 wafer=베이스라인도 카운트."""
+    c, _ = _cons_sq(sq=10, rw=10)                    # sq 커서 버퍼 미적재, 카운터만 관찰
+    c._drive_provisional("SIM_CH_1", "W0", 3, _pts(100, "W0"))
+    c._drive_provisional("SIM_CH_1", "W1", 3, _pts(100, "W1"))
+    assert c._post_pm["SIM_CH_1"] == 2               # NORMAL 카운트
+    assert c.get_phase("SIM_CH_1") == Phase.NORMAL   # PM 없어 NORMAL 유지
+
+
+def test_c_recalc_buf_fills_in_normal_after_seasoning():
+    """조용 구간에서 _post_pm > seasoning_quiet 부터 _recalc_buf 적재(head skip·D3)."""
+    c, _ = _cons_sq(sq=2, rw=10)
+    for i in range(5):                               # _post_pm 1..5, sq=2 → 3·4·5만 적재
+        c._drive_provisional("SIM_CH_1", f"W{i}", 3, _pts(100 + i, f"W{i}"))
+    buf = c._recalc_buf["SIM_CH_1"]
+    assert len(buf) == 3
+    assert all(_GKC in row for row in buf)           # {group_key: value} dict
+
+
+def test_c_recalc_buf_empty_points_increments_but_no_append():
+    """🔴 빈 points → _post_pm는 증가하되 버퍼는 skip, return 금지(무크래시·signal 경로 유지)."""
+    c, _ = _cons_sq(sq=0, rw=10)                     # sq=0 → 전 wafer 적재 자격
+    c._drive_provisional("SIM_CH_1", "W0", 3, [])    # 감시 밖 wafer(빈 points)
+    assert c._post_pm["SIM_CH_1"] == 1               # 카운터는 증가
+    assert len(c._recalc_buf.get("SIM_CH_1", [])) == 0   # 버퍼는 skip
+    c._drive_provisional("SIM_CH_1", "W1", 4, _pts(100, "W1"))   # 이후 PM 정상 동작(경로 안 죽음)
+    assert c.get_phase("SIM_CH_1") == Phase.PHASE_0
+
+
+def test_c_recalc_buf_setdefault_no_keyerror():
+    """🔴 fresh _recalc_buf(빈 dict) → setdefault로 KeyError 0 (재시작 안전)."""
+    c, _ = _cons_sq(sq=0, rw=10)
+    assert c._recalc_buf == {}                       # 시작은 빈 dict
+    c._drive_provisional("SIM_CH_1", "W0", 3, _pts(100, "W0"))   # KeyError 없이 생성
+    assert len(c._recalc_buf["SIM_CH_1"]) == 1
+
+
+def test_c_loud_fills_backward_not_recalc_buf():
+    """무회귀 — 요란(non-NORMAL)은 여전히 _backward, _recalc_buf엔 안 들어감."""
+    c, _ = _cons_sq(sq=1, rw=10, sl=1)
+    c._drive_provisional("SIM_CH_1", "W0", 3, _pts(100, "W0"))   # 베이스라인 NORMAL
+    c._drive_provisional("SIM_CH_1", "W1", 4, _pts(100, "W1"))   # PM↑ → PHASE_0
+    for i in range(2, 6):
+        c._drive_provisional("SIM_CH_1", f"W{i}", 4, _pts(100, f"W{i}"))
+    assert len(c._backward["SIM_CH_1"]) > 0          # 요란 → backward
+    assert "SIM_CH_1" not in c._recalc_buf           # recalc_buf 미적재
+
+
+def test_c_recalc_buf_popped_on_pm():
+    """PM 감지 시 _recalc_buf.pop — 옛 레짐 조용 표본 폐기(D3)."""
+    c, _ = _cons_sq(sq=1, rw=10)
+    for i in range(4):
+        c._drive_provisional("SIM_CH_1", f"W{i}", 3, _pts(100, f"W{i}"))
+    assert len(c._recalc_buf["SIM_CH_1"]) > 0
+    c._drive_provisional("SIM_CH_1", "WPM", 4, _pts(100, "WPM"))   # PM↑
+    assert "SIM_CH_1" not in c._recalc_buf            # 폐기
+
+
+def test_c_recalc_buf_dedup_redelivery():
+    """재전달(같은 wafer) → 중복 카운트·적재 없음(dedup)."""
+    c, _ = _cons_sq(sq=0, rw=10)
+    c._drive_provisional("SIM_CH_1", "W0", 3, _pts(100, "W0"))
+    n1 = len(c._recalc_buf["SIM_CH_1"])
+    c._drive_provisional("SIM_CH_1", "W0", 3, _pts(100, "W0"))     # 재전달
+    assert len(c._recalc_buf["SIM_CH_1"]) == n1
+
+
+def test_c_recalc_buf_bounded_to_window():
+    """maxlen = rolling_window_n (인메모리 바운드)."""
+    c, _ = _cons_sq(sq=0, rw=3)
+    for i in range(6):
+        c._drive_provisional("SIM_CH_1", f"W{i}", 3, _pts(100, f"W{i}"))
+    assert len(c._recalc_buf["SIM_CH_1"]) == 3
+
+
+# ── Step7 S6c: _reload_after_commit + 재시도 최소 간격 (D5) ──────
+
+class _Clk:
+    def __init__(self, t=0.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def test_c_reload_after_commit_success(monkeypatch):
+    """load 성공 → reload_limits 호출·_reload_pending False."""
+    c, _ = _make([], clock=_Clk())
+    got = {}
+    monkeypatch.setattr(sc.control_limits_loader, "load", lambda e: ({"x": 1}, set()))
+    monkeypatch.setattr(c, "reload_limits", lambda lim: got.update(lim=lim))
+    c._reload_pending = True
+    c._reload_after_commit()
+    assert got["lim"] == {"x": 1} and c._reload_pending is False
+
+
+def test_c_reload_after_commit_failure_sets_pending(monkeypatch):
+    """load 실패(DB down) → _reload_pending True·무크래시(루프 생존)."""
+    c, _ = _make([], clock=_Clk(5.0))
+
+    def _boom(_e):
+        raise RuntimeError("db down")
+    monkeypatch.setattr(sc.control_limits_loader, "load", _boom)
+    c._reload_after_commit()
+    assert c._reload_pending is True and c._last_reload_try_at == 5.0
+
+
+def test_c_retry_reload_respects_min_interval(monkeypatch):
+    """🔴 매 wafer 재시도 금지 — 최소 간격 전엔 load 미호출, 경과 후에만 재시도."""
+    clk = _Clk()
+    c, _ = _make([], clock=clk)
+    calls = []
+    monkeypatch.setattr(sc.control_limits_loader, "load",
+                        lambda e: (calls.append(1), ({}, set()))[1])
+    monkeypatch.setattr(c, "reload_limits", lambda lim: None)
+    c._reload_pending = True
+    c._last_reload_try_at = 0.0
+    clk.t = 10.0                                  # < 30s
+    c._retry_reload_if_pending()
+    assert calls == []                            # 간격 미달 → 재시도 안 함
+    clk.t = 40.0                                  # ≥ 30s
+    c._retry_reload_if_pending()
+    assert calls == [1] and c._reload_pending is False
+
+
+def test_c_retry_reload_noop_when_not_pending(monkeypatch):
+    """보류 없으면 no-op (load 미호출)."""
+    c, _ = _make([], clock=_Clk(1000.0))
+    calls = []
+    monkeypatch.setattr(sc.control_limits_loader, "load", lambda e: calls.append(1))
+    c._reload_pending = False
+    c._retry_reload_if_pending()
+    assert calls == []
+
+
+# ── Step7 S6b/S6e: _maybe_periodic_recalc 3분기·게이팅 + 트리거·kill switch ──────
+
+from collections import deque as _deque
+
+from sqlalchemy import create_engine as _ce
+
+_GKR = ("SIM_CH_1", "C6_0", 4, "settled", "C11")
+
+
+class _TTk:
+    k_sigma = 3.0
+
+
+class _Prop:
+    def __init__(self, decision):
+        self.decision = decision
+
+
+def _sqlite():
+    return _ce("sqlite://")
+
+
+def _setup_recalc(monkeypatch, decision, blocked=False, proposed=None):
+    """오케스트레이션 격리 — recompute/apply/record/reset_ref/게이팅을 spy·주입."""
+    c, _ = _make([], engine=_sqlite(), clock=_Clk())
+    c.tttm = _TTk()
+    c._recalc_cfg = object()
+    c._resolutions = {}
+    c.limits = {_GKR: {"center": 100.0, "method": "sigma"}}
+    c._recalc_buf["SIM_CH_1"] = _deque([{_GKR: 100.0}, {_GKR: 101.0}])
+    calls = {"auto": [], "prop": [], "reload": 0}
+    monkeypatch.setattr(sc, "reset_ref",
+                        lambda conn, g, k: {"center": 100.0, "sigma_ref": 10.0, "limit_version": "v1"})
+    monkeypatch.setattr(sc, "recompute_group", lambda *a: _Prop(decision))
+    monkeypatch.setattr(sc, "_incident_blocked", lambda conn, ch: blocked)
+    monkeypatch.setattr(sc, "_proposed_groups", lambda conn, ch: proposed or set())
+    monkeypatch.setattr(sc, "apply_auto", lambda conn, p: calls["auto"].append(p))
+    monkeypatch.setattr(sc, "record_proposed",
+                        lambda conn, p, **kw: calls["prop"].append((p, kw.get("shadow_far_pct"))))
+    monkeypatch.setattr(c, "_reload_after_commit",
+                        lambda: calls.__setitem__("reload", calls["reload"] + 1))
+    return c, calls
+
+
+def test_c_recalc_auto_applied_applies_and_reloads(monkeypatch):
+    """auto_applied → apply_auto + 커밋 후 리로드."""
+    c, calls = _setup_recalc(monkeypatch, "auto_applied")
+    c._maybe_periodic_recalc("SIM_CH_1")
+    assert len(calls["auto"]) == 1 and calls["reload"] == 1 and calls["prop"] == []
+
+
+def test_c_recalc_needs_approval_records_no_reload(monkeypatch):
+    """needs_approval → record_proposed(PROPOSED 기록)·리로드 없음."""
+    c, calls = _setup_recalc(monkeypatch, "needs_approval")
+    c._maybe_periodic_recalc("SIM_CH_1")
+    assert len(calls["prop"]) == 1 and calls["reload"] == 0 and calls["auto"] == []
+
+
+def test_c_recalc_no_change_no_writes(monkeypatch):
+    """no_change → 쓰기·리로드 없음."""
+    c, calls = _setup_recalc(monkeypatch, "no_change")
+    c._maybe_periodic_recalc("SIM_CH_1")
+    assert calls["auto"] == [] and calls["prop"] == [] and calls["reload"] == 0
+
+
+def test_c_recalc_g3_blocked_skips_all(monkeypatch):
+    """G3(미종결 incident) → recompute 진입 전 skip."""
+    c, calls = _setup_recalc(monkeypatch, "auto_applied", blocked=True)
+    c._maybe_periodic_recalc("SIM_CH_1")
+    assert calls["auto"] == [] and calls["prop"] == []
+
+
+def test_c_recalc_g2_group_skipped(monkeypatch):
+    """G2 — PROPOSED 미결 그룹은 자기 경로 중복 방지로 skip."""
+    c, calls = _setup_recalc(monkeypatch, "auto_applied", proposed={_GKR[1:]})
+    c._maybe_periodic_recalc("SIM_CH_1")
+    assert calls["auto"] == []
+
+
+def test_c_recalc_g1_non_normal_skips(monkeypatch):
+    """G1 — phase가 NORMAL 아니면 skip (provisional 주입 후 PM으로 PHASE_0)."""
+    c, calls = _setup_recalc(monkeypatch, "auto_applied")
+    prov = _prov2(2)
+    c.provisional = prov
+    prov.on_pm("SIM_CH_1", 4)                         # → PHASE_0
+    c._maybe_periodic_recalc("SIM_CH_1")
+    assert calls["auto"] == []
+
+
+def test_c_trigger_fires_at_stagger_interval(monkeypatch):
+    """트리거 — 카운터가 스태거 임계(첫 발동=interval+0) 도달 시 발동·0 리셋."""
+    c, _ = _make([], engine=_sqlite(), clock=_Clk())
+    c._periodic_enabled = True
+    c._recalc_interval = 3
+    c.limits = {_GKR: {}}
+    fired = []
+    monkeypatch.setattr(c, "_maybe_periodic_recalc", lambda ch: fired.append(ch))
+    for _ in range(3):
+        c._trigger_periodic_recalc("SIM_CH_1")
+    assert fired == ["SIM_CH_1"] and c._recalc_count["SIM_CH_1"] == 0
+    assert c._first_fire_done["SIM_CH_1"] is True
+
+
+def test_c_trigger_kill_switch_off_never_fires(monkeypatch):
+    """kill switch off → 트리거 발동 0 (매 wafer no-op)."""
+    c, _ = _make([], engine=_sqlite(), clock=_Clk())
+    c._periodic_enabled = False
+    c._recalc_interval = 3
+    c.limits = {_GKR: {}}
+    fired = []
+    monkeypatch.setattr(c, "_maybe_periodic_recalc", lambda ch: fired.append(ch))
+    for _ in range(10):
+        c._trigger_periodic_recalc("SIM_CH_1")
+    assert fired == []
+
+
+def test_c_trigger_noop_when_engine_none(monkeypatch):
+    """engine 미주입 → 트리거 skip (순수 구성)."""
+    c, _ = _make([], clock=_Clk())                   # engine=None
+    c._periodic_enabled = True
+    c._recalc_interval = 1
+    fired = []
+    monkeypatch.setattr(c, "_maybe_periodic_recalc", lambda ch: fired.append(ch))
+    c._trigger_periodic_recalc("SIM_CH_1")
+    assert fired == []
+
+
+# ── Step7 D2: 장기 봉쇄 방치 경고 (_note_gate_block·관측 전용) ──────
+
+from src.agent_b_spc.spc_consumer import _GATE_STALE_WARN_SEC as _STALE
+
+
+def test_c_gate_stale_no_warn_before_threshold(caplog):
+    """봉쇄 임계 미달 → 추적만·경고 없음."""
+    clk = _Clk(100.0)
+    c, _ = _make([], clock=clk)
+    c._note_gate_block("SIM_CH_1", True)             # 봉쇄 시작
+    clk.t = 100.0 + _STALE - 1
+    with caplog.at_level("WARNING"):
+        c._note_gate_block("SIM_CH_1", True)
+    assert "SIM_CH_1" in c._gate_blocked_since
+    assert not any("장기 봉쇄" in r.getMessage() for r in caplog.records)
+
+
+def test_c_gate_stale_warns_after_threshold(caplog):
+    """봉쇄 임계 초과 → WARNING 1건 (자동 해소 없음)."""
+    clk = _Clk(0.0)
+    c, _ = _make([], clock=clk)
+    c._note_gate_block("SIM_CH_1", True)
+    clk.t = _STALE + 10
+    with caplog.at_level("WARNING"):
+        c._note_gate_block("SIM_CH_1", True)
+    assert any("장기 봉쇄" in r.getMessage() for r in caplog.records)
+
+
+def test_c_gate_stale_warns_only_once(caplog):
+    """챔버당 1회 throttle — 반복 봉쇄에도 경고 1건."""
+    clk = _Clk(0.0)
+    c, _ = _make([], clock=clk)
+    c._note_gate_block("SIM_CH_1", True)
+    clk.t = _STALE + 10
+    with caplog.at_level("WARNING"):
+        c._note_gate_block("SIM_CH_1", True)
+        c._note_gate_block("SIM_CH_1", True)
+    assert sum("장기 봉쇄" in r.getMessage() for r in caplog.records) == 1
+
+
+def test_c_gate_block_cleared_on_progress():
+    """봉쇄 풀림(진행) → 추적·경고 리셋."""
+    c, _ = _make([], clock=_Clk(5.0))
+    c._note_gate_block("SIM_CH_1", True)
+    c._gate_warned.add("SIM_CH_1")
+    assert "SIM_CH_1" in c._gate_blocked_since
+    c._note_gate_block("SIM_CH_1", False)
+    assert "SIM_CH_1" not in c._gate_blocked_since and "SIM_CH_1" not in c._gate_warned
+
+
+def test_c_recalc_g3_block_tracked(monkeypatch):
+    """G3 봉쇄가 _note_gate_block로 추적된다(통합)."""
+    c, calls = _setup_recalc(monkeypatch, "auto_applied", blocked=True)
+    c._maybe_periodic_recalc("SIM_CH_1")
+    assert "SIM_CH_1" in c._gate_blocked_since and calls["auto"] == []
+
+
+def test_c_recalc_progress_clears_block(monkeypatch):
+    """정상 진행(auto) → 봉쇄 추적 없음/리셋."""
+    c, calls = _setup_recalc(monkeypatch, "auto_applied")
+    c._gate_blocked_since["SIM_CH_1"] = 0.0          # 이전 봉쇄 흔적
+    c._maybe_periodic_recalc("SIM_CH_1")
+    assert "SIM_CH_1" not in c._gate_blocked_since    # 진행으로 리셋
+
+
+# ── Step7b: _eval_shadow (needs_approval 소급 채점·순수·DB 미접촉) ──────
+
+class _SP:
+    def __init__(self, center, ucl, lcl, sigma):
+        self.new_center, self.new_ucl, self.new_lcl, self.new_sigma = center, ucl, lcl, sigma
+
+
+_SHCUR = {"center": 100.0, "sigma": 10.0, "ucl": 130.0, "lcl": 70.0,
+          "method": "sigma", "limit_version": "v1"}
+
+
+def _shadow_buf(gk, vals, ver="v1"):
+    from collections import deque as _dq
+    return _dq([[_Point(gk, f"S{i}", f"2026-07-20T01:{i:02d}:00+00:00", float(v), 0, ver)]
+                for i, v in enumerate(vals)])
+
+
+def test_c_eval_shadow_returns_reduction():
+    """구 관리선 한쪽 이탈(N2 발동)·신 관리선 감소 → far_pct 실수."""
+    c, _ = _make([])
+    c._shadow_buf[_GKC[0]] = _shadow_buf(_GKC, [108.0] * 15)   # 구 center 100 대비 전부 위 → N2
+    far = c._eval_shadow(_GKC[0], _GKC, _SHCUR, _SP(108.0, 138.0, 78.0, 10.0))
+    assert far is not None and far > 0
+
+
+def test_c_eval_shadow_unknown_is_none(monkeypatch):
+    """evaluate_shadow verdict=UNKNOWN(구 위반 0·측정 불가) → None(NULL·D4)."""
+    c, _ = _make([])
+    c._shadow_buf[_GKC[0]] = _shadow_buf(_GKC, [108.0] * 12)
+    monkeypatch.setattr(sc, "evaluate_shadow",
+                        lambda *a, **k: {"verdict": "UNKNOWN", "false_alarm_reduction_pct": 0.0})
+    assert c._eval_shadow(_GKC[0], _GKC, _SHCUR, _SP(108.0, 138.0, 78.0, 10.0)) is None
+
+
+def test_c_eval_shadow_small_sample_none():
+    """표본 < _SHADOW_MIN_POINTS(10) → None."""
+    c, _ = _make([])
+    c._shadow_buf[_GKC[0]] = _shadow_buf(_GKC, [108.0] * 5)
+    assert c._eval_shadow(_GKC[0], _GKC, _SHCUR, _SP(108.0, 138.0, 78.0, 10.0)) is None
+
+
+def test_c_eval_shadow_version_mixed_none():
+    """창 내 limit_version 혼재 → 잣대 불일치 skip → None."""
+    c, _ = _make([])
+    buf = _shadow_buf(_GKC, [108.0] * 10, ver="v1")
+    buf.extend(_shadow_buf(_GKC, [108.0] * 5, ver="v2"))
+    c._shadow_buf[_GKC[0]] = buf
+    assert c._eval_shadow(_GKC[0], _GKC, _SHCUR, _SP(108.0, 138.0, 78.0, 10.0)) is None
+
+
+def test_c_eval_shadow_empty_buf_none():
+    """버퍼 없음(재시작) → None(무크래시)."""
+    c, _ = _make([])
+    assert c._eval_shadow("SIM_CH_9", _GKC, _SHCUR, _SP(108.0, 138.0, 78.0, 10.0)) is None
 
 
 # ── c-3: fdc.agent 배선 (QualVerdictConfirmed → on_qual_verdict) ──────
@@ -1710,6 +2251,91 @@ def test_c_e2e_requalified_via_kafka_reestablishes():
         assert snap == 1 and yrow == 1                 # 스냅샷·Y 재계산 적재
     finally:
         _e2e_clean(engine)
+        engine.dispose()
+
+
+# ── Step7 라이브 관통 (실 DB): 조용 wafer → 트리거 발동 → recompute → control_limits/PROPOSED ──
+
+from src.agent_b_spc.recalc_engine import RecalcConfig as _RecalcConfig
+
+
+def _seed_recalc_initial(engine, ch, gk, center=100.0, sigma=10.0):
+    """정기 리캘리 base — initial v1 활성 행(current + reset_ref 기저)."""
+    with engine.begin() as conn:
+        conn.execute(_text(
+            "INSERT INTO control_limits (chamber_id,recipe_id,step,sensor_window,sensor_id,"
+            "limit_version,method,center,sigma,ucl,lcl,k_sigma,q_low,q_high,trigger_type,is_active) "
+            "VALUES (:ch,:rc,:st,:win,:sn,'v1','sigma',:c,:s,:ucl,:lcl,3,NULL,NULL,'initial',true)"),
+            {"ch": ch, "rc": gk[1], "st": gk[2], "win": gk[3], "sn": gk[4],
+             "c": center, "s": sigma, "ucl": center + 3 * sigma, "lcl": center - 3 * sigma})
+
+
+def _wire_periodic(engine, ch):
+    """Step7 정기 리캘리 배선한 consumer — 작은 interval·seasoning·min_group_n."""
+    c, prov = _e2e_agent_consumer(engine, [])
+    c.establish_cfg = _dc.replace(c.establish_cfg, seasoning_quiet=2, rolling_window_n=100)
+    c._recalc_cfg = _dc.replace(_RecalcConfig.load(), min_group_n=5)
+    c._resolutions = {}
+    c._recalc_interval = 40                          # 챔버 1개 → 스태거 0 → 40장에 발동
+    c._periodic_enabled = True
+    return c
+
+
+def _feed_quiet(c, ch, gk, val_fn, n=40):
+    """조용(NORMAL) wafer n장 — PM 없음(pm_count 상수)·값은 val_fn(i)."""
+    for i in range(n):
+        c._drive_provisional(ch, f"W{i}", 3,
+                             [_Point(gk, f"W{i}", "2026-07-20T01:00:00+00:00", val_fn(i), 0, "v1")])
+
+
+@pytest.mark.skipif(not _e2e_db_available(), reason="DB/스키마 미반영 — skip")
+def test_c_e2e_periodic_recalc_auto_applies(monkeypatch):
+    """라이브 관통 — 상한 내 shift(Δ0.4σ) → 트리거 → auto_applied → control_limits 새 버전·리로드."""
+    monkeypatch.delenv("SPC_PERIODIC_RECALC_ENABLED", raising=False)
+    engine, ch, gk = _make_engine(), _E2E_CH, _E2E_GK
+    _clean_chamber(engine, ch)
+    try:
+        _seed_recalc_initial(engine, ch, gk, center=100.0, sigma=10.0)
+        c = _wire_periodic(engine, ch)
+        _feed_quiet(c, ch, gk, lambda i: 104.1 if i % 2 else 103.9)   # 평균 104 = 0.4σ 이동
+        with engine.connect() as conn:
+            row = conn.execute(_text(
+                "SELECT limit_version, trigger_type, center FROM control_limits "
+                "WHERE chamber_id=:ch AND is_active"), {"ch": ch}).mappings().first()
+        assert row["trigger_type"] == "periodic"          # 정기 리캘리로 적용됨
+        assert row["limit_version"] != "v1"               # 새 버전 INSERT(v1 deactivate)
+        assert abs(row["center"] - 104.0) < 1.0           # 새 center ≈ 104
+        assert abs(c.limits[gk]["center"] - 104.0) < 1.0  # 리로드로 메모리도 갱신(D5)
+    finally:
+        _clean_chamber(engine, ch)
+        engine.dispose()
+
+
+@pytest.mark.skipif(not _e2e_db_available(), reason="DB/스키마 미반영 — skip")
+def test_c_e2e_periodic_recalc_needs_approval_writes_proposed(monkeypatch):
+    """라이브 관통 — 상한 초과 shift(Δ0.8σ) → needs_approval → limit_corrections PROPOSED(Step7b 지점)."""
+    monkeypatch.delenv("SPC_PERIODIC_RECALC_ENABLED", raising=False)
+    engine, ch, gk = _make_engine(), _E2E_CH, _E2E_GK
+    _clean_chamber(engine, ch)
+    try:
+        _seed_recalc_initial(engine, ch, gk, center=100.0, sigma=10.0)
+        c = _wire_periodic(engine, ch)
+        _feed_quiet(c, ch, gk, lambda i: 108.1 if i % 2 else 107.9)   # 평균 108 = 0.8σ > cap 0.5
+        with engine.connect() as conn:
+            n_prop = conn.execute(_text(
+                "SELECT count(*) FROM limit_corrections WHERE chamber_id=:ch "
+                "AND status='PROPOSED' AND trigger_type='periodic'"), {"ch": ch}).scalar()
+            active_ver = conn.execute(_text(
+                "SELECT limit_version FROM control_limits WHERE chamber_id=:ch AND is_active"),
+                {"ch": ch}).scalar()
+            far = conn.execute(_text(
+                "SELECT shadow_false_alarm_reduction_pct FROM limit_corrections "
+                "WHERE chamber_id=:ch AND status='PROPOSED'"), {"ch": ch}).scalar()
+        assert n_prop == 1                                # PROPOSED 기록(승인 하류)
+        assert active_ver == "v1"                         # 승인 전 — 관리선 미변경(1-1)
+        assert far is not None                            # Step7b — 소급 오탐 감소율 함께 기록됨
+    finally:
+        _clean_chamber(engine, ch)
         engine.dispose()
 
 

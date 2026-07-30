@@ -28,7 +28,7 @@ from sqlalchemy import text
 
 from src.agent_b_spc import control_limits_loader
 from src.agent_b_spc.approval_apply import apply_approved
-from src.agent_b_spc.config_util import _key, _section
+from src.common.config_util import _key, _section
 from src.agent_b_spc.establish_engine import (
     EstablishConfig,
     WaferSample,
@@ -38,13 +38,18 @@ from src.agent_b_spc.establish_engine import (
     select_establishment_sample,
     write_y_threshold,
 )
+from src.agent_b_spc.correction_history import reset_ref
 from src.agent_b_spc.nelson_engine import NelsonEngine, Point
+from src.agent_b_spc.periodic_recalc import (
+    build_baseline_map, resolution_for, stagger_threshold)
 from src.agent_b_spc.provisional_mode import Phase
-from src.agent_b_spc.recalc_writer import record_proposed
+from src.agent_b_spc.recalc_engine import RecalcConfig, recompute_group
+from src.agent_b_spc.recalc_writer import apply_auto, record_proposed
 from src.agent_b_spc.seed_qual_snapshots import write_sensor_stats
-from src.agent_b_spc.shadow_eval import ShadowConfig, VerifyConfig
+from src.agent_b_spc.shadow_eval import ShadowConfig, VerifyConfig, evaluate_shadow
 from src.agent_b_spc.tttm_engine import TTTMEngine
 from src.agent_b_spc.tttm_writer import rollups_to_rows, write_comparisons
+from src.common.context_score.prediction_cache import PredictionCache   # B4-1 Step3b — 예측 캐시(A)
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +57,7 @@ CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "params.yaml"
 TOPIC_RAW = "fdc.raw"
 TOPIC_CORRECTION = "fdc.correction"            # B5-1a 라이브 — 승인된 limit 재설정 유입
 TOPIC_AGENT = "fdc.agent"                      # B6-3-c — QualVerdictConfirmed·ChamberRequalified 구독
+TOPIC_PREDICTION = "fdc.prediction"            # B4-1 Step3b — A 예측 구독 → 캐시 upsert
 CONSUMER_GROUP = "consumer-group-spc"          # 헌법 6-4
 POLL_TIMEOUT_SEC = 1.0
 
@@ -71,6 +77,12 @@ def load_idle_flush_sec(path: Path = CONFIG_PATH) -> float:
         cfg = yaml.safe_load(f) or {}
     spc = _section(cfg, "spc", path)
     return float(_key(spc, "wafer_idle_flush_sec", "spc", path))
+
+
+def _load_params_dict(path: Path = CONFIG_PATH) -> dict:
+    """params.yaml 전체 dict — PredictionCache.from_config(cfg 요구)·purge interval 공용 (B4-1 Step3b)."""
+    with open(path, encoding="utf-8") as f:
+        return yaml.safe_load(f) or {}
 
 
 def _default_offset_factory(topic: str, partition: int, offset: int) -> list:
@@ -179,14 +191,46 @@ def _aggregate_to_points(rows: list, limits: dict) -> list:
     return points
 
 
+# ── Step7 S6a: 무이상 게이팅 쿼리 (D2) — 순수 SQL, 표준 SQL이라 sqlite로도 검증 가능 ──────
+_G3_INCIDENT_BLOCK = text(
+    # G3: 미종결 incident(관측 창 오염 방지). actioned=verifying으로 넘어가는 순간 상태라 fail-safe로
+    #   제외 유지, verifying/open/analyzing/pending/reopened는 차단. 블랙리스트라 새 상태는 fail-closed.
+    "SELECT 1 FROM incidents WHERE chamber_id = :ch "
+    "AND lifecycle NOT IN ('closed', 'actioned') LIMIT 1")
+
+_G2_PROPOSED = text(
+    # G2: 이 챔버에서 미결(PROPOSED)인 그룹 — Step7 자기 경로 중복 제안만 막는다(부속 X5).
+    "SELECT recipe_id, step, sensor_window, sensor_id FROM limit_corrections "
+    "WHERE chamber_id = :ch AND status = 'PROPOSED'")
+
+
+def _incident_blocked(conn, chamber: str) -> bool:
+    """G3 — 미종결 incident가 있으면 True(챔버 차단). 읽기 전용."""
+    return conn.execute(_G3_INCIDENT_BLOCK, {"ch": chamber}).first() is not None
+
+
+def _proposed_groups(conn, chamber: str) -> set:
+    """G2 — 챔버의 PROPOSED 그룹키(chamber 제외 4-튜플) 집합. 읽기 전용."""
+    return {(r[0], int(r[1]), r[2], r[3])
+            for r in conn.execute(_G2_PROPOSED, {"ch": chamber})}
+
+
+_RELOAD_RETRY_MIN_SEC = 30.0    # Step7 D5 — 리로드 재시도 최소 간격(매 wafer 재시도 시 DB 다운→Kafka 리밸런스)
+_PERIODIC_ENABLED_ENV = "SPC_PERIODIC_RECALC_ENABLED"   # Step7 §4 kill switch (기본 on)
+_GATE_STALE_WARN_SEC = 3 * 86400.0   # Step7 D2 — G2/G3 장기 봉쇄 경고 임계(관측 전용·판정 미개입·튜닝 대상)
+_SHADOW_MIN_POINTS = 10   # Step7b D1 — shadow 채점 최소 표본(미만=None/미채점, 경계선상·실측 후 params 이관 검토)
+
+
 class SpcConsumer:
     """fdc.raw 구독 → 집계 → 팬아웃 서비스. consumer는 주입(테스트는 FakeConsumer)."""
 
     def __init__(self, *, consumer, engine=None, limits: dict | None = None, whitelist=None,
-                 nelson=None, tttm=None, collector=None, provisional=None, establish_cfg=None,
+                 nelson=None, tttm=None, collector=None, prediction_cache=None,
+                 provisional=None, establish_cfg=None,
                  requalified_live: bool = False, pm_log_writer=None,
                  idle_flush_sec: float | None = None, topic_raw: str = TOPIC_RAW,
                  topic_correction: str = TOPIC_CORRECTION, topic_agent: str = TOPIC_AGENT,
+                 topic_prediction: str = TOPIC_PREDICTION,
                  clock=time.monotonic, offset_factory=_default_offset_factory) -> None:
         """Kafka consumer를 주입받는다. 실제 구동은 `make_consumer()` 산출물을 넘긴다.
 
@@ -202,6 +246,7 @@ class SpcConsumer:
         self.topic_raw = topic_raw
         self.topic_correction = topic_correction
         self.topic_agent = topic_agent
+        self.topic_prediction = topic_prediction
         self.provisional = provisional          # B6-3-c — 가한계 상태머신(a). None이면 순수 D0-2
         # B6-3-f — pm_log writer **인스턴스**(seam은 `.append`만 주입되므로 별도 보관).
         #   poll 루프가 `flush_pending()`을 상시 호출해 기입 실패분을 회수한다(리뷰 M1):
@@ -214,21 +259,47 @@ class SpcConsumer:
             EstablishConfig.load() if provisional is not None else None)
         # 가한계 라이브 상태(결정2 ⓓ 파생·결정3 인메모리 버퍼) — chamber별
         self._prov_pm: dict[str, int] = {}      # 직전 관측 pm_count(PM↑ 감지)
-        self._post_pm: dict[str, int] = {}      # PM 이후 wafer 카운터(버퍼 인덱싱)
+        self._post_pm: dict[str, int] = {}      # PM 이후 wafer 카운터(버퍼 인덱싱·Step7 단일화)
         self._last_wafer: dict[str, str] = {}   # 재전달 dedup(a.on_wafer 정합) — 중복 카운트 방지
         self._backward: dict[str, deque] = {}   # 정착 backward 버퍼(WaferSample, provisional 챔버)
+        self._recalc_buf: dict[str, deque] = {}  # Step7 D3 — 조용(NORMAL) 정기 리캘리 backward({gk:val})
+        self._shadow_buf: dict[str, deque] = {}  # Step7b D3 — needs_approval 소급 채점용 Point 30장 버퍼
+        self._reload_pending = False             # Step7 D5 — 커밋됐으나 리로드 실패(DB=신규/메모리=구)
+        self._last_reload_try_at = 0.0           # Step7 D5 — 리로드 재시도 최소 간격 게이트(monotonic)
         self._settled_at: dict[str, int] = {}   # B6-3-e — 챔버별 표본 컷오프(Phase2Signal.settled_at)
         self._converged: dict[str, bool] = {}   # B6-3-e — σ 수렴 정착(True)/상한 폴백(False) 기록
         self._phase2_pending: set[str] = set()  # PHASE2_SIGNAL 후 제안 재시도 대상
         self._verify: dict[str, list] = {}      # firm 후 forward tally: chamber → [seen, flagged]
         # verify 합격선·창(결정3 라이브 tally) — provisional 늦은 바인딩(main·테스트) 대비 무조건 로드
         self._verify_max_pct = VerifyConfig.load().false_alarm_max_pct
-        self._verify_n = ShadowConfig.load().n_wafers
+        self._shadow_cfg = ShadowConfig.load()           # Step7b — 소급 채점 설정(n_wafers=shadow_eval_wafers 30)
+        self._verify_n = self._shadow_cfg.n_wafers
         self.limits = limits or {}
         self.whitelist = set(whitelist) if whitelist is not None else set(self.limits)
         self.nelson = nelson if nelson is not None else NelsonEngine(self.limits, self.whitelist)
         self.tttm = tttm if tttm is not None else TTTMEngine(self.limits, self.whitelist)
         self.collector = collector
+        # B4-1 Step3b — 예측 캐시 주입-or-생성(a1·a3). 미주입 시 실 캐시 from_config(cfg 요구).
+        #   ⚠️ 캐시 clock=time.time(wall) — TTL은 메시지 ts(wall-clock)와 비교하므로 self.clock
+        #   (monotonic) 주입 금지. purge '호출 주기'만 monotonic(아래 _last_purge_at).
+        _params = _load_params_dict()
+        self.prediction_cache = (prediction_cache if prediction_cache is not None
+                                 else PredictionCache.from_config(_params, clock=time.time))
+        self._purge_interval_sec = float(_key(_section(_params, "spc", CONFIG_PATH),
+                                              "prediction_cache_purge_interval_sec", "spc", CONFIG_PATH))
+        self._last_purge_at = clock()           # monotonic — purge 캐던스 기준(b1·b2). self.clock 대입 前이라 param 사용
+        # Step7 D1·D5 — 정기 리캘리 트리거·상태. interval은 consumer 직접 로드(v2.3 P17 — RecalcConfig 불변,
+        #   캐던스 키를 코어 산식에 안 섞음). purge 캐던스 로드와 동형. cfg·resolutions는 startup(main) 주입.
+        self._recalc_interval = int(_key(_section(_params, "limit_engine", CONFIG_PATH),
+                                         "recalc_interval_wafers", "limit_engine", CONFIG_PATH))
+        self._periodic_enabled = os.environ.get(
+            _PERIODIC_ENABLED_ENV, "true").strip().lower() != "false"   # kill switch(기본 on)
+        self._recalc_count: dict[str, int] = {}      # 트리거 텀블링 카운터(챔버별)
+        self._first_fire_done: dict[str, bool] = {}  # 스태거 첫 발동 여부(D6-c)
+        self._resolutions: dict = {}                 # main 주입 — σ-단위 자 분해능(load_resolutions)
+        self._recalc_cfg = None                      # main 주입 — RecalcConfig(재산정 산식)
+        self._gate_blocked_since: dict[str, float] = {}  # Step7 D2 — G2/G3 최초 봉쇄 시각(장기 방치 경고)
+        self._gate_warned: set = set()               # Step7 D2 — 챔버당 WARNING 1회 throttle
         self.idle_flush_sec = (idle_flush_sec if idle_flush_sec is not None
                                else load_idle_flush_sec())
         self.clock = clock
@@ -236,7 +307,7 @@ class SpcConsumer:
         self._running = False
         self.buffers: dict[str, dict] = {}      # chamber_id → 진행 중 웨이퍼 버퍼
         self.stats = {"handled": 0, "skipped_deserialize": 0, "skipped_invalid": 0,
-                      "flushed": 0}
+                      "flushed": 0, "collector_failed": 0}   # B1 — collector(오케스트레이터) 호출 실패 계측
 
     # ── 수명주기 ────────────────────────────────────────────────────
     def request_stop(self, *_args) -> None:
@@ -255,12 +326,13 @@ class SpcConsumer:
         """메인 루프 — poll → 역직렬화 → 검증 → 토픽 디스패치. 종료 시 close."""
         self._install_signals()
         self._running = True
-        self.consumer.subscribe(                                            # B6-3-c — 3토픽
-            [self.topic_raw, self.topic_correction, self.topic_agent])
+        self.consumer.subscribe(                                            # B4-1 Step3b — 4토픽
+            [self.topic_raw, self.topic_correction, self.topic_agent, self.topic_prediction])
         try:
             while self._running:
                 msg = self.consumer.poll(POLL_TIMEOUT_SEC)
                 self._sweep_idle()               # tail 상시 점검 (결정 2)
+                self._maybe_purge()              # B4-1 Step3b — 예측 캐시 만료 회수(캐던스)
                 self._flush_pm_log()             # B6-3-f — pm_log 기입 실패분 회수 (빈 큐=O(1))
                 if msg is None:
                     continue
@@ -278,6 +350,10 @@ class SpcConsumer:
                     self._handle_agent(row)                # 멱등(phase 가드)이라 항상 커밋
                     self._commit_msg(msg)
                     continue
+                if msg.topic() == self.topic_prediction:   # B4-1 Step3b — 예측 upsert (raw _valid 우회, L-3)
+                    self._handle_prediction(row)           # 예외 격리라 항상 커밋
+                    self._commit_msg(msg)
+                    continue
                 if not _valid(row):                        # raw만 raw 스키마 검증 (C1)
                     self.stats["skipped_invalid"] += 1
                     continue
@@ -285,6 +361,32 @@ class SpcConsumer:
         finally:
             self._flush_all()                    # 남은 버퍼 유실 방지 (헌법 6-2)
             self.consumer.close()
+
+    # ── B4-1 Step3b 예측 캐시 배선 ──────────────────────────────────
+    def _handle_prediction(self, row: dict) -> None:
+        """fdc.prediction(역직렬화 dict) → 예측 캐시 upsert. 예외 격리(캐시 오류가 루프 못 죽임, 6-2).
+
+        wafer_id 결측·순서역전 등 필드 검증은 캐시 `upsert`가 담당(skip+로그). 캐시 자체 예외만
+        여기서 삼킨다(nelson/tttm feed 격리와 동일 패턴).
+        """
+        try:
+            self.prediction_cache.upsert(row)
+        except Exception:                          # noqa: BLE001 — 캐시 예외 격리
+            logger.exception("prediction upsert 실패 — skip")
+
+    def _maybe_purge(self) -> None:
+        """예측 캐시 만료 회수 — monotonic 캐던스(`_purge_interval_sec` 경과 시만). 예외 격리.
+
+        `get`은 조회 시점 lazy 만료라, 미조인(stranded) 예측을 주기적으로 적극 회수한다.
+        clock=monotonic(주입)이라 NTP 후행·시각 역행에도 주기가 안정적(b1·b2).
+        """
+        if self.clock() - self._last_purge_at < self._purge_interval_sec:
+            return
+        try:
+            self.prediction_cache.purge_expired()
+        except Exception:                          # noqa: BLE001
+            logger.exception("prediction 캐시 purge 실패")
+        self._last_purge_at = self.clock()
 
     def _flush_pm_log(self) -> None:
         """pm_log 기입 실패분 재시도 (B6-3-f, poll마다). 미주입·빈 큐면 즉시 반환.
@@ -303,13 +405,24 @@ class SpcConsumer:
 
     # ── 처리 ────────────────────────────────────────────────────────
     def _deserialize(self, msg) -> dict | None:
-        """JSON 역직렬화 — 실패 시 스킵+로그, 파이프라인은 살린다 (헌법 6-2)."""
+        """JSON 역직렬화 — 실패 시 스킵+로그, 파이프라인은 살린다 (헌법 6-2).
+
+        `json.loads` 성공을 dict로 가정하지 않는다 (7장 안티패턴) — list·str·숫자·null도
+        유효 JSON이라, dict가 아니면 하류 `.get()`이 AttributeError로 루프를 죽인다. 여기서 걸러
+        깨진 JSON과 동일하게 skip 처리한다.
+        """
         try:
-            return json.loads(msg.value())
+            row = json.loads(msg.value())
         except Exception:                      # noqa: BLE001 — 어떤 깨짐도 루프를 못 죽인다
             logger.warning("역직렬화 실패 — 메시지 skip (offset=%s)", msg.offset())
             self.stats["skipped_deserialize"] += 1
             return None
+        if not isinstance(row, dict):          # dict 아닌 유효 JSON(list 등)도 skip (7장 가드)
+            logger.warning("역직렬화 결과가 dict 아님(%s) — 메시지 skip (offset=%s)",
+                           type(row).__name__, msg.offset())
+            self.stats["skipped_deserialize"] += 1
+            return None
+        return row
 
     def _dispatch(self, msg, row: dict) -> None:
         """토픽별 핸들러 라우팅. 미등록 토픽은 무시(후속 태스크에서 추가)."""
@@ -391,10 +504,10 @@ class SpcConsumer:
         """
         chamber_id = rows[-1]["chamber_id"]
         points = _aggregate_to_points(rows, self.limits)
-        spc_flags: list = []
+        violations: list = []                    # B4-1 Step3a — Nelson 원형 위반 누적(축약 spc_flags 아님)
         for p in points:
             try:
-                spc_flags += _to_spc_flags(self.nelson.feed(p))
+                violations += self.nelson.feed(p)   # score_spc가 current_value·관리선·rule_id 요구
             except Exception:                    # noqa: BLE001 — 엔진 격리
                 logger.exception("nelson feed 실패: %s", p.group_key)
             try:
@@ -411,14 +524,38 @@ class SpcConsumer:
                                 rows[-1].get("pm_count"), points,
                                 ts=rows[-1].get("timestamp"))   # B6-3-f — PM 개방 시각 소스
         if chamber_id in self._verify:               # firm 후 forward 오탐 tally(결정3)
-            self._tally_verify(chamber_id, bool(spc_flags))
-        if not spc_flags and not tttm_obj:
-            return
+            self._tally_verify(chamber_id, bool(violations))
         wafer_id = rows[-1]["wafer_id"]
-        logger.info("판정 %s: nelson=%s tttm=%s", wafer_id, spc_flags, tttm_obj)
+        recipe_id = rows[-1]["recipe_id"]        # B4-1 Step5b(리뷰②) — seam이 raw row recipe 승계(P99 정타·crazy-only도 확보)
+        # B4-1 Step5b(리뷰2): 위반·tttm 0이어도 예측 있으면 crazy 판정 도달 위해 collector로 태운다.
+        #   진성 crazy(위반·tttm 0)가 여기서 드롭되면 하류 B9 판정이 아예 못 본다.
+        if not violations and not tttm_obj and not self._has_prediction(wafer_id):
+            return
+        ts = _normalize_ts(min(r["timestamp"] for r in rows))   # wafer t0(위반 timestamp와 동일 기준·now() 아님)
+        logger.info("판정 %s: nelson=%s tttm=%s", wafer_id, _to_spc_flags(violations), tttm_obj)
         if self.collector is not None:           # ① 실시간 alert 먼저 (L4) → B4-1
-            self.collector((wafer_id, spc_flags, tttm_obj))
-        self._persist_tttm(tttm_obj)             # ② 이력 적재 마지막 (L4 — 내부 가드라 무조건 호출)
+            try:
+                self.collector((wafer_id, chamber_id, ts, violations, tttm_obj, recipe_id))
+            except Exception:                    # noqa: BLE001 — 오케스트레이터 예외 격리(§4-1 P1·개정안1-1)
+                # 체인 예외가 persist 스킵·_flush except행(오프셋 미커밋→대량 리플레이)로 번지지 않게 삼킴.
+                self.stats["collector_failed"] += 1
+                logger.exception("collector 호출 실패 — wafer=%s (persist·커밋은 계속)", wafer_id)
+        self._persist_tttm(tttm_obj)             # ② 이력 적재 마지막 (L4 — collector 실패해도 무조건 호출)
+
+    def _has_prediction(self, wafer_id: str) -> bool:
+        """예측 캐시에 이 wafer 예측이 있는지 peek (B4-1 Step5b 리뷰2 — crazy 도달 보장).
+
+        collector 미주입이면 조회 자체를 생략(굳이 캐시 건드리지 않음). `get`은 비파괴(entry
+        유지·`_read`만 표시)라 하류 build_joined 재조회에 무해. 조회 예외는 격리 — 캐시 오류가
+        판정 루프를 못 죽인다(헌법 6-2, 예측 없음으로 처리).
+        """
+        if self.collector is None:
+            return False
+        try:
+            return self.prediction_cache.get(wafer_id) is not None
+        except Exception:                        # noqa: BLE001 — 캐시 조회 실패 격리
+            logger.exception("prediction 조회 실패 — crazy 우회 skip: %s", wafer_id)
+            return False
 
     # ── B6-3-c 가한계 라이브 배선 ──────────────────────────────────────
     def _settled_cutoff(self, chamber: str) -> int:
@@ -452,23 +589,152 @@ class SpcConsumer:
             self._backward[chamber] = deque(maxlen=self.establish_cfg.rolling_window_n)
             self._post_pm[chamber] = 0
             self._last_wafer.pop(chamber, None)               # PM 리셋 시 dedup 마커도 리셋
+            self._recalc_buf.pop(chamber, None)               # Step7 D3 — 옛 레짐 조용 표본 폐기
+            self._shadow_buf.pop(chamber, None)               # Step7b D3 — shadow 표본도 폐기(레짐 전환)
+            self._recalc_count[chamber] = 0                   # Step7 D1 — PM 시 트리거 카운터 리셋(20장 버퍼 오발동 방지)
         signal = self.provisional.on_wafer(chamber, wafer_id, points)
-        # 재전달 dedup(#3) — a.on_wafer는 자체 dedup하나 c 카운터·버퍼는 별도라 여기서 방어
-        if (self.provisional.get_phase(chamber) is not Phase.NORMAL
-                and wafer_id != self._last_wafer.get(chamber)):
+        # Step7 D3 — "PM 이후 n번째 wafer" 단일화: dedup+카운터를 phase 밖으로(구: 요란 전용).
+        #   재전달 dedup(#3) — a.on_wafer는 자체 dedup하나 c 카운터·버퍼는 별도라 여기서 방어.
+        if wafer_id != self._last_wafer.get(chamber):
             self._last_wafer[chamber] = wafer_id
             self._post_pm[chamber] = self._post_pm.get(chamber, 0) + 1
-            if self._post_pm[chamber] > self._settled_cutoff(chamber):   # B6-3-e — 컷오프=settled_at(조기 정착 반영)
-                buf = self._backward.setdefault(
-                    chamber, deque(maxlen=self.establish_cfg.rolling_window_n))
-                buf.append(WaferSample(post_pm_count=self._post_pm[chamber],
-                                       values={p.group_key: p.value for p in points}))
+            if points:                                        # 🔴 빈 points는 **버퍼만** skip — return 금지(아래 signal 처리 유지)
+                if self.provisional.get_phase(chamber) is not Phase.NORMAL:   # 요란 → 정착 backward(B6-3-e)
+                    if self._post_pm[chamber] > self._settled_cutoff(chamber):   # 컷오프=settled_at(조기 정착)
+                        self._backward.setdefault(
+                            chamber, deque(maxlen=self.establish_cfg.rolling_window_n)).append(
+                            WaferSample(post_pm_count=self._post_pm[chamber],
+                                        values={p.group_key: p.value for p in points}))
+                elif self._post_pm[chamber] > self.establish_cfg.seasoning_quiet:   # 조용/정상 → 정기 리캘리 backward(Step7)
+                    self._recalc_buf.setdefault(
+                        chamber, deque(maxlen=self.establish_cfg.rolling_window_n)).append(
+                        {p.group_key: p.value for p in points})
+                    self._shadow_buf.setdefault(       # Step7b D3 — 소급 채점용 Point 30장(나란히·별도 maxlen)
+                        chamber, deque(maxlen=self._shadow_cfg.n_wafers)).append(list(points))
         if signal is not None:
             self._settled_at[chamber] = signal.settled_at     # B6-3-e — 표본 컷오프 기준점 저장
             self._converged[chamber] = signal.converged       #   미수렴(폴백) 경고용 기록
             self._phase2_pending.add(chamber)                 # 제안 재시도 대상
         if chamber in self._phase2_pending:                   # 표본 충분해지면 제안(Review1 재시도)
             self._try_phase2_proposal(chamber)
+        self._trigger_periodic_recalc(chamber)                # Step7 D1 — 정기 리캘리 텀블링 트리거
+
+    def _trigger_periodic_recalc(self, chamber: str) -> None:
+        """정기 리캘리 텀블링 트리거 (Step7 D1) — 매 wafer 카운터 +1, 스태거 임계 도달 시 발동·0 리셋.
+
+        보류된 리로드 재시도(D5·최소 간격)도 겸한다. kill switch off·engine 미주입이면 트리거만 skip.
+        스태거(D6-c)는 첫 발동만 챔버별 지연(fleet median 동시 붕괴 방지) — 이후는 interval 그대로.
+        """
+        self._retry_reload_if_pending()
+        if not self._periodic_enabled or self.engine is None:
+            return
+        self._recalc_count[chamber] = self._recalc_count.get(chamber, 0) + 1
+        chambers = sorted({gk[0] for gk in self.limits})      # DB 유래·하드코딩 없음
+        threshold = stagger_threshold(chambers, chamber, self._recalc_interval,
+                                      first_fired=self._first_fire_done.get(chamber, False))
+        if self._recalc_count[chamber] >= threshold:
+            self._recalc_count[chamber] = 0
+            self._first_fire_done[chamber] = True
+            self._maybe_periodic_recalc(chamber)
+
+    def _eval_shadow(self, chamber: str, gk: tuple, cur: dict, proposal):
+        """needs_approval 소급 채점 (Step7b D1) — DB 미접촉·순수. 실패·UNKNOWN·소표본 → None(NULL).
+
+        `_shadow_buf`(최근 30장 Point)에서 이 그룹 값을 뽑아 구/신 관리선으로 replay(evaluate_shadow).
+        `cur`는 **loader dict**(D2 — `_current()` 행 금지: ucl/lcl 없어 KeyError). new는 `**cur`
+        오버레이라 limit_version·method 자동 승계. verdict는 게이트 아님(D5) — 값만 반환(없으면 None).
+        승인 화면에 "이 재설정 시 오탐 N% 감소"를 붙여 HITL 판단에 근거를 준다.
+        """
+        try:
+            pts = [p for w in self._shadow_buf.get(chamber, ()) for p in w
+                   if p.group_key == gk and p.value is not None and p.value == p.value]  # None·NaN 제외
+            if len(pts) < _SHADOW_MIN_POINTS:
+                return None
+            if len({p.limit_version for p in pts}) > 1:      # 창 내 버전 혼재 — replay 잣대 불일치
+                logger.warning("shadow 창에 limit_version 혼재 — 채점 skip: %s", gk)
+                return None
+            old_l = {gk: cur}
+            new_l = {gk: {**cur, "center": proposal.new_center, "ucl": proposal.new_ucl,
+                          "lcl": proposal.new_lcl, "sigma": proposal.new_sigma}}
+            r = evaluate_shadow(old_l, new_l, pts, self._shadow_cfg, group_key=gk)
+            return None if r["verdict"] == "UNKNOWN" else r["false_alarm_reduction_pct"]  # D4 UNKNOWN=NULL
+        except Exception:                                    # noqa: BLE001 — 컬럼 NULL로 진행(무크래시)
+            logger.exception("shadow 채점 실패 — NULL로 진행: %s", gk)
+            return None
+
+    def _maybe_periodic_recalc(self, chamber: str) -> None:
+        """정기 자동 리캘리브레이션 발동 (Step7 D4) — **전용 헬퍼**(인라인 금지).
+
+        🔴 `_process_wafer`에 인라인하면 `return`이 collector·`_persist_tttm`을 스킵하는데 예외는
+        안 새서 `_commit`은 실행 → 오프셋 커밋 → 리캘리 실패가 그 wafer의 alert를 조용히 삼킨다.
+        게이팅(G1·G3)·조회·recompute·apply를 **전부 try 안**에서(예외가 오프셋 커밋을 못 막게).
+
+        G1(NORMAL 아님)·G3(미종결 incident)면 skip. 챔버 그룹을 단일 트랜잭션으로 처리 —
+        auto_applied만 적용(상한 내·헌법 1-1 예외), needs_approval은 PROPOSED 기록(승인 하류·
+        비-Incident 직접 폴링). G2로 자기 경로 중복 PROPOSED 그룹은 건너뛴다. auto 1건↑이면
+        커밋 후 내부 리로드(D5·fdc.correction 미발행).
+        """
+        if self.get_phase(chamber) is not Phase.NORMAL:       # G1 — 억제/광폭 구간은 정기 리캘리 안 함
+            return
+        buf = self._recalc_buf.get(chamber)
+        if not buf or self._recalc_cfg is None or self.tttm is None:
+            return                                            # 표본 없음·미배선(startup 전)
+        per_group: dict = {}                                  # 도착순 {gk:val} deque → 그룹별 값 리스트
+        for row in buf:
+            for gk, val in row.items():
+                per_group.setdefault(gk, []).append(val)
+        any_auto = False
+        blocked = False                                       # D2 — G2/G3로 하나도 못 돌린 봉쇄 상태
+        try:
+            with self.engine.begin() as conn:                 # 챔버 그룹 원자적
+                if _incident_blocked(conn, chamber):          # G3 — 미종결 incident(관측 창 오염 방지)
+                    blocked = True
+                else:
+                    proposed = _proposed_groups(conn, chamber)   # G2 — 자기 경로 중복(1쿼리)
+                    ran = 0
+                    for gk, values in per_group.items():
+                        if gk[1:] in proposed:                # G2 그룹 skip
+                            continue
+                        current = self.limits.get(gk)
+                        if current is None:
+                            continue
+                        proposal = recompute_group(
+                            gk, values, current, reset_ref(conn, gk, self.tttm.k_sigma),
+                            resolution_for(self._resolutions, gk), self._recalc_cfg)
+                        if proposal.decision == "auto_applied":
+                            apply_auto(conn, proposal)
+                            any_auto = True
+                        elif proposal.decision == "needs_approval":
+                            far = self._eval_shadow(chamber, gk, current, proposal)  # Step7b — 소급 채점(순수)
+                            record_proposed(conn, proposal, shadow_far_pct=far)      # PROPOSED 기록(승인 하류)
+                        ran += 1
+                    if ran == 0 and proposed:                 # 대상 전부 G2로 막힘(진행 0)
+                        blocked = True
+        except Exception:                                     # noqa: BLE001 — 오프셋·SPC·alert 무영향
+            logger.exception("정기 리캘리 실패 — skip: %s", chamber)
+            return
+        self._note_gate_block(chamber, blocked)               # D2 — 장기 봉쇄 방치 경고(관측 전용)
+        if any_auto:
+            self._reload_after_commit()                       # 커밋 후 내부 리로드(baseline 재빌드 겸)
+
+    def _note_gate_block(self, chamber: str, blocked: bool) -> None:
+        """G2/G3 장기 봉쇄 방치 가드 (Step7 D2·관측 전용·판정 미개입).
+
+        봉쇄가 `_GATE_STALE_WARN_SEC` 초과 지속되면 WARNING 1회(챔버당 throttle). **자동 해소는
+        하지 않는다**(헌법 1-1 — 승인 없이 관리선 못 바꿈). 봉쇄 풀리면 추적·경고를 리셋한다.
+        경고 목적: PROPOSED 미승인(X5)·미종결 incident로 챔버가 리캘리를 오래 못 받으면 관리선이
+        노후되므로, 엔지니어가 조기 포착·조사하게 한다.
+        """
+        if not blocked:
+            self._gate_blocked_since.pop(chamber, None)
+            self._gate_warned.discard(chamber)
+            return
+        since = self._gate_blocked_since.setdefault(chamber, self.clock())
+        elapsed = self.clock() - since
+        if elapsed >= _GATE_STALE_WARN_SEC and chamber not in self._gate_warned:
+            self._gate_warned.add(chamber)
+            logger.warning("정기 리캘리 장기 봉쇄 — %.1f일째 방치(G2 PROPOSED 미승인/G3 미종결 incident). "
+                           "자동 해소 안 함(헌법 1-1) — 조사 필요: %s", elapsed / 86400.0, chamber)
 
     def _try_phase2_proposal(self, chamber: str) -> None:
         """PHASE2_SIGNAL 후 정착 표본 충분해지면 **firm 관리선만** 제안(record_proposed) — C-2.
@@ -609,6 +875,9 @@ class SpcConsumer:
         else:                                                 # 재시작 등 버퍼 유실 — 정확 로깅(#2)
             logger.warning("firm 후속: backward 버퍼 부족(재시작?) — 스냅샷·Y 스킵(firm 관리선은 적재됨): %s",
                            chamber)
+        _yc = getattr(self, "y_cache", None)                  # M4 — 재수립으로 y_thresholds 갱신 →
+        if _yc is not None:                                   #   캐시 무효화(다음 crazy/Qual P99 재조회). 미주입=no-op.
+            _yc.invalidate(chamber)
         self.provisional.on_firm_established(chamber)         # TTTM 복귀·NORMAL (a 훅)
         self._verify[chamber] = [0, 0]                        # forward tally 시작(seen, flagged)
         self._backward.pop(chamber, None)
@@ -705,7 +974,56 @@ class SpcConsumer:
         self.limits = limits
         self.nelson.limits = limits
         self.tttm.limits = limits
+        self._rebuild_baseline()                 # Step7 D6-a-2 — 리로드 전 경로 baseline 전량 재빌드
         logger.info("관리선 리로드: %d 그룹", len(limits))
+
+    def _rebuild_baseline(self) -> None:
+        """TTTM baseline 맵 전량 재빌드 (Step7 D6-a·D6-a-2 v2.3) — startup·리로드 모든 경로 공용.
+
+        각 그룹의 `reset_ref`(레짐 수립 행)을 모아 `tttm.set_baseline`으로 주입 →
+        sigma_ref·center_ref·reference_id가 periodic auto·provisional에 안 흔들린다(B4-2 결정 1).
+        best-effort(실패=fallback(활성 행) 유지·무크래시). tttm/engine 미주입이면 no-op.
+        리로드는 드문 이벤트라 전량 조회 부담 미미(reset_ref 추가 쿼리는 Step7 자기 조회와 별개나
+        발동 빈도가 낮아 수용).
+        """
+        if self.tttm is None or self.engine is None:
+            return
+        try:
+            with self.engine.connect() as conn:
+                m = build_baseline_map(
+                    list(self.limits), lambda gk: reset_ref(conn, gk, self.tttm.k_sigma))
+            self.tttm.set_baseline(m)
+        except Exception:                        # noqa: BLE001 — best-effort(헌법 6-2)
+            logger.exception("baseline 재빌드 실패 — TTTM fallback(활성 행) 유지")
+
+    def _reload_after_commit(self) -> None:
+        """정기 리캘리 auto 적용 후 내부 리로드 (D5) — fdc.correction 미발행(B는 구독자·자기 자신).
+
+        위험한 건 reload_limits(속성 대입)가 아니라 그 앞의 load() DB read다. B5-1a는 오프셋
+        보류로 자가 치유되지만 Step 7은 그 경로가 없어 실패 시 `_reload_pending`으로 표시하고
+        `_retry_reload_if_pending`이 최소 간격 후 재시도한다(매 wafer 재시도 금지 — DB 다운 시
+        wafer마다 TCP 타임아웃 → Kafka 리밸런스).
+        """
+        try:
+            limits, _ = control_limits_loader.load(self.engine)
+            self.reload_limits(limits)
+            self._reload_pending = False
+        except Exception:                        # noqa: BLE001 — 루프 생존(헌법 6-2)
+            self._reload_pending = True
+            self._last_reload_try_at = self.clock()
+            logger.exception("커밋 성공·리로드 실패 — DB=신규/메모리=구버전. 재시도 예약")
+
+    def _retry_reload_if_pending(self) -> None:
+        """보류된 리로드를 최소 간격(_RELOAD_RETRY_MIN_SEC) 경과 후에만 재시도 (D5).
+
+        매 wafer 호출되지만 실제 DB read는 간격 게이트를 통과할 때만 — pool_pre_ping·
+        connect_timeout 부재(seed_control_limits) 하에서 DB 다운 시 블로킹을 막는다.
+        """
+        if not self._reload_pending:
+            return
+        if self.clock() - self._last_reload_try_at < _RELOAD_RETRY_MIN_SEC:
+            return
+        self._reload_after_commit()
 
 
 def _bootstrap() -> str:
@@ -734,6 +1052,17 @@ def make_consumer(bootstrap: str, group: str = CONSUMER_GROUP,
         "auto.offset.reset": auto_offset_reset,
         "enable.auto.commit": False,
     })
+
+
+def make_producer(bootstrap: str):
+    """실제 confluent_kafka Producer 생성 (lazy import — 순수 테스트 무의존, M4).
+
+    소유는 main — `finally` 에서 `producer.flush()` 로 graceful shutdown 한다(6-2). publisher 는
+    받아서 send 만 하고 생명주기는 관리하지 않는다(D-11).
+    """
+    from confluent_kafka import Producer
+
+    return Producer({"bootstrap.servers": bootstrap})
 
 
 def _build_provisional(consumer, engine, limits):
@@ -793,7 +1122,40 @@ def main() -> None:
                            limits=limits, whitelist=whitelist, requalified_live=requalified_live)
     consumer.provisional = _build_provisional(consumer, engine, limits)  # B6-3-c 배선
     consumer.establish_cfg = EstablishConfig.load()
-    consumer.run()
+
+    # Step7 — 정기 리캘리 startup 배선: 산식 cfg·σ-단위 자 분해능·TTTM baseline 전량 빌드(D6-a startup 1회).
+    from src.agent_b_spc.initial_limits import load_resolutions
+    consumer._recalc_cfg = RecalcConfig.load()
+    _meta = Path(__file__).resolve().parent / "limits" / "initial_limits_v1_meta.json"
+    try:
+        consumer._resolutions = load_resolutions(_meta)
+    except Exception:                                # noqa: BLE001 — 없으면 res_σ 하한 없이 진행
+        logger.warning("resolutions 로드 실패 — res_σ 하한 없이 진행: %s", _meta, exc_info=True)
+        consumer._resolutions = {}
+    consumer._rebuild_baseline()                     # 활성 행==레짐 행인 현재는 등가(오늘 무영향)
+
+    # M4 — alert seam 배선. 발행 스위치 기본 off(params `spc.publish_enabled`)라 dry-run(조립·적재만).
+    from src.agent_b_spc.alert_seam import make_alert_collector
+    from src.agent_b_spc.establish_engine import read_y_thresholds
+    from src.common.context_score.config import ContextScoreConfig
+    from src.common.context_score.publisher import (
+        CrazyConfig, PublisherConfig, YThresholdCache, load_sensor_map)
+
+    pub_cfg = PublisherConfig.load()
+
+    def _read_y(chamber, recipe):                   # y_cache reader — read_y_thresholds({p95,p99}) 래핑
+        with engine.connect() as conn:
+            return read_y_thresholds(conn, chamber, recipe)
+
+    consumer.y_cache = YThresholdCache(reader=_read_y, ttl_seconds=pub_cfg.y_threshold_cache_ttl_sec)
+    producer = make_producer(_bootstrap())
+    consumer.collector = make_alert_collector(
+        consumer, engine, ContextScoreConfig.load(), CrazyConfig.load(), consumer.y_cache,
+        producer=producer, pub_cfg=pub_cfg, sensor_map=load_sensor_map())
+    try:
+        consumer.run()
+    finally:
+        producer.flush()                            # graceful shutdown (6-2·D-11)
 
 
 if __name__ == "__main__":
