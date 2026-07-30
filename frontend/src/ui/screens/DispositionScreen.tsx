@@ -55,7 +55,12 @@ export default function DispositionScreen({ onApprove }: { onApprove: (incidentI
     return () => { alive = false; clearInterval(t); };
   }, []);
 
-  const scrap = rows.filter((d) => d.rec === "SCRAP").length;
+  // 상단 집계는 **잠정(미확정) 행만** 센다 — approval_graph가 같은 행을 UPDATE하므로(행 삭제 없음)
+  // 전체를 세면 승인해도 숫자가 줄지 않는다 (C 소비자 리뷰 #60 ⓑ 실측). 목업 모드는 전 행 잠정 취급.
+  const isProvisional = (d: Row) => !live || (d.status === "HOLD" && !d.decided);
+  const openRows = rows.filter(isProvisional);
+  const scrap = openRows.filter((d) => d.rec === "SCRAP").length;
+  const decidedN = rows.length - openRows.length;
   const selIncident = useMemo(() => {
     const first = rows.find((d) => sel.has(d.wafer));
     return first?.incident ?? rows[0]?.incident ?? "";
@@ -69,7 +74,11 @@ export default function DispositionScreen({ onApprove }: { onApprove: (incidentI
             Disposition
             {live && <span className="lgi" style={{ marginLeft: 8, color: "var(--mint-deep)" }}>● LIVE</span>}
           </div>
-          <div className="c num">HOLD {rows.length} · SCRAP 권고 {scrap}{live ? "" : ` · VALUE AT RISK ${varStats.amount}`}</div>
+          <div className="c num">
+            HOLD {openRows.length} · SCRAP 후보 {scrap}
+            {decidedN ? ` · 확정 ${decidedN}` : ""}
+            {live ? "" : ` · VALUE AT RISK ${varStats.amount}`}
+          </div>
         </div>
         <button
           className="gopill"
@@ -96,7 +105,7 @@ export default function DispositionScreen({ onApprove }: { onApprove: (incidentI
             {rows.map((d) => {
               // 잠정(미확정) = decided_at IS NULL — 계약 §4-B 표시 규약 (C 소비자 리뷰 확인 2).
               // 잠정 행의 rec은 "STEP 4 후보 마커"지 판정이 아님 → 후보 표기(amber)로 렌더.
-              const prov = live && d.status === "HOLD" && !d.decided;
+              const prov = live && isProvisional(d);
               return (
               <tr key={d.wafer + d.incident} className={sel.has(d.wafer) ? "on" : ""} onClick={() => toggle(d.wafer)}>
                 <td><span className={"cb" + (sel.has(d.wafer) ? " on" : "")} /></td>
