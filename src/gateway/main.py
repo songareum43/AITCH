@@ -97,13 +97,15 @@ async def events() -> StreamingResponse:
 _gate: dict = {"app": None, "conn": None, "pool": None, "cm": None, "producer": None}
 
 
-@app.on_event("startup")
 def _load_env() -> None:
     """`.env` 로드 — 게이트웨이만 이걸 안 해서 매번 셸에 DATABASE_URL 을 수동 export 했다.
 
-    그루퍼·B SPC·CT² 승인은 전부 `load_dotenv()` 를 부르는데 게이트웨이만 빠져 있었고,
-    그 결과 `.env` 에 값이 있는데도 승인 게이트가 미배선(503)으로 떴다. 이 훅은 다른
-    startup 훅보다 **먼저** 등록돼야 한다(FastAPI 는 등록 순서대로 실행).
+    ⚠️ **startup 훅이 아니라 모듈 import 시점에 즉시 호출한다** (2026-07-31 개정).
+    구 startup 훅 방식의 사고: 피드 객체(`_feed`·`_raw`)는 모듈 레벨에서 생성되며
+    생성자가 `os.getenv("DATABASE_URL")` 을 **import 시점**에 캡처한다 — 훅(startup)은
+    그보다 늦게 돌아, 셸 export 없이 띄우면 raw_feed 관리선 캐시가 dsn=None(σ 미환산)
+    으로 고착됐다. 실측: S1 전 센서 `sig:null` → 대시보드가 조용히 목업 폴백.
+    (승인 게이트는 startup 훅 안에서 getenv 하므로 멀쩡했다 — 증상이 갈린 이유.)
 
     `override=False` — 셸에 이미 있는 값이 우선이다(운영/컨테이너에서 주입한 값 보호).
     python-dotenv 미설치·파일 부재는 경고만 (기존처럼 셸 환경변수로 동작 — 6-2).
@@ -116,6 +118,9 @@ def _load_env() -> None:
         log.info("✅ .env 로드: %s (override=False — 셸 값 우선)", env_path.name)
     except Exception as e:                           # noqa: BLE001 — 없으면 셸 환경변수로 진행
         log.warning("`.env` 로드 skip (셸 환경변수 사용): %s", e)
+
+
+_load_env()                                          # import 즉시 — 모듈 레벨 피드 생성자보다 먼저
 
 
 @app.on_event("startup")
