@@ -735,7 +735,7 @@ RECALC_OK = {
 
 def test_limit_stub_recalc_stays_within_reset_cap() -> None:
     """B4-3 대역 스텁은 A2 상한(0.5σ) 이내 값만 낸다 — 스텁이 헌법 상한을 넘으면 안 된다."""
-    recalc = limit_tool._stub_recalc_api(_alert("28_equipment_fault_high.json"))
+    recalc = limit_tool._stub_recalc_api(_alert("28_equipment_fault_high.json"), SETTINGS)
     cap = float(SETTINGS.require("limit_engine.reset_delta_max_sigma"))
     assert recalc is not None
     assert abs(recalc["delta_sigma"]) <= cap
@@ -862,7 +862,7 @@ def test_recalc_stub_leaves_delta_pct_null() -> None:
 
     (%는 center 를 분모로 써서 center≈0 센서에서 왜곡됨: 실측 C32 는 0.3σ 가 20% 로 표시됐다.)
     """
-    recalc = limit_tool._stub_recalc_api(_alert("28_equipment_fault_high.json"))
+    recalc = limit_tool._stub_recalc_api(_alert("28_equipment_fault_high.json"), SETTINGS)
     assert recalc["delta_pct"] is None
     assert recalc["delta_sigma"] == 0.3
 
@@ -880,7 +880,7 @@ def test_limit_report_carries_sigma_not_pct() -> None:
     가드는 그 값이 recalc 와 다를 때만 교정한다. 그래서 여기선 값을 실은 대본을 쓴다.
     """
     alert = _alert("28_equipment_fault_high.json")
-    recalc = limit_tool._stub_recalc_api(alert)
+    recalc = limit_tool._stub_recalc_api(alert, SETTINGS)
     cited = json.dumps(
         {
             **json.loads(MOCK_LIMIT_JSON),

@@ -300,6 +300,8 @@ class SupervisorRecommendation(BaseModel):
     #    ADR-31 방향("수정 없이 진행, 드랍률 >10% 면 조정")대로 **먼저 강제하고 실측**한다.
     #    완화 순서(합의): 재시도 → 정규화 레이어 → 필수/선택 분리.
     evidence: list[str] = Field(
+        # 3 = 계약 v4.6 이 "근거 3층"으로 고정한 **스키마 계약값**이라 params 대상이 아니다
+        # (튜닝하면 계약 위반). 검색 건수 top_k 와는 다른 축 — 그쪽은 조절 손잡이다.
         ...,
         min_length=3,
         max_length=3,

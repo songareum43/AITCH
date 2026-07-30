@@ -27,6 +27,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # --- 공통 enum/리터럴 (계약 문구 기준) ------------------------------------------
 Severity = Literal["INFO", "WARNING", "CRITICAL"]
+
+# 계약 §3 명문값 — Context Score 게이트 하한(B7). params `spc.context_score_agent_min` 과
+# **같은 값이어야 한다**. 여기 상수로 둔 이유는 `AlertModel.agent_gate_open` docstring 참조
+# (스키마 계층이 config 를 임포트하지 않기 위함 — 계약은 런타임 설정과 무관해야 한다).
+CONTRACT_AGENT_GATE_MIN = 31
 Window = Literal["transient", "settled"]  # C42=1(과도) / 정착 — Window 축 (v4.4)
 
 CHAMBER_ID_PATTERN = r"^SIM_CH_[1-4]$"  # 가상 챔버 4개 (E1 — 2026-07-20 6→4, 장비 1대=4PM 멘토 확정). E14 = deprecated
@@ -144,6 +149,7 @@ class AlertModel(BaseModel):
     violations: list[Violation] = Field(..., min_length=1, description="위반 1건 이상")
     tttm: Tttm
     context_score: int = Field(
+        # 0~100 은 점수의 **정의역**(계약 §3)이라 params 대상이 아니다 — 튜닝 대상은 임계(B7)뿐.
         ..., ge=0, le=100,
         description="0~100. < 31 이면 Agent 미가동(기록만) — B7. 변경 금지 필드",
     )
@@ -159,10 +165,18 @@ class AlertModel(BaseModel):
     # --- 파생 헬퍼 (게이트·라우팅 편의) ---
     @property
     def agent_gate_open(self) -> bool:
-        """Context Score 게이트 — B7(>=31) 미만은 Agent 미가동(기록만)."""
-        # 임계값은 config(params.yaml agent.fast_slow_cutoff / spc.context_score_agent_min)에서
-        # 주입받는 것이 정본. 여기서는 계약 명문(31)을 헬퍼 기본값으로만 둔다.
-        return self.context_score >= 31
+        """Context Score 게이트 — B7(>=31) 미만은 Agent 미가동(기록만).
+
+        ⚠️ **운영 판정은 이 property 가 아니다.** 실제 게이트는 `pipeline.gate_open(alert,
+        settings)` 이 params `spc.context_score_agent_min` 으로 한다. 이 헬퍼는 계약 명문값을
+        스키마 안에서 확인하는 편의용이고, 현재 사용처는 `test_alert_schema` 2건뿐이다.
+
+        params 를 참조하지 않는 이유: 스키마 계층이 config 를 임포트하면 계약 모델이 런타임
+        설정에 묶인다(계약은 설정과 무관해야 한다). 대신 값을 상수로 꺼내 근거를 명시했다.
+        ⚠️ `spc.context_score_agent_min` 을 바꾸면 이 상수도 같이 고쳐야 한다 — 갈라질 수 있는
+        자리이므로, 헬퍼가 계속 안 쓰이면 삭제하는 편이 낫다(후속 판단).
+        """
+        return self.context_score >= CONTRACT_AGENT_GATE_MIN
 
     @property
     def max_severity(self) -> Severity:

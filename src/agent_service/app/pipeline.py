@@ -62,7 +62,13 @@ def _search_recipe_evidence(alert: AlertModel) -> dict:
     """
     from .tools.recipe import build_case_query, build_kb_query
 
-    top_k = 3  # 근거 상위 K (프롬프트 rationale 3층에 충분 — params 승격은 값 확정 후)
+    # 근거 상위 K. params `agent.rag_top_k`(D1)는 5이지만 **코드는 의도적으로 3**이다:
+    #   ⓐ Brief 근거가 계약상 3층 고정(report.EvidenceBrief min/max_length=3)이라 3건이면 충분
+    #   ⓑ 프롬프트 예산 — 가변분(cases·kb_hits·logs) 한도 ≈3,600 토큰이고 top_k 가 그 손잡이다.
+    #      recipe 는 여유가 거의 0이라 5로 올리면 400(예산 초과)이 재발한다(사고 3건 이력).
+    # D1 의 "5 (필터 후)"는 D2 similarity_min 필터를 전제하는데 그 필터가 **코드 미사용**이라
+    # (params D2 주석 참조) 전제가 성립하지 않는다. → 값 정합은 D1 현행화로 풀 사안 (2026-07-30 조사)
+    top_k = 3
     try:
         from ..vectordb import get_qdrant_client, search_kb
 
@@ -87,7 +93,7 @@ def _search_manual_evidence(alert: AlertModel) -> dict:
     """
     from .tools.maintenance import build_manual_query
 
-    top_k = 3  # 근거 상위 K (recipe 근거 검색과 동일 — params 승격은 값 확정 후)
+    top_k = 3  # 근거 상위 K — recipe 근거 검색(_search_recipe_evidence)과 같은 이유. 위 주석 참조
     try:
         from ..vectordb import get_qdrant_client, search_kb
 

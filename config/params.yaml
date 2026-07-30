@@ -139,6 +139,13 @@ agent:
   fast_slow_cutoff: 31                  # D4-보조 — 31 = 분기 비활성(가동 건 전부 slow).
                                         #   W6 storm 시나리오에서 지연 > D4 관측 시 score 분포로 재산정 (B·C)
   no_case_policy: explicit_empty        # D5 유사 사례 0건 → "사례 없음" 명시 (환각 금지)
+  # --- D 신규 등재 (2026-07-30 — 코드 상수 → config 이관, 헌법 6-1·6-4. PM 권고 PR #65 연장) ---
+  pg_connect_timeout_sec: 3             # D24 Postgres 연결 타임아웃(초) — **무중단의 핵심**. 미기동 시 OS 기본
+                                        #   타임아웃(수십초~분)까지 파이프라인이 멈춘다. "빈 결과로 진행"이 의미를
+                                        #   가지려면 빨리 포기해야 하고, D4(30초) 예산 안에서 근거 조회가 전체를
+                                        #   잡아먹지 않아야 한다. 인프라 값(DSN)은 .env — 이건 예산 값이라 params
+  kafka_poll_timeout_ms: 1000           # D25 fdc.alert consumer poll 대기(ms). 짧으면 CPU 회전, 길면 graceful
+                                        #   shutdown(SIGTERM) 반응이 그만큼 늦어진다 (헌법 6-2 트레이드)
   recipe_delta_max_pct: 3.0             # D6 setpoint ±3% / 1회 (초과 제안 = 에스컬레이션)
 
 llm:                                    # 운용 방침: 로컬 LLM + AWS GPU 셀프호스팅 (외부 API 미사용)
@@ -157,6 +164,12 @@ llm:                                    # 운용 방침: 로컬 LLM + AWS GPU �
   serving: vllm_guided_json             # D13 vLLM + guided decoding (스키마 토큰 레벨 강제)
   call_timeout_sec: 20                  # D14
   call_retry: 1                         # D14 (D3 파싱 재시도와 별개)
+  chars_per_token: 2.2                  # D26 프롬프트 예산 어림용 문자/토큰 비 — 런타임에 토크나이저를 올릴 수
+                                        #   없어 문자수로 근사한다. 2026-07-28 실측 역산값의 **하한**(안전측):
+                                        #   limit 2.27 · maint 2.49 · recipe 2.23. 재측정하면 바뀌는 값이라 config.
+                                        #   ⚠️ 이 값은 **경고용 어림**이고 정밀 게이트는 scripts/measure_prompt_budget.py
+                                        #   (토크나이저 실측·초과 시 exit 1). max_model_len 은 서버 설정이라 .env
+                                        #   (AGENT_LLM_MAX_MODEL_LEN) — infra variables.tf vllm_max_model_len 과 동일값
 
 retrieval:
   chunk_tokens: 400                     # D15 설계목표(300~500). 구현(chunking.py)은 섹션heading 우선분할 + 문자기준
