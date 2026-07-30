@@ -180,13 +180,20 @@ services:
       AGENT_SOURCE_MODE: kafka                    # fdc.alert 실구독 (replay 로 바꾸면 fixtures 재생)
       AGENT_API_MODE: mock                        # B 정량 API 미대조 구간 — 스텁 유지
       AGENT_LLM_MODE: api                         # ⚠️ LlmMode 는 ollama|api 뿐이다. vLLM 은 api(D13 guided_json)
-      AGENT_LLM_BASE_URL: ${AGENT_LLM_BASE_URL:?EC2 vLLM 엔드포인트 필요 — .env 에 설정}
-      # ⚠️ **서버 실제값과 반드시 일치**시킬 것. 클라이언트 기본값은 8192 인데 서버(terraform
-      #    vllm_max_model_len)는 12288 이다. 안 넘기면 컨테이너가 예산을 8192−2048=6144 로
-      #    잡아 recipe 프롬프트(중위 6,439 토큰)가 **전건 예산 초과 경고** → 불필요한 재시도·
-      #    fallback 이 난다(2026-07-29 실측: recipe 실패 16건 vs limit 4·manual 2).
-      #    확인: curl -s $AGENT_LLM_BASE_URL/v1/models | jq '.data[0].max_model_len'
-      AGENT_LLM_MAX_MODEL_LEN: ${AGENT_LLM_MAX_MODEL_LEN:-12288}
+      # ⚠️ 두 키 모두 **기본값·필수표시(`:-` / `:?`)를 두지 않는다** (PM 리뷰 #70, 2026-07-30):
+      #   · `:?` 는 **파일 로드 시점**에 평가돼, 키가 없으면 `docker compose up postgres` 같은
+      #     무관한 명령까지 전부 실패한다(실측 확인). `.env` 는 gitignore 이므로 clone 직후
+      #     인프라만 띄우려는 팀원이 막힌다 — dev compose 의 변수 보간이 0건이던 이유다.
+      #     미설정 검사는 앱 기동 시 `config.py` 가 한다(백엔드 생성 시 명시적 에러).
+      #   · `:-12288` 은 PR #69 에서 **코드의 조용한 기본값(8192)을 없앤 것과 모순**이다.
+      #     같은 자리에 기본값을 다시 놓으면 terraform `vllm_max_model_len` 이 바뀔 때 똑같이
+      #     조용히 어긋난다. 미설정이면 #69 설계대로 "예산 검사 skip + 1회 경고"로 떨어진다.
+      #   ⚠️ 값은 **서버 실제값과 일치**시킬 것 (terraform `vllm_max_model_len`).
+      #      어긋나면 예산을 오인해 recipe 프롬프트가 전건 초과 경고 → 불필요한 재시도·fallback
+      #      (2026-07-29 실측: recipe 실패 16건 vs limit 4·manual 2 · max 43.8초).
+      #      확인: curl -s $AGENT_LLM_BASE_URL/v1/models | jq '.data[0].max_model_len'
+      AGENT_LLM_BASE_URL: ${AGENT_LLM_BASE_URL}
+      AGENT_LLM_MAX_MODEL_LEN: ${AGENT_LLM_MAX_MODEL_LEN}
       # --- 인프라 ---
       KAFKA_BOOTSTRAP_SERVERS: kafka:9093         # 내부 리스너 (호스트 실행 시 localhost:9092)
       QDRANT_URL: http://qdrant:6333
