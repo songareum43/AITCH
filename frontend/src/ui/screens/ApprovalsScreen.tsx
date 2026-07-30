@@ -99,8 +99,10 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
     const po = raw.parallel_options ?? {};
     const pick = (k: string) => po[`${k}_option`] ?? {};
     const selKeyRaw = String(sup.selected ?? ov?.selected_option ?? "").replace("_option", "");
-    const selKey = (["recipe", "limit", "manual"].includes(selKeyRaw) ? selKeyRaw : "limit") as Brief["recommended"];
-    const selOpt = pick(selKey);
+    // none_executable(4지선다 ④)·미상 = 추천 없음 — 구 "limit" 강제 폴백이 가짜 '추천 1위'
+    // 배지를 붙였다 (2026-07-31). undefined 면 배지·하이라이트 없이 전 옵션 기각 사유만 노출.
+    const selKey = (["recipe", "limit", "manual"].includes(selKeyRaw) ? selKeyRaw : undefined) as Brief["recommended"];
+    const selOpt = selKey ? pick(selKey) : {};
     const T: Record<string, string> = { limit: "실력치 재설정", recipe: "Recipe 튜닝", manual: "정비" };
     const v = String(ov?.verdict ?? sup.verdict ?? "baseline_aging");
     return {
@@ -116,7 +118,10 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
         key: k, title: T[k], action: pick(k).action ?? pick(k).rationale ?? "-",
         feasibility: pick(k).confidence != null ? `conf ${Number(pick(k).confidence).toFixed(2)}` : "—",
         confidence: Number(pick(k).confidence ?? 0),
-        rejected: pick(k).rejected_because ?? pick(k).escalate_reason,
+        // 기각(흐림)은 rejected_because 만. escalate_reason 은 유보성 비고(note) — 선택된
+        // 옵션에까지 "기각 사유" 오표기 + .rej 흐림이 붙던 것 분리 (2026-07-31)
+        rejected: pick(k).rejected_because,
+        note: pick(k).escalate_reason,
       })),
       dispo: { held: 0, rec: "RELEASE", reason: "—" },
     };
@@ -271,7 +276,8 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
                 <span className="num" style={{ marginLeft: "auto", color: "var(--faint)" }}>{o.confidence.toFixed(2)}</span>
               </div>
               <div className="oa">{o.action} · {o.feasibility}</div>
-              {o.rejected && <div className="orj">기각 사유 — {o.rejected}</div>}
+              {o.rejected ? <div className="orj">기각 사유 — {o.rejected}</div>
+                : o.note ? <div className="orj">유보 — {o.note}</div> : null}
             </button>
           )) : <div className="vreason" style={{ color: "var(--faint)" }}>—</div>}
         </div>
@@ -333,7 +339,7 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
                   ? (decision === "approve" || decision === "modify"
                     ? "prior_marker v1→v2 반영 · models/CHANGELOG 기록 · correction 미발행 (물리 미개입)"
                     : "approval_records 기록 · 마커 v1 유지")
-                  : <>approval_records 기록 · {decision === "approve" || decision === "modify" ? `fdc.correction 발행 (${chosen})` : "correction 미발행"}</>}
+                  : <>approval_records 기록 · {decision === "approve" || decision === "modify" ? `fdc.correction 발행 (${chosen ?? "—"})` : "correction 미발행"}</>}
               </div>
               {gate && (
                 <div className="num" style={{ fontSize: 10, marginTop: 3, color: gate.live ? "var(--mint-deep)" : "var(--alarm)" }}>

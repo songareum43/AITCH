@@ -166,6 +166,8 @@ export interface BriefOption {
   feasibility: string;
   confidence: number;
   rejected?: string;
+  /** 기각은 아니지만 유보·경고성 사유 (예: escalate_reason "가한계 Phase 대기") — 흐림 없음 */
+  note?: string;
 }
 export interface Brief {
   verdict: "equipment_fault" | "process_shift" | "baseline_aging" | "escalate";
@@ -174,7 +176,8 @@ export interface Brief {
   confidence: number;
   evidence: string[];   // 정확히 3
   counter: string;      // 정확히 1
-  recommended: BriefOption["key"];
+  /** undefined = none_executable(4지선다 ④) — 추천 배지·하이라이트 없음 (2026-07-31) */
+  recommended?: BriefOption["key"];
   options: BriefOption[];
   dispo: { held: number; rec: "RELEASE" | "SCRAP"; reason: string };
 }
