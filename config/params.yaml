@@ -73,7 +73,13 @@ spc:
   #   σ 유도 k_sigma·밴드 임계(tttm_warning 2.0·tttm_critical 3.0)는 신규 키 없이 기존 키 재사용.
   context_score_rule_base: {N1: 10, N2: 12, N3: 15, N4: 12, N5: 12, N6: 12, N7: 12, N8: 12}  # e1 룰 기본점(축 내 max·합산금지). N5~N8 가안 "10~15" 중 12 확정
   context_score_size_per_sigma: 5        # e3 위반 크기 — 초과 1σ당 가산
-  context_score_persistence_bonus: 10    # e2 지속성 — v0 미사용(선등재 키, 무상태 판정불가·Step6 엔진 episode 후)
+  context_score_persistence_bonus: 10    # e2 지속성 — **미사용(선등재 키)**. v0 보류 사유는 무상태 판정불가.
+                                        #   ⚠️ Step 6에서도 **제외 확정**(2026-07-29 결정 R6 — 검증실행계획 §2-1):
+                                        #   N1을 뺀 전 룰(N2·N3·N4·N7·N8)이 이미 다중 wafer 패턴이라 e2 가산은
+                                        #   같은 현상의 이중계상(그룹핑 §2-A1 경고). 지속 미반영 공백은 Incident 병합·
+                                        #   AE drift(e7)·TTTM이 덮는다. 재검토 조건 = G2 "지속형 미탐" 집계에서
+                                        #   연속 미달 사건이 나올 때(그때 G1·G2·G8 재확정 동반). **키는 제거하지 않는다** —
+                                        #   값이 살아 있어야 재검토 시 배선만 하면 된다.
   context_score_tttm_warning_pts: 15     # e4 TTTM warning 밴드 가점
   context_score_tttm_critical_pts: 30    # e4 TTTM critical 밴드 가점
   context_score_reference_suspect_penalty: 20  # e5 reference_suspect 감점(net = e4 − e5)

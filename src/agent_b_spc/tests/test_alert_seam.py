@@ -187,3 +187,50 @@ def test_pred_enrichment_uses_p95_not_p99(engine):
         next_id=_next_id)
     collect(_payload(violations=[_v()]))
     assert spy.p95_calls == 1                            # enrichment이 p95 조회(p99 아님)
+
+
+# ── Step 6 P0-1/P0-2 — 챔버별 wafer 순번 · joined 덤프 훅 ────────────────────
+
+def test_chamber_wafer_index_increments_per_chamber(engine):
+    """P0-1 — 챔버별 1-based 순번. 답안지(`injected_at_wafer_index`) 조인 키다."""
+    collect = _seam(engine, _Cache(), producer=_Producer())
+    for _ in range(3):
+        collect(_payload(violations=[]))
+    p2 = ("C64_995", "SIM_CH_2", "2026-07-28T01:00:00+00:00", [], None, "C6_0")
+    collect(p2)
+    assert collect.wafer_seq == {"SIM_CH_1": 3, "SIM_CH_2": 1}
+
+
+def test_joined_dump_off_by_default(engine, tmp_path, monkeypatch):
+    """env 미설정 → 덤프 파일 자체가 생기지 않는다(라이브 무영향)."""
+    monkeypatch.delenv("SPC_JOINED_DUMP_PATH", raising=False)
+    collect = _seam(engine, _Cache(), producer=_Producer())
+    collect(_payload(violations=[_v()]))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_joined_dump_writes_index_and_covers_qual(engine, tmp_path, monkeypatch):
+    """P0-2 — 덤프에 `chamber_wafer_index` 가 실리고, **is_qual wafer 도 남는다**.
+
+    훅이 skip 이후였다면 Qual 억제 검증(T4)의 모집단이 통째로 비어버린다.
+    """
+    p = tmp_path / "d" / "joined.jsonl"
+    monkeypatch.setenv("SPC_JOINED_DUMP_PATH", str(p))
+    cache = _Cache({"C64_995": {"pred": 100.0, "is_qual": True, "anomaly": 0.01}})
+    collect = _seam(engine, cache, producer=_Producer())
+    collect(_payload(violations=[_v()]))
+    assert _rows(engine) == []                            # 알람은 skip
+    rec = json.loads(p.read_text(encoding="utf-8").strip())
+    assert rec["chamber_wafer_index"] == 1 and rec["is_qual"] is True
+    assert rec["prediction"]["p95_threshold"] is not None or "p95_threshold" in rec["prediction"]
+
+
+def test_joined_dump_failure_does_not_break_alert(engine, tmp_path, monkeypatch):
+    """덤프 경로가 못 쓰는 곳이어도 알람은 정상 발행된다(side-channel 격리)."""
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x", encoding="utf-8")
+    monkeypatch.setenv("SPC_JOINED_DUMP_PATH", str(blocker / "sub" / "j.jsonl"))
+    prod = _Producer()
+    collect = _seam(engine, _Cache(), producer=prod)
+    collect(_payload(violations=[_v()]))
+    assert len(_rows(engine)) == 1 and len(prod.calls) == 1

@@ -15,7 +15,10 @@ consumer 를 모른다(`__init__` 경계·의존 방향 agent_b_spc → common).
 """
 from __future__ import annotations
 
+import json
 import logging
+import os
+from pathlib import Path
 from typing import Callable, Optional
 
 from src.common.context_score.collector import JoinCounter, build_joined
@@ -28,6 +31,28 @@ from src.common.context_score.publisher import (
 logger = logging.getLogger(__name__)
 
 _JOIN_LOG_EVERY = 500       # 예측 조인 hit/miss 요약 주기(wafer) — 리허설 계측(P2·2-1)
+
+# Step 6 P0-2 — joined 덤프 훅. **기본 off**(env 미설정 시 완전 no-op).
+#   왜: Step 6 재채점 하네스(모드 A)가 `joined`를 입력으로 받는다. 배점을 바꿀 때마다
+#   리플레이를 다시 돌릴 수 없으므로, **리플레이 1회에 joined 를 파일로 남겨** 두고
+#   그 위에서 cfg 스윕을 반복한다. 덤프가 없으면 리플레이를 재실행해야 한다.
+#   ⚠️ 라이브 경로에 파일 IO 를 추가하는 것이므로 **예외를 반드시 흡수**한다 —
+#      덤프 실패가 알람 발행을 막으면 안 된다(계측은 side-channel · D-6 원칙).
+_JOINED_DUMP_ENV = "SPC_JOINED_DUMP_PATH"
+
+
+def _dump_joined(joined: dict, path: Path) -> None:
+    """joined 1건을 JSONL 로 append (Step 6 재채점 입력).
+
+    **예외를 삼킨다** — 덤프는 분석용 side-channel 이라 실패가 알람 경로를 막으면 안 된다.
+    조용한 실패를 막기 위해 warning 은 남긴다(로그 스팸 방지로 exc_info 는 생략).
+    """
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(joined, ensure_ascii=False, default=str) + "\n")
+    except Exception as exc:                         # noqa: BLE001 — side-channel 격리
+        logger.warning("joined 덤프 실패(무시하고 진행): %s", exc)
 
 
 def make_alert_collector(consumer, engine, cs_cfg, crazy_cfg: CrazyConfig,
@@ -64,6 +89,11 @@ def make_alert_collector(consumer, engine, cs_cfg, crazy_cfg: CrazyConfig,
     #      PM 마다 0 으로 돌리면 매핑이 어긋난다(Step 7 D1 의 리캘리 카운터와는 별개 개념).
     #   인메모리·무영속: 재시작하면 1 부터 다시 센다 → 그 구간 로그는 채점에서 제외한다.
     wafer_seq: dict = {}
+    # Step 6 P0-2 — env 로만 켠다. 미설정이면 `None` → 덤프 경로 자체가 안 돈다(라이브 무영향).
+    dump_path = os.environ.get(_JOINED_DUMP_ENV)
+    dump_path = Path(dump_path) if dump_path else None
+    if dump_path is not None:
+        logger.info("joined 덤프 활성 (Step 6 재채점 입력): %s", dump_path)
     deps = PublisherDeps(engine=engine, producer=producer, pub_cfg=pub_cfg,
                          sensor_map=sensor_map if sensor_map is not None else {},
                          get_phase=consumer.get_phase, next_id=next_id)
@@ -90,6 +120,12 @@ def make_alert_collector(consumer, engine, cs_cfg, crazy_cfg: CrazyConfig,
             # score_pred 는 P95(예측분포 상단)를 기대 → y_cache.p95() 공급(crazy 는 p99, 같은 행·1회 조회).
             #   pred 축은 v0-off(pred_weight=null → score_pred 0)라 현재 무영향이나, Step6 활성 시 방향 정합.
             pred["p95_threshold"] = y_cache.p95(chamber_id, recipe_id)
+
+        # Step 6 P0-2 — joined 덤프. **enrichment 이후·is_qual skip 이전**에 둔다:
+        #   ⓐ enrichment 후여야 `p95_threshold` 가 담겨 재채점에서 pred 축을 켤 수 있다(T21).
+        #   ⓑ is_qual skip 전이어야 Qual wafer 도 덤프에 남아 억제 검증(T4)이 가능하다.
+        if dump_path is not None:
+            _dump_joined(joined, dump_path)
 
         # Q3 **확정: skip 유지** (2026-07-28, B). Qual wafer 는 챔버 개방(PM) 직후 5장
         #   (`qual.wafer_count`) 발행되고, 새 레짐의 첫 wafer 를 리샘플한 것이라 관리선을 벗어나는
