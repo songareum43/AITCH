@@ -316,7 +316,13 @@ async def handle_alert_with_brief(
     #    하려면 supervisor 진입 조건까지 함께 바꿔야 한다 — 별건.
     #    (crazy 에 한해선 그루퍼가 게이트와 무관하게 선행 격리하므로 wafer 안전은 보장된다)
     if not reports:
-        return [], None  # 게이트 미통과 — Supervisor 도 돌리지 않는다
+        # 게이트 미통과 — Supervisor 도 돌리지 않는다.
+        # ⚠️ 여기서도 계측을 남긴다 (Claude 리뷰 #70, 2026-07-30): 이 return 이 `_log_latency`
+        #    보다 먼저라 **게이트-미스 케이스의 소요가 전혀 안 남던** 자리다. 게이트 판정 자체가
+        #    느려지는 회귀(예: alert 파싱·그루퍼 조회 지연)를 관측할 수단이 없어진다.
+        #    게이트 미통과분은 prep·fanout·supervisor 가 모두 0 이라 total 이 곧 게이트 소요다.
+        _log_latency(alert, t_start, t_prep, t_fanout, settings, gated=True)
+        return [], None
 
     if backend is None:
         backend = make_backend(settings)
@@ -352,7 +358,8 @@ async def handle_alert_with_brief(
 
 
 def _log_latency(
-    alert: AlertModel, t_start: float, t_prep: float, t_fanout: float, settings: Settings
+    alert: AlertModel, t_start: float, t_prep: float, t_fanout: float, settings: Settings,
+    *, gated: bool = False,
 ) -> None:
     """관통 1건의 단계별 소요를 남긴다 — C6-2 지연 실측 (params D4 예산 대비).
 
@@ -362,10 +369,23 @@ def _log_latency(
     일정표·params 주석대로 **게이트 점수 분포 재산정**(`fast_slow_cutoff`, B·C 공동)이 경로다.
 
     예산 키가 없으면 조용히 넘어가지 않고 INFO 로만 남긴다 — 계측 자체는 살려둔다.
+
+    Args:
+        gated: 게이트 미통과분(LLM 미가동). `gated` 표지를 붙이고 **예산 판정은 하지 않는다** —
+            D4 는 slow-path(LLM 경로) 예산이라 미가동분에 적용하면 지표가 오염된다. 그래도
+            남기는 이유는 게이트 판정 자체가 느려지는 회귀를 관측하기 위함이다
+            (Claude 리뷰 #70 — 이 경로가 그동안 통째로 누락됐다).
     """
     total = time.perf_counter() - t_start
     t_sup = total - t_prep - t_fanout
     budget = settings.get("agent.slow_path_max_sec")
+
+    if gated:
+        logger.info(
+            "latency: alert=%s total=%.1fs [gated — LLM 미가동, D4 예산 판정 제외]",
+            alert.alert_id, total,
+        )
+        return
 
     detail = (
         "latency: alert=%s total=%.1fs (prep=%.1fs fanout=%.1fs supervisor=%.1fs)%s"
