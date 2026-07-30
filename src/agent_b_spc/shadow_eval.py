@@ -25,7 +25,7 @@ from pathlib import Path
 
 import yaml
 
-from src.agent_b_spc.config_util import _key, _section
+from src.common.config_util import _key, _section
 from src.agent_b_spc.nelson_engine import NelsonEngine, Point
 
 logger = logging.getLogger(__name__)

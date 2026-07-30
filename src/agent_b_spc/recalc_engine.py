@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from src.agent_b_spc.config_util import _section, _key
+from src.common.config_util import _section, _key
 from src.agent_b_spc.initial_limits import LimitConfig, compute_group_limits
 # q↔k 정합 가드·EPS는 tttm과 동일 정의 재사용 — 재정의 금지(리뷰 L7, σ_ref 역산 정합 #12)
 from src.agent_b_spc.tttm_engine import _check_q_k, EPS

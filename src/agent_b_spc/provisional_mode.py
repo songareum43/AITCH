@@ -19,8 +19,8 @@ from pathlib import Path
 
 import yaml
 
-from src.agent_b_spc.config_util import _key, _section
-from src.agent_b_spc.recalc_engine import EPS, sigma_ref_of   # EPS: σ_ref 퇴화 가드(A10 :132)
+from src.common.config_util import _key, _section            # #1: config_util 이동(우리 구조) 유지
+from src.agent_b_spc.recalc_engine import EPS, sigma_ref_of   # EPS: σ_ref 퇴화 가드(A10 :132) — dev B6-3-e
 
 logger = logging.getLogger(__name__)
 

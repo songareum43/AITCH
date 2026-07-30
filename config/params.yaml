@@ -69,6 +69,55 @@ spc:
   context_score_pred_weight: null       # B7 후속 [TODO — B4-1 착수 시 B 확정] predicted_c65 심각도 가중치.
                                         #   단독 알람 불가·센서 알람에만 가산 + 가한계 Phase 0~1 구간 가중 0 (2026-07-10 확정).
                                         #   ※ B 제안의 별도 context_score: 섹션 대신 spc 내 등재 — context_score_agent_min(B7)과 나란히 (섹션 통일)
+  # --- B4-1 Context Score 배점 가안 v0 (설계 §4 → B 확정, 2026-07-24 · flat 등재 spec §8). ※ 합의안 doc sync PM 대기(4-3, non-blocking) ---
+  #   σ 유도 k_sigma·밴드 임계(tttm_warning 2.0·tttm_critical 3.0)는 신규 키 없이 기존 키 재사용.
+  context_score_rule_base: {N1: 10, N2: 12, N3: 15, N4: 12, N5: 12, N6: 12, N7: 12, N8: 12}  # e1 룰 기본점(축 내 max·합산금지). N5~N8 "10~15" 중 12. [가안 — Step6 Scorecard 확정]
+  context_score_size_per_sigma: 5        # e3 위반 크기 — 초과 1σ당 가산  [가안 — Step6 Scorecard 확정]
+  context_score_persistence_bonus: 10    # e2 지속성 — v0 미사용(선등재 키, 무상태 판정불가·Step6 엔진 episode 후)  [가안 — Step6 Scorecard 확정]
+  context_score_tttm_warning_pts: 15     # e4 TTTM warning 밴드 가점  [가안 — Step6 Scorecard 확정]
+  context_score_tttm_critical_pts: 30    # e4 TTTM critical 밴드 가점  [가안 — Step6 Scorecard 확정]
+  context_score_reference_suspect_penalty: 20  # e5 reference_suspect 감점(net = e4 − e5)  [가안 — Step6 Scorecard 확정]
+  context_score_transient_discount: 0.5  # m1 과도(C42) 할인 — combine(공동) 소비  [가안 — Step6 Scorecard 확정]
+  context_score_clip_min: 0              # 최종 점수 하한 — orchestrator(context_score.py) clip. 0·100 하드코딩 금지(6-1)
+  context_score_clip_max: 100            # 최종 점수 상한 — alert.py context_score(int 0~100)와 정합. B0(combine 선행)
+  prediction_cache_purge_interval_sec: 60 # B4-1 Step3b — 예측 캐시 purge_expired 호출 주기(consumer 캐던스=B절, wafer_idle_flush_sec 옆). 잠정 60s(TTL 900의 1/15)·실측 튜닝(b2·b3). ※ 합의안 doc sync PM 대기(4-3)
+  # --- B4-1 Step4 예측 축 (score_pred, A 김민지) 신규 등재 2026-07-25 ---
+  #   e8 P95 방향 가중항. p95_threshold는 config 아님 — y_thresholds(버전 고정) 런타임 조회·주입(기획서 §3.2).
+  context_score_pred_p95_scale: null     # [TODO] gap 정규화 스케일(예측 C65 단위). pred_weight set 시 필수(null이면 명시적 에러)
+  context_score_pred_w_cap: null         # [TODO] 방향 가중 상한(포화). pred_weight set 시 필수
+  context_score_pred_gated_phases: [phase_0, phase_1]  # 가중 0 처리 Phase value(provisional get_phase)
+  # --- B4-1 Step4 AE 축 (score_ae, A) 신규 등재 2026-07-28 ---
+  #   D1 확정(변경점검 v2): anomaly 입력 = fdc.prediction.anomaly_score = **ae_score**(ECDF 캘리 [0,1]).
+  #   z 표준화 경로는 미채택 — ae_raw 왜도 3.43 비대칭이라 z=2/3 경계의 VAL 실측 오탐이 3.98%/1.94%
+  #   (정규 가정 2.28%/0.13% 대비 최대 15배). 헌법 1-1 예외2(비정규 → 분위수 관리선) 전례와 동일 판단.
+  #   ※ 두 채널(anomaly·drift)은 단일 ae_raw 파생 → 그룹 내 **max 집계**(합산 금지, 그룹핑 A3).
+  #      실측 이중계상: 합산 시 평균 28.65점 vs max 16.70점(+72% 과대).
+  context_score_ae_band_edges: [0.2, 0.5, 1.0]   # e6 anomaly 밴드 경계(오름차순·`>=` 포함). calib 앵커와 동일 눈금
+                                        #   — VAL 실측 오탐 1.53% / 0.51% / 0.10% (설계 1.5/0.5/0.1% 정합).
+                                        #   ※ 경계 변경은 calib 앵커와 한 몸 — Scorecard 근거 + 설계서 동기 필수(4-3)
+  context_score_ae_band_pts: [10, 20, 30]        # e6 밴드별 가점(가안). edges와 길이 동일 필수(불일치 시 명시적 에러).
+                                        #   [TODO] Scorecard 확정(기준=미탐 0 하 호출 최소화, 그룹핑 §5)
+  context_score_ae_drift_lo: 0.3         # e7 drift 하단 밴드 경계(초과 시 발화, `>`)  [TODO] 실측 튜닝
+  context_score_ae_drift_hi: 0.7         # e7 drift 상단 밴드 경계. 유효 밴드폭 0.07(B0 0.13~ALARM 0.20)이라 포화 쉬움
+  context_score_ae_pts_drift_lo: 10      # e7 lo 밴드 가점(가안)  [TODO] Scorecard 확정
+  context_score_ae_pts_drift_hi: 20      # e7 hi 밴드 가점(가안)  [TODO] Scorecard 확정
+  context_score_ae_aggregate: max        # A3 그룹 내 집계 — max 고정(v0). 대안 complementary/soft_or는 실데이터 채점 후
+  # --- B4-1 Step4공통·Step5 신규 등재 2026-07-28 (통합구현계획서 v2 §7) ---
+  context_score_contribution_log_path: logs/contribution_log.jsonl
+                                        # M1-3 계측 덤프(축 단위 JSONL append). Step 6 상관분석 입력 자산.
+                                        #   축별 기여(s_spc·s_tttm·s_ae·s_pred)+raw/final을 wafer 1건=1행으로 남긴다.
+                                        #   경로는 리포 루트 기준 상대경로 — 디렉토리는 계측 훅이 생성(D-6).
+  publish_enabled: false                 # Step5 발행 스위치(D-11). false=Kafka send만 skip —
+                                        #   AlertModel 조립·spc_violations 적재는 정상 수행(dry-run).
+                                        #   ※ Phase 0 억제(D-8)와 직교: 억제=적재·발행 둘 다 skip / 스위치=발행만 skip.
+                                        #   [컷오버] mock_alert_publisher 가동 중 true 금지(이중 발행) — PM 합의 후 전환(E2)
+  y_threshold_cache_ttl_sec: 600         # Step5b YThresholdCache TTL backstop(초). publisher._Y_CACHE_TTL_SEC 하드코딩 승격.
+                                        #   단일 consumer라 분산 stale 없음 — out-of-consumer 재수립(정기 recalc·재Qual)·재시작 대비.
+
+prediction_cache:                       # B4-1 Step2 예측 캐시 (A 김민지) — 신규 등재 2026-07-24
+  ttl_seconds: 900                      # 항목 유효기간(초). null=만료 없음. 잠정 15분 —
+                                        #   wafer 완료~조인 지연 여유. 실측 캐던스로 튜닝(non-blocking).
+  max_entries: 5000                     # 보관 항목 상한. null=무제한. 초과 시 최오래 ts부터 제거(용량 가드).
 
 # pm_log — A 예측(lean-85) 메타 피처·이벤트 재학습의 입력 파일 (B6-3-f, 2026-07-28)
 #   작성자 = B 1곳(spc_consumer, 요란 판정 확정 시 append) · A는 읽기 전용 (계약 §8-B)
@@ -90,7 +139,8 @@ incident:                               # PM 권한
 # --- C. Qual / CT (A 김민지) ---------------------------------------------------
 qual:
   wafer_count: 5                        # C1
-  pass_ae_max: 0.2                      # C2
+  pass_ae_max: 0.2                      # C2 — 눈금 = ae_score(ECDF 캘리 [0,1], 0.2=VAL P98.5). D1 확정(변경점검 v2)으로
+                                        #   fdc.prediction.anomaly_score와 **동일 눈금**이라 상호 비교 가능.
   pass_sigma_gap_max: 3.0               # C2 ✅교체 확정 (2026-07-11 회의) — 구 pass_tttm_gap_max_pct(1.0%) 폐기.
                                         #    σ-갭 판정식: 기준 산포 = 직전 사이클 전체·C12 제외·과도 제외 (사이클_정의 F12·R1)
   pass_nelson_violations_max: 0         # C2
@@ -101,7 +151,8 @@ ct:
   ct1_window_days: 365                  # C4 ✅재확정 (2026-07-22) 학습 창 1년 (현업 대PM 3~4개월 × 최악 3사이클). 구 ct1_window_cycles:3 대체
   ct1_require_complete_loud_regime: true  # C4 창 내 완결 요란 레짐(loud PM~다음 PM) <1이면 직전 완결 요란 레짐까지 임시 확장 (희소 전환 표본 보장), 충족 시 365 복귀
   ct1_promote_min_rmse_gain_pct: 3.0    # C5 champion–challenger 승격 기준
-  ae_anomaly_threshold: 0.2             # C6 (Qual 기준과 동일값 출발)
+  ae_anomaly_threshold: 0.2             # C6 (Qual 기준과 동일값 출발) — 눈금 = ae_score([0,1]).
+                                        #   D1 확정(변경점검 v2): anomaly_score도 같은 눈금이라 정합.
   model_r2r:                            # C7·C8 ✅멘토 확정 (7/11 — 데이터 검증: 무보정 513 / 당레짐 rolling 85)
     bias_max_rmse_ratio: 1.0            # C7 |bias| ≤ 1.0 × train RMSE clamp, 초과분 = Incident 신호
     residual_window_n: 500              # C8 "마지막 요란 PM 이후" fdc.actual 잔차 rolling mean 창

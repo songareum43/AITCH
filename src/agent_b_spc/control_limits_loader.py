@@ -17,12 +17,25 @@ from sqlalchemy.engine import Engine
 
 logger = logging.getLogger(__name__)
 
+# is_reset_point (S2·D6-b): 이 활성 행이 "레짐 수립 지점"인지 파생. TTTM feed flush 제외 판별용
+#   (정기 리캘리는 같은 운전점에서 자만 다시 잰 것 → 옛 점 유효 → window 유지). 술어 ⓐ+ⓑ:
+#   ⓐ 리셋-타입 correction(qual/incident/APPROVED_APPLIED)의 limit_version_after == 이 행 버전
+#   ⓑ initial·v1 (limit_corrections에 대응 행이 없어 ⓐ만으론 False가 됨 → OR로 보정)
+#   EXISTS 사용 — JOIN이면 fan-out 시 loader가 마지막 행으로 조용히 덮어씀(ORDER BY 없음).
 _SELECT_ACTIVE_LIMITS = text(
     """
-    SELECT chamber_id, recipe_id, step, sensor_window, sensor_id,
-           method, center, sigma, ucl, lcl, limit_version
-    FROM control_limits
-    WHERE is_active = true
+    SELECT cl.chamber_id, cl.recipe_id, cl.step, cl.sensor_window, cl.sensor_id,
+           cl.method, cl.center, cl.sigma, cl.ucl, cl.lcl, cl.limit_version,
+           (EXISTS (SELECT 1 FROM limit_corrections lc
+                     WHERE lc.chamber_id = cl.chamber_id AND lc.recipe_id = cl.recipe_id
+                       AND lc.step = cl.step AND lc.sensor_window = cl.sensor_window
+                       AND lc.sensor_id = cl.sensor_id
+                       AND lc.limit_version_after = cl.limit_version
+                       AND (lc.trigger_type IN ('qual', 'incident')
+                            OR lc.status = 'APPROVED_APPLIED'))
+            OR (cl.trigger_type = 'initial' AND cl.limit_version = 'v1')) AS is_reset_point
+    FROM control_limits cl
+    WHERE cl.is_active = true
     """
 )
 
@@ -57,6 +70,7 @@ def load(engine: Engine) -> tuple[dict[tuple, dict], set[tuple]]:
                 "lcl": m["lcl"],
                 "method": m["method"],
                 "limit_version": m["limit_version"],
+                "is_reset_point": bool(m["is_reset_point"]),   # S2·D6-b (소비자=S3 feed flush)
             }
             whitelist.add(gk)
 

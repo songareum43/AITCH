@@ -338,7 +338,7 @@ def resolve_pm_log_path(config_path=None) -> Path:
     """
     import yaml
 
-    from src.agent_b_spc.config_util import _key, _section
+    from src.common.config_util import _key, _section
 
     root = Path(__file__).resolve().parents[2]
     path = Path(config_path) if config_path else root / "config" / "params.yaml"
