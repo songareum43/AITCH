@@ -118,10 +118,13 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
         key: k, title: T[k], action: pick(k).action ?? pick(k).rationale ?? "-",
         feasibility: pick(k).confidence != null ? `conf ${Number(pick(k).confidence).toFixed(2)}` : "—",
         confidence: Number(pick(k).confidence ?? 0),
-        // 기각(흐림)은 rejected_because 만. escalate_reason 은 유보성 비고(note) — 선택된
-        // 옵션에까지 "기각 사유" 오표기 + .rej 흐림이 붙던 것 분리 (2026-07-31)
-        rejected: pick(k).rejected_because,
-        note: pick(k).escalate_reason,
+        // 기각(흐림)은 **비선택 옵션의** rejected_because 만 (§4: 그 칸은 비선택 전용).
+        // 선택된 옵션에 실려오면 LLM 이 유보 caveat 를 오배치한 것 — 기각으로 표시하면
+        // "추천인데 기각" 모순 (실측 SUP-20260730-SIMCH4-0006 '가한계 Phase 대기').
+        // escalate_reason 은 항상 유보성 비고(note) (2026-07-31).
+        rejected: k === selKey ? undefined : pick(k).rejected_because,
+        note: k === selKey ? (pick(k).rejected_because ?? pick(k).escalate_reason)
+                           : pick(k).escalate_reason,
       })),
       dispo: { held: 0, rec: "RELEASE", reason: "—" },
     };
