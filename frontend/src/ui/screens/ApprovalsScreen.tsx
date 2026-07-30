@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { briefs, incidentsAll, markerProposal, type Brief, type Incident } from "../../mock/fdc";
-import { APPROVER, fetchPending, modifyGuard, postDecision, type DecisionPayload, type GateResult } from "../../live/api";
+import { APPROVER, fetchEvidence, fetchPending, modifyGuard, postDecision, requestReanalysis,
+         type DecisionPayload, type GateResult, type IncidentEvidence } from "../../live/api";
 
 /** S4 승인 센터 — TypeBot형 가로 선택지 체인 (정의서 v1.6: 쓰기(resume)는 이 체인에서만) */
 const VERDICT_COLOR: Record<string, string> = {
@@ -91,6 +92,30 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
   );
   const [selId, setSelId] = useState(initialId ?? open[0]?.id ?? "");
   const inc: LiveInc | undefined = open.find((i) => i.id === selId);
+
+  // 증거층 (2026-07-31 — PR #70). 서사(Brief)는 얼려두고 증거만 조회 시점에 다시 읽는다.
+  // 5초 폴링이라 Brief 재생성 없이도 "지금 몇 건인지"가 계속 맞는다.
+  const [evid, setEvid] = useState<IncidentEvidence | null>(null);
+  const [reBusy, setReBusy] = useState(false);
+  useEffect(() => {
+    setEvid(null);
+    if (!inc?.live) return;                       // 목업 카드는 증거층 없음 (실값 위장 금지)
+    let stop = false;
+    const pull = async () => {
+      const e = await fetchEvidence(selId);
+      if (!stop && e) setEvid(e);
+    };
+    pull();
+    const t = setInterval(pull, 5000);
+    return () => { stop = true; clearInterval(t); };
+  }, [selId, inc?.live]);
+  const pullReanalysis = async () => {
+    if (reBusy || !evid) return;
+    setReBusy(true);
+    const ok = await requestReanalysis(selId);
+    if (ok) setEvid({ ...evid, needs_reanalysis: true });
+    setReBusy(false);
+  };
 
   // 실 Brief — original_value의 Brief 원문에서 변환 (없으면 목업 briefs 폴백)
   const liveBrief: Brief | undefined = useMemo(() => {
@@ -245,6 +270,47 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
           ) : (
             <div className="vreason" style={{ color: "var(--faint)" }}>
               리포트 수합 중 (ANALYZING) — Supervisor Brief 대기.{inc && inc.score < 31 ? " score<31 — 수동 분석 요청 건." : ""}
+            </div>
+          )}
+
+          {/* 증거층 — 판단(위)은 생성 시점에 얼렸고, 아래는 **지금** 값이다.
+              낡았으면 감추지 않고 배지로 드러내고, 갱신은 사람이 [재분석] 으로 당긴다. */}
+          {evid && (
+            <div className="evl">
+              <div className="evh">
+                <span>증거 · 위반 {evid.violations.length}건 / 알람 {evid.alarms}건</span>
+                {evid.brief_version != null && <span>· Brief v{evid.brief_version}</span>}
+                {evid.since_brief.stale && (
+                  <span className="stale">
+                    생성 이후 +{evid.since_brief.alarms}건
+                    {evid.since_brief.new_sensors.length > 0 &&
+                      ` · 신규 센서 ${evid.since_brief.new_sensors.join(", ")}`}
+                  </span>
+                )}
+                {evid.needs_reanalysis
+                  ? <span className="rebtn" style={{ cursor: "default" }}>재분석 요청됨</span>
+                  : <button className="rebtn" onClick={pullReanalysis} disabled={reBusy}>
+                      {reBusy ? "요청 중…" : "재분석"}
+                    </button>}
+              </div>
+              {evid.violations.slice(0, 6).map((v, i) => (
+                <div key={`${v.alert_id}-${i}`}
+                     className={"evrow" + (String(v.severity).toUpperCase() === "CRITICAL" ? " crit" : "")
+                                + (v.is_new ? " fresh" : "")}>
+                  <span className="sid">{v.sensor ?? "—"}</span>
+                  <span className="rid num">{v.rule_id ?? "—"}</span>
+                  <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {v.description ?? "—"}
+                  </span>
+                  {v.current_value != null &&
+                    <span className="num" style={{ color: "var(--faint)" }}>{Number(v.current_value).toFixed(1)}</span>}
+                </div>
+              ))}
+              {evid.violations.length > 6 && (
+                <div className="evrow" style={{ color: "var(--faint)" }}>
+                  … 외 {evid.violations.length - 6}건 (S3 에서 전체 확인)
+                </div>
+              )}
             </div>
           )}
         </div>

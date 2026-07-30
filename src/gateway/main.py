@@ -246,6 +246,24 @@ def approvals_decide(incident_id: str, body: dict = Body(...)) -> dict:
                                 detail=f"재개할 CT² PENDING 없음: {incident_id} ({type(e).__name__})")
         return {"incident_id": incident_id, "action": payload["action"],
                 "status": "resumed", "request_type": "ct2_deploy"}
+    # 결정 시점 증거층 스냅샷 (2026-07-31 — PR #70). resume **전에** 굳힌다: resume 이 끝나면
+    # PENDING 행이 판정 상태로 넘어가 "무엇을 보고 결정했는가"를 붙일 자리가 사라진다.
+    # 실패해도 결정은 막지 않는다 — 감사 보강이 승인을 인질로 잡으면 본말전도다(6-2).
+    if _gate["conn"] is not None:
+        try:
+            snap = _evidence_of(_gate["conn"], incident_id)
+            with _gate["conn"].cursor() as _c:
+                _c.execute(
+                    """UPDATE approval_records SET evidence_snapshot = %s::jsonb
+                        WHERE incident_id = %s AND status = 'PENDING'""",
+                    (json.dumps(snap, ensure_ascii=False, default=str), incident_id))
+            _gate["conn"].commit()
+        except Exception as e:                    # noqa: BLE001
+            try:
+                _gate["conn"].rollback()
+            except Exception:
+                pass
+            log.warning("evidence_snapshot 기록 실패(결정은 계속): %s %s", incident_id, type(e).__name__)
     try:
         resume_decision(_gate["app"], incident_id, payload)
     except Exception as e:                        # noqa: BLE001 — 소진/미시작 스레드 재개 시도
@@ -797,6 +815,123 @@ def dispositions_pending(chamber: str | None = None, n: int = 50) -> dict:
         cur.close()
         _gate["conn"].commit()
     return {"dispositions": rows}
+
+
+# ---------------------------------------------------------------------------
+# 증거층 (2026-07-31 — PR #70 '서사층/증거층 분리' 결정의 PM 파트)
+# 서사(판단·권고)는 LLM 이 Incident 당 1회 만들어 얼리고, 증거(위반 건수·센서·severity)는
+# **화면이 조회 시점에** 여기서 읽는다. 그래야 Brief 를 다시 만들지 않고도 엔지니어가
+# 항상 현재 데이터를 본다 — LLM 21회 → 1회의 근거.
+# ---------------------------------------------------------------------------
+def _evidence_of(conn, incident_id: str) -> dict:
+    """Incident 증거층 1건 — 위반 집계 + Brief 생성 이후 신규분 (배지 소스).
+
+    집계 소스는 `incident_alerts`(멤버십 정본, raw 에 원본 payload 보존)다. spc_violations 가
+    아니라 여기서 세는 이유는 그룹핑이 PM 소관이기 때문(계약 §4 — incidents_recent 와 동일 규칙).
+
+    `since_brief` = 최신 SUP Brief 의 created_at 이후 편입된 알람. 이게 배지의 "생성 이후
+    +N건 · 신규 센서" 다 — 화면이 낡음을 **드러내고** 사람이 [재분석] 을 당기게 하는 장치이지,
+    시스템이 pending 을 몰래 갱신하는 게 아니다(감사 정합).
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT ia.alert_id, ia.severity, ia.context_score, ia.alert_ts,
+                      ia.suspect_start, ia.suspect_end, ia.raw,
+                      (b.created_at IS NOT NULL AND ia.created_at > b.created_at) AS is_new
+                 FROM incident_alerts ia
+                 LEFT JOIN LATERAL (SELECT ar.created_at FROM agent_reports ar
+                                     WHERE ar.incident_id = ia.incident_id
+                                       AND ar.report_id LIKE 'SUP-%%'
+                                     ORDER BY ar.id DESC LIMIT 1) b ON TRUE
+                WHERE ia.incident_id = %s
+                ORDER BY ia.alert_ts DESC
+                LIMIT 200""", (incident_id,))
+        rows = _rows_as_dicts(cur)
+        cur.execute(
+            """SELECT COALESCE(brief_version, 1), needs_reanalysis, created_at
+                 FROM agent_reports WHERE incident_id = %s AND report_id LIKE 'SUP-%%'
+                ORDER BY id DESC LIMIT 1""", (incident_id,))
+        b = cur.fetchone()
+    violations: list[dict] = []
+    sensors_all: set[str] = set()
+    sensors_new: set[str] = set()
+    sensors_old: set[str] = set()
+    for r in rows:
+        raw = r.get("raw") or {}
+        for v in (raw.get("violations") or []):
+            if not isinstance(v, dict):
+                continue                              # 계약 밖 형태는 조용히 건너뛴다 (6-2)
+            sid = v.get("sensor")
+            if sid:
+                sid = str(sid)
+                sensors_all.add(sid)
+                (sensors_new if r.get("is_new") else sensors_old).add(sid)
+            violations.append({
+                "alert_id": r.get("alert_id"), "alert_ts": r.get("alert_ts"),
+                "sensor": sid, "rule_id": v.get("rule_id"),
+                "severity": v.get("severity") or r.get("severity"),
+                "description": v.get("description"),
+                "current_value": v.get("current_value"),
+                "limit_version": v.get("limit_version"),
+                "is_new": bool(r.get("is_new")),
+            })
+    n_new = sum(1 for r in rows if r.get("is_new"))
+    return {
+        "incident_id": incident_id,
+        "alarms": len(rows),
+        "violations": violations[:200],
+        "sensors": sorted(sensors_all),
+        # 배지 — 생성 이후 늘어난 것. new_sensors 는 "이번에 처음 등장한" 센서만 (기존분 제외).
+        "since_brief": {
+            "alarms": n_new,
+            "new_sensors": sorted(sensors_new - sensors_old),
+            "stale": n_new > 0,
+        },
+        "brief_version": (b[0] if b else None),
+        "needs_reanalysis": bool(b[1]) if b else False,
+        "brief_created_at": (b[2] if b else None),
+    }
+
+
+@app.get("/incidents/{incident_id}/evidence")
+def incident_evidence(incident_id: str) -> dict:
+    """S4 02 패널의 증거층 — 조회 시점 기준 (Brief 재생성 없이 최신값)."""
+    if _gate["conn"] is None:
+        raise HTTPException(status_code=503, detail="DB not wired (DATABASE_URL 필요)")
+    try:
+        return _evidence_of(_gate["conn"], incident_id)
+    finally:
+        _gate["conn"].commit()                        # SELECT 도 트랜잭션을 연다 (idle-in-tx 방지)
+
+
+@app.post("/incidents/{incident_id}/reanalyze")
+def incident_reanalyze(incident_id: str) -> dict:
+    """[재분석] — 최신 Brief 에 needs_reanalysis 를 세운다 (재생성은 C 가 소비).
+
+    시스템이 자동으로 다시 만들지 않는 이유: 자동 재생성은 "빨리 내면 정보 부족, 기다리면
+    늦음" 딜레마에 빠지고 pending 이 사람 모르게 바뀐다. 사람이 당기는 구조면 그 딜레마가
+    소멸하고 감사도 깨끗하다 (PR #70 결정).
+    """
+    if _gate["conn"] is None:
+        raise HTTPException(status_code=503, detail="DB not wired (DATABASE_URL 필요)")
+    conn = _gate["conn"]
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """UPDATE agent_reports SET needs_reanalysis = TRUE
+                    WHERE id = (SELECT id FROM agent_reports
+                                 WHERE incident_id = %s AND report_id LIKE 'SUP-%%'
+                                 ORDER BY id DESC LIMIT 1)
+                RETURNING report_id, COALESCE(brief_version, 1)""", (incident_id,))
+            row = cur.fetchone()
+        conn.commit()
+    except Exception as e:                            # noqa: BLE001
+        conn.rollback()
+        raise HTTPException(status_code=500, detail=f"재분석 표시 실패: {type(e).__name__}")
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"Brief 없음: {incident_id}")
+    return {"incident_id": incident_id, "report_id": row[0],
+            "brief_version": row[1], "needs_reanalysis": True}
 
 
 @app.get("/incidents/recent")

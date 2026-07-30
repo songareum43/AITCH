@@ -90,6 +90,42 @@ export async function fetchIncidents(n = 60): Promise<LiveIncident[] | null> {
   } catch { return null; }
 }
 
+/** 증거층 (2026-07-31 — PR #70 서사층/증거층 분리). 화면이 조회 시점에 읽는 현재 데이터. */
+export interface EvidenceViolation {
+  alert_id: string; alert_ts: string | null;
+  sensor: string | null; rule_id: string | null; severity: string | null;
+  description: string | null; current_value: number | null; limit_version: string | null;
+  is_new: boolean;                 // Brief 생성 이후 편입분
+}
+export interface IncidentEvidence {
+  incident_id: string;
+  alarms: number;
+  violations: EvidenceViolation[];
+  sensors: string[];
+  since_brief: { alarms: number; new_sensors: string[]; stale: boolean };
+  brief_version: number | null;
+  needs_reanalysis: boolean;
+  brief_created_at: string | null;
+}
+
+export async function fetchEvidence(incidentId: string): Promise<IncidentEvidence | null> {
+  try {
+    const r = await fetch(`/api/incidents/${encodeURIComponent(incidentId)}/evidence`,
+                          { signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (!r.ok) return null;
+    return await r.json();
+  } catch { return null; }        // 게이트 오프라인 — 서사층만 표시 (실값 위장 금지)
+}
+
+/** [재분석] — 재생성을 사람이 당긴다 (자동 갱신 금지 — pending 이 몰래 바뀌면 감사가 깨진다) */
+export async function requestReanalysis(incidentId: string): Promise<boolean> {
+  try {
+    const r = await fetch(`/api/incidents/${encodeURIComponent(incidentId)}/reanalyze`,
+                          { method: "POST", signal: AbortSignal.timeout(TIMEOUT_MS) });
+    return r.ok;
+  } catch { return false; }
+}
+
 // ---------------------------------------------------------------------------
 // P6-3 — S11 시뮬레이터 실배선 (RUN = CLI와 동일 효과, 실패 시 목업 연출 폴백)
 // ---------------------------------------------------------------------------
