@@ -41,6 +41,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="AE 포화 재현 입력 덤프")
     ap.add_argument("--csv", type=Path, default=DEFAULT_CSV_PATH)
     ap.add_argument("--per-chamber", type=int, default=10, help="챔버당 wafer 수")
+    ap.add_argument("--out-suffix", default="", help="출력 파일명 접미 (세트 구분용)")
     a = ap.parse_args()
 
     params = load_params()
@@ -82,9 +83,20 @@ def main() -> None:
         ctl_rows.append(ctl)
 
         pert = ctl.copy()
-        for col in sensor_cols:                     # build_message와 동일 경로
-            pert[col] = [rep.perturb(chamber_id, col, float(v)) if pd.notna(v) else v
-                         for v in wafer[col]]
+        # build_message와 동일 경로 — recipe/step/C42 를 **행별로** 넘긴다 (2026-07-30).
+        #   perturb 의 노이즈 스케일이 (recipe, step, C42)별 std 로 바뀌었고, 키를 안 넘기면
+        #   노이즈가 **생략**된다(잘못된 스케일로 흔드느니 생략이 안전 — perturb docstring).
+        #   구 호출은 오프셋만 반영된 덤프를 만들어 실 발행값과 어긋난다.
+        _rec = wafer["C6"].tolist() if "C6" in wafer else [None] * len(wafer)
+        _st = wafer["C7"].tolist() if "C7" in wafer else [None] * len(wafer)
+        _w = wafer["C42"].tolist() if "C42" in wafer else [None] * len(wafer)
+        keys = [(str(r) if pd.notna(r) else None,
+                 int(t) if pd.notna(t) else None,
+                 int(x) if pd.notna(x) else None) for r, t, x in zip(_rec, _st, _w)]
+        for col in sensor_cols:
+            pert[col] = [rep.perturb(chamber_id, col, float(v),
+                                     recipe=k[0], step=k[1], c42=k[2]) if pd.notna(v) else v
+                         for v, k in zip(wafer[col], keys)]
         sim_rows.append(pert)
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -92,8 +104,9 @@ def main() -> None:
     ctl_df = pd.concat(ctl_rows, ignore_index=True)
     if "C65" in sim_df.columns:                     # 타겟 제외 (헌법 1-3 — 서빙 입력 정합)
         sim_df = sim_df.drop(columns=["C65"]); ctl_df = ctl_df.drop(columns=["C65"])
-    sim_df.to_csv(OUT_DIR / "ae_input_sim.csv", index=False)
-    ctl_df.to_csv(OUT_DIR / "ae_input_control.csv", index=False)
+    sfx = a.out_suffix
+    sim_df.to_csv(OUT_DIR / f"ae_input_sim{sfx}.csv", index=False)
+    ctl_df.to_csv(OUT_DIR / f"ae_input_control{sfx}.csv", index=False)
     print(f"[3/4] 저장: {OUT_DIR}")
     print(f"       ae_input_sim.csv     {len(sim_df):,}행 / wafer {sim_df['C64'].nunique()}장")
     print(f"       ae_input_control.csv {len(ctl_df):,}행 / wafer {ctl_df['C64'].nunique()}장")
