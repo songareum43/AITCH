@@ -107,6 +107,8 @@ ct:
   ct2_require_converged: true           # converged=False(미수렴 폴백) 생성 금지 — limit_corrections.settle_converged 조회 (D8)
   ct2_exclude_violation_wafers: true    # 소급 필터 (firm 한계 소급 재평가 — D6, scripts/ct2_assemble_trainset.py)
   ct2_backfill_hours: 24                # D10 근사 되감기 창 (requalified_at backward) — 실브로커 실측 후 조정
+  ct2_target_train_wafers: 2000         # 권장 표본 (VAL 400 — P98.5가 상위 6번째). 하한 도달=생성 가능/권장 도달=앵커 건전. A 스윕으로 확정
+  ct2_auto_deploy: false                # 전환 조항 스위치 — 게이트 3종+감시·롤백 실증(프로브 미탐 0건) 전 절대 true 금지
   ct2_retrain_cmd: null                 # A retrain 인터페이스 확정 후 등재 — null이면 오케스트레이터 IFACE_WAIT
                                         #   (예: "python -m src.agent_a_mlops.Autoencoder.ae_pipeline.retrain --data {data} --out {out}")
 

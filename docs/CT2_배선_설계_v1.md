@@ -17,6 +17,8 @@
 | D8 | converged 전달 | **DB 조회** — `limit_corrections.settle_converged`(§8-D, 패키지 AND) / False면 생성 금지·에스컬레이션 | B 추가 작업 0 (택ⓑ) |
 | D9 | 적재 구현 | 상주 적재기 대신 **Kafka `fdc.raw` 되감기** (offsets_for_times) — Phase2Signal의 A 전달 계약 신설 불요 | 도표의 "적재 개시"와 논리 동등. 조건: retention > 정착 소요 (config 항목) |
 | D10 | 창 경계 소스 | v1 = `requalified_at`(§8-C)에서 **backward `calc_window_n`장**(§8-D) 근사 + 연장분 forward | `settled_at`·`window_start`는 계약에 없음 — 정밀화(필드 추가)는 15~16차 결정 사항 |
+| D12 | 배포 자동화 | **2단계** — 현재는 사람 승인. 게이트 3종(정상 조용·**합성 프로브 채점**·임계 건전성) + 배포 후 감시·롤백 구현 + **시뮬 Scorecard 프로브 미탐 0건** 실증 시 `ct2_auto_deploy: true`로 승격. **미탐 1건 발생 시 사람 게이트 회귀** | A 통합 도표 채택 + 헌법 3-3② 전환 조항 (실운영엔 답안지가 없으므로 사전 게이트가 아니라 **사후 감시**가 잔여 위험을 갚는 구조) |
+| D13 | 표본 수 | **min 1,000(게이트) / target 2,000(권장)** 출발 — 확정은 **A 스윕**(n=500/1k/2k/3922 × 시드 3 · 앵커 CI·프로브 분리도·오경보율). 옵션: 하한 도달 시 ②scorer+calib 임시 갱신 → target 도달 시 ③정식 재학습(과도기 노출 8.7일→4.3일) | 적으면 앵커 요동(VAL 100 = 상위 1~2번째), 많으면 구 AE 오채점 노출 — 경험적 최적점 |
 | D11 | 개통 순서 | `ct2_auto_generate: false`로 머지 → dry-run(후보 감지 리포트만) → **AE 재보정(A, ~8/3) 착지 + 챔버 스코프 판단 후** true | 헌법 개정 승인 선행. 발표 전 = dry-run까지 |
 
 ## 2. 시퀀스 (A 개정판 도표 요지)
