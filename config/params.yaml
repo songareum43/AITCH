@@ -285,4 +285,8 @@ stack:
       cmd: "python -m src.orchestrator.incident_grouper"
     - name: c-agent
       cmd: "python -m src.agent_service.app.run"
-      enabled: false                   # AGENT_* env 준비 후 true (run_stack.ps1과 동일 보류)
+      # kafka = fdc.alert 실구독(그루퍼→Brief→agent_reports). 미설정 기본 replay 는
+      # 픽스처 30건 재생 후 종료라 대시보드에 아무것도 안 남는다 (2026-07-30 리허설 실측).
+      # OFFSET_RESET=latest — 새 그룹이 earliest 로 붙으면 토픽 맨 앞 백로그(수만 건 × ~16s)
+      # 부터 갈아 실시간 도달 불가. 데모 스택은 현재부터.
+      env: { AGENT_SOURCE_MODE: kafka, AGENT_KAFKA_OFFSET_RESET: latest }
