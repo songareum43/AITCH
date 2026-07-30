@@ -278,7 +278,7 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
           {evid && (
             <div className="evl">
               <div className="evh">
-                <span>증거 · 위반 {evid.violations.length}건 / 알람 {evid.alarms}건</span>
+                <span>증거 · 알람 {evid.alarms}건 · 센서 {evid.sensors.length}종</span>
                 {evid.brief_version != null && <span>· Brief v{evid.brief_version}</span>}
                 {evid.since_brief.stale && (
                   <span className="stale">
@@ -300,15 +300,17 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
                   <span className="sid">{v.sensor ?? "—"}</span>
                   <span className="rid num">{v.rule_id ?? "—"}</span>
                   <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {v.description ?? "—"}
+                    {/* description 이 "N1: ..." 로 시작하면 접두를 뗀다 — 왼쪽 rid 배지와 중복 */}
+                    {(v.description ?? "—").replace(new RegExp(`^${v.rule_id ?? ""}:\\s*`), "")}
                   </span>
                   {v.current_value != null &&
                     <span className="num" style={{ color: "var(--faint)" }}>{Number(v.current_value).toFixed(1)}</span>}
                 </div>
               ))}
-              {evid.violations.length > 6 && (
+              {(evid.violations.length > 6 || evid.violations_truncated) && (
                 <div className="evrow" style={{ color: "var(--faint)" }}>
-                  … 외 {evid.violations.length - 6}건 (S3 에서 전체 확인)
+                  … 외 {Math.max(0, evid.violations.length - 6)}건
+                  {evid.violations_truncated && " +"} (S3 에서 전체 확인)
                 </div>
               )}
             </div>

@@ -823,6 +823,11 @@ def dispositions_pending(chamber: str | None = None, n: int = 50) -> dict:
 # **화면이 조회 시점에** 여기서 읽는다. 그래야 Brief 를 다시 만들지 않고도 엔지니어가
 # 항상 현재 데이터를 본다 — LLM 21회 → 1회의 근거.
 # ---------------------------------------------------------------------------
+#: 증거 목록 상한 — 화면은 상위 6건만 그리지만, 신규분이 뒤로 밀리지 않게 여유를 둔다.
+#: **집계에는 쓰지 않는다** (그게 2026-07-31 버그의 원인이었다).
+EVIDENCE_LIST_MAX = 60
+
+
 def _evidence_of(conn, incident_id: str) -> dict:
     """Incident 증거층 1건 — 위반 집계 + Brief 생성 이후 신규분 (배지 소스).
 
@@ -833,63 +838,84 @@ def _evidence_of(conn, incident_id: str) -> dict:
     +N건 · 신규 센서" 다 — 화면이 낡음을 **드러내고** 사람이 [재분석] 을 당기게 하는 장치이지,
     시스템이 pending 을 몰래 갱신하는 게 아니다(감사 정합).
     """
+    # ⚠️ 집계와 목록을 **다른 쿼리**로 나눈다 (2026-07-31 실측 버그 수정).
+    #   목록에 LIMIT 을 걸고 그 결과로 집계까지 하면, 최신순으로 잘린 창이 전부 Brief
+    #   이후 것이라 "알람 200건 · 생성 이후 +200건 · 신규 센서 16개"처럼 **본 것 전부**가
+    #   신규로 잡힌다. 집계는 항상 Incident 전체를, 목록만 상한을 둔다.
     with conn.cursor() as cur:
-        cur.execute(
-            """SELECT ia.alert_id, ia.severity, ia.context_score, ia.alert_ts,
-                      ia.suspect_start, ia.suspect_end, ia.raw,
-                      (b.created_at IS NOT NULL AND ia.created_at > b.created_at) AS is_new
-                 FROM incident_alerts ia
-                 LEFT JOIN LATERAL (SELECT ar.created_at FROM agent_reports ar
-                                     WHERE ar.incident_id = ia.incident_id
-                                       AND ar.report_id LIKE 'SUP-%%'
-                                     ORDER BY ar.id DESC LIMIT 1) b ON TRUE
-                WHERE ia.incident_id = %s
-                ORDER BY ia.alert_ts DESC
-                LIMIT 200""", (incident_id,))
-        rows = _rows_as_dicts(cur)
         cur.execute(
             """SELECT COALESCE(brief_version, 1), needs_reanalysis, created_at
                  FROM agent_reports WHERE incident_id = %s AND report_id LIKE 'SUP-%%'
                 ORDER BY id DESC LIMIT 1""", (incident_id,))
         b = cur.fetchone()
+        brief_at = b[2] if b else None
+
+        # ① 알람 집계 — 전체
+        cur.execute(
+            """SELECT count(*) AS n_all,
+                      count(*) FILTER (WHERE %s::timestamptz IS NOT NULL
+                                         AND ia.created_at > %s::timestamptz) AS n_new
+                 FROM incident_alerts ia WHERE ia.incident_id = %s""",
+            (brief_at, brief_at, incident_id))
+        n_all, n_new = cur.fetchone()
+
+        # ② 센서 집합 — 전체 (jsonb 전개). old/new 를 갈라야 "처음 등장한 센서"가 나온다
+        cur.execute(
+            """SELECT DISTINCT v->>'sensor' AS sensor,
+                      (%s::timestamptz IS NOT NULL AND ia.created_at > %s::timestamptz) AS is_new
+                 FROM incident_alerts ia,
+                      LATERAL jsonb_array_elements(COALESCE(ia.raw->'violations', '[]'::jsonb)) v
+                WHERE ia.incident_id = %s AND v->>'sensor' IS NOT NULL""",
+            (brief_at, brief_at, incident_id))
+        sensors_all: set[str] = set()
+        sensors_new: set[str] = set()
+        sensors_old: set[str] = set()
+        for sid, is_new in cur.fetchall():
+            sensors_all.add(sid)
+            (sensors_new if is_new else sensors_old).add(sid)
+
+        # ③ 목록 — 화면 표시분만 (신규 우선, 그다음 최신순)
+        cur.execute(
+            """SELECT ia.alert_id, ia.severity, ia.context_score, ia.alert_ts,
+                      ia.suspect_start, ia.suspect_end, ia.raw,
+                      (%s::timestamptz IS NOT NULL AND ia.created_at > %s::timestamptz) AS is_new
+                 FROM incident_alerts ia
+                WHERE ia.incident_id = %s
+                ORDER BY is_new DESC, ia.alert_ts DESC
+                LIMIT %s""", (brief_at, brief_at, incident_id, EVIDENCE_LIST_MAX))
+        rows = _rows_as_dicts(cur)
+
     violations: list[dict] = []
-    sensors_all: set[str] = set()
-    sensors_new: set[str] = set()
-    sensors_old: set[str] = set()
     for r in rows:
         raw = r.get("raw") or {}
         for v in (raw.get("violations") or []):
             if not isinstance(v, dict):
                 continue                              # 계약 밖 형태는 조용히 건너뛴다 (6-2)
             sid = v.get("sensor")
-            if sid:
-                sid = str(sid)
-                sensors_all.add(sid)
-                (sensors_new if r.get("is_new") else sensors_old).add(sid)
             violations.append({
                 "alert_id": r.get("alert_id"), "alert_ts": r.get("alert_ts"),
-                "sensor": sid, "rule_id": v.get("rule_id"),
+                "sensor": str(sid) if sid else None, "rule_id": v.get("rule_id"),
                 "severity": v.get("severity") or r.get("severity"),
                 "description": v.get("description"),
                 "current_value": v.get("current_value"),
                 "limit_version": v.get("limit_version"),
                 "is_new": bool(r.get("is_new")),
             })
-    n_new = sum(1 for r in rows if r.get("is_new"))
     return {
         "incident_id": incident_id,
-        "alarms": len(rows),
-        "violations": violations[:200],
+        "alarms": int(n_all or 0),                    # 전체 (목록 상한과 무관)
+        "violations": violations[:EVIDENCE_LIST_MAX],
+        "violations_truncated": int(n_all or 0) > len(rows),
         "sensors": sorted(sensors_all),
-        # 배지 — 생성 이후 늘어난 것. new_sensors 는 "이번에 처음 등장한" 센서만 (기존분 제외).
+        # 배지 — new_sensors 는 "Brief 이후 **처음** 등장한" 센서만 (기존 등장분 제외).
         "since_brief": {
-            "alarms": n_new,
+            "alarms": int(n_new or 0),
             "new_sensors": sorted(sensors_new - sensors_old),
-            "stale": n_new > 0,
+            "stale": int(n_new or 0) > 0,
         },
         "brief_version": (b[0] if b else None),
         "needs_reanalysis": bool(b[1]) if b else False,
-        "brief_created_at": (b[2] if b else None),
+        "brief_created_at": brief_at,
     }
 
 

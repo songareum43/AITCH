@@ -101,6 +101,7 @@ export interface IncidentEvidence {
   incident_id: string;
   alarms: number;
   violations: EvidenceViolation[];
+  violations_truncated: boolean;   // 목록만 상한 — 집계(alarms)는 전체다
   sensors: string[];
   since_brief: { alarms: number; new_sensors: string[]; stale: boolean };
   brief_version: number | null;
