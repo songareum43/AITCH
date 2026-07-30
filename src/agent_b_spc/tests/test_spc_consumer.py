@@ -2034,3 +2034,73 @@ def test_c_early_settle_converged_integration():
     assert c._converged.get("SIM_CH_1") is True                     # σ 수렴 조기 정착
     assert 0 < c._settled_at["SIM_CH_1"] < 1000                     # boundary(1000) 전 조기
     assert c._settled_cutoff("SIM_CH_1") == c._settled_at["SIM_CH_1"]  # 버퍼 컷오프=조기 시점
+
+
+# ── B6-3-f: pm_log 배선 (ts 전달 · poll 루프 flush) ──────────────────
+
+class _FakePmWriter:
+    """PmLogWriter 미러 — flush_pending 호출 횟수·예외 주입."""
+
+    def __init__(self, boom=False):
+        self.flushes = 0
+        self.boom = boom
+        self.pending: list = []
+
+    def flush_pending(self):
+        self.flushes += 1
+        if self.boom:
+            raise OSError("디스크 실패 시뮬")
+        return 0
+
+
+def test_poll_loop_flushes_pm_log_pending():
+    """★리뷰 M1 — poll마다 pm_log 보류분 회수. append(=다음 요란 PM, 3~4개월)만으론 재시도 없음."""
+    w = _FakePmWriter()
+    c, _ = _make([], pm_log_writer=w)
+    c.run()
+    assert w.flushes >= 1                        # 루프가 상시 호출
+
+
+def test_pm_log_flush_failure_does_not_kill_loop():
+    """flush 예외가 컨슈머 루프를 죽이지 않는다 (6-2 — pm_log는 안전 경로 아님)."""
+    w = _FakePmWriter(boom=True)
+    c, fake = _make([], pm_log_writer=w)
+    c.run()                                      # 예외 전파 없이 정상 종료
+    assert w.flushes >= 1 and fake.closed
+
+
+def test_pm_log_writer_absent_is_noop():
+    """미주입(기본 None) → _flush_pm_log no-op (기존 조립 경로 무회귀)."""
+    c, _ = _make([])
+    assert c.pm_log_writer is None
+    c._flush_pm_log()                            # 예외 없음
+
+
+def test_drive_provisional_passes_wafer_timestamp():
+    """★PM 개방 시각(wafer timestamp)이 on_pm으로 전달된다 (B6-3-f D2)."""
+    seen = []
+
+    class _Prov:
+        def on_pm(self, chamber, pm_count, ts=None):
+            seen.append((chamber, pm_count, ts))
+
+        def on_wafer(self, *a, **kw):
+            return None
+
+        def get_phase(self, chamber):
+            from src.agent_b_spc.provisional_mode import Phase
+            return Phase.PHASE_0
+
+    c, _ = _make([], provisional=_Prov(), establish_cfg=_ecfg(1000, 10, 2))
+    c._drive_provisional("SIM_CH_4", "W0", 1, [], ts="2026-07-28T05:12:33+00:00")  # 베이스라인
+    c._drive_provisional("SIM_CH_4", "W1", 2, [], ts="2026-07-28T06:00:00+00:00")  # PM↑
+    assert seen == [("SIM_CH_4", 2, "2026-07-28T06:00:00+00:00")]
+
+
+def test_process_wafer_forwards_timestamp_to_drive():
+    """_process_wafer가 rows[-1]['timestamp']를 넘긴다 (배선 회귀 방지)."""
+    got = {}
+    c, _ = _make([])
+    c._drive_provisional = lambda ch, wid, pmc, pts, ts=None: got.update(ts=ts)
+    c._process_wafer([_row(timestamp="2026-07-28T05:12:33.000Z")])
+    assert got["ts"] == "2026-07-28T05:12:33.000Z"

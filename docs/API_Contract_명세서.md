@@ -1,6 +1,6 @@
 # 능동형 제조 AI 플랫폼 v4 — 시스템 간 데이터 통신 규약 (API & Event Contract)
 
-**버전**: v4.5 (Recipe R2R 부활 + Model R2R + Cycle 기반 CT — 2026-07-06 개정) / **v4.6 초안 (2026-07-10 확장)**: ① `fdc.actual`(실측 C65 지연 피드백) 신설 ② `QualVerdictConfirmed` 이벤트(§8-B — 레짐 스위치 단일 소스) ③ CorrectionApplied recipe형 예시(§6) ④ §0 C54·C56 Window 정정 — **소비자 A·B 리뷰 대기 (7/15, 헌법 2-2)** + §0은 C 확인 1건 / **v4.6-b (2026-07-22)**: ⑤ **§8-C `ChamberRequalified` 스키마 신설** + §0 B 구독 필터 갱신 + §8-B quals 복구 갭 각주 (B6-3-c 요청 — 소비자 = 요청자 B라 리뷰 충족)
+**버전**: v4.5 (Recipe R2R 부활 + Model R2R + Cycle 기반 CT — 2026-07-06 개정) / **v4.6 초안 (2026-07-10 확장)**: ① `fdc.actual`(실측 C65 지연 피드백) 신설 ② `QualVerdictConfirmed` 이벤트(§8-B — 레짐 스위치 단일 소스) ③ CorrectionApplied recipe형 예시(§6) ④ §0 C54·C56 Window 정정 — **소비자 A·B 리뷰 대기 (7/15, 헌법 2-2)** + §0은 C 확인 1건 / **v4.6-b (2026-07-22)**: ⑤ **§8-C `ChamberRequalified` 스키마 신설** + §0 B 구독 필터 갱신 + §8-B quals 복구 갭 각주 (B6-3-c 요청 — 소비자 = 요청자 B라 리뷰 충족) / **v4.6-c (2026-07-28)**: ⑥ **§8-B-1 `pm_log.json` 기입 계약 신설** (B6-3-f — 작성자 = B 1곳·A 읽기 전용, 스키마·naive UTC 시간축·멱등 키). **소비자 A 리뷰 승인 필요**(헌법 2-2) + PM 승인(docs/ 소유권)
 **목적**: 팀원 A, B, C가 서로의 코드 완성을 기다리지 않고, 이 문서의 JSON 포맷만 믿고 즉시 병렬 개발을 시작할 수 있도록 한다.
 **v4.2 → v4.4 주요 변경**: ① `fdc.r2r` → **`fdc.correction`** (Recipe 보정 폐기 → 실력치 재설정), ② `fdc.raw`에 **`is_qual`** 필드 추가, ③ prediction에 **`spc_flags`** 독립 채널 추가, ④ **`incident_id`** 도입 (승인은 Incident당 1건), ⑤ 컬럼 의미를 데이터 사전 v3 기준으로 정정 (C11=Vdc 등), ⑥ chamber_id는 **시뮬레이터가 부여하는 가상 챔버**(SIM_CH_1~4 — *2026-07-20 6→4 정정, 장비 1대=4PM 멘토 확정·시뮬 스펙 v1.3*).
 **v4.4 → v4.5 변경**: ⑦ `fdc.correction`에 **`correction_type`**(limit/recipe) 추가 — recipe면 **시뮬레이터가 구독해 setpoint 반영**, ⑧ Agent 리포트 옵션 3종(Recipe/실력치/정비) + Supervisor 4지선다, ⑨ CT① 트리거 = ~~PM Cycle 종료~~ **일간 슬라이딩·창 365일 (2026-07-22 재확정, 멘토 7/21 — CT① 캐던스는 계약 필드가 아닌 A 내부 동작)**, Model R2R(bias)은 ct_type='ct0_bias'로 기록, ⑩ C33 = **RF time**(리셋=PM).
@@ -70,7 +70,7 @@ fdc.actual        ← 시뮬레이터 발행 (label_delay 경과 후) · A, A-si
 ### Consumer Group 규칙 (4인 체제)
 
 ```
-팀원 A: consumer-group-prediction   → fdc.raw + fdc.actual(v4.6 초안 — Model R2R·CT 채점용) + fdc.agent(QualVerdictConfirmed만 — is_post_loud_pm·bias 리셋, v4.6)
+팀원 A: consumer-group-prediction   → fdc.raw + fdc.actual(v4.6 초안 — Model R2R·CT 채점용) + fdc.agent(QualVerdictConfirmed만 — is_post_loud_pm·bias 리셋, v4.6. ※pm_log.json 기입은 B 단독 — A는 읽기 전용, §8-B-1)
 팀원 A(sink): consumer-group-db-sink → fdc.prediction + fdc.actual — wafer_predictions UPSERT 적재 (모델 consumer 와 분리 프로세스, DB 장애 격리 — #37 등재, 2026-07-23)
 팀원 B: consumer-group-spc          → fdc.raw + fdc.prediction + fdc.correction(limit만 처리) + fdc.agent(QualVerdictConfirmed + ChamberRequalified — 가한계 Phase 전환 / verify 30장 경계·Y-임계 1회 write. §8-C, 2026-07-22 추가)
 시뮬레이터: consumer-group-simulator → fdc.correction(recipe만 처리 — 승인된 튜닝을 챔버 setpoint에 반영, v4.5)
@@ -393,6 +393,38 @@ S7 판정(조용/요란)이 엔지니어 승인으로 확정되는 순간, 승�
 - 필터 관례: `fdc.agent`의 타 메시지(Brief)는 `event_type`으로 skip — `fdc.correction`의 type 필터와 동일 패턴
 - **부트스트랩·재시작 복구 = `quals` 테이블 조회** (이벤트 유실 대비 멱등 — 헌법 6-2). 신규 토픽·기존 필드 변경 없음(추가만 — 하위 호환)
   - ⚠ **갭 인정 (2026-07-22, B 지적)**: 현 `quals`는 판정 후보(PASS/FAIL)만 보유 — **확정 verdict의 영속 소스가 없음**. P6-1에서 `quals`에 `confirmed_verdict`·`confirmed_at`·`approved_by` 컬럼 추가(ALTER — 헌법 3-2 허용, PM 소유)로 복구 원칙을 실체화한다. 그 전까지 verdict의 유일 소스 = 본 이벤트.
+
+#### 8-B-1. B 소비 효과 — `pm_log.json` 기입 *(B6-3-f 신설 2026-07-28 — 소비자 A 리뷰 필요, 헌법 2-2)*
+
+`verdict="loud"` 수리(Phase 0→1 전이)와 **동시에**, B는 `pm_log.json`에 요란 PM 1건을 append 한다. Kafka 토픽은 아니나 **A(lean-85)가 읽는 인터페이스**이므로 계약으로 고정한다.
+
+- **작성자 = B(`spc_consumer`) 1곳. A는 읽기 전용.** A도 본 이벤트를 구독하지만(§0) **pm_log를 쓰지 않는다** — 두 주체가 쓰면 이중 기입이 된다.
+  - 근거: 본 이벤트에는 `confirmed_at`(승인 시각)만 있고 **PM 개방 시각이 없다.** 개방 시각(= `pm_count`↑를 감지한 wafer의 `timestamp`)은 B 컨슈머만 관측하며, `days_since_last_pm`의 기준점은 승인 시각이 아니라 **물리 PM 시점**이 정본이다.
+- **정본 경로 = 리포 루트 `pm_log.json`** (`config/params.yaml` → `pm_log.path`). `lean85/pm_log.json` 사본이 생기면 A `find_file`이 루트보다 먼저 집어 **split-brain** → B는 기동 시 경고한다.
+- **엔트리 스키마** — A 파서(`_parse_pm_entries`)는 `date`·`type`만 읽고 여분 키는 무시하므로 추적 필드 추가는 하위호환:
+
+```json
+{"date": "2026-07-28 05:12:33", "type": "major", "verdict": "loud",
+ "chamber_id": "SIM_CH_4", "pm_count": 2,
+ "written_by": "spc_consumer", "written_at": "2026-07-28 05:20:01"}
+```
+
+- **`date` = naive UTC `"%Y-%m-%d %H:%M:%S"` — tz 접미사 금지.** A 트레이스 축(`rows_to_trace`가 수신 timestamp를 naive로 변환)과 같은 축이어야 하고, tz-aware가 섞이면 파서의 `sorted`에서 aware/naive 비교 **TypeError → A 추론 전체 다운**.
+  - 값 우선순위 = PM 개방 시각 → `confirmed_at` → 기입 시각. **현 배선은 개방 시각만 전달**하므로(코어에 이벤트 메타 미주입 — 결합 최소화) 실효 fallback은 **기입 시각**이다. 어느 쪽을 썼는지는 엔트리 `date_source`(`pm_detected_at`/`confirmed_at`/`written_at_fallback`)에 남는다 — A가 fallback 엔트리를 식별할 수 있다.
+  - ⚠ **축 정합의 조건**: A `_parse_ts`는 tz를 UTC 변환 없이 버리고 B는 UTC 변환 후 버린다. 발행측(`fdc.raw.timestamp`)이 **UTC(+00:00)인 현재만 일치**한다 — 로컬 offset 발행으로 바뀌면 두 축이 어긋난다. 또한 A가 `LEAN85_TIME_SOURCE=src_ts`(원본 2018 축)로 뜨면 B가 기록하는 wall-clock PM은 미래가 되어 `searchsorted`에서 탈락한다(피처 미갱신). 두 조건 모두 **A 후속 정리 대상**.
+- **`type`은 `"major"` 고정**(요란↔대PM 기존 규약), 판정 의미는 `verdict`가 운반. **요란만 기입**한다 — 조용(quiet)은 레짐 전환이 아니므로 기입하지 않는다(`parse_pm_log` docstring 규약). writer도 loud가 아니면 거부한다.
+- **멱등 키 = `(chamber_id, pm_count, date)`** — 재전달 시 skip. `date`를 포함하는 이유: 시뮬레이터 `pm_count`는 프로세스마다 0에서 재시작하는데 pm_log는 실행 간 누적되므로, `(chamber, pm_count)`만으로는 **2회차 실행의 진짜 새 요란 PM이 영구 미기입**된다. 방어 대상인 재전달은 같은 개방 시각을 실어오므로 방어력은 유지.
+- 쓰기는 tmp+`os.replace` 원자 교체(A가 mtime+size 캐시로 읽는 중 부분 쓰기 노출 금지). 손상 파일은 **덮어쓰지 않는다**(이력 보존).
+- **유실 방지**: 실패한 엔트리는 경로를 가리지 않고(원자 교체 실패·손상/읽기 실패 **모두**) 보관되며, B 컨슈머 poll 루프가 **상시 재시도**한다 — 손상 파일을 수동 복구하면 보관분이 그때 살아난다. 코어는 phase 가드로 재호출되지 않고 다음 요란 PM은 대PM 주기(3~4개월) 뒤라, 보관·상시 재시도가 없으면 그 PM은 A에 **영구 미반영**된다.
+  - 백그라운드 재시도는 **단발·무대기 + 쿨다운(30s)**, 새 PM 기입은 **전력 재시도**(5회·≈1s)로 예산을 분리한다. 지속 잠금 시 재시도 비용이 `fdc.raw` 소비 지연으로 전이되지 않게 하기 위함.
+- **작성자 = B 1곳 + 프로세스 1개.** `os.replace`는 독자 원자성만 보장하고 load→append→write에 락이 없어, `spc_consumer`가 동시에 2개 뜨면 **lost update**가 난다. 스케일아웃 시에는 기입 담당 인스턴스를 1개로 고정할 것.
+- **파일 보존**: `pm_log.json`은 git 추적 파일이라 런타임 append가 워킹트리를 더럽히고 브랜치 전환·`git checkout`으로 운영 이력이 날아갈 수 있다. 데모·리허설 전후 백업 권장(장기 운영 시 DB 이관 검토 — 후속).
+- **소비 효과(A)**: 기입 즉시 `parse_pm_log` 캐시가 무효화되어 **다음 wafer부터** `days_since_last_pm`·`high_regime_days`·`dslp_x_hour`에 반영되고, `should_retrain`이 신규 date를 **이벤트 재학습 트리거**로 인식한다(lean85 README §4).
+  - 단서 ①: `is_high_regime`은 one-way 플래그인데 루트 pm_log에 이미 2018 엔트리가 있어 **현 wafer는 이미 1** — 신규 기입으로 바뀌는 값은 나머지 3종이다. ② `should_retrain`은 `str(date())` **날짜 단위** 비교라, 압축시간 데모에서 같은 날 2번째 이후 요란 PM은 트리거되지 않는다.
+- **알려진 한계 — 다챔버 시맨틱 불일치** *(A 조건부 승인 조건 ①, 2026-07-28 명문화)*: `_meta_features`는 현재 **챔버 무관 전역 PM**으로 계산한다 → **한 챔버의 요란 PM이 전 챔버 wafer에 반영된다**(기존 모델링 단순화). `chamber_id`는 기입하되 **챔버별 필터는 A 후속 과제 — 상세·전제·재검증 조건은 `docs/adr/ADR-0001-chamber-scoped-pm-log.md`**. 구현 = `src/agent_b_spc/pm_log_writer.py`. 파급 2종:
+  - **피처 오차**: `is_high_regime`·`days_since_last_pm`은 gain 1·2위(합 77%) 피처다. CH4 요란이 CH1~3 wafer의 레짐 피처까지 뒤집으면 **생산의 3/4에 계통 오차**가 들어간다.
+  - **재학습 파급**: `should_retrain`은 신규 PM 날짜를 이벤트 트리거로 쓰므로(`lean85_pipeline` :445-448 — pm_log에 챔버 축이 없다) **한 챔버의 PM이 전 챔버 모델 재학습을 유발**한다. 현 캐던스가 일간 슬라이딩(`retrain_days: 1`)이라 정기 트리거와 겹쳐 실효 피해는 작지만, 캐던스가 길어지면 드러난다.
+  - 단기 유지 근거(A): 현 동결 모델은 **PM이 전역이던 데이터로 학습**됐다 → 서빙만 챔버별로 바꾸면 train/serve skew. 학습·서빙 **동시 전환 + 동결 벤치(시간축 pooled RMSE 99.84 ± 0.5) 재검증**이 전제라 본 PR 범위 밖.
 
 ### 8-C. ChamberRequalified 이벤트 — 재인증 완료 경계 *(2026-07-22 신설 — B6-3-c 요청·PM 확정. §8-A 말미 "→ ChamberRequalified"의 스키마 구체화)*
 
