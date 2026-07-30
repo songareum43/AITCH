@@ -79,9 +79,32 @@ class ChamberReplicator:
             g2 = stats.groupby(["C7", "C42"], sort=False)[list(self._std)].std()
             self._std_sw = {(int(st), int(w), c): float(v) for (st, w), row in g2.iterrows()
                             for c, v in row.items() if pd.notna(v) and v > 0}
+        # ── 주입 σ 자 (2026-07-31 재교정) ─────────────────────────────────────
+        # B 의 관리선 σ = **replay 구간(seg1)의 wafer 평균 std** 임이 실측으로 확인됐다:
+        #   C11 seg1 wafer-mean 35.96 vs B 35.619 (1.01배) · C17 2.359 vs 2.054 (1.15배)
+        # 노이즈용 _std_rsw(전체·row 단위)를 주입에 쓰면 두 축이 다 어긋난다 —
+        #   ⓐ 전체에는 리셋 전 레짐이 섞여 std 가 부풀고 (C17 41.7 vs 4.9)
+        #   ⓑ row std 는 wafer 내부 변동이라 wafer 간 변동(관리선 자)과 다르다
+        # 실측 사고: 스톰 4σ 지정 → 화면 81.8σ (C17, B σ 대비 20배 자).
+        # 주입만 이 자를 쓴다. 노이즈는 row 단위가 맞으므로 _std_rsw 유지.
+        self._std_inject: dict[tuple, float] = {}            # (recipe, step, c42, col)
+        self._std_inject_sw: dict[tuple, float] = {}         # (step, c42, col) 폴백
+        if {"C6", "C7", "C42", "C64"} <= set(df.columns):
+            cols = [c for c in self._std if c in df.columns]
+            wm = df.groupby(["C6", "C7", "C42", "C64"], sort=False)[cols].mean()
+            g1 = wm.groupby(level=[0, 1, 2]).std()
+            self._std_inject = {(str(r), int(st), int(w), c): float(v)
+                                for (r, st, w), row in g1.iterrows()
+                                for c, v in row.items() if pd.notna(v) and v > 0}
+            g2 = wm.groupby(level=[1, 2]).std()
+            self._std_inject_sw = {(int(st), int(w), c): float(v)
+                                   for (st, w), row in g2.iterrows()
+                                   for c, v in row.items() if pd.notna(v) and v > 0}
+
         log.info(f"챔버 {chamber_count}대 오프셋 생성 (±{offset_sigma}σ, seed={seed}, "
                  f"stats={'전체' if stats_df is not None else 'replay'}) · "
-                 f"노이즈 std (recipe,step,C42)별 {len(self._std_rsw):,}키")
+                 f"노이즈 std (recipe,step,C42)별 {len(self._std_rsw):,}키 · "
+                 f"주입 std (replay wafer-mean) {len(self._std_inject):,}키")
 
         # wafer 경계 인덱스 (df = replay 소스, 원본 순서 보존)
         self._wafer_groups = [g for _, g in df.groupby("C64", sort=False)]
@@ -107,14 +130,15 @@ class ChamberReplicator:
         return out
 
     def local_std(self, col: str, recipe=None, step=None, c42=None):
-        """(recipe,step,C42) 구간 std — **주입 σ 해석용** (2026-07-31, 노이즈와 동일 원리).
+        """주입 σ 해석용 std — **B 관리선과 같은 자** (replay 구간 wafer 평균 std).
 
-        시나리오 magnitude_sigma 를 전역 std 로 해석하면 관리선(정착 노이즈) 자로는
-        15~155σ 가 된다 (실측: 스톰 4σ 지정 → S1 155.8σ 표기 — 현업 비현실).
-        우선순위 (recipe,step,C42) → (step,C42) → None(주입 생략) — perturb 노이즈와 동일.
+        시나리오의 `magnitude_sigma` 가 화면·B 판정에서 문자 그대로 N σ 로 읽히려면
+        관리선 산출식과 같은 자를 써야 한다. B 실측 대조로 확정: seg1(replay) 구간의
+        wafer 평균 std (C11 35.96 vs B 35.619 · C17 2.359 vs 2.054).
+        우선순위 (recipe,step,C42) → (step,C42) → None(주입 생략 — 전역으로 떨어지지 않는다).
         """
-        return (self._std_rsw.get((recipe, step, c42, col))
-                or self._std_sw.get((step, c42, col)))
+        return (self._std_inject.get((recipe, step, c42, col))
+                or self._std_inject_sw.get((step, c42, col)))
 
     # PM 리셋 판정: C33이 직전 대비 이 비율 미만으로 떨어져야 리셋으로 인정
     # (±1 수준의 자연 요동을 리셋으로 오인하지 않기 위함 — 진짜 리셋은 예: 39 → 1)
