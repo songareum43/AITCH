@@ -218,6 +218,13 @@ stack:
       # new_console: true              # TSR-0001 — torch가 파이프 자식에서 WDAC에 막히면 해제
     - name: grouper
       cmd: "python -m src.orchestrator.incident_grouper"
+    - name: mock-alert
+      cmd: "python -m src.simulator.mock_alert_publisher --mode mix --interval 8"
+      # ⚠️ B4-1(feat/common-contextscore) 머지 전까지 **유일한 fdc.alert 발행자**.
+      #   b-spc(D0-2)는 위반을 만들기만 하고 발행하지 않는다(헌법 1-2 — 발행권은 B4-1).
+      #   실측(2026-07-30 리허설): 이게 없으면 grouper가 구독만 하고 Incident/승인이 0건.
+      #   [컷오버] B4-1 머지 + publish_enabled: true 시점에 **반드시 enabled: false**
+      #   (이중 발행 — 합의안 B4-1 주석과 동일 규약).
     - name: c-agent
       cmd: "python -m src.agent_service.app.run"
       enabled: false                   # AGENT_* env 준비 후 true (run_stack.ps1과 동일 보류)
