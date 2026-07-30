@@ -11,7 +11,8 @@ per-wafer FDC trace → ae_score(0~1) · ae_drift_score · ae_top_channels.
   calibration   ae_raw → ae_score (ECDF 앵커)
   drift         ae_drift_score (EWMA, per-chamber)
   io_bundle     아티팩트 번들 저장/로드·무결성 해시
-  retrain       CT② 전체 재학습 파이프라인 (CLI)
+  retrain       CT② 전체 재학습 파이프라인 + 입력 스키마 어댑터 (CLI)
+  validate_bundle  CT² 자동 검증 게이트 — 항목·임계 단일 소스 (CLI, 헌법 3-3 ③ ⓑ)
   infer         추론·스코어링 + build-scorer (CLI)
 """
 __version__ = "1.0.0"
