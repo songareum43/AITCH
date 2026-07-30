@@ -141,6 +141,7 @@ def _stub_tuning_api(alert: AlertModel) -> dict[str, Any] | None:
     if v is None:
         return None
     current = v.current_value
+    # 100.0 = %→비율 환산, 4 = 표시 자리수. 둘 다 단위·포맷이라 매직 넘버가 아니다(params 대상 아님).
     proposed = round(current * (1 + _STUB_TUNING_DELTA_PCT / 100.0), 4)
     return {
         "parameter_id": v.sensor,  # 조정 손잡이 후보 — knob_map(1-2) 통과 여부는 LLM 이 규칙4로 판정

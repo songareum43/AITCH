@@ -19,7 +19,8 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from pydantic import ValidationError  # noqa: E402
 
-from agent_service.app.schemas.alert import AlertModel  # noqa: E402
+from agent_service.app.config import load_settings  # noqa: E402
+from agent_service.app.schemas.alert import CONTRACT_AGENT_GATE_MIN, AlertModel  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "alerts"
 ALL = sorted(FIXTURES.glob("*.json"))
@@ -64,6 +65,23 @@ def test_gate_at_31_is_open() -> None:
     a = AlertModel.model_validate(_load("02_baseline_aging_gate_edge.json"))
     assert a.context_score == 31
     assert a.agent_gate_open is True  # 경계값 포함(>=31)
+
+
+def test_gate_min_matches_params() -> None:
+    """계약 명문값과 params 운영값이 갈라지지 않는지 (PM 후속 요청 #69, 2026-07-30).
+
+    `CONTRACT_AGENT_GATE_MIN`(schemas/alert.py)과 `spc.context_score_agent_min`(params)은
+    **의도적으로 두 곳에 둔다** — 스키마 계층이 config 를 임포트하면 계약 모델이 런타임 설정에
+    묶이기 때문이다(alert.py docstring). 소스를 합치지 않는 대신 **일치만 여기서 지킨다.**
+
+    ⚠️ 이 테스트가 깨지면 둘 중 하나만 고친 것이다. 운영 판정은 `pipeline.gate_open` 이
+    params 로 하므로 **params 가 정본**이고, 상수를 그 값에 맞춰야 한다.
+
+    ※ `agent.fast_slow_cutoff` 도 현재 31 이지만 **여기서 함께 단언하지 않는다** — 그쪽 31 은
+       "분기 비활성"(가동 건 전부 slow)이라는 별개 의미이고, fast/slow 분기를 켜면 의도적으로
+       달라진다(params D4-보조 주석).
+    """
+    assert CONTRACT_AGENT_GATE_MIN == int(load_settings().require("spc.context_score_agent_min"))
 
 
 # --- 파생 헬퍼 ----------------------------------------------------------------

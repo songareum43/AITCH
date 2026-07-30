@@ -51,6 +51,28 @@ def _load_knob_map() -> list[dict] | None:
         return None
 
 
+def _evidence_top_k() -> int:
+    """근거 검색 상한 — params `agent.rag_top_k`(D1).
+
+    **왜 3인가** (2026-07-30 D1 을 5→3 으로 현행화하며 정리):
+      ⓐ 프롬프트 예산 — 가변분(cases·kb_hits·logs) 한도 ≈3,600 토큰이고 top_k 가 그 손잡이다.
+         recipe 는 여유가 거의 0이라 늘리면 400(예산 초과)이 재발한다 (사고 3건 이력).
+      ⓑ Brief 근거가 계약상 3층 고정(`EvidenceBrief.evidence` min/max_length=3)이라 3건이면 닿는다.
+
+    구 D1 값 `5 (필터 후)` 는 D2 `similarity_min` 필터를 전제했는데, 그 필터가 **코드 미사용**이다
+    — 검색이 hybrid RRF 융합이라 융합 점수가 cosine 이 아니고, RRF 최댓값이 `2/(k+1)` 이라
+    어떤 k 에서도 0.7 을 넘지 못한다(걸면 근거가 전멸한다). 전제가 없어 "5 검색 → 3 선별"이
+    성립하지 않으므로 실동작(3)에 맞춰 문서를 현행화했다.
+    필터 복원 + top_k 5 실험은 D18 재검토 항목이다.
+
+    `require` 이므로 키가 없으면 명시적 에러 — 조용한 기본값 금지(6-1). 시그니처를 바꾸지 않고
+    함수 안에서 읽는 이유: 호출부(`handle_alert*`)와 그 소스 형태를 고정하는 테스트가 있다.
+    """
+    from .config import load_settings
+
+    return int(load_settings().require("agent.rag_top_k"))
+
+
 def _search_recipe_evidence(alert: AlertModel) -> dict:
     """레시피 근거 재료(kb_hits·cases)를 컬렉션별 검색어로 Qdrant 에서 조회한다 (1-3).
 
@@ -62,7 +84,7 @@ def _search_recipe_evidence(alert: AlertModel) -> dict:
     """
     from .tools.recipe import build_case_query, build_kb_query
 
-    top_k = 3  # 근거 상위 K (프롬프트 rationale 3층에 충분 — params 승격은 값 확정 후)
+    top_k = _evidence_top_k()
     try:
         from ..vectordb import get_qdrant_client, search_kb
 
@@ -87,7 +109,7 @@ def _search_manual_evidence(alert: AlertModel) -> dict:
     """
     from .tools.maintenance import build_manual_query
 
-    top_k = 3  # 근거 상위 K (recipe 근거 검색과 동일 — params 승격은 값 확정 후)
+    top_k = _evidence_top_k()
     try:
         from ..vectordb import get_qdrant_client, search_kb
 

@@ -108,7 +108,11 @@ async def run_kafka(settings: Settings) -> dict[str, int]:
     #   grouped  : 그루퍼가 Incident 로 받음 · failed : 처리 중 예외
     consumed = skipped = grouped = briefs = failed = 0
     try:
-        for alert, record in iter_kafka_alerts(consumer, should_stop=lambda: stop["flag"]):
+        # poll 대기는 params D25 — 짧으면 CPU 회전, 길면 SIGTERM 반응이 그만큼 늦다(6-2).
+        poll_ms = int(settings.require("agent.kafka_poll_timeout_ms"))
+        for alert, record in iter_kafka_alerts(
+            consumer, poll_timeout_ms=poll_ms, should_stop=lambda: stop["flag"]
+        ):
             if alert is None:
                 skipped += 1          # 손상 메시지 — 이미 source 에서 로그됨(6-2)
             else:

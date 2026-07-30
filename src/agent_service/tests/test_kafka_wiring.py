@@ -15,6 +15,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from agent_service.app import source as S  # noqa: E402
+from agent_service.app.config import load_settings  # noqa: E402
 from agent_service.app.report_writer import brief_to_row  # noqa: E402
 from agent_service.app.schemas.report import (  # noqa: E402
     SupervisorBrief,
@@ -211,7 +212,9 @@ def _run_kafka_with(monkeypatch, recs, *, grouper_ret="INC-1", pipeline=None):
         "agent_service.app.source.iter_kafka_alerts",
         lambda c, **kw: real_iter(c, poll_timeout_ms=0, should_stop=lambda: c._drained),
     )
-    return asyncio.run(R.run_kafka(object())), consumer
+    # settings 를 실물로 넘긴다 — run_kafka 가 poll 대기(params D25)를 require 로 읽으므로
+    # 빈 object() 로는 못 돈다. 이 테스트가 보는 축(카운터·오프셋)과는 무관한 주입이다.
+    return asyncio.run(R.run_kafka(load_settings())), consumer
 
 
 def test_run_kafka_counts_skipped_separately(monkeypatch):
