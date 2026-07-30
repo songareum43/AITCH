@@ -47,6 +47,34 @@ BEGIN
   END IF;
 END $$;
 
+-- ── 5. 가한계(provisional) 잔류 복구 — 시연 정상 동작이 우선 ──────────────
+-- 앞 데모가 가한계 진입에서 끝나면 control_limits 에 trigger_type='provisional' 행이
+-- active 로 남는다. 그 챔버는 **광폭 관리선**으로 시작해 알람이 안 뜨고 시나리오가 죽는다.
+-- 시뮬 시나리오는 PM 담당이므로 여기서 되돌린다 — provisional 을 내리고 그 그룹의
+-- **직전 firm 버전**(initial·periodic·incident·qual)을 다시 active 로 올린다.
+--
+-- 순서 주의: 부분 유니크 인덱스 idx_control_limits_active_one 이 (chamber,recipe,step,
+-- window,sensor)당 active 1행만 허용하므로, **내린 뒤에 올려야** 한다.
+UPDATE control_limits SET is_active = FALSE
+ WHERE is_active AND trigger_type = 'provisional';
+
+WITH firm_latest AS (
+    SELECT DISTINCT ON (chamber_id, recipe_id, step, sensor_window, sensor_id) id
+      FROM control_limits
+     WHERE trigger_type <> 'provisional'
+     ORDER BY chamber_id, recipe_id, step, sensor_window, sensor_id,
+              effective_from DESC, id DESC          -- 그룹별 가장 최근 firm 1행
+)
+UPDATE control_limits c SET is_active = TRUE
+  FROM firm_latest f
+ WHERE c.id = f.id
+   AND NOT EXISTS (                                  -- 이미 active 인 형제가 있으면 건드리지 않음
+        SELECT 1 FROM control_limits o
+         WHERE o.is_active
+           AND o.chamber_id = c.chamber_id AND o.recipe_id = c.recipe_id
+           AND o.step = c.step AND o.sensor_window = c.sensor_window
+           AND o.sensor_id = c.sensor_id);
+
 COMMIT;
 
 -- ── 확인 ─────────────────────────────────────────────────────────────────
@@ -62,10 +90,21 @@ UNION ALL SELECT 'control_limits active', count(*) FROM control_limits WHERE is_
 UNION ALL SELECT 'y_thresholds (보존)', count(*) FROM y_thresholds
 ORDER BY 1;
 
--- ⚠️ 수동 확인 1건 — 가한계(provisional) 잔류
---   앞 데모가 가한계 진입에서 끝났으면 control_limits 에 trigger_type='provisional'
---   행이 active 로 남아 있을 수 있다. 그 챔버는 광폭 관리선으로 시작하게 되므로
---   시연 전 확인이 필요하다. 되돌리기는 B 상태머신 소관이라 자동화하지 않는다.
-SELECT chamber_id, count(*) AS provisional_active
-  FROM control_limits WHERE is_active AND trigger_type = 'provisional'
- GROUP BY 1;
+-- ── 가한계 복구 결과 ─────────────────────────────────────────────────────
+-- provisional_active 는 **0**, active 는 그룹 수(45센서 × 4챔버 = 180)여야 한다.
+SELECT trigger_type, count(*) AS active_rows
+  FROM control_limits WHERE is_active GROUP BY 1 ORDER BY 1;
+
+-- active 가 비어버린 그룹 점검 — 0행이어야 정상 (있으면 그 센서는 판정에서 빠진다)
+SELECT c.chamber_id, c.sensor_id, c.step, c.sensor_window
+  FROM (SELECT DISTINCT chamber_id, recipe_id, step, sensor_window, sensor_id
+          FROM control_limits) c
+ WHERE NOT EXISTS (SELECT 1 FROM control_limits a
+                    WHERE a.is_active
+                      AND a.chamber_id = c.chamber_id AND a.recipe_id = c.recipe_id
+                      AND a.step = c.step AND a.sensor_window = c.sensor_window
+                      AND a.sensor_id = c.sensor_id)
+ ORDER BY 1, 2 LIMIT 20;
+
+-- ℹ️ B 상태머신의 **인메모리 phase** 는 이 스크립트가 못 되돌린다 —
+--    reset 후에는 b-spc 를 반드시 재시작할 것 (S11 [모두 정지] → [서비스 모두 시작]).
