@@ -107,7 +107,7 @@ spc:
                                         # M1-3 계측 덤프(축 단위 JSONL append). Step 6 상관분석 입력 자산.
                                         #   축별 기여(s_spc·s_tttm·s_ae·s_pred)+raw/final을 wafer 1건=1행으로 남긴다.
                                         #   경로는 리포 루트 기준 상대경로 — 디렉토리는 계측 훅이 생성(D-6).
-  publish_enabled: false                 # Step5 발행 스위치(D-11). false=Kafka send만 skip —
+  publish_enabled: true                  # Step5 발행 스위치(D-11). [컷오버 2026-07-30 PM] false=Kafka send만 skip —
                                         #   AlertModel 조립·spc_violations 적재는 정상 수행(dry-run).
                                         #   ※ Phase 0 억제(D-8)와 직교: 억제=적재·발행 둘 다 skip / 스위치=발행만 skip.
                                         #   [컷오버] mock_alert_publisher 가동 중 true 금지(이중 발행) — PM 합의 후 전환(E2)
