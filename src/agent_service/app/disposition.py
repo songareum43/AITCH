@@ -18,8 +18,12 @@ LLM 을 부를 이유가 없다. 헌법 1-4 의 "리포트 3종"도 tool 을 셋
     STEP 1. predicted_c65 조회 불가        → HOLD   (값 없으면 창작 금지 · 원위치 유지)
     STEP 2. predicted_c65 ≤ B9(1572)       → RELEASE(품질 근거 없음 — 잡아둘 이유가 없다)
     STEP 3. 초과 wafer 가 2장 이상          → HOLD   (공정 문제 — R2R 경로. "여러 장이면 R2R")
-    STEP 4. 초과 1장(spot) + anomaly 동반   → SCRAP  ("한 장만 높게 나오면 스크랩")
-            초과 1장 + anomaly 없음         → HOLD   (이중 확인 미충족 — 자 하나로는 못 버린다)
+    STEP 4. 초과 1장(spot) + anomaly ≥ 임계  → SCRAP  ("한 장만 높게 나오면 스크랩")
+            그 외                            → HOLD   (이중 확인 미충족 — 자 하나로는 못 버린다)
+            ※ 임계 = config `spc.crazy_wafer.anomaly_score_min` (**선택적**).
+              미설정이면 anomaly 가 와도 SCRAP 을 내지 않는다 — fail-safe(2026-07-28).
+              B9 원문 `anomaly_score > 3×기준`의 "기준"이 미정의고 A 규격이 ae_score [0,1] 이라
+              직접 비교가 성립하지 않는다. 재대조 확정 후 키를 등재한다.
 
 장수 축은 **윈도우 폭이 아니라 임계 초과 장수**다. B9 원문이 "(1장 spot) … 연속 2장 이상 =
 Incident 경로"이고 멘토 발언도 "한 장만 **높게 나오면** 스크랩"이라, 세는 대상은 crazy wafer 다.
@@ -129,8 +133,14 @@ def decide_wafer(
     anomaly: Optional[float],
     n_exceed: int,
     threshold: float,
+    anomaly_min: Optional[float] = None,
 ) -> WaferVerdict:
-    """wafer 1장 판정 (모듈 docstring 트리). `reason` 은 정형 문구 — 감사 추적·재현성."""
+    """wafer 1장 판정 (모듈 docstring 트리). `reason` 은 정형 문구 — 감사 추적·재현성.
+
+    Args:
+        anomaly_min: anomaly '동반' 인정 하한. **None(미설정)이면 SCRAP 을 내지 않는다** —
+            아래 fail-safe 참조.
+    """
     if predicted is None:
         return WaferVerdict(
             wafer_id=wafer_id,
@@ -154,18 +164,37 @@ def decide_wafer(
             predicted_c65=predicted, anomaly_score=anomaly,
         )
 
-    # 1장 spot. anomaly '동반' 판정은 현재 값 유무만 본다 — 임계(B9 "3×기준")는 A 의 anomaly
-    # 발행이 붙은 뒤 config 로 올린다. 그때까지 유무 판정이 계약과 정합(가드⑤와 동일 기준).
-    if anomaly is not None:
+    # 1장 spot — 이중 확인(예측 초과 + anomaly 동반)이 충족돼야 SCRAP.
+    #
+    # ⚠️ **fail-safe (2026-07-28)**: 임계(`anomaly_min`)가 없으면 anomaly 가 와도 SCRAP 을 내지 않는다.
+    #   구 구현은 `anomaly is not None`(값 유무)만 봤다. 지금은 B 가 alert 에 anomaly_score 를
+    #   싣지 않아 항상 None → 항상 HOLD 라 문제가 드러나지 않지만, **필드가 붙는 순간**
+    #   `anomaly=0.01`(정상)도 "동반 충족"으로 읽혀 SCRAP 이 과잉 발동한다. 그러면 이중 확인이
+    #   "A 가 숫자를 보냈나"로 변질된다.
+    #   임계값 자체는 **미결**이다 — config B9 원문이 `anomaly_score > 3×기준`인데 그 "기준"이
+    #   정의돼 있지 않고(A: ae_raw 인가 ae_score 임계의 3배인가), A 규격은 `ae_score [0,1]`이라
+    #   `3.0` 직접 비교는 성립하지 않는다. 확정 전까지 여기서 임의값을 쓰지 않고 **판정을 보류**한다.
+    #   ⚠️ B 회신(2026-07-28)으로 **눈금은 확인**됐다 — `anomaly_score` = `ae_score` 의 ECDF
+    #   캘리브레이션 [0,1] 이라 config 임계와 직접 비교는 성립한다. 다만 **하한을 얼마로 둘지**는
+    #   별개이고(Qual 통과 기준 = 챔버·가역 vs SCRAP 동반 하한 = wafer·불가역), 예측 배선이
+    #   붙어 실측이 가능해진 뒤 조정 권한자(B, 합의안 B절)와 확정한다. 그때까지 미등재.
+    if anomaly is not None and anomaly_min is not None and anomaly >= anomaly_min:
         return WaferVerdict(
             wafer_id=wafer_id, recommendation="SCRAP",
-            reason=f"{over} · anomaly {anomaly:g} 동반 — 이중 확인 충족(1장 spot)",
+            reason=(f"{over} · anomaly {anomaly:g} ≥ 임계 {anomaly_min:g} 동반 "
+                    "— 이중 확인 충족(1장 spot)"),
             predicted_c65=predicted, anomaly_score=anomaly,
         )
 
+    if anomaly is None:
+        why = "anomaly 미확인"
+    elif anomaly_min is None:
+        why = f"anomaly {anomaly:g} 수신했으나 인정 임계 미확정(B9 재대조 대기)"
+    else:
+        why = f"anomaly {anomaly:g} < 임계 {anomaly_min:g}"
     return WaferVerdict(
         wafer_id=wafer_id, recommendation="HOLD",
-        reason=f"{over} · anomaly 미확인 — 이중 확인 미충족",
+        reason=f"{over} · {why} — 이중 확인 미충족",
         predicted_c65=predicted, anomaly_score=anomaly,
     )
 
@@ -188,16 +217,31 @@ def decide_dispositions(
     Args:
         predictions: {wafer_id: {"predicted_c65": float, "anomaly_score": float|None}}
             A 예측 API 응답. None·미수록 wafer 는 "조회 불가" 경로(HOLD)로 간다.
-        held_wafers: 미지정 시 alert 의 윈도우에서 전개.
+        held_wafers: 미지정 시 아래 우선순위로 목록을 정한다 —
+            ① 인자 주입(mock·테스트) → ② alert `suspect_window.member_wafers`(B 발급, 가장 정확)
+            → ③ A 예측 API 응답 ∩ 구간 → ④ `endpoints_only` 폴백(끝점만 — 반쪽).
 
     `reason`(한 줄 요약)은 채우지 않는다 — LLM 소관. 병합은 `apply_disposition`.
     """
     threshold = float(settings.require("spc.crazy_wafer.predicted_c65_threshold"))
+    # anomaly 인정 하한 — **선택적**이다(`require` 아님). 미설정이면 SCRAP 을 내지 않는다(fail-safe).
+    #   구 `anomaly_score_multiplier`(=3.0)를 쓰지 않는 이유: "3×기준"의 기준이 미정의고 A 규격이
+    #   ae_score [0,1] 이라 직접 비교가 성립하지 않는다 → 하한 확정 후 이 키를 등재한다.
+    #   **현재 params.yaml 에 이 키는 없다**(의도) — 없으면 `settings.get` 이 None 을 주고
+    #   SCRAP 이 발동하지 않는다. 값이 정해지기 전까지 판정을 보류하는 것이 안전측이다.
+    anomaly_min = _num(settings.get("spc.crazy_wafer.anomaly_score_min"))
     src = predictions or {}
+    sw = alert.suspect_window
     if held_wafers is not None:
         wafers = held_wafers
+    elif sw is not None and sw.member_wafers:
+        # alert 이 목록을 실어준 경우 — 가장 정확하다. B 가 **위반 판정에 실제로 쓴 레코드**라
+        # 예측 조회 실패분이 빠지지 않는다(A 경로는 예측이 있는 wafer 만 나온다).
+        # 그래서 A 예측 경로보다 우선한다. B 는 합집합·dedup·numeric 정렬을 마쳐 보내지만
+        # (B 회신 2026-07-28), 여기서 다시 정렬하는 것은 발행자 규약에 판정을 의존시키지 않기 위함.
+        wafers = sorted(set(sw.member_wafers), key=_by_number)
     elif src:
-        # A 예측 API 응답이 곧 "실재 wafer 목록"이다 — 거기서 구간만 거른다(정본 경로).
+        # A 예측 API 응답이 곧 "실재 wafer 목록"이다 — 거기서 구간만 거른다(차선 경로).
         wafers = select_in_window(alert, list(src)) or endpoints_only(alert)
     else:
         wafers = endpoints_only(alert)
@@ -215,6 +259,7 @@ def decide_dispositions(
             _num(src.get(w, {}).get("anomaly_score")),
             n_exceed,
             threshold,
+            anomaly_min,
         )
         for w in wafers
     ]

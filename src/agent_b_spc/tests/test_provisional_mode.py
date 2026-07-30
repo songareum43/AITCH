@@ -563,3 +563,118 @@ def test_phase2signal_new_fields_default():
     """Phase2Signal 필드 추가 무회귀 — settled_at·converged 기본값."""
     s = pm.Phase2Signal("SIM_CH_1")
     assert s.settled_at == 0 and s.converged is False
+
+
+# ── B6-3-f: 요란 확정 → pm_log 기입 seam (순수 — 파일 I/O 없음) ──────
+
+def _logger_mock():
+    """pm_logger 주입 mock — 호출 payload 기록. `boom=True`면 예외(격리 검증)."""
+    calls = []
+
+    def _log(payload):
+        calls.append(payload)
+        if getattr(_log, "boom", False):
+            raise RuntimeError("디스크 실패 시뮬")
+
+    return _log, calls
+
+
+def test_loud_calls_pm_logger_once_with_payload():
+    """★요란 확정 → pm_logger 1회 + payload(chamber·pm_count·개방시각·verdict)."""
+    log, calls = _logger_mock()
+    p, _, _, _ = _pmode(pm_logger=log)
+    p.on_pm("SIM_CH_1", 7, "2026-07-28T05:12:33.000+00:00")
+    p.on_qual_verdict("SIM_CH_1", "loud")
+    assert len(calls) == 1
+    assert calls[0] == {"chamber_id": "SIM_CH_1", "pm_count": 7,
+                        "pm_detected_at": "2026-07-28T05:12:33.000+00:00", "verdict": "loud"}
+
+
+def test_quiet_does_not_call_pm_logger():
+    """조용 판정은 레짐 전환이 아니다 — 기입 없음(규약: 요란 PM만)."""
+    log, calls = _logger_mock()
+    p, _, _, _ = _pmode(pm_logger=log)
+    p.on_pm("SIM_CH_1", 7, "2026-07-28T05:12:33+00:00")
+    p.on_qual_verdict("SIM_CH_1", "quiet")
+    assert calls == []
+
+
+def test_pm_logger_not_called_on_phase_guard_or_unknown_chamber():
+    """phase 가드(재전달·오상태)·미지 챔버 → 0회 (멱등: PM 사이클당 최대 1회)."""
+    log, calls = _logger_mock()
+    p, _, _, _ = _pmode(pm_logger=log)
+    p.on_qual_verdict("SIM_CH_9", "loud")            # 미지 챔버
+    p.on_pm("SIM_CH_1", 7, "2026-07-28T05:12:33+00:00")
+    p.on_qual_verdict("SIM_CH_1", "loud")            # 1회 (PHASE_0 → PHASE_1)
+    p.on_qual_verdict("SIM_CH_1", "loud")            # 재전달 — PHASE_0 아님 → 무시
+    p.on_qual_verdict("SIM_CH_1", "loud")
+    assert len(calls) == 1
+
+
+def test_pm_logger_failure_does_not_block_phase_1():
+    """★기입 실패해도 Phase 1 진입·광폭 seam 유지 (6-2 — pm_log는 안전 경로 아님)."""
+    log, calls = _logger_mock()
+    log.boom = True
+    p, w, t, reloads = _pmode(pm_logger=log)
+    _enter_loud(p)
+    assert len(calls) == 1                           # 호출은 됐고 예외는 삼켜짐
+    assert p.get_phase("SIM_CH_1") == Phase.PHASE_1
+    assert w.calls == 1 and len(reloads) == 1 and t.excluded == {"SIM_CH_1"}
+
+
+def test_pm_logger_called_after_widening():
+    """호출 순서 — 광폭 write/reload/set_excluded **뒤**에 기입(광폭이 우선순위)."""
+    order = []
+    w_calls = []
+
+    class _OrderTTTM:
+        def set_excluded(self, s):
+            order.append("excluded")
+
+    p = ProvisionalMode(_cfg(), limits=_limits(),
+                        writer=type("W", (), {"write_provisional":
+                                              lambda self, rows: order.append("write")})(),
+                        reload_fn=lambda: order.append("reload"),
+                        tttm=_OrderTTTM(),
+                        pm_logger=lambda payload: (order.append("pm_log"), w_calls.append(payload)))
+    _enter_loud(p)
+    assert order == ["write", "reload", "excluded", "pm_log"]
+
+
+def test_on_pm_stores_detected_at_and_ts_optional():
+    """`on_pm(ts)` 저장 + 미전달(None) 하위호환 — 기존 호출부(b63e·테스트) 무회귀."""
+    p, _, _, _ = _pmode()
+    p.on_pm("SIM_CH_1", 7, "2026-07-28T05:12:33+00:00")
+    assert p._state["SIM_CH_1"]["pm_detected_at"] == "2026-07-28T05:12:33+00:00"
+    p.on_pm("SIM_CH_2", 3)                           # ts 미전달(구 시그니처)
+    assert p._state["SIM_CH_2"]["pm_detected_at"] is None
+
+
+def test_pm_detected_at_resets_each_pm_cycle():
+    """새 PM 사이클마다 개방 시각 갱신 — 직전 사이클 시각이 새 기입에 새지 않는다."""
+    log, calls = _logger_mock()
+    p, _, _, _ = _pmode(pm_logger=log)
+    p.on_pm("SIM_CH_1", 7, "2026-07-28T05:00:00+00:00")
+    p.on_qual_verdict("SIM_CH_1", "quiet")           # 조용 → NORMAL 복귀(기입 없음)
+    p.on_pm("SIM_CH_1", 8, "2026-08-28T09:30:00+00:00")   # 새 사이클
+    p.on_qual_verdict("SIM_CH_1", "loud")
+    assert calls[0]["pm_detected_at"] == "2026-08-28T09:30:00+00:00"
+    assert calls[0]["pm_count"] == 8
+
+
+def test_no_pm_logger_is_noop():
+    """pm_logger 미주입(기본 None) → 전이 정상·예외 없음 (b63e·기존 테스트 경로)."""
+    p, w, _, _ = _pmode()                            # pm_logger 없음
+    _enter_loud(p)
+    assert p.get_phase("SIM_CH_1") == Phase.PHASE_1 and w.calls == 1
+
+
+def test_restore_keeps_pm_detected_at_none():
+    """재시작 복구는 개방 시각을 파생 못 함 → None. 복구 챔버는 이미 기입 완료라 재기입 없음."""
+    log, calls = _logger_mock()
+    p, _, _, _ = _pmode(pm_logger=log)
+    p.restore({"SIM_CH_1": {"phase": Phase.PHASE_1, "post_pm_count": 0, "verdict": "loud",
+                            "boundary": 1000, "last_pm_count": 5}})
+    assert p._state["SIM_CH_1"]["pm_detected_at"] is None
+    p.on_qual_verdict("SIM_CH_1", "loud")            # PHASE_1 — phase 가드로 무시
+    assert calls == []

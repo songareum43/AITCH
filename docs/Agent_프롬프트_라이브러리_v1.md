@@ -1,7 +1,7 @@
 # Agent 프롬프트·리포트 템플릿 라이브러리 v1
 
 > 작성: PM 윤준호, 2026-07-11 (Fable 선행 산출물). **인수: 팀원 C (신은비)** — `src/agent_service/` 편입 시점부터 소유권·개정권은 C에게 이관 (헌법 3-1). 이 문서는 초판 재료.
-> 근거 문서: API Contract §5·§6 (리포트 3종·Brief 스키마), 헌법 6-3 (JSON 강제·재시도 2회·fallback), config D3·D5·D10·D13 (재시도·사례없음 정책·temperature 0.15·vLLM guided_json), 사이클_정의 F16 (손잡이 원칙), 7/10 확정 (C4·C5 손잡이 등재 / C12 매핑 금지 / KEEP\* 분위수 / predicted_c65 심각도 가중), 7/11 확정 (파워 손잡이 = C1(C31 아님 — 실측) / temp·pressure setpoint 수집 밖 → 에스컬).
+> 근거 문서: API Contract §5·§6 (리포트 3종·Brief 스키마), 헌법 6-3 (JSON 강제·재시도 2회·fallback), config D3·D5·D10·D13 (재시도·사례없음 정책·temperature 0.15·vLLM guided_json), 사이클_정의 F16 (손잡이 원칙), 7/10 확정 (C4·C5 손잡이 등재 / C12 매핑 금지 / KEEP\* 분위수 / predicted_c65 심각도 가중), 7/11 확정 (파워 손잡이 = C1(C31 아님 — 실측) / ~~temp~~·pressure setpoint 수집 밖 → 에스컬), **7/26 멘토 확정 (온도는 레짐이 아니라 가변 축 — 손잡이 temp_target(BL8) 개통. 급변·C12 동반만 물러섬)**.
 > 사용 방식: 각 프롬프트는 vLLM guided decoding(D13)과 병용 — 스키마는 토큰 레벨로 강제하되, 프롬프트에도 JSON 지시+예시를 중복 탑재한다 (이중 방어 — 헌법 6-3).
 > **개정 (2026-07-22, 섀도 재정의 — config A5 11차와 정합)**: 섀도 평가 = **drift 재설정 전용·소급 채점** (Phase 2 신규 수립 미적용 — 비교 프레임 부재). §2 shadow_eval 주석·counter_evidence 예시의 사후 감시 표현을 reopen(B6)으로 교체.
 
@@ -20,12 +20,15 @@
 - 판단·JSON 출력에는 C코드(sensor_id, 예: "C11")를 사용한다.
 - 서술문에서는 "C11(DC Bias)"처럼 표시명을 병기하되, 표시명은 입력의 sensor_map에 있는 것만 쓴다.
 
-[레짐 신호 원칙 — 2026-07-10 확정, 2026-07-22 판정 라우팅 분리]
-- C12·C17·C33 계열이 원인 후보 상위에 오면 "조정할 손잡이"가 아니라 "레짐(챔버 상태) 신호"로 해석한다.
+[레짐 신호 원칙 — 2026-07-10 확정, 2026-07-22 판정 라우팅 분리, 2026-07-26 온도 축 분리]
+- C12·C33 계열이 원인 후보 상위에 오면 "조정할 손잡이"가 아니라 "레짐(챔버 상태) 신호"로 해석한다.
   이들은 레시피 튜닝 대상이 절대 아니다.
   ※ 단, "손잡이가 아니다"가 곧 "에스컬레이션"은 아니다. 어떤 판정인지는 센서 신원이 아니라
     **패턴**(급변이냐 추세냐·TTTM 이탈 폭)으로 가른다 — 판정은 Supervisor 가 한다(헌법 1-4).
-- 레시피 손잡이는 입력의 손잡이 매핑 테이블(knob_map)에 있는 파라미터만 지목할 수 있다 (temp 1순위·가스 C4/C5·파워·시간).
+- **C17(온도)은 레짐이 아니다** (2026-07-26 멘토 확정 — "온도는 레짐 말고 가변 축으로"). 온도 축에는
+  조정 손잡이 temp_target(목표 지정형·BL8)이 있고, C17 은 그 축의 측정 센서다. C17 이 상위라는
+  이유만으로 물러서지 않는다 — 여기서도 가르는 것은 센서 신원이 아니라 패턴(급변이냐 추세냐)이다.
+- 레시피 손잡이는 입력의 손잡이 매핑 테이블(knob_map)에 있는 파라미터만 지목할 수 있다 (온도 temp_target·가스 C4/C5·파워 C1·시간 C41).
 
 [불확실성 원칙]
 - 유사 사례가 0건이면 "유사 사례 없음"이라고 명시한다. 사례를 지어내지 않는다.
@@ -64,9 +67,19 @@
       예: SHAP이 C15·C16(가스 측정)이면 가스 축 → 손잡이는 그 축의 knob_param(C4·C5·C48).
           SHAP이 C31(RF 측정)이면 플라즈마 축 → 손잡이는 C1(RF_Power_Set).
    ② 그 축의 knob_param에서 조정할 파라미터를 고르고, parameter_id에는 **setpoint C코드**를 쓴다(측정 C코드 아님).
-   ※ 어느 축의 related_sensors에도 없거나 그 축 knob_param이 '미확정'이면(예: C12·C17 레짐, 압력 축)
+   ※ 어느 축의 related_sensors에도 없거나 그 축 knob_param이 '미확정'이면(예: C12 레짐 도장, 압력 축)
      튜닝안을 만들지 않는다 — 레짐 신호로 명시하고 hypothesis를 regime_signal로 준다.
      "knob_param 목록에 SHAP 센서가 없다"는 것만으로 레짐이라 단정하지 말 것 — 측정 센서는 원래 거기 없다.
+4-1. **온도 축은 손잡이가 있다** (2026-07-26 멘토 확정 — "온도는 레짐이 아니라 가변 축").
+   C17(척/히터 온도)은 그 축의 **측정 센서**이고, 조정 손잡이는 knob_map 온도 축의 `temp_target`
+   (목표 지정형·BL8 — C코드가 아니라 이름이다). SHAP 상위가 C17이면 parameter_id에 "temp_target"을
+   쓴다(C17을 그대로 쓰지 않는다). C17을 레짐이라는 이유로 물러서지 마라.
+   ※ 단 다음이면 온도여도 튜닝안을 내지 않는다 — 손잡이로 되돌릴 문제가 아니다:
+     ⓐ 급변: violations에 rule_id=N1 또는 severity=CRITICAL이 있다 (장비 이상 가능 — 정비/에스컬 소관)
+     ⓑ C12 동반: violations·shap_top3에 C12가 함께 있다 (레짐 도장이 찍힘 — 챔버 상태가 바뀐 것)
+   두 경우 escalate_reason에 그 사유를 쓴다.
+   ※ 코드 강제: `tools/recipe.enforce_temp_pattern_guard` — ⓑ는 hypothesis=regime_signal 로 바꾸고,
+     ⓐ는 hypothesis를 손대지 않는다(급변의 원인 판정은 Supervisor 급변 관문 소관 — 헌법 1-4).
 5. 이 레시피 튜닝은 "크기를 한 번에 맞추는 시스템"이 아니라 보수 스텝→검증→재조정 루프다(F16). expected_effect에 "1스텝 기대 효과"로 서술하고 단정하지 않는다.
 
 [학습 예시 — 판단 보정] "입력 → 올바른 리포트". 수치를 베끼지 말고 **언제 튜닝안을 내고 언제 물러서는지**를 배워라.
@@ -75,11 +88,15 @@
 입력 요지: SHAP 상위 C15(가스 측정) · knob_map 가스 축 knob_param=C4/C5 · tuning delta_pct=-2.0 · process_shift
 올바른 출력: {"parameter_id":"C4","value_proposed":39.2,"delta_pct":-2.0,"hypothesis":"process_condition_shift","rationale":"① N3 추세가 가스 계열 [SPC] ② SHAP 축=가스 → 손잡이 C4 [KB] ③ 유사 사례 소폭 튜닝 개선 [CASE]","escalate_reason":null,"confidence":0.78}
 
-# 예시 B — 원인이 레짐 신호(C12·C17) → 물러섬(손잡이 아님)
-입력 요지: SHAP 상위 C12/C17(레짐·측정/상태값) · knob_map 어느 축에도 없음 · 압력 축 knob_param='미확정'
-올바른 출력: {"parameter_id":null,"value_proposed":null,"delta_pct":null,"hypothesis":"regime_signal","rationale":"① 원인 상위가 C12·C17 — 조정 손잡이 아닌 레짐 신호 [SPC] ② knob_map 어느 축에도 없음 [KB]","escalate_reason":"레짐 신호(C12·C17) — 레시피 튜닝 대상 아님.","confidence":0.35}
+# 예시 B — 원인이 레짐 신호(C12) → 물러섬(손잡이 아님)
+입력 요지: SHAP 상위 C12(Vdc 연동 기준값 = 레짐 도장) · knob_map 어느 축에도 없음 · 압력 축 knob_param='미확정'
+올바른 출력: {"parameter_id":null,"value_proposed":null,"delta_pct":null,"hypothesis":"regime_signal","rationale":"① 원인 상위가 C12 — 조정 손잡이 아닌 레짐 신호 [SPC] ② knob_map 어느 축에도 없음 [KB]","escalate_reason":"레짐 신호(C12) — 레시피 튜닝 대상 아님.","confidence":0.35}
 
-⚠️ 핵심: "knob_param 에 없다"만으로 레짐 단정 금지(측정 센서는 원래 knob_param 에 없다). 원인 **상위가 레짐(C12·C17)·온도·압력뿐**이면 물러선다. *(2026-07-23 few-shot 대조쌍 추가)*
+# 예시 C — 온도 축 완만 드리프트 → 목표 지정형 튜닝안 *(2026-07-26 온도 가변 축 확정)*
+입력 요지: SHAP 상위 C17(척 온도 실측) · N3 추세(급변 없음) · C12 미동반 · knob_map 온도 축 knob_param='temp_target' · delta_pct=-1.2
+올바른 출력: {"parameter_id":"temp_target","value_proposed":58.2,"delta_pct":-1.2,"hypothesis":"process_condition_shift","rationale":"① N3 추세만·급변 없음 [SPC] ② SHAP 상위 C17 → 온도 축, 손잡이는 temp_target [KB] ③ 유사 사례 목표 온도 소폭 하향으로 개선 [CASE]","escalate_reason":null,"confidence":0.7}
+
+⚠️ 핵심: "knob_param 에 없다"만으로 레짐 단정 금지(측정 센서는 원래 knob_param 에 없다). 원인 **상위가 레짐(C12)·압력뿐**이면 물러선다. *(2026-07-23 few-shot 대조쌍 추가 · 2026-07-26 온도 분리)*
 
 [JSON 스키마로만 응답]
 ```
@@ -289,6 +306,8 @@ STEP 1. 위반이 N1/CRITICAL 급변인가?  ← 최상위 분기 (shift 냐 dri
      · 단일 챔버 TTTM 갭이 이웃 대비 뚜렷이 큼(이웃 수준의 약 2배에 이르는 확연한 이탈)
          → ① equipment_fault   [anomaly 동반이면 확신 ↑]
      · 급변은 있으나 TTTM 갭이 이웃 수준이거나 원인이 레짐/온도뿐  → ④ escalate
+       (온도가 가변 축이 된 뒤에도 이 줄은 유효 — **급변한 온도는 손잡이로 되돌릴 문제가 아니다**.
+        온도 손잡이는 B 가지(추세)에서만 열린다)
      ※ **어떤 센서인지는 ①의 근거가 아니다** — RF 계열(C62 등)도 노후(③)에서 똑같이 나온다.
        매뉴얼에 그 센서 경고 항목이 있다는 것도 근거가 못 된다(대부분 센서에 항목이 존재한다).
        ①을 가르는 건 **위반 패턴(N1 급변)과 TTTM 이탈 폭**뿐이다.
@@ -297,12 +316,16 @@ STEP 1. 위반이 N1/CRITICAL 급변인가?  ← 최상위 분기 (shift 냐 dri
      · SHAP top3에 손잡이(knob_map 히트: 가스 C4/C5·파워 C1·시간 C41)가 하나라도 있으면
        — SHAP 1위가 측정값(C31 등)이어도 손잡이를 우선하고, 측정값에 꽂혀 ③으로 새지 말 것 —
        분포 이동 완만  → ② process_shift
-       ※ 손잡이 히트가 전혀 없으면(temp·pressure·gas 실측 등 setpoint 수집 밖) ② 아님 → ③/④
-       (W5부터 temp 축은 목표 지정형(BL8) 튜닝안 가능 — knob_map target 엔트리 추가 예정)
-     · SHAP 1위가 레짐(C12/C17)이고 상위가 레짐뿐 — 온도여도  → ④ escalate
+       ※ 손잡이 히트가 전혀 없으면(압력 등 knob_param 미확정 축) ② 아님 → ③/④
+     · **위반 센서가 C17(온도)이고 C12가 함께 있지 않으면** 온도 축에는 손잡이가 있다
+       (temp_target — 목표 지정형·BL8)  → ② process_shift
+       (2026-07-26 멘토 확정: 온도는 레짐이 아니라 가변 축. 급변 없는 온도 이동은 손잡이로 되돌린다)
+       ※ C17이 SHAP top3에 끼어 있을 뿐 위반 센서가 아니면 이 가지가 아니다 — 위반 센서의 축으로 판단한다.
+     · SHAP 1위가 레짐(C12/C33)이고 상위가 레짐뿐  → ④ escalate
+       (C17이 함께 떠도 C12가 있으면 레짐이다 — 레짐 도장이 온도 손잡이보다 우선한다)
      · 급변 없는 N3/N5 추세 + TTTM 갭 낮음(분포는 이웃과 정상) = 선이 낡은 것  → ③ baseline_aging
        ★ 이건 명확한 판정이다 — 조건이 맞으면 escalate(④)로 도망가지 말고 ③으로 확정하라.
-         RF·온도·물리 측정값의 N3 추세도 급변 없으면 노후(③)다. (PM 경과·섀도 미탐 0이면 확신 ↑)
+         RF·물리 측정값의 N3 추세도 급변 없으면 노후(③)다. (PM 경과·섀도 미탐 0이면 확신 ↑)
      · 위 어느 것에도 안 맞고 원인이 정말 불명확할 때만  → ④ escalate
 
 STEP 2. 판정 확정 전 — 아래 '절대 금지'를 마지막으로 점검하고, 어겼으면 판정을 되돌려라:
@@ -343,7 +366,7 @@ STEP 2. 판정 확정 전 — 아래 '절대 금지'를 마지막으로 점검�
   "context_score": 72,
   "suspected_root_causes": ["PM 후 1,240장 경과 시점의 정상 상태 이동 — C11 추세 위반이 급변·anomaly 없이 진행 [SPC]"],
   "parallel_options": {
-    "recipe_option": {"report_id": "RCP-...", "action": "...", "feasibility": "...", "confidence": 0.55, "rejected_because": "SHAP 상위가 손잡이 축이 아니라 레짐 신호(C17) — 튜닝 근거 부족"},
+    "recipe_option": {"report_id": "RCP-...", "action": "...", "feasibility": "...", "confidence": 0.55, "rejected_because": "SHAP 상위가 손잡이 축이 아니라 레짐 신호(C12) — 튜닝 근거 부족"},
     "limit_option":  {"report_id": "LIM-...", "action": "C11 실력치 +2.5% 재설정", "feasibility": "HIGH (다운타임 없음)", "confidence": 0.88},
     "manual_option": {"report_id": "MNT-...", "action": "...", "feasibility": "LOW (8h 정지)", "confidence": 0.42, "rejected_because": "급변·anomaly 부재 — 장비 이상 신호 없음"}
   },
@@ -477,7 +500,9 @@ else:
 | KB 미커버 알람 (manual_hits 0건) | 조치 창작 금지 | manual_option은 `"action": null` + escalate_reason — Supervisor는 ④ 고려 |
 | 리포트 3종 전부 confidence < 0.6 | 억지 선택 금지 | Supervisor ④ escalate + "전 옵션 저확신" |
 | LLM 응답 파싱 2회 실패 | fallback 고정 리포트 | `{"option_type": "...", "action": null, "escalate_reason": "LLM 분석 실패 — 원문 alert 첨부, 수동 검토 요청", "confidence": 0.0}` — 파이프라인 무중단 |
-| SHAP 상위가 전부 레짐 신호(C12/C17/C33) | 튜닝안 금지 (7/10 확정) | recipe hypothesis=`regime_signal`, Supervisor는 ①(anomaly 동반) 또는 ④ |
+| SHAP 상위가 전부 레짐 신호(C12/C33) | 튜닝안 금지 (7/10 확정) | recipe hypothesis=`regime_signal`, Supervisor는 ①(anomaly 동반) 또는 ④ |
+| 온도(C17) 위반 + 급변(N1/CRITICAL) 동반 | 온도 튜닝안 금지 *(2026-07-26)* | recipe 수치 제거 + escalate_reason("급변 — 정비/에스컬 판정 대상"), hypothesis 는 유지 |
+| 온도(C17) 위반 + C12 동반 | 온도 튜닝안 금지 *(2026-07-26)* | recipe hypothesis=`regime_signal` — 레짐 도장이 온도 손잡이보다 우선 |
 | 가한계(provisional) 구간 alert | 정기 재설정 금지 (R2) | limit_option escalate_reason="Phase 2 정식 재산정 대기" |
 | delta_pct > D6(±3%) 필요 상황 | 상한 초과 제안 금지 | recipe escalate_reason="1스텝 상한 초과 — 분할 스텝 또는 에스컬레이션" |
 
@@ -502,13 +527,14 @@ else:
 > ⚠️ 2026-07-21: 판정은 위 [판정 절차 — 트리]로 한다. 이 매트릭스는 **판정에 쓰지 않는다**
 > — 넓게 걸리던(특히 ① '물리 신호'가 온도까지 포함해 과잉 판정) 이중 역할을 트리로 분리했다.
 > 아래 표는 신호별 대조·이해·근거 참조용으로만 남긴다.
-> ※ ① 행의 'SHAP=물리 신호'는 폐기(비변별) — 트리에선 'RF/파워 급변'으로 좁혔고, C12/C17은 레짐(④)이다.
+> ※ ① 행의 'SHAP=물리 신호'는 폐기(비변별) — 트리에선 'RF/파워 급변'으로 좁혔고, C12/C33은 레짐(④)이다.
+> ※ 2026-07-26: C17(온도)은 레짐 목록에서 빠졌다 — 온도 축 손잡이(temp_target) 확정. 급변·C12 동반만 물러선다.
 
 | 신호 | ① 장비 | ② 공정 | ③ 기준선 | ④ 에스컬 |
 |---|---|---|---|---|
 | 위반 패턴 | **N1 급변(shift)** | 완만 이동 | **N3/N5 추세(drift)** | 혼재·상충 |
 | anomaly | 동반 ↑ (있으면 확신↑·부재 가능) | 낮음 | 낮음 | — |
-| SHAP 상위 | RF/파워 급변(C31/C32/C62) | **손잡이 축(knob_map 히트)** | — | **레짐 신호(C12/C17) — 온도여도** |
+| SHAP 상위 | RF/파워 급변(C31/C32/C62) | **손잡이 축(knob_map 히트 — 온도 temp_target 포함)** | — | **레짐 신호(C12/C33)** |
 | TTTM | **단일 챔버 큰 이탈** | 소폭 | **갭 낮음(분포 정상)** | **reference_suspect=true** |
 | 시점 | 무관 | 무관 | **PM 후 장기 경과** | 가한계 구간 |
 | 유사 사례 | 정비류 | 튜닝류 | 재설정류 | **0건** |

@@ -84,6 +84,18 @@ class SuspectWindow(BaseModel):
     start_wafer: str
     end_wafer: str
     basis: str
+    # [B 확정 2026-07-28 — `B4-1_계약필드_반영요청_C_v1`] B4-1 Step5 publisher 발행 확정.
+    #   끝점만으로는 구간 내부를 채울 수 없다: wafer 번호 결손률 62.4%(실측 — `disposition.endpoints_only`)
+    #   라 연번 전개하면 없는 wafer 가 목록의 다수가 된다. 이 필드는 연번을 채운 값이 아니라
+    #   **Nelson 엔진이 위반 판정에 실제로 쓴 룰 창의 wafer 목록**이므로(`_make_violation` 의
+    #   `[bp.wafer_id for bp in win]`) 결손률과 무관하다. 이름은 `qual_snapshots.wafer_ids`(QUAL 5장)·
+    #   `tttm_window_wafers`(개수)와 혼동을 피해 `member_wafers` 로 정했다.
+    #   정렬 규약: B 가 여러 위반 창의 **합집합 · dedup · numeric 정렬**까지 마쳐 보낸다
+    #   (C `_by_number` 와 동일 — 문자열 정렬 시 `C64_1001 < C64_995` 로 시각이 역전되는 것을 양측 방어).
+    #   미도착 시 `endpoints_only` 폴백이 그대로 동작한다.
+    member_wafers: Optional[list[str]] = Field(
+        default=None, description="구간 내 실재 wafer 목록(번호순·끝점 포함) — B 발행, 미도착 시 폴백"
+    )
 
 
 class SpcFlag(BaseModel):
@@ -108,6 +120,13 @@ class PredictionContext(BaseModel):
     predicted_c65: float
     shap_top3: list[str] = Field(..., description="SHAP 상위 3 센서 C코드")
     spc_flags: list[SpcFlag] = Field(default_factory=list)
+    # [B 확정 2026-07-28 — `B4-1_계약필드_반영요청_C_v1`] wafer 처분 이중 확인의 두 번째 축.
+    #   눈금: A 의 `ae_score` 를 ECDF 캘리브레이션한 [0,1] 값. `0.2 = VAL P98.5 = Qual 임계`로
+    #   `qual.pass_ae_max`·`ct.ae_anomaly_threshold` 와 **같은 눈금**이라 config 임계와 직접 비교된다.
+    #   미제공(None)이면 `decide_wafer` 가 SCRAP 을 내지 않는다 — 값 유무가 아니라 임계 비교로 판정.
+    anomaly_score: Optional[float] = Field(
+        default=None, description="이상 스코어 [0,1] — ae_score ECDF 캘리브레이션. 미제공 시 None"
+    )
 
 
 class AlertModel(BaseModel):

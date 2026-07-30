@@ -1,6 +1,6 @@
 # 능동형 제조 AI 플랫폼 v4 — 시스템 간 데이터 통신 규약 (API & Event Contract)
 
-**버전**: v4.5 (Recipe R2R 부활 + Model R2R + Cycle 기반 CT — 2026-07-06 개정) / **v4.6 초안 (2026-07-10 확장)**: ① `fdc.actual`(실측 C65 지연 피드백) 신설 ② `QualVerdictConfirmed` 이벤트(§8-B — 레짐 스위치 단일 소스) ③ CorrectionApplied recipe형 예시(§6) ④ §0 C54·C56 Window 정정 — **소비자 A·B 리뷰 대기 (7/15, 헌법 2-2)** + §0은 C 확인 1건 / **v4.6-b (2026-07-22)**: ⑤ **§8-C `ChamberRequalified` 스키마 신설** + §0 B 구독 필터 갱신 + §8-B quals 복구 갭 각주 (B6-3-c 요청 — 소비자 = 요청자 B라 리뷰 충족)
+**버전**: v4.5 (Recipe R2R 부활 + Model R2R + Cycle 기반 CT — 2026-07-06 개정) / **v4.6 초안 (2026-07-10 확장)**: ① `fdc.actual`(실측 C65 지연 피드백) 신설 ② `QualVerdictConfirmed` 이벤트(§8-B — 레짐 스위치 단일 소스) ③ CorrectionApplied recipe형 예시(§6) ④ §0 C54·C56 Window 정정 — **소비자 A·B 리뷰 대기 (7/15, 헌법 2-2)** + §0은 C 확인 1건 / **v4.6-b (2026-07-22)**: ⑤ **§8-C `ChamberRequalified` 스키마 신설** + §0 B 구독 필터 갱신 + §8-B quals 복구 갭 각주 (B6-3-c 요청 — 소비자 = 요청자 B라 리뷰 충족) / **v4.6-c (2026-07-28)**: ⑥ **§8-B-1 `pm_log.json` 기입 계약 신설** (B6-3-f — 작성자 = B 1곳·A 읽기 전용, 스키마·naive UTC 시간축·멱등 키). **소비자 A 리뷰 승인 필요**(헌법 2-2) + PM 승인(docs/ 소유권)
 **목적**: 팀원 A, B, C가 서로의 코드 완성을 기다리지 않고, 이 문서의 JSON 포맷만 믿고 즉시 병렬 개발을 시작할 수 있도록 한다.
 **v4.2 → v4.4 주요 변경**: ① `fdc.r2r` → **`fdc.correction`** (Recipe 보정 폐기 → 실력치 재설정), ② `fdc.raw`에 **`is_qual`** 필드 추가, ③ prediction에 **`spc_flags`** 독립 채널 추가, ④ **`incident_id`** 도입 (승인은 Incident당 1건), ⑤ 컬럼 의미를 데이터 사전 v3 기준으로 정정 (C11=Vdc 등), ⑥ chamber_id는 **시뮬레이터가 부여하는 가상 챔버**(SIM_CH_1~4 — *2026-07-20 6→4 정정, 장비 1대=4PM 멘토 확정·시뮬 스펙 v1.3*).
 **v4.4 → v4.5 변경**: ⑦ `fdc.correction`에 **`correction_type`**(limit/recipe) 추가 — recipe면 **시뮬레이터가 구독해 setpoint 반영**, ⑧ Agent 리포트 옵션 3종(Recipe/실력치/정비) + Supervisor 4지선다, ⑨ CT① 트리거 = ~~PM Cycle 종료~~ **일간 슬라이딩·창 365일 (2026-07-22 재확정, 멘토 7/21 — CT① 캐던스는 계약 필드가 아닌 A 내부 동작)**, Model R2R(bias)은 ct_type='ct0_bias'로 기록, ⑩ C33 = **RF time**(리셋=PM).
@@ -70,7 +70,7 @@ fdc.actual        ← 시뮬레이터 발행 (label_delay 경과 후) · A, A-si
 ### Consumer Group 규칙 (4인 체제)
 
 ```
-팀원 A: consumer-group-prediction   → fdc.raw + fdc.actual(v4.6 초안 — Model R2R·CT 채점용) + fdc.agent(QualVerdictConfirmed만 — is_post_loud_pm·bias 리셋, v4.6)
+팀원 A: consumer-group-prediction   → fdc.raw + fdc.actual(v4.6 초안 — Model R2R·CT 채점용) + fdc.agent(QualVerdictConfirmed만 — is_post_loud_pm·bias 리셋, v4.6. ※pm_log.json 기입은 B 단독 — A는 읽기 전용, §8-B-1)
 팀원 A(sink): consumer-group-db-sink → fdc.prediction + fdc.actual — wafer_predictions UPSERT 적재 (모델 consumer 와 분리 프로세스, DB 장애 격리 — #37 등재, 2026-07-23)
 팀원 B: consumer-group-spc          → fdc.raw + fdc.prediction + fdc.correction(limit만 처리) + fdc.agent(QualVerdictConfirmed + ChamberRequalified — 가한계 Phase 전환 / verify 30장 경계·Y-임계 1회 write. §8-C, 2026-07-22 추가)
 시뮬레이터: consumer-group-simulator → fdc.correction(recipe만 처리 — 승인된 튜닝을 챔버 setpoint에 반영, v4.5)
@@ -78,6 +78,7 @@ fdc.actual        ← 시뮬레이터 발행 (label_delay 경과 후) · A, A-si
 PM/PO:  consumer-group-incident     → fdc.alert  (Incident 그룹핑 백엔드)
 Dashboard(GW): consumer-group-dashboard → fdc.prediction  (읽기 전용 링버퍼 — S1 실배선 P5-4. 무커밋·earliest 재생: 재기동 시 토픽 재생 후 최근 N만 유지. 스키마 소비만 — 필드 변경 없음, 2026-07-22 등재)
 Dashboard(GW): consumer-group-dashboard-raw → fdc.raw  (읽기 전용 링버퍼 — S1 센서 실곡선 W6-①. wafer 단위 settled 집계 → 현행 관리선 σ 환산(대표 스텝 **고정** 규칙: PREFER 4 → 없으면 최소 스텝. wafer마다 재선택 안 함 — 스텝 혼합 방지. 대표 스텝 표본 없으면 sig 생략·eng only). 무커밋·latest: raw는 row 물량이 커서 재생 없이 접속 이후만 소비 — 재기동 시 이력 리셋(대시보드 최근 창 특성). 스키마 소비만 — 필드 변경 없음, 2026-07-27 등재)
+Dashboard(GW): consumer-group-dashboard-actual → fdc.actual  (읽기 전용 릴레이 — 실측 C65 지연 라벨 순배선 P6-2. 집계·σ 없음 = wafer 단위 확정 라벨 그대로. 무커밋·earliest: 실측 저물량·고가치 전량 소비. label_delay(≈13,900 wafer)로 시나리오 중 거의 미도착 — 발행자 활성 시 자동 작동. 스키마 소비만, 2026-07-28 등재)
 ```
 
 > v4.2의 "C와 D가 다른 Consumer Group" 규칙은 폐기 — 통합 Agent Service가 한 번 수신해 내부에서 **논리적 Agent(tool) 3종(Recipe·실력치·정비 — v4.5)**을 병렬 실행한다 (헌법 1-2의 병렬성은 서비스 내부에서 보장. ~~2종~~은 v4.4 잔재).
@@ -201,8 +202,8 @@ Dashboard(GW): consumer-group-dashboard-raw → fdc.raw  (읽기 전용 링버�
     "reference_suspect": false
   },
   "context_score": 72,
-  "suspect_window": { "start_wafer": "C64_9981", "end_wafer": "C64_1", "basis": "N3 추세 시작점 소급" },
-  "prediction_context": { "wafer_id": "C64_1", "predicted_c65": 715.2, "shap_top3": ["C11","C62","C17"], "spc_flags": [{"sensor":"C11","rule":"N3"}] }
+  "suspect_window": { "start_wafer": "C64_9981", "end_wafer": "C64_1", "basis": "N3 추세 시작점 소급", "member_wafers": ["C64_9981","C64_9983","C64_9990","C64_1"] },
+  "prediction_context": { "wafer_id": "C64_1", "predicted_c65": 715.2, "anomaly_score": 0.31, "shap_top3": ["C11","C62","C17"], "spc_flags": [{"sensor":"C11","rule":"N3"}] }
 }
 ```
 
@@ -210,6 +211,16 @@ Dashboard(GW): consumer-group-dashboard-raw → fdc.raw  (읽기 전용 링버�
 - `tttm.reference_suspect=true`: 다수 챔버 동시 이탈 → 참조/공통 원인 의심 (역방향 룰)
 - Context Score 구간·Agent 가동 조건(< 31 미가동)은 v4.2와 동일
 - **변경 금지 필드**: wafer_id, chamber_id, rule_id, severity, context_score
+
+> **additive 2건 등재 (2026-07-29 — B 요청 `B4-1_계약필드_반영요청_C_v1` · 소비자 C 수용)**
+> 둘 다 **optional**이라 미발행 시에도 기존 소비자는 그대로 동작한다 (§2-2 하위호환).
+>
+> | 필드 | 타입 | 규격 |
+> |---|---|---|
+> | `suspect_window.member_wafers` | `list[str]` (optional) | 구간 내 **실재** wafer 목록 — **끝점 포함 · 여러 위반 창의 합집합 · dedup · wafer 번호(=시간) 오름차순**. 번호를 연번 전개한 값이 **아니다**(실데이터 결손률 62.4%). Nelson 엔진이 위반 판정에 실제로 쓴 룰 창의 레코드 목록이다. |
+> | `prediction_context.anomaly_score` | `float` (optional) | **[0,1]** — A `ae_score` 를 ECDF 캘리브레이션한 값. **`0.2` = VAL P98.5 = Qual 임계**로 `qual.pass_ae_max`·`ct.ae_anomaly_threshold` 와 **동일 눈금**이라 config 임계와 직접 비교가 성립한다. B9 원문의 `3×기준`(`spc.crazy_wafer.anomaly_score_multiplier`)과는 **다른 축**이므로 3.0 과 비교하지 않는다. |
+>
+> **소비자(C) 동작**: `member_wafers` 는 wafer별 처분 대상 목록의 **1순위 출처**(미도착 시 A 예측 ∩ 구간 → 끝점 폴백). `anomaly_score` 는 **값의 유무가 아니라 임계 비교**로 "이중 확인 동반"을 판정한다(`spc.crazy_wafer.anomaly_score_min`). ⚠️ **그 하한은 현재 미확정이라 config 미등재** — 확정 전까지 SCRAP 을 내지 않는다(fail-safe, 합의안 B9-a).
 
 ## 4. 🧩 [PM 백엔드] Incident 그룹핑 — DB `incidents`
 
@@ -220,6 +231,39 @@ Dashboard(GW): consumer-group-dashboard-raw → fdc.raw  (읽기 전용 링버�
 ```
 
 > **멤버십 저장 (P4-3, 2026-07-13)**: 알람↔Incident 편입은 `incident_alerts`(신규 테이블 — **정본**)에 기록. `spc_violations.incident_id`는 B 엔진 가동 후 옵션 스탬프(정본 아님). 병합축은 dev에서 **시간**(params `incident.merge_gap_sec`) — mock `timestamp`=wall-clock이라 wafer-gap(B5) literal 불가, 실물 정합은 params 주석. 채번 `INC-<YYYYMMDD>-<CHAMBER>-<SEQ>`, 구현 `src/orchestrator/incident_grouper.py`(PM 소유). 오프셋 at-least-once(수동 커밋) + `alert_id` UNIQUE로 idempotent.
+
+### 4-A. Lifecycle 전이 정본 (P6-1, 2026-07-28 — 전이 주체 명문화)
+
+| 전이 | 주체 | 시점 |
+|---|---|---|
+| (생성)→`open` | 그루퍼 | 신규 incident 생성 (모든 alert — 크기 1·저점수 포함) |
+| `open`→`analyzing` | 승인 그래프 | merge_reports 진입 (리포트 수합 시작) |
+| `analyzing`→`pending` | 승인 그래프 | 게이트 `interrupt()` = PENDING 오픈 (Incident당 동시 1건 — 헌법 1-4) |
+| `pending`→`actioned` | 승인 그래프 | approve/modify 판정 커밋 (원자 — approval_records와 단일 트랜잭션) |
+| `actioned`→`verifying` | 승인 그래프 | `fdc.correction` 발행 직후 = 효과 관측 창 시작 (actioned는 순간 상태·감사 기록은 유지) |
+| `verifying`→`reopened` | 그루퍼 | 관측 창 내 같은 챔버 알람 재병합 = 재발 (B6 — reopen_count++) |
+| `verifying`→`closed` | 그루퍼 sweep | `incident.verify_close_sec` 무재발 경과 시 자동 종결 (PM 결정 2026-07-28 — 시간 기반, B 30장 관측 이벤트 연동은 후속) |
+| `pending`→`analyzing`/`closed` | 승인 그래프 | reject (재분석/종료 = 엔지니어 선택) |
+| `pending`→`reopened` | 승인 그래프 | escalate (근거 패키지 + reopen_count++) |
+
+**pending 타임아웃 = 표시만** (PM 결정 2026-07-28): `incident.pending_timeout_sec` 초과 시 `/approvals/pending` 응답에 `is_aged=true` 동봉 — 자동 전이·자동 escalate 없음 (헌법 1-1 HITL: 결정은 항상 사람).
+
+### 4-B. incident_type + B9 crazy 라우팅 (P6-1, 2026-07-28)
+
+- **`incidents.incident_type`** (신규 컬럼 — 3-2 ALTER ADD): `NULL`=일반 SPC 사건 / **`crazy_spot`**=B9 crazy 1장 격리 건 / `regime_transition`=요란 PM 전환 건(BL1 — Qual 경로 작업 시 기입). S3(조사 큐)·S6(처분 화면) 분기와 Scorecard 채점 소스.
+- **B9 마커 라우팅**: `violations[]`에 `rule_id="B9"`(합성 마커 — §3, Nelson 룰 아님·`sensor="C65"`는 종류 마커라 **control_limits 조회 금지**)가 있으면 그루퍼가 ⓐ 신규 생성 시 `incident_type='crazy_spot'` (기존 incident 병합 시엔 기존 type 유지) ⓑ 처분 **잠정 행 자동 INSERT** (아래 상태 전이 모델). 멱등: 같은 (wafer_id, incident_id) 재전달 시 skip.
+- **"1장=HOLD·연속=R2R" 성립 구조** (기획서 v4.5 라우팅 룰): 그루퍼는 모든 alert에 incident를 만들므로(크기 1로 태어나 병합으로 성장) 스팟도 incident_id를 자연 확보 — `wafer_dispositions.incident_id`·`approval_records.incident_id` NOT NULL과 승인 상태머신(thread_id=incident_id)을 그대로 재사용한다 (nullable 완화안 반려, PM 2026-07-28). 2장째 crazy가 병합 창 안에 오면 같은 incident로 병합 = 연속 경로 자연 승격.
+
+**wafer 처분 행 상태 전이 모델 (P6-1 커밋2, 2026-07-28 — incident lifecycle과 대칭)**: `wafer_dispositions` 행은 **잠정 → 확정** 두 상태를 가지며, 작성 주체·컬럼 역할이 분리된다.
+
+| 상태 | 작성 주체·시점 | 채우는 컬럼 | 비우는 컬럼 |
+|---|---|---|---|
+| **잠정** | 그루퍼 — B9 alert 수신 즉시 (자동 보호, 승인 전) | `status='HOLD'` · `hold_reason`(격리 사유+B9 arm 수치 코드 인용) · `system_recommendation='SCRAP'`(판정 트리 STEP4 코드 판정 후보) | `recommendation_basis`·`decided_*` — **확정 몫** |
+| **확정** | 승인 게이트 — manual 승인 resume 시 Brief `per_wafer[]` 순회 (§6) | `status`=장별 판정 · `system_recommendation`·`recommendation_basis`(C 코드 조립 정형 문구 — 정본) · `decided_by`·`decided_at` | — |
+
+- 전이 규칙 = **`finalize_dispositions`**: 행 있으면(잠정 선행) **UPDATE**, 없으면(비-B9 경로 — N3 추세 incident의 처분 등) 확정 상태로 **INSERT**. 멱등(같은 확정값 재기입 무해 — resume 재시도 안전). **두 작성자가 같은 컬럼을 경쟁하지 않는다** — grouper는 `hold_reason`만, 승인은 `recommendation_basis`만.
+- SCRAP/RELEASE **확정은 항상 사람**(승인 게이트 경유 — 헌법 1-1). 잠정 HOLD는 물리 조치가 아닌 보호 기록. DB 스키마 무변경(테이블 이미 wafer당 1행 grain).
+- **표시 규약 (C 소비자 리뷰 확인 2 — PM 채택 2026-07-29)**: 잠정/확정은 `decided_at IS NULL`로 구분한다. 잠정 행의 `system_recommendation`은 "STEP 4 **후보** 마커"지 판정이 아니다 — 최종 판정은 예측값 비교(STEP 2)를 거쳐 갈릴 수 있다(예: predicted_c65 ≤ 임계면 RELEASE). 표시 계층(S6)은 미확정 행을 **후보 표기**(예: 'SCRAP 후보' + 잠정 배지)로 렌더한다.
 
 ## 5. 🔧 [C 통합 Agent → Supervisor 노드] 병렬 리포트 3종 *(v4.5 / 2026-07-16 슬림화 — 스키마 정본 일원화, C 요청)*
 
@@ -251,10 +295,22 @@ Dashboard(GW): consumer-group-dashboard-raw → fdc.raw  (읽기 전용 링버�
     "reason": "PM 직후 + 과거 정상 이동 사례 일치, 진성 열화 증거 부족",
     "confidence": 0.88
   },
-  "wafer_disposition": { "held_wafers": ["C64_1"], "recommendation": "RELEASE", "reason": "VM 예측 정상 범위" },
+  "wafer_disposition": {
+    "held_wafers": ["C64_995", "C64_1001"],
+    "recommendation": "SCRAP",
+    "reason": "HOLD 2장 중 1장 예측 초과 — 스크랩 검토, 나머지 해제 권고",
+    "per_wafer": [
+      {"wafer_id": "C64_995",  "recommendation": "RELEASE", "predicted_c65": 701.3,
+       "reason": "predicted_c65 701.3 ≤ B9 임계 1572 — 품질 근거 없음"},
+      {"wafer_id": "C64_1001", "recommendation": "SCRAP", "predicted_c65": 1650.0, "anomaly_score": 0.83,
+       "reason": "predicted_c65 1650 > B9 임계 1572 · anomaly 0.83 ≥ 임계 0.5 동반 — 이중 확인 충족(1장 spot)"}
+    ]
+  },
   "approval_status": "PENDING"
 }
 ```
+
+> **`per_wafer` (2026-07-28 등재 — C 요청·PM 승인, 헌법 2-2 추가만·기존 3필드 불변)**: wafer별 개별 판정 목록 — 판정 트리(기획서 §4-3 정본) STEP 3·4가 "초과 **장수**"로 갈리므로 장별 판정이 구조적으로 필요 (crazy 1장=스크랩 / 여러 장=R2R). **top-level `recommendation`은 `per_wafer` 중 최중 판정(SCRAP>HOLD>RELEASE)을 코드가 파생**한 요약(파생 주체 = C `apply_disposition` 한 곳 — 어긋남 방지)이고, `per_wafer[].reason`은 **코드가 조립하는 정형 문구**(수치 인용 — 감사 추적, LLM 무관). top-level `reason`만 LLM 서술. 승인 시 게이트가 `per_wafer`를 순회해 처분 행을 **잠정→확정 전이**한다 (§4-B 상태 전이 모델 — wafer당 1행, DB 스키마 무변경). `predicted_c65`·`anomaly_score`는 대응 컬럼 없이 정형 문구에 인용(집계 쿼리 필요 시 ALTER는 3-2 허용 범위, 현 범위 밖). 미지원 소비자는 무시 가능(default `[]`). **정형 문구 규약 (C 소비자 리뷰 2026-07-29 반영)**: SCRAP reason **형식**은 계약 고정 — `predicted_c65 {값} > B9 임계 {P99} · anomaly {값} ≥ 임계 {anomaly_score_min} 동반 — 이중 확인 충족(1장 spot)`. **임계 숫자는 config 현행값 인용**(계약이 숫자를 고정하지 않음 — 코드가 조립 시 반영). anomaly '동반'은 값 유무가 아니라 **임계 비교**다 — 유무 판정이면 anomaly 0.01(정상)도 동반이 되어 SCRAP 과잉 발동 (C 지적 승인).
 
 - 승인 액션: `POST /incidents/{id}/decision` `{action: approve|modify|reject|escalate, option, modified_value?(modify), reason(reject 필수), reanalyze?(reject 전용: true→analyzing 재분석 / false→closed 종료 — 엔지니어 선택, 자동 루프가드 없음)}` → LangGraph `Command(resume)`
 - 승인 시 → **`fdc.correction`에 CorrectionApplied 발행** (`correction_type` 포함): limit이면 **B가 한계 즉시 갱신**, recipe면 **시뮬레이터가 setpoint 반영 후 효과 검증 개시** (v4.5)
@@ -285,6 +341,8 @@ Dashboard(GW): consumer-group-dashboard-raw → fdc.raw  (읽기 전용 링버�
 ```
 
 > **modify(수정 승인) 정본 규칙 (2026-07-23 — B5-1 수정승인 필드규칙 스펙 안ⓐ, PM 승인)**: 엔지니어 수정값의 **적용 정본은 `limit_corrections.center_modified / ucl_modified / lcl_modified`**다. 승인 워크플로가 이 컬럼들을 fdc.correction **발행 전에 커밋** 기입한다(순서 규약 — 뒤집히면 B가 원안을 적용하는 레이스). B `apply_approved`는 `COALESCE(수정값, 원안 *_after)`로 읽으며 원안은 불변(감사: AI 원안 vs 엔지니어 보정 병존). `value_proposed`는 **표시·감사용 정보성 필드**로, B는 적용에 사용하지 않는다. 구조 가드 실패 시 `limit_corrections.status='APPLY_FAILED'`(미적용·대시보드 노출·재입력 유도). recipe형 수정값의 DB 반영은 B5-4 후속.
+> **APPLY_FAILED 재처리 (P6-1, 2026-07-28 — B5-1 스펙 §5-3 규약의 오케스트레이터 구현)**: 엔지니어 재입력 시 게이트웨이 `POST /corrections/{correction_id}/retry`가 [`*_modified` 갱신 + `status→PROPOSED` 되돌림 + `approval_records` MODIFIED 감사 행]을 단일 트랜잭션으로 처리한 뒤 **fdc.correction을 재발행**한다 — 재발행 페이로드는 본 절 형태 + `retry_of: "APPLY_FAILED"`(신규 정보성 필드 — 소비자 무시 가능). B는 재발행분을 받아 `apply_approved` 재실행(PROPOSED+`*_modified` 재검증 — B 코드 무변경, 통과=APPROVED_APPLIED / 재실패=다시 APPLY_FAILED 루프). 상태 전이 소유: `APPLY_FAILED→PROPOSED`·재발행=**오케스트레이터** / `PROPOSED→APPROVED_APPLIED`·`→APPLY_FAILED`=**B**.
+
 
 > 시뮬레이터 적용 규칙 (v4.5): (chamber×recipe×step×parameter) 스코프로 setpoint 이동 — `value_current/proposed` 있으면 절대 delta, 없으면 `delta_pct` 배율. **|delta_pct| > D6(±3%)는 수신 측에서도 거부** (무승인 초과 방어선 이중화). 적용 이력은 sim_events 기록 → Scorecard "튜닝 후 분포 정상화" 채점.
 
@@ -336,6 +394,38 @@ S7 판정(조용/요란)이 엔지니어 승인으로 확정되는 순간, 승�
 - **부트스트랩·재시작 복구 = `quals` 테이블 조회** (이벤트 유실 대비 멱등 — 헌법 6-2). 신규 토픽·기존 필드 변경 없음(추가만 — 하위 호환)
   - ⚠ **갭 인정 (2026-07-22, B 지적)**: 현 `quals`는 판정 후보(PASS/FAIL)만 보유 — **확정 verdict의 영속 소스가 없음**. P6-1에서 `quals`에 `confirmed_verdict`·`confirmed_at`·`approved_by` 컬럼 추가(ALTER — 헌법 3-2 허용, PM 소유)로 복구 원칙을 실체화한다. 그 전까지 verdict의 유일 소스 = 본 이벤트.
 
+#### 8-B-1. B 소비 효과 — `pm_log.json` 기입 *(B6-3-f 신설 2026-07-28 — 소비자 A 리뷰 필요, 헌법 2-2)*
+
+`verdict="loud"` 수리(Phase 0→1 전이)와 **동시에**, B는 `pm_log.json`에 요란 PM 1건을 append 한다. Kafka 토픽은 아니나 **A(lean-85)가 읽는 인터페이스**이므로 계약으로 고정한다.
+
+- **작성자 = B(`spc_consumer`) 1곳. A는 읽기 전용.** A도 본 이벤트를 구독하지만(§0) **pm_log를 쓰지 않는다** — 두 주체가 쓰면 이중 기입이 된다.
+  - 근거: 본 이벤트에는 `confirmed_at`(승인 시각)만 있고 **PM 개방 시각이 없다.** 개방 시각(= `pm_count`↑를 감지한 wafer의 `timestamp`)은 B 컨슈머만 관측하며, `days_since_last_pm`의 기준점은 승인 시각이 아니라 **물리 PM 시점**이 정본이다.
+- **정본 경로 = 리포 루트 `pm_log.json`** (`config/params.yaml` → `pm_log.path`). `lean85/pm_log.json` 사본이 생기면 A `find_file`이 루트보다 먼저 집어 **split-brain** → B는 기동 시 경고한다.
+- **엔트리 스키마** — A 파서(`_parse_pm_entries`)는 `date`·`type`만 읽고 여분 키는 무시하므로 추적 필드 추가는 하위호환:
+
+```json
+{"date": "2026-07-28 05:12:33", "type": "major", "verdict": "loud",
+ "chamber_id": "SIM_CH_4", "pm_count": 2,
+ "written_by": "spc_consumer", "written_at": "2026-07-28 05:20:01"}
+```
+
+- **`date` = naive UTC `"%Y-%m-%d %H:%M:%S"` — tz 접미사 금지.** A 트레이스 축(`rows_to_trace`가 수신 timestamp를 naive로 변환)과 같은 축이어야 하고, tz-aware가 섞이면 파서의 `sorted`에서 aware/naive 비교 **TypeError → A 추론 전체 다운**.
+  - 값 우선순위 = PM 개방 시각 → `confirmed_at` → 기입 시각. **현 배선은 개방 시각만 전달**하므로(코어에 이벤트 메타 미주입 — 결합 최소화) 실효 fallback은 **기입 시각**이다. 어느 쪽을 썼는지는 엔트리 `date_source`(`pm_detected_at`/`confirmed_at`/`written_at_fallback`)에 남는다 — A가 fallback 엔트리를 식별할 수 있다.
+  - ⚠ **축 정합의 조건**: A `_parse_ts`는 tz를 UTC 변환 없이 버리고 B는 UTC 변환 후 버린다. 발행측(`fdc.raw.timestamp`)이 **UTC(+00:00)인 현재만 일치**한다 — 로컬 offset 발행으로 바뀌면 두 축이 어긋난다. 또한 A가 `LEAN85_TIME_SOURCE=src_ts`(원본 2018 축)로 뜨면 B가 기록하는 wall-clock PM은 미래가 되어 `searchsorted`에서 탈락한다(피처 미갱신). 두 조건 모두 **A 후속 정리 대상**.
+- **`type`은 `"major"` 고정**(요란↔대PM 기존 규약), 판정 의미는 `verdict`가 운반. **요란만 기입**한다 — 조용(quiet)은 레짐 전환이 아니므로 기입하지 않는다(`parse_pm_log` docstring 규약). writer도 loud가 아니면 거부한다.
+- **멱등 키 = `(chamber_id, pm_count, date)`** — 재전달 시 skip. `date`를 포함하는 이유: 시뮬레이터 `pm_count`는 프로세스마다 0에서 재시작하는데 pm_log는 실행 간 누적되므로, `(chamber, pm_count)`만으로는 **2회차 실행의 진짜 새 요란 PM이 영구 미기입**된다. 방어 대상인 재전달은 같은 개방 시각을 실어오므로 방어력은 유지.
+- 쓰기는 tmp+`os.replace` 원자 교체(A가 mtime+size 캐시로 읽는 중 부분 쓰기 노출 금지). 손상 파일은 **덮어쓰지 않는다**(이력 보존).
+- **유실 방지**: 실패한 엔트리는 경로를 가리지 않고(원자 교체 실패·손상/읽기 실패 **모두**) 보관되며, B 컨슈머 poll 루프가 **상시 재시도**한다 — 손상 파일을 수동 복구하면 보관분이 그때 살아난다. 코어는 phase 가드로 재호출되지 않고 다음 요란 PM은 대PM 주기(3~4개월) 뒤라, 보관·상시 재시도가 없으면 그 PM은 A에 **영구 미반영**된다.
+  - 백그라운드 재시도는 **단발·무대기 + 쿨다운(30s)**, 새 PM 기입은 **전력 재시도**(5회·≈1s)로 예산을 분리한다. 지속 잠금 시 재시도 비용이 `fdc.raw` 소비 지연으로 전이되지 않게 하기 위함.
+- **작성자 = B 1곳 + 프로세스 1개.** `os.replace`는 독자 원자성만 보장하고 load→append→write에 락이 없어, `spc_consumer`가 동시에 2개 뜨면 **lost update**가 난다. 스케일아웃 시에는 기입 담당 인스턴스를 1개로 고정할 것.
+- **파일 보존**: `pm_log.json`은 git 추적 파일이라 런타임 append가 워킹트리를 더럽히고 브랜치 전환·`git checkout`으로 운영 이력이 날아갈 수 있다. 데모·리허설 전후 백업 권장(장기 운영 시 DB 이관 검토 — 후속).
+- **소비 효과(A)**: 기입 즉시 `parse_pm_log` 캐시가 무효화되어 **다음 wafer부터** `days_since_last_pm`·`high_regime_days`·`dslp_x_hour`에 반영되고, `should_retrain`이 신규 date를 **이벤트 재학습 트리거**로 인식한다(lean85 README §4).
+  - 단서 ①: `is_high_regime`은 one-way 플래그인데 루트 pm_log에 이미 2018 엔트리가 있어 **현 wafer는 이미 1** — 신규 기입으로 바뀌는 값은 나머지 3종이다. ② `should_retrain`은 `str(date())` **날짜 단위** 비교라, 압축시간 데모에서 같은 날 2번째 이후 요란 PM은 트리거되지 않는다.
+- **알려진 한계 — 다챔버 시맨틱 불일치** *(A 조건부 승인 조건 ①, 2026-07-28 명문화)*: `_meta_features`는 현재 **챔버 무관 전역 PM**으로 계산한다 → **한 챔버의 요란 PM이 전 챔버 wafer에 반영된다**(기존 모델링 단순화). `chamber_id`는 기입하되 **챔버별 필터는 A 후속 과제 — 상세·전제·재검증 조건은 `docs/adr/ADR-0001-chamber-scoped-pm-log.md`**. 구현 = `src/agent_b_spc/pm_log_writer.py`. 파급 2종:
+  - **피처 오차**: `is_high_regime`·`days_since_last_pm`은 gain 1·2위(합 77%) 피처다. CH4 요란이 CH1~3 wafer의 레짐 피처까지 뒤집으면 **생산의 3/4에 계통 오차**가 들어간다.
+  - **재학습 파급**: `should_retrain`은 신규 PM 날짜를 이벤트 트리거로 쓰므로(`lean85_pipeline` :445-448 — pm_log에 챔버 축이 없다) **한 챔버의 PM이 전 챔버 모델 재학습을 유발**한다. 현 캐던스가 일간 슬라이딩(`retrain_days: 1`)이라 정기 트리거와 겹쳐 실효 피해는 작지만, 캐던스가 길어지면 드러난다.
+  - 단기 유지 근거(A): 현 동결 모델은 **PM이 전역이던 데이터로 학습**됐다 → 서빙만 챔버별로 바꾸면 train/serve skew. 학습·서빙 **동시 전환 + 동결 벤치(시간축 pooled RMSE 99.84 ± 0.5) 재검증**이 전제라 본 PR 범위 밖.
+
 ### 8-C. ChamberRequalified 이벤트 — 재인증 완료 경계 *(2026-07-22 신설 — B6-3-c 요청·PM 확정. §8-A 말미 "→ ChamberRequalified"의 스키마 구체화)*
 
 **발행 시점 (권위 정의)**: R9(신규 기준선 수립) 승인 resume에서 **firm corrections(`fdc.correction`, 그룹별 여러 건)의 발행이 모두 완료된 직후, 마지막에 1회** — regime_transition Incident 종결(신규 결정 10: 종결 = Phase 2 + R9 완료)과 동시. 토픽 = **`fdc.agent`**.
@@ -359,6 +449,61 @@ S7 판정(조용/요란)이 엔지니어 승인으로 확정되는 순간, 승�
 - `corrections_applied` = 함께 적용된 firm correction ID 목록 (B 채번 승계값 — 수신 측 크로스체크용)
 - 소비: **B**(verify 경계·`y_thresholds` write) · **Dashboard**(S7 복귀 표시·F8 진행바 종결) · *(후속·선택)* 시뮬레이터(QUAL→RUN 게이팅 — 시뮬 스펙 §93. 현 시뮬은 대기 없이 재개하므로 데모 영향 없음)
 - **발행 구현 = P6-1 (7/28, orchestrator — PM)**. 그 전 소비자 배선 테스트는 콘솔 프로듀서 수동 발행으로 (개발 가이드 1 참조)
+
+### 8-D. R9(신규 기준선 수립) 승인 페이로드 — 정본 규약 *(P6-1 신설 2026-07-28 — 구 "잠정안" 확정. 이 절이 명문 정본)*
+
+**역할 경계 (확정)**: **조립 = orchestrator(PM)** · **데이터 정본 = B `limit_corrections` PROPOSED 패키지** · **C 무관** (R9는 Qual→Phase 2 재수립 경로 — RAG 근거 불요, 수치는 전부 B 엔진 산출. 헌법 1-2의 alert 채널·6-4 채번 승계 원칙과 정합).
+
+- **정본 데이터**: 대상 챔버의 `limit_corrections` `status='PROPOSED'` 행 전체(그룹별 여러 건 — B `record_proposed` 적재분). orchestrator는 **조회·수합·표시만** 하며 수치 재계산 금지 ("정량은 B"). `correction_id`는 B 채번 승계 (6-4 — 재채번 금지).
+- **승인 단위**: 챔버 재수립 1회 = 승인 요청 1건 (그룹별 개별 승인 아님). `thread_id` = 해당 regime_transition `incident_id` — **순차 승인 규약**(헌법 1-4 해석 명문화 2026-07-08: 동시 pending 1건, 복귀 승인→R9→CT② 순차).
+- **페이로드 형태** (S7 카드 렌더 소스):
+
+```json
+{
+  "request_type": "requalify",
+  "incident_id": "INC-20260713-SIMCH3-001",
+  "chamber_id": "SIM_CH_3",
+  "qual_id": "QUAL-20260713-SIMCH3-001",
+  "corrections": [
+    { "correction_id": "LIM-20260713-SIMCH3-002", "sensor_id": "C11", "step": 4,
+      "center_before": 115.2, "center_after": 118.9, "ucl_after": 125.1, "lcl_after": 112.7,
+      "calc_window_n": 812, "settle_converged": true }
+  ],
+  "settle_converged": true,
+  "approval_status": "PENDING"
+}
+```
+
+- **`settle_converged` 경고 규약** (#53 연동): 패키지 대표값 = 행들의 AND. **`false`(상한 폴백 — 미수렴)면 승인 화면(S7)에 경고 배지 필수** — "정착 미수렴 상태의 재수립 제안, 승인 검토 주의" (B 로그와 동일 문구 계열). `null`=비-재수립 경로(해당 없음).
+- **승인 후**: resume이 firm corrections를 `fdc.correction`으로 그룹별 발행 → 전부 완료 후 **`ChamberRequalified` 1회**(§8-C) → B가 firm apply + verify 경계 + Y-임계 write. 거부 시 PROPOSED 유지(재검토) 또는 폐기 = 엔지니어 선택 (reject 규약 준용).
+
+
+---
+
+## 9. 🌐 게이트웨이 REST API (P6-1 신설 2026-07-28 — 전 엔드포인트 등재. 코드 정본 `src/gateway/main.py`·`predictions_router.py`)
+
+> #54 리뷰 후속 합의: REST가 계약 문서에 0건이던 것을 본 절로 해소. **이후 라우트 추가·변경 시 본 표 동시 갱신** (헌법 4-3). 모든 응답 JSON. 프론트는 `/api` 프록시 경유(vite — `/api` 접두 제거).
+
+| 메서드·경로 | 역할 | 비고 |
+|---|---|---|
+| GET `/health` | 게이트웨이 생존 확인 | 배선 실패에도 유지 |
+| GET `/events` | SSE 푸시 (S0 상단바) | text/event-stream |
+| GET `/approvals/pending` | 승인 대기 목록 (S3) | `age_sec`·`is_aged`(P6-1 에이징 — 표시만)·`incident_type` 동봉 |
+| POST `/approvals/{incident_id}` | 결정 resume — approve/modify/reject/escalate | 계약 §6 4액션. 재개 불가 시 409 |
+| POST `/corrections/{correction_id}/retry` | **APPLY_FAILED 재처리** (P6-1) | §6 재처리 각주 — `*_modified` 갱신+PROPOSED 되돌림+재발행 |
+| GET `/predictions` · `/predictions/chambers/summary` · `/predictions/wafer/{wafer_id}` | 예측 이력·요약·단건 (DB 영속 — A4-1) | predictions_router (A) |
+| GET `/predictions/recent` · `/predictions/stream` | 예측 실시간 링버퍼 + SSE (S1 — P5-4) | 인메모리 (재기동 리셋) |
+| GET `/raw/recent` · `/raw/stream` | 센서 wafer 점 이력 + SSE (S1 실곡선 — W6-①) | σ 환산 동봉·재기동 리셋 |
+| GET `/actual/recent` · `/actual/stream` | 실측 C65 라벨 이력 + SSE (P6-2) | 순수 릴레이·발행 off 시 빈 스트림·재기동 리셋 |
+| GET `/limits/active` | 현행 관리선 (F3 버전 칩) | is_active·settled · **trigger_type·k_sigma 동봉** (S2 provisional='가한계·추정' 배지 — P6-2) |
+| GET `/limits/corrections` | correction 이력 (F2 승인 마커) | 최신순 n≤50 |
+| GET `/quals/recent` | 최신 Qual 판정 (S7) | quals 최신순 n≤10 — A5-3 적재 후 (P6-2) |
+| GET `/dispositions/pending` | HOLD 처분 대기 (S6) | 잠정/확정 per_wafer — 계약 §4-B (P6-2) |
+| POST `/qual/verdict` | Qual 판정 확정 (S7) | QualVerdictConfirmed 발행 경로 |
+| POST `/requalify/{incident_id}` | R9 재수립 승인 (S7) | §8-D 페이로드·§8-C 발행 규약 |
+| GET `/requalify/{incident_id}/package` | R9 승인 근거 패키지 (S7) | settle_converged AND·미수렴 warning (P6-2·#53) |
+| GET `/simulator/scenarios` · `/status` · `/logs` | 시나리오 목록·상태·로그 (S11) | |
+| POST `/simulator/scenarios/{sid}/run` · `/simulator/stop` | **RUN=상시 세계 주입 · STOP=세계 종료** (S11 — M3 ② 상주화) | 미기동 시 baseline 자동 기동 + 주입 · 응답 `mode`=injected/started+injected · delay/limit=최초 기동만 |
 
 ---
 

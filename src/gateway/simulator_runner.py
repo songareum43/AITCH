@@ -5,7 +5,9 @@
 stdout을 링버퍼로 수집해 S11 주입 로그 패널에 공급한다.
 
 원칙:
-  · 동시 실행 1개 (가드) — 리플레이 세계는 한 번에 하나 (오프셋·차트 혼선 방지)
+  · 상시 세계 1개 (M3 ② — 2026-07-28 상주화): 최초 RUN이 baseline 프로세스를 기동하고,
+    이후 RUN은 프로세스를 새로 띄우지 않고 **실행 중 세계에 주입**한다 (control/inject 파일드롭
+    → InjectControl 폴링 → inject_now — 잔류 승계 §0-2). STOP만이 세계를 종료한다.
   · 시나리오 id = 파일명 stem, [a-z0-9_] 화이트리스트 (경로 주입 차단)
   · 중지 = terminate (Windows에선 하드 종료 — producer flush 일부 유실 가능, 데모 허용 범위.
     graceful은 콘솔 Ctrl+C 경로가 담당 — 헌법 6-2)
@@ -25,6 +27,7 @@ from collections import deque
 from pathlib import Path
 from typing import Optional
 
+import shutil
 import yaml
 
 log = logging.getLogger("sim-runner")
@@ -33,10 +36,21 @@ ROOT = Path(__file__).resolve().parents[2]
 SCENARIOS_DIR = ROOT / "src" / "simulator" / "scenarios"
 _ID_RE = re.compile(r"^[a-z0-9_]+$")
 LOG_MAX = 400
+PARAMS_PATH = ROOT / "config" / "params.yaml"
+
+
+def _sim_cfg() -> dict:
+    """params.yaml simulator 섹션 (inject_control·persistent_run) — 실패 시 안전 기본값."""
+    try:
+        d = yaml.safe_load(PARAMS_PATH.read_text(encoding="utf-8")) or {}
+        return d.get("simulator") or {}
+    except Exception as e:                              # noqa: BLE001 — 게이트웨이 생존
+        log.warning(f"params.yaml 로드 실패 — 기본값 사용: {e}")
+        return {}
 
 
 class RunnerBusy(RuntimeError):
-    """이미 실행 중 — 동시 실행 1개 가드."""
+    """(구) 동시 실행 1개 가드 — 상주화(M3 ②) 이후 start()는 미발생. import 호환 보존."""
 
 
 class UnknownScenario(KeyError):
@@ -53,6 +67,11 @@ class SimulatorRunner:
         self._meta: dict = {}
         self._logs: deque[str] = deque(maxlen=LOG_MAX)
         self._lock = threading.Lock()
+        cfg = _sim_cfg()
+        self.control_dir = self.root / (cfg.get("inject_control") or {}).get("dir", "control/inject")
+        pr = cfg.get("persistent_run") or {}
+        self.default_delay = float(pr.get("delay_sec", 0.01))
+        self.default_limit = int(pr.get("limit_wafers", 200000))
 
     # ---- 조회 ---------------------------------------------------------------
     def list_scenarios(self) -> list[dict]:
@@ -96,33 +115,57 @@ class SimulatorRunner:
             "pid": (p.pid if p is not None else None),
             "returncode": (p.poll() if p is not None else None),
             "last_line": (self._logs[-1] if self._logs else None),
+            "mode": "persistent",                       # M3 ② — RUN=주입·STOP=세계 종료
+            "injected": list(self._meta.get("injected", [])),
         }
 
     def logs(self, n: int = 120) -> list[str]:
         return list(self._logs)[-max(1, min(n, LOG_MAX)):]
 
-    # ---- 수명주기 -------------------------------------------------------------
-    def _cmd(self, path: Path, delay: float, limit: int) -> list[str]:
-        """실행 커맨드 조립 — 테스트에서 오버라이드하는 시임."""
+    # ---- 수명주기 (M3 ② 상주화: 최초 RUN=baseline 기동+주입, 이후 RUN=주입만) ----
+    def _cmd_baseline(self, delay: float, limit: int) -> list[str]:
+        """상시 baseline 커맨드 (--scenario 없음·주입 대기) — 테스트 오버라이드 시임."""
         return [sys.executable, "-m", "src.simulator.kafka_producer",
-                "--scenario", str(path), "--delay", str(delay), "--limit", str(limit)]
+                "--delay", str(delay), "--limit", str(limit), "--inject-control"]
 
-    def start(self, sid: str, delay: float = 0.01, limit: int = 900) -> dict:
+    def _inject(self, path: Path, sid: str) -> str:
+        """시나리오 yaml을 control 디렉토리에 드롭 — 실행 중 세계 주입 (파일드롭 채널)."""
+        self.control_dir.mkdir(parents=True, exist_ok=True)
+        dest = self.control_dir / f"{time.strftime('%Y%m%dT%H%M%S')}_{sid}.yaml"
+        shutil.copyfile(path, dest)
+        self._meta.setdefault("injected", []).append(
+            {"scenario": sid, "at": time.strftime("%Y-%m-%dT%H:%M:%S")})
+        self._meta["scenario"] = sid                    # 마지막 주입 표시 (status 호환)
+        log.info(f"💉 주입 드롭: {sid} → {dest.name}")
+        return dest.name
+
+    def start(self, sid: str, delay: float | None = None, limit: int | None = None) -> dict:
+        """RUN = 상시 세계에 주입. 세계가 없으면 baseline 자동 기동 후 주입.
+
+        delay/limit은 baseline 최초 기동에만 적용 (이후 RUN에서는 무시 — 세계는 하나).
+        반환 status에 mode 필드: "injected"(주입만) / "started+injected"(기동+주입).
+        """
         path = self._resolve(sid)
         with self._lock:
-            if self.is_running():
-                raise RunnerBusy(f"실행 중: {self._meta.get('scenario')} (동시 1개 가드)")
-            self._logs.clear()
-            env = {**os.environ, "PYTHONIOENCODING": "utf-8"}  # Windows cp949 깨짐 방지
-            self._proc = subprocess.Popen(
-                self._cmd(path, delay, limit), cwd=str(self.root), env=env,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, encoding="utf-8", errors="replace", bufsize=1)
-            self._meta = {"scenario": sid,
-                          "started_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
-            threading.Thread(target=self._pump, args=(self._proc,), daemon=True).start()
-        log.info(f"▶ 시뮬 기동: {sid} (delay={delay}, limit={limit}, pid={self._proc.pid})")
-        return self.status()
+            started = False
+            if not self.is_running():
+                self._logs.clear()
+                d = self.default_delay if delay is None else float(delay)
+                n = self.default_limit if limit is None else int(limit)
+                env = {**os.environ, "PYTHONIOENCODING": "utf-8"}  # Windows cp949 깨짐 방지
+                self._proc = subprocess.Popen(
+                    self._cmd_baseline(d, n), cwd=str(self.root), env=env,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    text=True, encoding="utf-8", errors="replace", bufsize=1)
+                self._meta = {"started_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                              "injected": []}
+                threading.Thread(target=self._pump, args=(self._proc,), daemon=True).start()
+                started = True
+                log.info(f"▶ 상시 세계 기동 (delay={d}, limit={n}, pid={self._proc.pid})")
+            self._inject(path, sid)
+        out = self.status()
+        out["mode"] = "started+injected" if started else "injected"
+        return out
 
     def _pump(self, proc: subprocess.Popen) -> None:
         """stdout → 링버퍼 (프로세스 종료까지)."""
@@ -142,5 +185,5 @@ class SimulatorRunner:
         except subprocess.TimeoutExpired:
             self._proc.kill()
             self._logs.append("[강제 종료 — terminate 5s 초과]")
-        log.info(f"⏹ 시뮬 중지: {self._meta.get('scenario')}")
+        log.info(f"⏹ 상시 세계 종료 (마지막 주입: {self._meta.get('scenario')})")
         return self.status()
