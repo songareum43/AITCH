@@ -98,6 +98,7 @@ CREATE TABLE IF NOT EXISTS incidents (
     incident_id     VARCHAR(64)   NOT NULL UNIQUE,
     chamber_id      VARCHAR(32)   NOT NULL,
     lifecycle       VARCHAR(16)   NOT NULL DEFAULT 'open',
+    incident_type   VARCHAR(24),                 -- P6-1 (2026-07-28, 헌법 3-2 ALTER ADD): 사건 종류 꼬리표. NULL=일반 SPC 사건 / 'crazy_spot'=B9 crazy 1장 격리 건(그루퍼가 B9 마커 인식 시 기입 — 조사 사건 아님·HOLD 처분 전용) / 'regime_transition'=요란 PM 전환 건(BL1 — Qual 경로 작업 시 기입). S3/S6 분기·Scorecard 채점 소스.
     severity_max    VARCHAR(16),
     priority_score  FLOAT,
     suspect_window_start VARCHAR(32),
@@ -350,6 +351,8 @@ CREATE TABLE IF NOT EXISTS quals (
     approval_status VARCHAR(16)   NOT NULL DEFAULT 'PENDING',
     approved_by     VARCHAR(64),
     decided_at      TIMESTAMPTZ,
+    confirmed_verdict VARCHAR(8),                       -- P6-1 (2026-07-28, 헌법 3-2 ALTER ADD): 확정 verdict 영속 — 'loud'/'quiet'. QualVerdictConfirmed 유실 대비 재시작 복구 소스 (계약 §8-B 갭 해소, 2026-07-22 B 지적). NULL=미확정
+    confirmed_at    TIMESTAMPTZ,                        -- P6-1: verdict 확정 시각 (이벤트 confirmed_at 동일값)
     created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_quals_chamber ON quals (chamber_id, created_at);

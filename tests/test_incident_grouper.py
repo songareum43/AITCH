@@ -19,6 +19,7 @@ class FakeCursor:
     def __init__(self, db):
         self.db = db
         self._result = []
+        self.rowcount = 0                                  # P6-1 — reopen 전이 가드 반환용
 
     def __enter__(self):
         return self
@@ -50,10 +51,11 @@ class FakeCursor:
             self._result = [(inc["incident_id"],) for inc in db["incidents"]
                             if inc["incident_id"].startswith(prefix)]
         elif s.startswith("INSERT INTO incidents"):
-            db["incidents"].append({
+            db["incidents"].append({                       # P6-1 — incident_type 8-param
                 "incident_id": params[0], "chamber_id": params[1], "lifecycle": params[2],
-                "severity_max": params[3], "priority_score": params[4],
-                "suspect_window_start": params[5], "suspect_window_end": params[6]})
+                "incident_type": params[3], "severity_max": params[4],
+                "priority_score": params[5], "suspect_window_start": params[6],
+                "suspect_window_end": params[7], "reopen_count": 0})
             self._result = []
         elif s.startswith("INSERT INTO incident_alerts"):
             aid = params[1]
@@ -66,6 +68,27 @@ class FakeCursor:
         elif "SELECT severity_max, priority_score FROM incidents" in s:
             inc = next(i for i in db["incidents"] if i["incident_id"] == params[0])
             self._result = [(inc["severity_max"], inc["priority_score"])]
+        elif "SET lifecycle = 'reopened'" in s:            # P6-1 — verifying 재발 전이 (가드 포함)
+            inc = next(i for i in db["incidents"] if i["incident_id"] == params[0])
+            if inc["lifecycle"] == "verifying":
+                inc["lifecycle"] = "reopened"
+                inc["reopen_count"] = inc.get("reopen_count", 0) + 1
+                self.rowcount = 1
+            else:
+                self.rowcount = 0
+            self._result = []
+        elif "SELECT 1 FROM wafer_dispositions" in s:      # P6-1 — HOLD 멱등 체크
+            wid, iid = params
+            self._result = [(1,)] if any(
+                d["wafer_id"] == wid and d["incident_id"] == iid
+                for d in db["dispositions"]) else []
+        elif s.startswith("INSERT INTO wafer_dispositions"):   # P6-1 커밋2 — B9 잠정 HOLD 행
+            db["dispositions"].append({                        # 잠정: hold_reason만·basis/decided 비움
+                "wafer_id": params[0], "lot_id": params[1], "chamber_id": params[2],
+                "incident_id": params[3], "status": "HOLD", "hold_reason": params[4],
+                "system_recommendation": "SCRAP",
+                "recommendation_basis": None, "decided_by": None})
+            self._result = []
         elif s.startswith("UPDATE incidents SET"):
             sev, pri, end_wafer, iid = params
             inc = next(i for i in db["incidents"] if i["incident_id"] == iid)
@@ -87,7 +110,7 @@ class FakeConn:
     """psycopg2 connection 인터페이스 최소 구현 (with/cursor/rollback)."""
 
     def __init__(self):
-        self.db = {"incidents": [], "alerts": []}
+        self.db = {"incidents": [], "alerts": [], "dispositions": []}
 
     def __enter__(self):
         return self
@@ -159,6 +182,76 @@ def test_low_context_still_grouped():
     iid = g.handle_alert(_alert("LOW", "SIM_CH_4", "2026-07-13T10:05:00.000Z", "WARNING", 20))
     assert iid == "INC-20260713-SIMCH4-001"
     assert len(conn.db["alerts"]) == 1
+
+
+# ===========================================================================
+# P6-1 — B9 crazy 라우팅 · verifying 재발 전이 (2026-07-28)
+# ===========================================================================
+def _b9_alert(aid, chamber, ts, wafer_id, ctx=20):
+    """B9 crazy 마커 alert — 계약 §3 합성 Violation (sensor='C65'는 종류 마커)."""
+    return {"alert_id": aid, "chamber_id": chamber, "timestamp": ts, "wafer_id": wafer_id,
+            "context_score": ctx,
+            "violations": [{"rule_id": "B9", "severity": "CRITICAL", "sensor": "C65",
+                            "window": "settled", "current_value": 1650.0,
+                            "control_limit_upper": 1572.0, "control_limit_lower": 0.0,
+                            "description": "predicted_c65 arm 초과"}],
+            "suspect_window": {"start_wafer": wafer_id, "end_wafer": wafer_id}}
+
+
+def test_b9_spot_creates_crazy_incident_and_hold():
+    """B9 스팟 1건 → 크기 1 incident(incident_type='crazy_spot') + HOLD 행 자동 생성.
+
+    nullable 반려 설계(PM 2026-07-28): 스팟도 incident_id를 자연 확보 — 스키마 무변경.
+    """
+    conn, g = _grouper()
+    iid = g.handle_alert(_b9_alert("B9-1", "SIM_CH_1", "2026-07-13T10:05:00.000Z", "C64_777"))
+    inc = conn.db["incidents"][0]
+    assert iid == inc["incident_id"] and inc["incident_type"] == "crazy_spot"
+    assert len(conn.db["dispositions"]) == 1
+    d = conn.db["dispositions"][0]
+    assert (d["wafer_id"], d["incident_id"], d["status"]) == ("C64_777", iid, "HOLD")
+    # 잠정 행: SCRAP 후보 + B9 근거는 hold_reason에 / basis·decided는 확정 몫이라 비어있음 (커밋2 전이 모델)
+    assert d["system_recommendation"] == "SCRAP" and "B9" in d["hold_reason"]
+    assert d["recommendation_basis"] is None and d["decided_by"] is None
+
+
+def test_b9_hold_idempotent_same_wafer():
+    """같은 wafer의 B9가 같은 incident에 재편입돼도 HOLD 행은 1개 (멱등)."""
+    conn, g = _grouper()
+    g.handle_alert(_b9_alert("B9-A", "SIM_CH_1", "2026-07-13T10:05:00.000Z", "C64_777"))
+    g.handle_alert(_b9_alert("B9-B", "SIM_CH_1", "2026-07-13T10:06:00.000Z", "C64_777"))
+    assert len(conn.db["incidents"]) == 1              # 병합 (연속 경로 자연 승격)
+    assert len(conn.db["dispositions"]) == 1           # HOLD 중복 없음
+
+
+def test_b9_merge_keeps_existing_type_but_holds():
+    """일반 incident에 B9가 병합되면 type은 유지(선행 사건 성격 우선), HOLD 행은 생성."""
+    conn, g = _grouper()
+    g.handle_alert(_alert("N1", "SIM_CH_3", "2026-07-13T10:05:00.000Z", "WARNING", 60))
+    g.handle_alert(_b9_alert("B9-2", "SIM_CH_3", "2026-07-13T10:06:00.000Z", "C64_888"))
+    inc = conn.db["incidents"][0]
+    assert inc["incident_type"] is None                # 기존 type 유지
+    assert len(conn.db["dispositions"]) == 1           # 격리는 수행
+
+
+def test_verifying_realert_reopens():
+    """verifying(관측 창) 중 같은 챔버 알람 재병합 → reopened + reopen_count++ (B6 재발)."""
+    conn, g = _grouper()
+    g.handle_alert(_alert("V-1", "SIM_CH_3", "2026-07-13T10:05:00.000Z", "WARNING", 60))
+    conn.db["incidents"][0]["lifecycle"] = "verifying"   # 조치 발행 후 상태 재현
+    iid = g.handle_alert(_alert("V-2", "SIM_CH_3", "2026-07-13T10:07:00.000Z", "WARNING", 55))
+    inc = conn.db["incidents"][0]
+    assert iid == inc["incident_id"]
+    assert inc["lifecycle"] == "reopened" and inc["reopen_count"] == 1
+
+
+def test_reopen_only_from_verifying():
+    """verifying이 아닌 병합(analyzing 등)은 reopened로 바뀌지 않음 (가드)."""
+    conn, g = _grouper()
+    g.handle_alert(_alert("G-1", "SIM_CH_3", "2026-07-13T10:05:00.000Z", "WARNING", 60))
+    conn.db["incidents"][0]["lifecycle"] = "analyzing"
+    g.handle_alert(_alert("G-2", "SIM_CH_3", "2026-07-13T10:07:00.000Z", "WARNING", 55))
+    assert conn.db["incidents"][0]["lifecycle"] == "analyzing"
 
 
 if __name__ == "__main__":

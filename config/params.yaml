@@ -70,12 +70,22 @@ spc:
                                         #   단독 알람 불가·센서 알람에만 가산 + 가한계 Phase 0~1 구간 가중 0 (2026-07-10 확정).
                                         #   ※ B 제안의 별도 context_score: 섹션 대신 spc 내 등재 — context_score_agent_min(B7)과 나란히 (섹션 통일)
 
+# pm_log — A 예측(lean-85) 메타 피처·이벤트 재학습의 입력 파일 (B6-3-f, 2026-07-28)
+#   작성자 = B 1곳(spc_consumer, 요란 판정 확정 시 append) · A는 읽기 전용 (계약 §8-B)
+pm_log:
+  path: pm_log.json                     # 리포 루트 상대 = **정본**. README §2 "운영은 루트 최신본".
+                                        #   ⚠️ lean85/pm_log.json 사본이 생기면 A find_file이 먼저 집어
+                                        #   split-brain — 기동 시 경고(pm_log_writer.warn_if_shadow_copy)
+
 incident:                               # PM 권한
   merge_window_wafers: 20               # B5 같은 chamber 병합 창
   reopen_window_wafers: 30              # B6 verifying 내 동일 센서·룰 재발
   merge_gap_sec: 300                    # P4-3 그루퍼 구현축(시간) — dev 병합 기준. mock alert.timestamp=wall-clock-now.
                                         #   실물 정합 ≈ merge_window_wafers×86400/throughput(231)≈7480s (mock 캐던스로 튜닝).
   initial_lifecycle: open               # P4-3 신규 incident 초기 상태 (open→analyzing→pending→verifying→closed/reopened)
+  # --- P6-1 lifecycle 운영 키 (2026-07-28 · PM 결정 2건) ---
+  pending_timeout_sec: 86400            # PENDING 에이징 표시 기준(초) — 초과 시 /approvals/pending 응답 is_aged=true. 표시만·자동 조치 없음 (1-1 HITL — 결정은 사람). 잠정 24h
+  verify_close_sec: 600                 # verifying 자동 종결 sweep — 진입(updated_at) 후 이 시간 무재발이면 closed (그루퍼 sweep). 재발은 병합 시 reopened 전이가 담당. 잠정 10분=데모 배속 — 실물 환산 ≈ reopen_window_wafers(30)일치×86400/231 ≈ 11,220s (튜닝 대상)
 
 # --- C. Qual / CT (A 김민지) ---------------------------------------------------
 qual:
@@ -137,6 +147,9 @@ agent:
                                         #   W6 storm 시나리오에서 지연 > D4 관측 시 score 분포로 재산정 (B·C)
   no_case_policy: explicit_empty        # D5 유사 사례 0건 → "사례 없음" 명시 (환각 금지)
   recipe_delta_max_pct: 3.0             # D6 setpoint ±3% / 1회 (초과 제안 = 에스컬레이션)
+  prediction_scan_limit: 500            # D23 suspect_window.member_wafers 부재 시 wafer_predictions 챔버 스캔 상한
+                                        #   (db.fetch_predictions). 눈금은 A4 rolling_window_n(500)에서 따왔으나
+                                        #   목적이 다른 **별개 키** — A9 recalc_interval_wafers 선례. 무한 스캔 시 구 레짐 수치 혼입
 
 llm:                                    # 운용 방침: 로컬 LLM + AWS GPU 셀프호스팅 (외부 API 미사용)
   embedding_model: bge-m3               # D7 ✅확정 (C 벤치 2026-07-09, g6e — 골든셋 47문항 MRR 0.901 1위, hybrid dense+sparse)
@@ -176,6 +189,14 @@ simulator:
   demo_speedup: 30                      # E2 (3초 → 0.1초)
   chamber_offset_sigma: 0.5             # E3 실데이터 센서 std 대비 랜덤 오프셋 폭
   chamber_noise_sigma: 0.05             # E3-보조 행 단위 노이즈 폭 (센서 std 비율) — 코드 매직넘버 이관 (헌법 6-1)
+  replay_post_reset_only: true          # 2026-07-28 — replay를 마지막 major 리셋 이후(seg1)로 필터. C17 등 레짐 운반 센서가 seg0(리셋 전) 발행 시 seg1 시딩 관리선 대비 대편차 오탐(C17 +52.7σ 실측). 시딩 소스가 seg1(settled_after_reset·R3)이라 발행도 맞춤. offset std는 전체 유지(chamber_offsets 불변). false면 전체 replay(구 동작)
+  inject_control:               # M3 ② 실행 중 주입 — 파일드롭 제어 채널 (S11 RUN=주입)
+    enabled: true
+    dir: control/inject         # ROOT 상대 — 드롭된 yaml을 producer 루프가 폴링
+    min_interval_sec: 1.0       # 디렉토리 스캔 최소 간격(초)
+  persistent_run:               # 상시프로세스 baseline 기본값 (S11 최초 기동 시)
+    delay_sec: 0.01
+    limit_wafers: 200000        # 사실상 무제한 — 데모 1세션 상한
   throughput_wafers_per_day: 231        # 근거: 3분할 합산 15,919장÷69일=230.7 실측 (구 170은 train 단독 과소집계, 2026-07-08 정정)
   pm_cycle_months: 4                    # 기본 챔버 PM 주기 (equipment_02는 3 — EAL pm_config에서 오버라이드)
   label_delay:                          # E6 [비율 정의 — 스케일 불변]

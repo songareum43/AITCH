@@ -21,7 +21,7 @@ from ..llm.client import LlmBackend, generate_structured
 from ..schemas.alert import AlertModel
 from ..schemas.report import RCP_PREFIX, RecipeOption, make_fallback_report, make_report_id
 
-from .base import EVIDENCE_CARD_RULES
+from .base import EVIDENCE_CARD_RULES, primary_violation, real_violations
 
 logger = logging.getLogger(__name__)
 
@@ -134,10 +134,12 @@ def _stub_tuning_api(alert: AlertModel) -> dict[str, Any] | None:
       · tuning dict 필드를 참조하는 코드는 이 스텁이 유일 계약 소스임을 전제하지 말 것.
       · B 확정 시 이 함수 하나만 실 API 로 교체 → 필드 매핑 차이는 여기서 흡수한다.
     위반이 없으면 None → 프롬프트 규칙 6(tuning null → insufficient_evidence)이 발동한다.
+    **B9 crazy 마커만 있는 alert 도 None** — 'C65' 는 조정 손잡이가 아니라 예측 결과값이라
+    튜닝 대상이 될 수 없다 (base.primary_violation).
     """
-    if not alert.violations:
+    v = primary_violation(alert)  # B9 마커 배제 후 대표 위반 (B 는 SHAP 감도로 선정)
+    if v is None:
         return None
-    v = alert.violations[0]  # 대표 위반 센서 (B 는 SHAP 감도로 선정 — 스텁은 첫 위반)
     current = v.current_value
     proposed = round(current * (1 + _STUB_TUNING_DELTA_PCT / 100.0), 4)
     return {
@@ -159,10 +161,13 @@ def _stub_tuning_api(alert: AlertModel) -> dict[str, Any] | None:
 #   · process_knowledge(지식): 짧고 정확 — 룰·서술을 넣으면 노이즈로 엉뚱한 센서가 뜬다.
 #   · historical_case(사례): 룰+패턴 서술 포함 — 같은 Nelson 룰·같은 드리프트 사례를 정확 매칭.
 def _violation_terms(alert: AlertModel) -> tuple[str, str, str, str]:
-    """대표 위반에서 검색어 재료를 뽑는다 (센서·표시명·룰·서술). 위반 0건이면 빈 문자열."""
-    if not alert.violations:
+    """대표 위반에서 검색어 재료를 뽑는다 (센서·표시명·룰·서술). 위반 0건이면 빈 문자열.
+
+    B9 crazy 마커는 배제한다 — 'C65'/'B9' 로 KB·사례를 검색하면 노이즈만 걸린다.
+    """
+    v = primary_violation(alert)
+    if v is None:
         return "", "", "", ""
-    v = alert.violations[0]
     return v.sensor, (v.sensor_name or ""), (v.rule_id or ""), (v.description or "")
 
 
@@ -323,16 +328,20 @@ _REGIME_STAMP_SENSOR = "C12"   # Vdc 연동 기준값 = 레짐 도장 (손잡이
 
 
 def has_shift(alert: AlertModel) -> bool:
-    """급변(shift) 위반이 하나라도 있나 — N1 또는 CRITICAL. 없으면 추세(drift)로 본다."""
+    """급변(shift) 위반이 하나라도 있나 — N1 또는 CRITICAL. 없으면 추세(drift)로 본다.
+
+    ⚠️ B9 crazy 마커는 severity='CRITICAL' 로 오므로 배제하지 않으면 **마커만으로 '급변 동반'**
+      이 성립한다 — 실제 센서가 튄 적이 없는데 온도 가드가 발동한다 (B 확인요청 2026-07-28).
+    """
     return any(
         v.rule_id == _SHIFT_RULE_ID or v.severity == _SHIFT_SEVERITY
-        for v in alert.violations
+        for v in real_violations(alert)
     )
 
 
 def has_regime_stamp(alert: AlertModel) -> bool:
     """레짐 도장(C12)이 위반·SHAP 상위·spc_flags 어디에든 함께 찍혔나."""
-    if any(v.sensor == _REGIME_STAMP_SENSOR for v in alert.violations):
+    if any(v.sensor == _REGIME_STAMP_SENSOR for v in real_violations(alert)):
         return True
     pc = alert.prediction_context
     if _REGIME_STAMP_SENSOR in pc.shap_top3:

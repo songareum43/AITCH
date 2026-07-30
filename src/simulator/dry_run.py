@@ -27,7 +27,7 @@ import pandas as pd
 
 from .chamber_replicator import ChamberReplicator
 from .message_builder import (ROOT, DEFAULT_CSV_PATH, build_message,
-                              load_params, validate_contract)
+                              filter_post_reset, load_params, validate_contract)
 from .scenario_injector import ScenarioInjector, load_scenario
 
 
@@ -74,11 +74,14 @@ def run_dry(args) -> int:
     noise_sigma = sim_cfg["chamber_noise_sigma"]            # E3-보조
 
     log.info(f"📂 CSV 로딩: {args.csv}")
-    df = pd.read_csv(args.csv)
-    log.info(f"   → {len(df):,}행 / wafer {df['C64'].nunique():,}장")
+    df_full = pd.read_csv(args.csv)
+    log.info(f"   → {len(df_full):,}행 / wafer {df_full['C64'].nunique():,}장")
 
+    # 실발행(kafka_producer)과 동일한 seg1 필터 — dry_run 검증이 실제 발행과 일치하도록 (2026-07-28)
+    df = (filter_post_reset(df_full)
+          if sim_cfg.get("replay_post_reset_only", False) else df_full)
     replicator = ChamberReplicator(df, chamber_count, offset_sigma,
-                                   noise_sigma=noise_sigma)
+                                   noise_sigma=noise_sigma, stats_df=df_full)
 
     if DRYRUN_EVENTS_PATH.exists():
         DRYRUN_EVENTS_PATH.unlink()  # 이전 dry-run 답안지 초기화

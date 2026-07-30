@@ -49,6 +49,61 @@ def load_params() -> dict:
         return yaml.safe_load(f)
 
 
+# PM 리셋 판정 — C33(RF time)이 직전 대비 이 비율 미만으로 떨어지면 리셋 (ChamberReplicator와 동일 상수)
+_RESET_DROP_RATIO = 0.5
+
+
+def _wafer_time_order(df: pd.DataFrame) -> list:
+    """wafer id를 **시간순**으로 — 리셋 경계 판정의 축 (B 리뷰 #62 반영 2026-07-30).
+
+    raw CSV 행 순서는 시간순이 아니다(실측: wafer 대표시각 역전 4,946건). 현 시딩
+    데이터에선 리셋점·seg1 집합이 우연히 일치했지만(양쪽 8,247장), 다른 데이터·셔플에서는
+    경계가 어긋난다. 그래서 판정은 C10(타임스탬프) 기준으로 세우고, **발행 행 순서는
+    원본 그대로 둔다**(filter_post_reset — 스트림 순서 변경은 Nelson 추세 룰에 영향).
+    C10이 없거나 전부 결측이면 raw 순서로 폴백한다.
+    """
+    if "C10" not in df.columns:
+        return list(df.groupby("C64", sort=False).groups.keys())
+    t0 = df.groupby("C64", sort=False)["C10"].min()
+    if t0.isna().all():
+        return list(t0.index)
+    return list(t0.sort_values(kind="stable").index)
+
+
+def last_reset_wafer_index(df: pd.DataFrame) -> int:
+    """마지막 major PM 리셋 직후 wafer의 전역 순번(0-based) — 데이터 주도(C33 급락 감지).
+
+    C17 등 레짐 운반 센서는 리셋 전(seg0)/후(seg1)가 다른 모집단이라, seg0을 발행하면
+    seg1 시딩 관리선 대비 대편차 오탐(C17 +52.7σ 실측 2026-07-27). 시딩 소스가 seg1
+    (settled_after_reset·R3)이므로 발행도 seg1로 맞춘다 (아름님 진단·PM 결정 2026-07-28).
+    리셋 없으면 0(전체 사용). 매직넘버 없음 — C33 궤적만으로 경계 산출.
+    """
+    first_c33 = df.groupby("C64", sort=False)["C33"].first()
+    first_c33 = first_c33.reindex(_wafer_time_order(df)).to_numpy(dtype=float)
+    reset_at = 0
+    for i in range(1, len(first_c33)):
+        prev, cur = first_c33[i - 1], first_c33[i]
+        if pd.notna(prev) and pd.notna(cur) and prev > 0 and cur < prev * _RESET_DROP_RATIO:
+            reset_at = i                          # 마지막 리셋 직후 wafer 순번 갱신
+    return reset_at
+
+
+def filter_post_reset(df: pd.DataFrame) -> pd.DataFrame:
+    """마지막 리셋 이후(seg1) wafer만 남긴 df — 원본 시간순·행 구조 보존.
+
+    wafer 블록 단위로 슬라이스(행 순서 불변). 리셋 없으면 원본 그대로.
+    """
+    order = _wafer_time_order(df)
+    k = last_reset_wafer_index(df)
+    if k <= 0:
+        return df
+    keep = set(order[k:])                    # 경계 판정은 시간축, 멤버십으로 거른다
+    out = df[df["C64"].isin(keep)]           # **원본 행 순서 보존** (블록 구조·발행 순서 불변)
+    log.info(f"replay seg1 필터: 리셋 후 wafer {len(keep):,}장 "
+             f"(전체 {len(order):,} 중 seg0 {k:,} 제외)")
+    return out
+
+
 def build_message(chamber_id: str, row: pd.Series, seq_in_step: int,
                   pm_count: int, replicator, injector,
                   chamber_wafer_index: int, wafer_id: str,
