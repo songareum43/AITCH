@@ -17,12 +17,48 @@ from typing import Protocol
 
 from ..config import Settings
 from ..llm.client import LlmBackend
-from ..schemas.alert import AlertModel
+from ..schemas.alert import AlertModel, Violation
 from ..schemas.report import OptionReport
 
 # 아직 실연결 안 된 tool 의 표지 — 이 문자열이 리포트에 남아 있으면 미연결 상태.
 STUB_RATIONALE = "[C4-1 Day2 스텁] B 정량 API·RAG 미연결 — 근거 미생성. C5-1에서 채운다."
 STUB_UNCERTAINTY = "[스텁] 확신 산출 전 (mock 리포트)."
+
+
+# --- B9 crazy 마커 배제 (B 확인요청 2026-07-28 → ⓐ 소비 측 제외로 합의) --------------
+# B 의 crazy wafer alert 은 **센서 SPC 위반이 아니다** — predicted_c65 가 P99 컷을 넘었다는
+# 다른 축의 판정이다. 그런데 계약 §3 의 violations 는 `min_length=1` 이라 빈 배열이 불가능해서,
+# B 가 그 한 칸에 **합성 마커 1건**을 끼워 넣는다:
+#     rule_id="B9"(Nelson 룰 아님 — 종류 표지) · sensor="C65"(센서 아님 — 예측 타겟)
+#     control_limit_upper=P99 컷(관리선 아님) · control_limit_lower=0.0(센티널 — 의미 없음)
+# 이걸 대표 위반으로 삼으면 tool 3종이 "C65 센서의 관리선을 (컷+0)/2 중심으로 재산정" 같은
+# 허구를 만든다. 그래서 **위반 선정에서 배제**한다.
+#
+# ⚠️ 판별식 정본은 `rule_id == "B9"` 이며, orchestrator 의 `incident_grouper.is_crazy_alert()`
+#    와 **같은 규칙**이다. 마커 규격이 바뀌면 두 곳이 함께 바뀌어야 한다 (B 회신 합의).
+# ※ 배제 후 남는 위반이 없으면(crazy-only alert) 각 tool 은 기존 "위반 0건" 경로를 그대로 타서
+#   recalc/tuning 을 None 으로 돌린다 → 프롬프트 규칙6(창작 금지)이 발동한다.
+CRAZY_MARKER_RULE_ID = "B9"
+
+
+def is_crazy_marker(violation: Violation) -> bool:
+    """B9 crazy 마커인가 — Nelson 룰이 아니라 alert 종류를 표시하는 합성 위반."""
+    return violation.rule_id == CRAZY_MARKER_RULE_ID
+
+
+def real_violations(alert: AlertModel) -> list[Violation]:
+    """B9 마커를 뺀 **진짜 센서 위반** 목록. crazy-only alert 이면 빈 리스트."""
+    return [v for v in alert.violations if not is_crazy_marker(v)]
+
+
+def primary_violation(alert: AlertModel) -> Violation | None:
+    """대표 위반 1건 — 마커 배제 후 첫 위반. 남는 게 없으면 None (창작 금지 경로).
+
+    ※ "첫 위반"은 스텁 규칙이다. B 는 재산정 대상 그룹(limit)·SHAP 감도(recipe)로 대표를
+      고르므로, B 실 API 연결 시 선정 기준은 그쪽으로 옮겨간다. 마커 배제는 그때도 유효하다.
+    """
+    survivors = real_violations(alert)
+    return survivors[0] if survivors else None
 
 
 class AgentTool(Protocol):

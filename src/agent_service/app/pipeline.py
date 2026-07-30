@@ -119,6 +119,42 @@ def _fetch_pairing_logs(cases: list[dict] | None) -> dict:
     return {"limit_logs": fetch_limit_logs(ids), "recipe_logs": fetch_recipe_logs(ids)}
 
 
+def _fetch_predictions(alert: AlertModel) -> dict[str, dict]:
+    """wafer 처분 판정의 입력 — **wafer별** 예측 수치를 모은다 (§4-3 "판정은 wafer별 개별").
+
+    ⚠️ **alert 만으로는 구간을 판정할 수 없다.** `prediction_context` 는 **대표 wafer 1장**
+    스냅샷인데 처분 대상은 `suspect_window` **구간 전체**라 축이 다르다. 값이 1장뿐이면
+    `n_exceed`(임계 초과 장수)가 최대 1이라 판정 트리 STEP 3("2장 이상 → 공정 경로 R2R")이
+    **구조적으로 발동할 수 없다** — B9 판정의 절반이 죽는다.
+
+    그래서 2단으로 모은다:
+
+        ① 주 경로 — `wafer_predictions` 조회 (구간 전체. 유일하게 축이 맞는 소스)
+        ② 보험   — 대표 wafer 가 ①에서 빠지면 `alert.prediction_context` 로 메운다
+
+    ②가 필요한 이유: `suspect_window` 는 **소급 구간**이고 wafer 번호는 시간순 단조 증가라,
+    구간 대부분은 이미 처리·적재가 끝난 과거다. A sink 적재가 늦어 조회에서 빠질 수 있는 것은
+    **알람을 유발한 가장 최근 1장뿐**이고, 그 한 장이 정확히 alert 이 싣고 온 wafer 다.
+    (DB 값이 있으면 덮지 않는다 — 그쪽이 `fdc.actual` 병합까지 반영된 최신이다.)
+
+    둘 다 없으면 빈 dict → 전 wafer "예측 조회 불가 → HOLD"(인터락 원위치·가역). 안전측이다.
+    """
+    from .db import fetch_predictions
+
+    sw = alert.suspect_window
+    ids = list(sw.member_wafers) if (sw is not None and sw.member_wafers) else None
+    out = dict(fetch_predictions(alert.chamber_id, wafer_ids=ids))
+
+    pc = alert.prediction_context
+    if pc.wafer_id not in out:
+        out[pc.wafer_id] = {
+            "predicted_c65": pc.predicted_c65,
+            "anomaly_score": getattr(pc, "anomaly_score", None),
+        }
+        logger.debug("대표 wafer %s 는 DB 미적재 — alert 값으로 보강(레이스 보험)", pc.wafer_id)
+    return out
+
+
 def _tool_kwargs(tool: AgentTool, recipe_inputs: dict | None, manual_inputs: dict | None) -> dict:
     """tool 별 추가 재료 선택 — 각 tool 이 자기 재료만 받는다.
 
@@ -259,6 +295,17 @@ async def handle_alert_with_brief(
     reports = await handle_alert(
         alert, settings, tools, backend, recipe_inputs, manual_inputs
     )
+    # ⚠️ 이 조건은 **"게이트 미통과"의 대용 표현**이다 (2026-07-28 명문화).
+    #    `handle_alert` 가 빈 리스트를 내는 경우가 게이트 미통과뿐이라 지금은 두 조건이 등가다
+    #    — tool 은 실패해도 fallback 리포트를 내므로 통과분은 항상 3건이다.
+    #    **"리포트가 없으면 처분도 하지 말자"는 정책이 아니다.** 처분(apply_disposition)은
+    #    supervisor.run 안에서 돌기 때문에, 이 줄이 곧 처분의 실행 조건이 되어 버린다:
+    #      · 처분의 입력 = alert.suspect_window + _fetch_predictions + settings (리포트 아님)
+    #      · 그런데 리포트 0건이면 supervisor 자체가 안 돌아 처분도 함께 멈춘다
+    #      → **내용상 독립 · 실행상 종속.** (notes/04_참조/아키텍처_다이어그램.md §6-6)
+    #    그래서 "crazy alert 은 조사할 게 없으니 tool 팬아웃만 스킵하자"가 성립하지 않는다.
+    #    하려면 supervisor 진입 조건까지 함께 바꿔야 한다 — 별건.
+    #    (crazy 에 한해선 그루퍼가 게이트와 무관하게 선행 격리하므로 wafer 안전은 보장된다)
     if not reports:
         return [], None  # 게이트 미통과 — Supervisor 도 돌리지 않는다
 
@@ -286,5 +333,8 @@ async def handle_alert_with_brief(
             (recipe_inputs or {}).get("recipe_logs"),
             (manual_inputs or {}).get("manual_hits"),
         ],
+        # wafer 처분 입력 — **여기서 조회한다.** 조회 실패·미적재면 빈 dict 가 넘어가고
+        # 판정은 "예측 조회 불가 → HOLD"(원위치·가역)로 간다. 파이프라인은 멈추지 않는다.
+        predictions=_fetch_predictions(alert),
     )
     return reports, brief

@@ -29,6 +29,8 @@ foreach ($p in $procs) {
     $cmd = "`$host.UI.RawUI.WindowTitle='$($p.T)'; " +
            "Set-Location '$wd'; " +
            "`$env:DATABASE_URL='$dsn'; " +
+           "`$env:KAFKA_BOOTSTRAP='localhost:9092'; " +
+           "`$env:LEAN85_AE_MODE='live'; " +
            $p.C
     Start-Process powershell -ArgumentList "-NoExit", "-Command", $cmd | Out-Null
     Start-Sleep -Milliseconds 400
