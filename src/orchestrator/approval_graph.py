@@ -180,6 +180,26 @@ class ApprovalStore:
         finally:
             self._release(conn)
 
+    @contextmanager
+    def read_conn(self):
+        """읽기 전용 커넥션 대여 — merge_reports 경로③(agent_reports 수합)용.
+
+        2026-07-31: 게이트웨이는 pool 로 이 store 를 빌드하는데, 경로③은 `store.conn`
+        시임만 봐서 **pool 모드에서 죽어 있었다** — 자동시작 폴러가 연 PENDING 의
+        original_value 가 전부 {} 로 적재된 원인 (start_approval CLI 만 몽키패치
+        `store.conn = conn` 으로 살아 있었음). pool/단일 공통으로 대여한다.
+        반납 전 rollback — SELECT 도 암묵 트랜잭션을 열므로 pool 반납 위생.
+        """
+        conn = self._acquire()
+        try:
+            yield conn
+        finally:
+            try:
+                conn.rollback()
+            except Exception:                        # noqa: BLE001 — 죽은 커넥션은 pool 재접속 몫
+                pass
+            self._release(conn)
+
     def set_lifecycle(self, incident_id: str, lifecycle: str) -> None:
         """incidents.lifecycle 전이 (전이 주체 = 이 게이트, 기획서 line 781)."""
         with self._txn() as cur:
@@ -306,7 +326,8 @@ def merge_reports(state: ApprovalState, store) -> dict:
 
     경로 ①: state.report가 이미 게이트 형(또는 빈 값)이면 통과 — 기존 stub 동작 보존.
     경로 ②: state.report가 Brief 원문(supervisor_recommendation 보유)이면 검증→변환.
-    경로 ③: report 부재 + DB 연결 시 agent_reports에서 SUP 행 수합 (C5-3 적재 후 자동 활성).
+    경로 ③: report 부재 시 agent_reports에서 SUP 행 수합 — store.read_conn(pool/단일 공통,
+              2026-07-31) 또는 구 store.conn 시임. FakeStore(둘 다 없음)는 stub 통과.
     검증 실패(필수 위반)는 드랍하지 않고 validation_problems로 게이트에 표기 —
     반려/에스컬 결정은 엔지니어 몫 (헌법 1-1, ADR-31 드랍 정책).
     """
@@ -324,9 +345,16 @@ def merge_reports(state: ApprovalState, store) -> dict:
             gate["validation_problems"] = problems
         return {"report": gate}
 
-    if not report and getattr(store, "conn", None) is not None:   # 경로 ③ — DB 수합
+    if not report:                                                # 경로 ③ — DB 수합
+        bundle = None
+        borrow = getattr(store, "read_conn", None)                # ApprovalStore — pool/단일 공통
+        legacy = getattr(store, "conn", None)                     # 구 시임 (CLI 몽키패치) 호환
         try:
-            bundle = sup.fetch_bundle(store.conn, state["incident_id"])
+            if callable(borrow):
+                with borrow() as rconn:
+                    bundle = sup.fetch_bundle(rconn, state["incident_id"])
+            elif legacy is not None:
+                bundle = sup.fetch_bundle(legacy, state["incident_id"])
         except Exception as e:                                    # 수합 실패 = stub 통과 (M2 알파 보호)
             log.warning(f"agent_reports 수합 실패 — stub 경로 유지: {e}")
             bundle = None

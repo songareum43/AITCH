@@ -62,8 +62,10 @@ def fetch_pending(conn, pending_timeout_sec: float | None = None) -> list:
     2026-07-31 추가 — 표시 정합 2종 (리허설 실측: S4 가 score 2100/1072 를 보여줌):
     · `context_score` = incident_alerts max — 화면의 score 는 이걸 쓴다. 구 폴백이던
       priority_score 는 정렬용 합성값(100 초과)이라 점수 자리에 노출되면 오독된다.
-    · `brief_reason`/`brief_verdict` = agent_reports 최신 SUP 행 LATERAL — 경로③(DB 수합)
-      Brief 는 original_value 에 없어 제목이 "리포트 수합 중"으로 남던 것의 정본 소스.
+    · `brief_*` = agent_reports 최신 SUP 행 LATERAL — 경로③이 죽어 있던 구간(2026-07-31
+      이전 게이트웨이 pool 빌드)의 PENDING 은 original_value 가 {} 라, 카드 제목뿐 아니라
+      상세 패널(02 판정·03 옵션)도 이 동봉분으로 S4 가 Brief 를 재조립한다.
+      brief_selected = supervisor_recommendation 컬럼(선택 옵션명 — verdict 아님).
     """
     with conn.cursor() as cur:
         cur.execute(
@@ -74,11 +76,17 @@ def fetch_pending(conn, pending_timeout_sec: float | None = None) -> list:
                    EXTRACT(EPOCH FROM (NOW() - ar.requested_at)) AS age_sec,
                    COALESCE((SELECT max(ia.context_score) FROM incident_alerts ia
                               WHERE ia.incident_id = ar.incident_id), 0) AS context_score,
-                   sup.supervisor_reason        AS brief_reason,
-                   sup.supervisor_recommendation AS brief_verdict
+                   sup.supervisor_reason         AS brief_reason,
+                   sup.supervisor_recommendation AS brief_selected,
+                   sup.supervisor_confidence     AS brief_confidence,
+                   sup.recipe_option             AS brief_recipe_option,
+                   sup.limit_option              AS brief_limit_option,
+                   sup.manual_option             AS brief_manual_option
               FROM approval_records ar
               JOIN incidents i ON i.incident_id = ar.incident_id
-              LEFT JOIN LATERAL (SELECT ar2.supervisor_reason, ar2.supervisor_recommendation
+              LEFT JOIN LATERAL (SELECT ar2.supervisor_reason, ar2.supervisor_recommendation,
+                                        ar2.supervisor_confidence, ar2.recipe_option,
+                                        ar2.limit_option, ar2.manual_option
                                    FROM agent_reports ar2
                                   WHERE ar2.incident_id = ar.incident_id
                                     AND ar2.report_id LIKE 'SUP-%'

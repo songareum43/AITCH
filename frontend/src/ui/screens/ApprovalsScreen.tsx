@@ -12,7 +12,39 @@ const VERDICT_KO: Record<string, string> = {
   baseline_aging: "기준선 노후", escalate: "에스컬레이션",
 };
 /** 실 PENDING 행 + Brief 원문(original_value) — 목업 카드 앞에 병합 (P5-2b, 2026-07-24) */
-type LiveInc = Incident & { live?: boolean; ov?: any };
+type LiveInc = Incident & { live?: boolean; ov?: any; row?: any };
+
+/** 경로③ 죽은 구간(게이트웨이 pool 빌드, ~2026-07-31)의 PENDING 은 original_value 가 {} —
+ *  fetch_pending 이 동봉한 agent_reports SUP 행(brief_*)으로 Brief 원문 형태를 재조립한다.
+ *  (orchestrator fetch_bundle 과 대칭 — verdict 관례 매핑 포함) */
+const OPT_VERDICT: Record<string, string> = {
+  limit_option: "baseline_aging", recipe_option: "process_shift",
+  manual_option: "equipment_fault", escalate: "escalate",
+};
+/** C 실 리포트의 evidence_cards[{evidence:[{source_type,snippet}]}] → 근거 문자열 배열 */
+const cardLines = (o: any): string[] =>
+  (o?.evidence_cards ?? []).flatMap((c: any) =>
+    (c?.evidence ?? []).map((e: any) => `[${e.source_type}] ${e.snippet}`));
+const briefFromRow = (r: any) => {
+  if (!r || (r.brief_selected == null && r.brief_reason == null)) return undefined;
+  const po = {
+    recipe_option: r.brief_recipe_option ?? {},
+    limit_option: r.brief_limit_option ?? {},
+    manual_option: r.brief_manual_option ?? {},
+  };
+  const sel = (po as any)[String(r.brief_selected ?? "")] ?? {};
+  return {
+    parallel_options: po,
+    supervisor_recommendation: {
+      selected: r.brief_selected,
+      verdict: sel.verdict ?? OPT_VERDICT[r.brief_selected ?? ""] ?? "escalate",
+      reason: r.brief_reason,
+      confidence: r.brief_confidence,
+      evidence: cardLines(sel),
+      counter_evidence: sel?.evidence_cards?.[0]?.counter_evidence,
+    },
+  };
+};
 
 export default function ApprovalsScreen({ initialId }: { initialId: string | null }) {
   // P5-2b — 진짜 PENDING 병합: 5초 폴링, 실카드는 목업 앞에 (목업 유지 = 시연 안전망)
@@ -39,14 +71,14 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
       // 제목 우선순위: 경로③(DB 수합) Brief > original_value 내장 Brief > 폴백.
       // brief_reason 은 fetch_pending 이 agent_reports 최신 SUP 행에서 동봉 (2026-07-31).
       title: r.brief_reason ?? sup.reason
-        ?? (r.brief_verdict ? `${VERDICT_KO[r.brief_verdict] ?? r.brief_verdict} — 승인 대기`
+        ?? (r.brief_selected ? `${VERDICT_KO[OPT_VERDICT[r.brief_selected] ?? ""] ?? r.brief_selected} — 승인 대기`
         : ov.verdict ? `${VERDICT_KO[ov.verdict] ?? ov.verdict} — 승인 대기`
                      : `승인 대기 · ${r.selected_option ?? "리포트 수합 중"}`),
       alarms: 0, ageMin, status: "pending" as const, owner: null,
       // score = Context Score 만. priority_score 폴백 금지 — 정렬용 합성값(100 초과)이라
       // 점수 자리에 나오면 "score 2100" 오독이 난다 (2026-07-31 리허설 실측).
       score: Math.round(ov?.context_score ?? ov?.brief?.context_score ?? r.context_score ?? 0),
-      live: true, ov,
+      live: true, ov, row: r,
     } as LiveInc;
   }), [liveRows]);
 
@@ -60,7 +92,7 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
 
   // 실 Brief — original_value의 Brief 원문에서 변환 (없으면 목업 briefs 폴백)
   const liveBrief: Brief | undefined = useMemo(() => {
-    const raw = inc?.ov?.brief;
+    const raw = inc?.ov?.brief ?? briefFromRow(inc?.row);   // 경로③ 죽은 구간 행 구제 (2026-07-31)
     const ov = inc?.ov;
     if (!raw?.supervisor_recommendation) return undefined;
     const sup = raw.supervisor_recommendation ?? {};
@@ -76,14 +108,15 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
       verdictKo: VERDICT_KO[v] ?? v,
       reason: sup.reason ?? "—",
       confidence: Number(sup.confidence ?? 0),
-      evidence: (selOpt.evidence ?? sup.evidence ?? []).slice(0, 3),
-      counter: selOpt.counter_evidence ?? sup.counter_evidence ?? "—",
+      evidence: (selOpt.evidence ?? sup.evidence ?? cardLines(selOpt)).slice(0, 3),
+      counter: selOpt.counter_evidence ?? sup.counter_evidence
+        ?? selOpt?.evidence_cards?.[0]?.counter_evidence ?? "—",
       recommended: selKey,
       options: (["limit", "recipe", "manual"] as const).map((k) => ({
-        key: k, title: T[k], action: pick(k).action ?? "-",
+        key: k, title: T[k], action: pick(k).action ?? pick(k).rationale ?? "-",
         feasibility: pick(k).confidence != null ? `conf ${Number(pick(k).confidence).toFixed(2)}` : "—",
         confidence: Number(pick(k).confidence ?? 0),
-        rejected: pick(k).rejected_because,
+        rejected: pick(k).rejected_because ?? pick(k).escalate_reason,
       })),
       dispo: { held: 0, rec: "RELEASE", reason: "—" },
     };
