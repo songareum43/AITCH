@@ -289,4 +289,8 @@ stack:
       # 픽스처 30건 재생 후 종료라 대시보드에 아무것도 안 남는다 (2026-07-30 리허설 실측).
       # OFFSET_RESET=latest — 새 그룹이 earliest 로 붙으면 토픽 맨 앞 백로그(수만 건 × ~16s)
       # 부터 갈아 실시간 도달 불가. 데모 스택은 현재부터.
-      env: { AGENT_SOURCE_MODE: kafka, AGENT_KAFKA_OFFSET_RESET: latest }
+      # CONSUMER_GROUP 을 -demo 로 분리 — 구 그룹(consumer-group-agent-service)에 백로그
+      # 커밋이 남아 있어 OFFSET_RESET=latest 가 무시된다(리셋 정책은 신규 그룹에만 적용).
+      # 실운영 복귀 시 이 키만 지우면 원 그룹 + earliest(at-least-once)로 돌아간다.
+      env: { AGENT_SOURCE_MODE: kafka, AGENT_KAFKA_OFFSET_RESET: latest,
+             KAFKA_CONSUMER_GROUP: consumer-group-agent-service-demo }
