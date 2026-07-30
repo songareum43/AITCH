@@ -36,11 +36,16 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
       id: r.incident_id,
       chamber: String(r.chamber_id ?? "").replace(/^SIM_?CH_?/, "CH") || "—",
       sev: String(r.severity_max ?? "").toUpperCase() === "CRITICAL" ? "critical" : "warning",
-      title: sup.reason
-        ?? (ov.verdict ? `${VERDICT_KO[ov.verdict] ?? ov.verdict} — 승인 대기`
-                       : `승인 대기 · ${r.selected_option ?? "리포트 수합 중"}`),
+      // 제목 우선순위: 경로③(DB 수합) Brief > original_value 내장 Brief > 폴백.
+      // brief_reason 은 fetch_pending 이 agent_reports 최신 SUP 행에서 동봉 (2026-07-31).
+      title: r.brief_reason ?? sup.reason
+        ?? (r.brief_verdict ? `${VERDICT_KO[r.brief_verdict] ?? r.brief_verdict} — 승인 대기`
+        : ov.verdict ? `${VERDICT_KO[ov.verdict] ?? ov.verdict} — 승인 대기`
+                     : `승인 대기 · ${r.selected_option ?? "리포트 수합 중"}`),
       alarms: 0, ageMin, status: "pending" as const, owner: null,
-      score: Math.round(ov?.context_score ?? ov?.brief?.context_score ?? r.priority_score ?? 0),  // 표시=Context Score (priority는 정렬용)
+      // score = Context Score 만. priority_score 폴백 금지 — 정렬용 합성값(100 초과)이라
+      // 점수 자리에 나오면 "score 2100" 오독이 난다 (2026-07-31 리허설 실측).
+      score: Math.round(ov?.context_score ?? ov?.brief?.context_score ?? r.context_score ?? 0),
       live: true, ov,
     } as LiveInc;
   }), [liveRows]);
