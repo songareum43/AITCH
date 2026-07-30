@@ -37,6 +37,7 @@ from .chamber_replicator import ChamberReplicator
 from .message_builder import (ROOT, DEFAULT_CSV_PATH, build_message,
                               load_params)
 from .scenario_injector import ScenarioInjector, load_scenario
+from .inject_control import InjectControl
 from .actual_publisher import ActualPublisher
 from .qual_publisher import QualPublisher
 from .recipe_applier import (CONSUMER_GROUP, TOPIC_CORRECTION, RecipeApplier,
@@ -77,6 +78,18 @@ def run(args) -> None:
         injector = ScenarioInjector(scenarios, replicator._std,
                                     events_path=SIM_EVENTS_PATH)
         log.info("💉 시나리오 장전: " + ", ".join(s["scenario_id"] for s in scenarios))
+
+    # M3 ② 상시프로세스 라이브 주입 (파일드롭) — --scenario 없이도 빈 injector로 대기.
+    # S11 RUN이 control/inject/에 yaml을 드롭하면 다음 wafer에서 inject_now (잔류 승계 §0-2).
+    ctl = None
+    ic_cfg = sim_cfg.get("inject_control") or {}
+    if args.inject_control or ic_cfg.get("enabled", False):
+        if injector is None:
+            injector = ScenarioInjector([], replicator._std, events_path=SIM_EVENTS_PATH)
+        ctl = InjectControl(ROOT / ic_cfg.get("dir", "control/inject"), injector,
+                            min_interval_sec=float(ic_cfg.get("min_interval_sec", 1.0)))
+        log.info(f"🎚  라이브 주입 대기: {ctl.control_dir} "
+                 f"(min_interval={ctl.min_interval}s)")
 
     producer = Producer({
         "bootstrap.servers": args.bootstrap,
@@ -119,9 +132,15 @@ def run(args) -> None:
 
     sent_wafers = 0
     sent_rows = 0
+    idx_by_chamber: dict = {}          # M3 ② — 라이브 주입 start 스탬프 소스
     for chamber_id, wafer, ch_wafer_idx, pm_count in replicator.stream_wafers(loop=args.loop):
         if stop["flag"] or (args.limit and sent_wafers >= args.limit):
             break
+
+        # 라이브 주입 폴링 — 드롭 파일을 현재 순번으로 장전 (효과는 이 wafer부터)
+        idx_by_chamber[chamber_id] = ch_wafer_idx
+        if ctl is not None:
+            ctl.poll(idx_by_chamber)
 
         # 가상 PM(pm_reset 시나리오) 가산 — pm_count 증가가 QualPublisher를 자동 트리거 (P5-3)
         if injector is not None:
@@ -200,6 +219,8 @@ def main():
                    help="개방 후 Qual 5장 자동 발행 비활성 (기본: 활성)")
     p.add_argument("--no-recipe-apply", action="store_true",
                    help="fdc.correction(recipe) 구독→setpoint 반영 비활성 (기본: 활성)")
+    p.add_argument("--inject-control", action="store_true",
+                   help="파일드롭 라이브 주입 강제 활성 (기본: params.yaml inject_control.enabled)")
     args = p.parse_args()
 
     if not args.csv.exists():

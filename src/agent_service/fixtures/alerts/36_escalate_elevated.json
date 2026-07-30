@@ -9,7 +9,7 @@
       "sensor_name": "Chamber_Temp",
       "window": "settled",
       "severity": "WARNING",
-      "description": "regime drift (레짐 신호 — 손잡이 아님)",
+      "description": "regime drift (C12 동반 — 레짐 도장)",
       "current_value": 222.8,
       "limit_version": "v1",
       "control_limit_upper": 218.0,

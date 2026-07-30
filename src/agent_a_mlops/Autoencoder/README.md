@@ -166,6 +166,13 @@ CLAUDE.md 작업방식) — 문법(py_compile)만 검증됨, 학습/추론 수�
 
 ## 변경 이력
 
+- **2026-07-28** — 코드리뷰 대응 (§1-4·6-1). ⓐ `drift.cap_baseline()` 신설 — `baseline_B0`
+  가 `alarm_level`(0.2) 이상이면 분모가 0·음수가 돼 ZeroDivisionError(전량 더미 폴백 =
+  조용한 기능 정지) 또는 drift 부호 반전이 난다. 산출 시점(`fit_drift_baseline`)과 사용
+  시점(`DriftTracker`·`drift_stream` — 외부 `drift.json` 로드 경로)에 **이중 캡 + 경고 로그**.
+  ⓑ `infer.py`·`retrain.py` 의 `print()` → `logging` 이관(헌법 6-1, `make_drift.py` 와 일관).
+  ⓒ CT② 종료 시 `models/CHANGELOG.md` 기록 리마인드 출력(헌법 3-3). 회귀 테스트:
+  `tests/test_ae_drift_baseline.py`.
 - **2026-07-23 v1.0** — ae_v3 최종 모델 확정. 재학습(CT②) 로직 + 추론 모듈을 운영용
   Python 패키지(`ae_pipeline`)로 정리, 아티팩트 self-contained 번들 구성.
   `ae_v3_REPORT_06_P7_FINAL.md` 발행. (선행: `../AE_핸드오프_P7.md` 팀 전달물)

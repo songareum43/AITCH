@@ -8,8 +8,8 @@ DoD: fixtures/alerts/ 30건 + 케이스표(README) + validate 통과(의도적 �
                  (= Supervisor 4지선다 정답 — 프롬프트 라이브러리 §4 판별 매트릭스)
       context  : below_gate(22) / gate_edge(31) / warning(48) / elevated(66) / high(84) / critical(95)
                  (B7: <31 미가동 게이트 경계·상한을 모두 커버)
-  · 엣지 6 = trigger_signal / reference_suspect / multi-violation / crazy_wafer /
-            regime_signal_only / **BROKEN(의도적 파손 1건)**
+  · 엣지 7 = trigger_signal / reference_suspect / multi-violation / crazy_wafer /
+            regime_signal_only / **BROKEN(의도적 파손 1건)** / temp_drift(온도 가변 축 — 2026-07-26)
 
 수치 소스: config/anchor_constants.json (센서 앵커) + config/params.yaml(control_limit_k_sigma).
   관리한계 = center ± k·settled_std, current_value 는 위반 패턴에 따라 한계 밖으로 배치.
@@ -193,10 +193,12 @@ def build_core_alert(trigger: str, band_name: str, score: int, idx: int) -> tupl
         sw = None  # 급변 이벤트 — 추세 구간 없음
         verdict, key = "equipment_fault → manual_option", f"{sensor}/N1 CRITICAL"
 
-    else:  # escalate — 레짐 신호(C12/C17)가 원인 후보 상위 → 튜닝 금지 → ④ 에스컬레이션
+    else:  # escalate — 레짐 도장(C12)이 원인 후보 상위에 동반 → 튜닝 금지 → ④ 에스컬레이션
+        # ⚠️ 이 케이스가 ④인 이유는 "센서가 C17이라서"가 아니라 **C12(레짐 도장)가 함께 있어서**다.
+        #   온도는 2026-07-26 멘토 확정으로 가변 축이 됐고, C12 가 빠진 대조군은 E7(temp_drift)이 ②로 간다.
         sensor = "C17"
         violations = [make_violation(sensor, "N3", "WARNING", "settled",
-                                     "regime drift (레짐 신호 — 손잡이 아님)", side=+1, beyond_sigma=0.8)]
+                                     "regime drift (C12 동반 — 레짐 도장)", side=+1, beyond_sigma=0.8)]
         tttm = {"reference": "fleet_median", "score": 2.0, "top_gap_sensor": sensor,
                 "gap_pct": 3.2, "reference_suspect": False}
         pred = _prediction(wafer_id, 690.0, ["C17", "C12", "C33"], [{"sensor": sensor, "rule": "N3"}])
@@ -341,6 +343,8 @@ def build_edges(start_idx: int) -> list[tuple[dict, dict, str]]:
     ))
 
     # E6 — ★ 의도적 파손 (validate 가 잡아야 함): context_score 범위 초과(130)
+    #   ※ 파손은 번호를 고정한다(46) — 테스트·발행 도구가 파일명으로 참조한다.
+    #     새 엣지는 이 뒤에 붙인다(E7~).
     i += 1
     aid, ch, waf, _, ts = base(i)
     out.append((
@@ -358,6 +362,33 @@ def build_edges(start_idx: int) -> list[tuple[dict, dict, str]]:
          "signature": "context_score=130 (범위 초과)", "expected_verdict": "❌ 검증 실패(의도적)",
          "gate": "-", "valid": False},
         "★의도적 파손 — validate 가 이 1건만 실패시켜야 통과",
+    ))
+
+    # E7 — 온도 추세 (C17 N3 · C12 미동반) → ② process_shift (temp_target 튜닝)
+    #   2026-07-26 멘토 확정("온도는 레짐이 아니라 가변 축")으로 열린 **신규 경로**의 유일한 커버리지다.
+    #   기존 escalate 10건(31~40)은 전부 C17 + C12 동반이라 여전히 ④로 남는다 —
+    #   즉 이 fixture 는 "C12 가 빠지면 온도가 튜닝으로 간다"는 갈림길 자체를 재는 대조군이다.
+    #   trigger=process_shift 로 두면 파일명이 eval 정답지(expected_verdict)에 잡혀 채점된다.
+    i += 1
+    aid, ch, waf, _, ts = base(i)
+    out.append((
+        {
+            "alert_id": aid, "timestamp": _iso(ts), "chamber_id": ch,
+            "violations": [make_violation("C17", "N3", "WARNING", "settled",
+                                          "gradual temperature drift (급변 없음 — 손잡이 축)", +1, 0.6)],
+            "tttm": {"reference": "fleet_median", "score": 1.3, "top_gap_sensor": "C17",
+                     "gap_pct": 1.7, "reference_suspect": False},
+            "context_score": 64,
+            # SHAP 상위에 C12 가 없다 — 레짐 도장 미동반이 이 케이스의 핵심 조건.
+            "prediction_context": _prediction(waf, 758.0, ["C17", "C9", "C11"],
+                                               [{"sensor": "C17", "rule": "N3"}]),
+            "suspect_window": {"start_wafer": f"C64_{1000 + i - 6}", "end_wafer": waf,
+                               "basis": "추세 룰 시작점 소급"},
+        },
+        {"trigger": "process_shift", "band": "temp_drift", "context_score": 64, "chamber": ch,
+         "signature": "C17/N3 settled · C12 미동반", "expected_verdict": "process_shift → recipe_option(temp_target)",
+         "gate": "OPEN", "valid": True},
+        "온도 가변 축(2026-07-26 멘토 확정) — 급변·C12 없는 온도 추세는 temp_target 튜닝",
     ))
 
     return out
@@ -392,9 +423,11 @@ def main() -> None:
             rows.append(meta)
             idx += 1
 
-    # 엣지 6 (마지막 파손 1건)
+    # 엣지 7 (파손 1건 포함 — 46번 고정, 그 뒤로 신규 엣지)
     for alert, meta, note in build_edges(idx):
-        fname = f"{idx + 1:02d}_edge_{meta['band']}.json"
+        # trigger 가 'edge' 가 아닌 엣지는 그 verdict 로 파일명을 짓는다 — eval 정답지가
+        # 파일명에서 기대 verdict 를 뽑기 때문(eval_supervisor.expected_verdict). 'edge' 는 관찰용.
+        fname = f"{idx + 1:02d}_{meta['trigger']}_{meta['band']}.json"
         if meta["valid"]:
             AlertModel.model_validate(alert)  # 유효 엣지는 검증 통과 확인
         else:
@@ -428,13 +461,13 @@ def _write_readme(rows: list[dict]) -> None:
         "",
         "## 매트릭스",
         "- **코어 24** = trigger 4종 × context_score 구간 6종",
-        "- **엣지 6** = trigger_signal · reference_suspect · multi-violation · crazy_wafer · "
-        "regime_signal_only · **BROKEN(의도적 파손 1건)**",
+        "- **엣지 7** = trigger_signal · reference_suspect · multi-violation · crazy_wafer · "
+        "regime_signal_only · **BROKEN(의도적 파손 1건)** · temp_drift(온도 가변 축 — 2026-07-26)",
         "- context 게이트(B7): `context_score < 31` = Agent 미가동(기록만). `below_gate(22)`가 이 경로.",
         "- ⚠️ 코어는 **조합형 커버리지**(파서·게이트 분기 검증 우선) — 물리적 대표성보다 필드 커버리지 목적.",
         "",
         "## 검증",
-        "`python scripts/validate_fixtures.py` → 30건 중 **BROKEN 1건만 실패**하면 통과.",
+        "`python scripts/validate_fixtures.py` → 전체 중 **BROKEN 1건만 실패**하면 통과.",
         "",
         "## 케이스표",
         "",

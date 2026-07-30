@@ -26,7 +26,7 @@ from ..llm.client import LlmBackend, generate_structured
 from ..schemas.alert import AlertModel
 from ..schemas.report import LIM_PREFIX, LimitOption, make_fallback_report, make_report_id
 
-from .base import EVIDENCE_CARD_RULES
+from .base import EVIDENCE_CARD_RULES, primary_violation, real_violations
 
 logger = logging.getLogger(__name__)
 
@@ -134,11 +134,13 @@ def _stub_recalc_api(alert: AlertModel) -> dict[str, Any] | None:
     실제 응답과 맞춰본 적이 없다. B 확정 시 필드 매핑 차이는 이 함수에서 흡수한다.
 
     위반이 없으면 None → 프롬프트 규칙6(recalc null → 창작 금지)이 발동한다.
+    **B9 crazy 마커만 있는 alert 도 여기서 None 이다** — 마커의 control_limit 은 관리선이 아니라
+    P99 컷·센티널이라 center·σ 역산이 허구가 된다 (base.primary_violation).
     수치는 창작하지 않는다 — alert 의 실측 관리선에서 상한 내 소폭으로 역산한다(=B 산출 대역).
     """
-    if not alert.violations:
-        return None
-    v = alert.violations[0]  # 대표 위반 센서 (B 는 재산정 대상 그룹으로 선정 — 스텁은 첫 위반)
+    v = primary_violation(alert)  # B9 마커 배제 후 대표 위반 (B 는 재산정 대상 그룹으로 선정)
+    if v is None:
+        return None  # 위반 0건 또는 crazy-only alert → 규칙6(recalc null → 창작 금지)
     ucl, lcl = v.control_limit_upper, v.control_limit_lower
     center_before = (ucl + lcl) / 2.0
     sigma = (ucl - lcl) / 6.0  # ±3σ 밴드에서 역산 (KEEP* 분위수 그룹의 robust σ 와 같은 방식)
@@ -184,7 +186,7 @@ def build_case_query(alert: AlertModel) -> str:
     ※ recipe.build_case_query 와 형태가 같지만 **복제가 아니라 같은 컬렉션 특성 때문**이다.
       limit 은 process_knowledge 를 안 쓰므로 지식 검색어 빌더는 없다.
     """
-    v = alert.violations[0] if alert.violations else None
+    v = primary_violation(alert)  # B9 마커는 검색어 재료가 아니다 (C65 는 센서가 아님)
     if v is None:
         return ""
     parts = (v.sensor, v.sensor_name or "", v.rule_id or "", v.description or "")
@@ -203,7 +205,7 @@ def limit_version_of(alert: AlertModel, sensor_id: str | None) -> str | None:
     """
     if not sensor_id:
         return None
-    for v in alert.violations:
+    for v in real_violations(alert):  # 마커의 limit_version 은 관리선 버전이 아니다
         if v.sensor == sensor_id:
             return v.limit_version
     return None
