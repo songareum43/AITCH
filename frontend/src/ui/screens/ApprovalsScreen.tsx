@@ -37,11 +37,13 @@ const briefFromRow = (r: any) => {
     parallel_options: po,
     supervisor_recommendation: {
       selected: r.brief_selected,
-      verdict: sel.verdict ?? OPT_VERDICT[r.brief_selected ?? ""] ?? "escalate",
+      // 정본 = supervisor_verdict/evidence/counter 컬럼 (2026-07-31 적재 신설). 구 행은 폴백.
+      verdict: r.brief_verdict ?? sel.verdict ?? OPT_VERDICT[r.brief_selected ?? ""] ?? "escalate",
       reason: r.brief_reason,
       confidence: r.brief_confidence,
-      evidence: cardLines(sel),
-      counter_evidence: sel?.evidence_cards?.[0]?.counter_evidence,
+      evidence: (Array.isArray(r.brief_evidence) && r.brief_evidence.length
+                 ? r.brief_evidence : cardLines(sel)),
+      counter_evidence: r.brief_counter ?? sel?.evidence_cards?.[0]?.counter_evidence,
     },
   };
 };

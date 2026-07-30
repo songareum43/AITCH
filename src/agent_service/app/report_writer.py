@@ -34,11 +34,13 @@ INSERT INTO agent_reports (
     report_id, incident_id, chamber_id, severity_score, suspected_root_causes,
     recipe_option, limit_option, manual_option,
     supervisor_recommendation, supervisor_reason, supervisor_confidence,
+    supervisor_verdict, supervisor_evidence, supervisor_counter,
     disposition_recommendation
 ) VALUES (
     %(report_id)s, %(incident_id)s, %(chamber_id)s, %(severity_score)s, %(suspected_root_causes)s,
     %(recipe_option)s, %(limit_option)s, %(manual_option)s,
     %(supervisor_recommendation)s, %(supervisor_reason)s, %(supervisor_confidence)s,
+    %(supervisor_verdict)s, %(supervisor_evidence)s, %(supervisor_counter)s,
     %(disposition_recommendation)s
 )
 ON CONFLICT (report_id) DO NOTHING
@@ -74,10 +76,14 @@ def brief_to_row(brief: "SupervisorBrief") -> dict[str, Any]:
         "recipe_option": opt("recipe_option"),
         "limit_option": opt("limit_option"),
         "manual_option": opt("manual_option"),
-        # verdict 는 옵션 JSONB 안에 실려 fetch_bundle 이 조립한다(개별 컬럼 없음).
         "supervisor_recommendation": rec.selected,
         "supervisor_reason": rec.reason,
         "supervisor_confidence": rec.confidence,
+        # 2026-07-31 신설 — 종전에는 verdict·evidence·counter 가 적재에서 유실돼 S4 근거·반증이
+        # 비었다 (구 주석 "verdict 는 옵션 JSONB 안에"는 오기 — 옵션 스키마에 그 필드가 없다).
+        "supervisor_verdict": rec.verdict,
+        "supervisor_evidence": _jsonb(list(rec.evidence or [])),
+        "supervisor_counter": rec.counter_evidence,
         "disposition_recommendation": _jsonb(
             brief.wafer_disposition.model_dump(mode="json") if brief.wafer_disposition else None
         ),

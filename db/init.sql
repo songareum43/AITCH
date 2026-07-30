@@ -273,6 +273,9 @@ CREATE TABLE IF NOT EXISTS agent_reports (
     supervisor_recommendation VARCHAR(32),
     supervisor_reason TEXT,
     supervisor_confidence FLOAT,
+    supervisor_verdict  VARCHAR(32),                      -- 4지선다 판정 (2026-07-31 신설 — 적재 유실 갭)
+    supervisor_evidence JSONB,                            -- 근거 list[str] (인용 가드 통과분)
+    supervisor_counter  TEXT,                             -- 반증 1건 (§5 필수 생성값)
     disposition_recommendation JSONB,
     created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
 );

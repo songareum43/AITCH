@@ -81,12 +81,17 @@ def fetch_pending(conn, pending_timeout_sec: float | None = None) -> list:
                    sup.supervisor_confidence     AS brief_confidence,
                    sup.recipe_option             AS brief_recipe_option,
                    sup.limit_option              AS brief_limit_option,
-                   sup.manual_option             AS brief_manual_option
+                   sup.manual_option             AS brief_manual_option,
+                   sup.supervisor_verdict        AS brief_verdict,
+                   sup.supervisor_evidence      AS brief_evidence,
+                   sup.supervisor_counter        AS brief_counter
               FROM approval_records ar
               JOIN incidents i ON i.incident_id = ar.incident_id
               LEFT JOIN LATERAL (SELECT ar2.supervisor_reason, ar2.supervisor_recommendation,
                                         ar2.supervisor_confidence, ar2.recipe_option,
-                                        ar2.limit_option, ar2.manual_option
+                                        ar2.limit_option, ar2.manual_option,
+                                        ar2.supervisor_verdict, ar2.supervisor_evidence,
+                                        ar2.supervisor_counter
                                    FROM agent_reports ar2
                                   WHERE ar2.incident_id = ar.incident_id
                                     AND ar2.report_id LIKE 'SUP-%'

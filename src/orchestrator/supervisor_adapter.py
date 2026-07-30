@@ -170,13 +170,15 @@ def fetch_bundle(conn, incident_id: str) -> Optional[tuple[dict, Optional[dict],
         cur.execute(
             "SELECT report_id, incident_id, chamber_id, severity_score, suspected_root_causes, "
             "       recipe_option, limit_option, manual_option, "
-            "       supervisor_recommendation, supervisor_reason, supervisor_confidence "
+            "       supervisor_recommendation, supervisor_reason, supervisor_confidence, "
+            "       supervisor_verdict, supervisor_evidence, supervisor_counter "
             "FROM agent_reports WHERE incident_id = %s AND report_id LIKE 'SUP-%%' "
             "ORDER BY id DESC LIMIT 1", (incident_id,))
         row = cur.fetchone()
     if row is None:
         return None
-    (rid, inc, chamber, score, causes, rcp, lim, mnt, sel, reason, conf) = row
+    (rid, inc, chamber, score, causes, rcp, lim, mnt, sel, reason, conf,
+     verdict, evid, counter) = row
     brief = {
         "report_id": rid, "incident_id": inc, "chamber_id": chamber, "context_score": score,
         "suspected_root_causes": causes or [],
@@ -184,11 +186,12 @@ def fetch_bundle(conn, incident_id: str) -> Optional[tuple[dict, Optional[dict],
                              "manual_option": mnt or {}},
         "supervisor_recommendation": {
             "decision_frame": "4지선다", "selected": sel, "reason": reason,
-            # verdict가 개별 컬럼에 없으면 옵션→verdict 관례 매핑 (C 적재가 채우면 그 값 우선)
-            "verdict": (lim or {}).get("verdict") or (rcp or {}).get("verdict")
+            # 정본 = supervisor_verdict 컬럼 (2026-07-31 신설). 구 행(NULL)은 관례 매핑 폴백.
+            "verdict": verdict or (lim or {}).get("verdict") or (rcp or {}).get("verdict")
                        or _verdict_from_selected(sel),
-            "evidence": (lim or {}).get("evidence") or [],
-            "counter_evidence": (lim or {}).get("counter_evidence"),
+            "evidence": (evid or (lim or {}).get("evidence") or []),
+            "counter_evidence": (counter if counter is not None
+                                 else (lim or {}).get("counter_evidence")),
             "confidence": conf,
         },
         "approval_status": "PENDING",
