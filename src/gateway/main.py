@@ -98,6 +98,27 @@ _gate: dict = {"app": None, "conn": None, "pool": None, "cm": None, "producer": 
 
 
 @app.on_event("startup")
+def _load_env() -> None:
+    """`.env` 로드 — 게이트웨이만 이걸 안 해서 매번 셸에 DATABASE_URL 을 수동 export 했다.
+
+    그루퍼·B SPC·CT² 승인은 전부 `load_dotenv()` 를 부르는데 게이트웨이만 빠져 있었고,
+    그 결과 `.env` 에 값이 있는데도 승인 게이트가 미배선(503)으로 떴다. 이 훅은 다른
+    startup 훅보다 **먼저** 등록돼야 한다(FastAPI 는 등록 순서대로 실행).
+
+    `override=False` — 셸에 이미 있는 값이 우선이다(운영/컨테이너에서 주입한 값 보호).
+    python-dotenv 미설치·파일 부재는 경고만 (기존처럼 셸 환경변수로 동작 — 6-2).
+    """
+    try:
+        from dotenv import load_dotenv
+        from pathlib import Path
+        env_path = Path(__file__).resolve().parents[2] / ".env"
+        load_dotenv(env_path, override=False)
+        log.info("✅ .env 로드: %s (override=False — 셸 값 우선)", env_path.name)
+    except Exception as e:                           # noqa: BLE001 — 없으면 셸 환경변수로 진행
+        log.warning("`.env` 로드 skip (셸 환경변수 사용): %s", e)
+
+
+@app.on_event("startup")
 def _wire_approval_gate() -> None:
     """graph app + ApprovalStore + PostgresSaver 배선. 실패해도 /health 유지(경고만)."""
     import os
