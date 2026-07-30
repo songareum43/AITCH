@@ -135,6 +135,10 @@ incident:                               # PM 권한
   # --- P6-1 lifecycle 운영 키 (2026-07-28 · PM 결정 2건) ---
   pending_timeout_sec: 86400            # PENDING 에이징 표시 기준(초) — 초과 시 /approvals/pending 응답 is_aged=true. 표시만·자동 조치 없음 (1-1 HITL — 결정은 사람). 잠정 24h
   verify_close_sec: 600                 # verifying 자동 종결 sweep — 진입(updated_at) 후 이 시간 무재발이면 closed (그루퍼 sweep). 재발은 병합 시 reopened 전이가 담당. 잠정 10분=데모 배속 — 실물 환산 ≈ reopen_window_wafers(30)일치×86400/231 ≈ 11,220s (튜닝 대상)
+  approval_autostart_poll_sec: 10       # P5-1 완성(2026-07-31) — Brief 적재→승인 그래프 자동 시작 폴러
+                                        #   주기(초). 게이트웨이가 'SUP Brief 있음 + approval_records 0행'
+                                        #   Incident 를 스캔해 그래프 invoke(=PENDING 오픈). 미설정 시 폴러
+                                        #   비활성(경고만) — start_approval CLI 수동 대역으로 회귀
 
 # --- C. Qual / CT (A 김민지) ---------------------------------------------------
 qual:

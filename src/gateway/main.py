@@ -297,6 +297,77 @@ _feed = PredictionFeed()
 
 
 @app.on_event("startup")
+def _start_approval_autostart() -> None:
+    """Brief 적재 → 승인 그래프 자동 시작 폴러 (P5-1 완성 — 2026-07-31).
+
+    지금까지 그래프 시작은 start_approval CLI 의 **수동 대역**이었다(그 파일 docstring).
+    리허설 실측(2026-07-30): Brief 가 agent_reports 까지 자동으로 쌓여도 Approvals 는
+    비어 있었다 — 마지막 한 칸(그래프 invoke)이 수동이라서.
+
+    동작: `SUP-%` Brief 가 있는데 approval_records 가 **0행**인 Incident 를 주기 스캔해
+    `start_incident` 로 invoke 한다. merge_reports 경로③이 DB 에서 Brief 를 수합하고
+    gate 노드가 PENDING 오픈 후 interrupt — LLM 무관이라 ms 단위.
+      · '0행' 조건이 이중 invoke 를 막는다: PENDING 행은 gate 가 interrupt **전에** 만들고,
+        종결(APPROVED/REJECTED)행이 있는 Incident 는 재시작하지 않는다(재분석 = 수동 경로).
+      · incidents 실존 가드 포함 (7/24 유령 PENDING 사고 재발 방지 — start_approval 과 동일).
+      · 폴러는 **자기 전용 DB 커넥션**을 쓴다 — _gate["conn"] 은 요청 스레드와 공유라
+        동시 사용 경합이 난다(psycopg2 커넥션은 스레드 안전하지 않음).
+    """
+    import os as _os
+    import threading
+    import time as _time
+    if _gate.get("app") is None:
+        log.warning("승인 자동시작 폴러 미기동 — 승인 게이트 미배선")
+        return
+    try:
+        sec = (load_params().get("incident", {}) or {}).get("approval_autostart_poll_sec")
+    except Exception:                                # noqa: BLE001
+        sec = None
+    if not sec:
+        log.warning("승인 자동시작 폴러 비활성 — params incident.approval_autostart_poll_sec 미설정 "
+                    "(start_approval CLI 수동 대역)")
+        return
+    from ..orchestrator.approval_graph import start_incident
+
+    def _loop() -> None:
+        import psycopg2
+        conn = None
+        while True:
+            _time.sleep(float(sec))
+            try:
+                if conn is None or conn.closed:
+                    conn = psycopg2.connect(_os.environ["DATABASE_URL"])
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """SELECT DISTINCT ar.incident_id
+                             FROM agent_reports ar
+                            WHERE ar.report_id LIKE 'SUP-%%'
+                              AND EXISTS (SELECT 1 FROM incidents i
+                                           WHERE i.incident_id = ar.incident_id)
+                              AND NOT EXISTS (SELECT 1 FROM approval_records p
+                                               WHERE p.incident_id = ar.incident_id)
+                            LIMIT 5""")
+                    pending = [r[0] for r in cur.fetchall()]
+                conn.commit()
+                for inc in pending:
+                    try:
+                        start_incident(_gate["app"], inc, {})   # 경로③ — Brief 는 DB 에서 수합
+                        log.info("✅ 승인 그래프 자동 시작: %s (PENDING 오픈)", inc)
+                    except Exception as exc:                    # noqa: BLE001 — 한 건 실패가 폴러를 못 죽임
+                        log.warning("승인 자동시작 실패 %s: %s", inc, exc)
+            except Exception as exc:                            # noqa: BLE001
+                try:
+                    if conn is not None:
+                        conn.rollback()
+                except Exception:
+                    conn = None                                 # 죽은 커넥션 — 다음 주기 재접속
+                log.warning("승인 자동시작 폴러 스캔 실패(다음 주기 재시도): %s", exc)
+
+    threading.Thread(target=_loop, daemon=True, name="approval-autostart").start()
+    log.info("✅ 승인 자동시작 폴러 기동 — %ss 주기 (Brief 적재 → PENDING)", sec)
+
+
+@app.on_event("startup")
 def _start_prediction_feed() -> None:
     """fdc.prediction 소비 스레드 기동 — Kafka 미가용이어도 gateway는 산다 (백오프 재시도)."""
     try:
