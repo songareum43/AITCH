@@ -700,11 +700,11 @@ def main():
     try:
         while running:
             msg = consumer.poll(1.0)
-            if ae_predictor is not None:                   # live 모드만 — CT² 승격 신호 스캔 (§8-E)
-                _ct2_polls += 1
-                if _ct2_polls >= CT2_RELOAD_CHECK_EVERY:
-                    _ct2_polls = 0
-                    ae_predictor = _check_ct2_promote(ae_predictor)
+            if AE_MODE == "live":                          # live 모드면 스캔 — 초기 로드 실패로
+                _ct2_polls += 1                            # 더미 폴백(ae_predictor=None)이어도 스캔해
+                if _ct2_polls >= CT2_RELOAD_CHECK_EVERY:   # 새 번들 promote 로 **자력 복구**한다
+                    _ct2_polls = 0                         # (WP-B2 — 구 `is not None`은 폴백을 영구
+                    ae_predictor = _check_ct2_promote(ae_predictor)   # 실명시켜 재기동만이 복구였다)
             # 유휴 점검은 **poll 결과와 무관하게 주기적으로** 수행한다 — 한 챔버만 멈추고
             # 다른 챔버 트래픽이 계속되면 poll 이 None 을 반환하지 않아 멈춘 챔버의 마지막
             # wafer 가 영원히 회수되지 않는다 (리뷰 §3-1). 예외는 여기서 흡수 — 이 블록은
