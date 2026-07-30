@@ -71,13 +71,13 @@ spc:
                                         #   ※ B 제안의 별도 context_score: 섹션 대신 spc 내 등재 — context_score_agent_min(B7)과 나란히 (섹션 통일)
   # --- B4-1 Context Score 배점 가안 v0 (설계 §4 → B 확정, 2026-07-24 · flat 등재 spec §8). ※ 합의안 doc sync PM 대기(4-3, non-blocking) ---
   #   σ 유도 k_sigma·밴드 임계(tttm_warning 2.0·tttm_critical 3.0)는 신규 키 없이 기존 키 재사용.
-  context_score_rule_base: {N1: 10, N2: 12, N3: 15, N4: 12, N5: 12, N6: 12, N7: 12, N8: 12}  # e1 룰 기본점(축 내 max·합산금지). N5~N8 가안 "10~15" 중 12 확정
-  context_score_size_per_sigma: 5        # e3 위반 크기 — 초과 1σ당 가산
-  context_score_persistence_bonus: 10    # e2 지속성 — v0 미사용(선등재 키, 무상태 판정불가·Step6 엔진 episode 후)
-  context_score_tttm_warning_pts: 15     # e4 TTTM warning 밴드 가점
-  context_score_tttm_critical_pts: 30    # e4 TTTM critical 밴드 가점
-  context_score_reference_suspect_penalty: 20  # e5 reference_suspect 감점(net = e4 − e5)
-  context_score_transient_discount: 0.5  # m1 과도(C42) 할인 — combine(공동) 소비
+  context_score_rule_base: {N1: 10, N2: 12, N3: 15, N4: 12, N5: 12, N6: 12, N7: 12, N8: 12}  # e1 룰 기본점(축 내 max·합산금지). N5~N8 "10~15" 중 12. [가안 — Step6 Scorecard 확정]
+  context_score_size_per_sigma: 5        # e3 위반 크기 — 초과 1σ당 가산  [가안 — Step6 Scorecard 확정]
+  context_score_persistence_bonus: 10    # e2 지속성 — v0 미사용(선등재 키, 무상태 판정불가·Step6 엔진 episode 후)  [가안 — Step6 Scorecard 확정]
+  context_score_tttm_warning_pts: 15     # e4 TTTM warning 밴드 가점  [가안 — Step6 Scorecard 확정]
+  context_score_tttm_critical_pts: 30    # e4 TTTM critical 밴드 가점  [가안 — Step6 Scorecard 확정]
+  context_score_reference_suspect_penalty: 20  # e5 reference_suspect 감점(net = e4 − e5)  [가안 — Step6 Scorecard 확정]
+  context_score_transient_discount: 0.5  # m1 과도(C42) 할인 — combine(공동) 소비  [가안 — Step6 Scorecard 확정]
   context_score_clip_min: 0              # 최종 점수 하한 — orchestrator(context_score.py) clip. 0·100 하드코딩 금지(6-1)
   context_score_clip_max: 100            # 최종 점수 상한 — alert.py context_score(int 0~100)와 정합. B0(combine 선행)
   prediction_cache_purge_interval_sec: 60 # B4-1 Step3b — 예측 캐시 purge_expired 호출 주기(consumer 캐던스=B절, wafer_idle_flush_sec 옆). 잠정 60s(TTL 900의 1/15)·실측 튜닝(b2·b3). ※ 합의안 doc sync PM 대기(4-3)

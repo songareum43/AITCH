@@ -135,6 +135,29 @@ def test_broken_json_is_skipped_and_loop_survives():
     assert fake.closed is True
 
 
+@pytest.mark.parametrize("payload", [[1, 2, 3], "문자열", 123, True])
+def test_deserialize_rejects_non_dict_json(payload):
+    """dict 아닌 유효 JSON(list·str·숫자·bool)은 skip 처리(None 반환) — 7장 안티패턴 가드.
+
+    `json.loads` 성공을 dict로 가정하면 하류 `.get()`이 AttributeError로 컨슈머를 죽인다.
+    """
+    c, _ = _make([])
+    assert c._deserialize(FakeMsg(payload)) is None
+    assert c.stats["skipped_deserialize"] == 1
+
+
+def test_non_dict_json_payload_is_skipped_and_loop_survives():
+    """dict 아닌 유효 JSON(list) → skip+로그, 루프는 죽지 않고 다음 메시지 처리 (헌법 6-2·7장).
+
+    가드 없으면 `_valid([...])`의 `.get()`이 AttributeError로 새어 루프 전체가 죽는다.
+    """
+    c, fake = _make([FakeMsg([1, 2, 3]), FakeMsg(_row())])
+    c.run()
+    assert c.stats["skipped_deserialize"] == 1
+    assert c.stats["handled"] == 1          # 뒤 메시지는 정상 처리
+    assert fake.closed is True
+
+
 def test_invalid_row_is_skipped_not_handled():
     """필수 필드 결측 row는 핸들러까지 못 감."""
     bad = _row()

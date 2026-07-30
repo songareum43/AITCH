@@ -385,13 +385,24 @@ class SpcConsumer:
 
     # ── 처리 ────────────────────────────────────────────────────────
     def _deserialize(self, msg) -> dict | None:
-        """JSON 역직렬화 — 실패 시 스킵+로그, 파이프라인은 살린다 (헌법 6-2)."""
+        """JSON 역직렬화 — 실패 시 스킵+로그, 파이프라인은 살린다 (헌법 6-2).
+
+        `json.loads` 성공을 dict로 가정하지 않는다 (7장 안티패턴) — list·str·숫자·null도
+        유효 JSON이라, dict가 아니면 하류 `.get()`이 AttributeError로 루프를 죽인다. 여기서 걸러
+        깨진 JSON과 동일하게 skip 처리한다.
+        """
         try:
-            return json.loads(msg.value())
+            row = json.loads(msg.value())
         except Exception:                      # noqa: BLE001 — 어떤 깨짐도 루프를 못 죽인다
             logger.warning("역직렬화 실패 — 메시지 skip (offset=%s)", msg.offset())
             self.stats["skipped_deserialize"] += 1
             return None
+        if not isinstance(row, dict):          # dict 아닌 유효 JSON(list 등)도 skip (7장 가드)
+            logger.warning("역직렬화 결과가 dict 아님(%s) — 메시지 skip (offset=%s)",
+                           type(row).__name__, msg.offset())
+            self.stats["skipped_deserialize"] += 1
+            return None
+        return row
 
     def _dispatch(self, msg, row: dict) -> None:
         """토픽별 핸들러 라우팅. 미등록 토픽은 무시(후속 태스크에서 추가)."""
