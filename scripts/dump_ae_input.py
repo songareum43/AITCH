@@ -42,6 +42,9 @@ def main() -> None:
     ap.add_argument("--csv", type=Path, default=DEFAULT_CSV_PATH)
     ap.add_argument("--per-chamber", type=int, default=10, help="챔버당 wafer 수")
     ap.add_argument("--out-suffix", default="", help="출력 파일명 접미 (세트 구분용)")
+    ap.add_argument("--scenario", action="append", default=[],
+                    help="주입 시나리오 yaml (반복 가능). 주면 sim 세트에 **주입까지** 반영한다 "
+                         "— 새 주입 σ 자에서 AE 가 얼마나 반응하는지 보려면 필요 (2026-07-31)")
     a = ap.parse_args()
 
     params = load_params()
@@ -61,6 +64,18 @@ def main() -> None:
                             noise_sigma=sim["chamber_noise_sigma"], stats_df=df_full)
     print(f"[2/4] replicator: 챔버 {n_ch} · offset_sigma {sim['chamber_offset_sigma']} "
           f"· noise {sim['chamber_noise_sigma']} · seed 42")
+
+    # 주입(옵션) — 기본은 미적용이다. 원 목적(포화 진단)에서는 주입이 무관 변수였고,
+    # CH1·CH4(무주입)도 포화였으므로 빼는 게 맞았다. 다만 2026-07-31 주입 σ 자 교정
+    # 이후에는 "새 스케일에서 AE 가 얼마나 반응하나"가 별도 질문이 되어 옵션으로 연다.
+    # std_lookup 을 넘겨 kafka_producer 와 **같은 자**(replay wafer-mean)를 쓰게 한다.
+    injector = None
+    if a.scenario:
+        from simulator.scenario_injector import ScenarioInjector, load_scenario
+        scenarios = [load_scenario(Path(p)) for p in a.scenario]
+        injector = ScenarioInjector(scenarios, rep._std, std_lookup=rep.local_std,
+                                    events_path=OUT_DIR / "dump_events.jsonl")
+        print(f"       💉 주입: {', '.join(s['scenario_id'] for s in scenarios)}")
 
     # perturb 대상 = build_message의 sensors 산정과 동일 (상위필드·드롭·C33 제외)
     excluded = TOP_LEVEL_COLUMNS | DROP_COLUMNS | {"C33"}
@@ -97,6 +112,14 @@ def main() -> None:
             pert[col] = [rep.perturb(chamber_id, col, float(v),
                                      recipe=k[0], step=k[1], c42=k[2]) if pd.notna(v) else v
                          for v, k in zip(wafer[col], keys)]
+        if injector is not None:                    # build_message 와 같은 순서: perturb → delta
+            for col in sensor_cols:
+                pert[col] = [
+                    (v + injector.delta(chamber_id, col, ch_idx,
+                                        transient=(k[2] == 1),
+                                        recipe=k[0], step=k[1], c42=k[2]))
+                    if pd.notna(v) else v
+                    for v, k in zip(pert[col], keys)]
         sim_rows.append(pert)
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
