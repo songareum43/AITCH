@@ -156,5 +156,10 @@
 | D9·D20·D21 | ✅ **확정 (C 재대결 2026-07-10)** | D9=qwen3:30b-a3b / D20=g5.xlarge 단일 / D21=벤치 Ollama·운영 vLLM 전환 검증만 잔여(C4-3) |
 | D9~D22 | ✅ **확정 (D 섹션 회의, 2026-07-07)** — C 제안 초기값 채택 | D7·D8만 C 위임(실측 후). D10~D12·D14·D17~D19·D22는 출발값 — 시뮬 후 조정 원칙 유지 |
 | D4-보조 (fast/slow 분기 X값) | ✅ **운영 방침 확정 (PM)** — 출발값 31(분기 비활성) | W6 storm 테스트에서 지연 초과 시 B·C가 score 분포로 재산정 |
+| **CT² 인터페이스·자동 배포 (2026-07-30 PM)** | ✅ **등재 (PM 권한 — 헌법 3-3 ③)** — `ct2_auto_promote:false`·`ct2_cmd_cwd`·`ct2_retrain_cmd`·`ct2_validate_cmd` (구 `ct2_auto_deploy` 대체·제거) | 선두 `python`은 `sys.executable` 치환, `{data}/{out}/{bundle}` 치환자. `auto_promote:true`는 헌법 3-3 ③ 개통 조건 5종 충족 전 금지 |
+| **CT² 게이트 임계 11종 (2026-07-30)** | 🔧 **등재 — 전부 「출발값」** (확정 아님) | `ct2_gate_*` (l5_max 0.02·recon_rmse_max 1.0·calib_mean 0.05±0.02·val_p95_max 0.2·min_val_wafers 100·min_gate_wafers 100·anchor_gap_min_ratio 0.01·probe_sigma 4.0·probe_min_detect 0.90·probe_sigma_grid). 근거 = REPORT_05 역산. 단일 소스 = `validate_bundle.DEFAULTS`(헌법 3-3 ③ ⓑ 위임). **삭제·완화는 PM 승인**. WP-D 스윕 재산정 |
+| **CT² 배포 후 감시 8종 (2026-07-30 WP-C)** | 🔧 **등재 — 「출발값」** (실증 전 스위치 false) | `ct2_watch_*` (enabled·window_wafers 200·min_wafers 100·cross_silence_min_events 10·cross_silence_max 0.5·p95_drop_ratio 0.3·p95_floor 0.02·auto_rollback). 단일 소스 = `ct2_deploy_monitor.WATCH_DEFAULTS`(헌법 3-3 ③ ⓔ). 시뮬 Scorecard 미탐 0건 실증 후 스위치 on |
 
 **후속 조치**: 합의 즉시 `config/params.yaml` 생성 (PM) → 각 모듈은 하드코딩 없이 이 파일만 참조.
+
+**16차 잔여 등재 대기** *(2026-07-30)*: Kafka retention 정책 키(되감기 D9 전제) · `ct2_backfill_hours` 실측 조정값(현 24 근사) · `ct2_gate_*`·`ct2_watch_*` WP-D 스윕 확정값.
