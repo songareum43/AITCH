@@ -35,6 +35,20 @@ class FakeCmdRunner(SimulatorRunner):
         return [sys.executable, "-u", "-c", code]
 
 
+def _wait_log(r, needle: str, timeout: float = 5.0) -> bool:
+    """로그 펌프는 별도 스레드라 start() 직후엔 아직 비어 있을 수 있다 — 폴링 대기.
+
+    CI에서 `FAKE baseline` 단언이 간헐 실패한 원인(PR #61 2차): 자식 프로세스 기동·출력
+    시점과 단언 시점의 경쟁. 고정 sleep 대신 조건 폴링으로 결정론화한다.
+    """
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if any(needle in l for l in r.logs()):
+            return True
+        time.sleep(0.05)
+    return False
+
+
 def test_list_scenarios_fields():
     r = SimulatorRunner()
     lst = r.list_scenarios()
@@ -77,8 +91,7 @@ def test_lifecycle_and_persistent_inject():
     assert st2["scenario"] == "qual_loud_ch4" and len(st2["injected"]) == 2
     assert len(list(r.control_dir.glob("*.yaml"))) == 2        # 파일드롭 2건
 
-    logs = r.logs()
-    assert any("FAKE baseline" in l for l in logs)
+    assert _wait_log(r, "FAKE baseline")              # 펌프 스레드 경쟁 — 폴링 대기
     r.stop()                                          # STOP만 세계 종료
     assert r.status()["running"] is False
 
