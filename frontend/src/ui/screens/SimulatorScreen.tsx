@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { scenarios as mockScenarios } from "../../mock/fdc";
 import {
-  fetchScenarios, runScenario, simLogs, simStatus, stopScenario,
-  type SimScenario, type SimStatus,
+  fetchScenarios, runScenario, simLogs, simStatus, stackStart, stackStatus,
+  stackStop, stopScenario,
+  type SimScenario, type SimStatus, type StackService,
 } from "../../live/api";
 
 /** S11 시뮬레이터 — 시나리오 실행 (가상 Fab 제어) + 주입 로그 (P6-3 실배선)
@@ -25,6 +26,17 @@ export default function SimulatorScreen() {
   const [lines, setLines] = useState<string[]>([]);
   const [note, setNote] = useState<string>("");
   const pollRef = useRef<number | null>(null);
+
+  // ---- P6-4 백엔드 스택 (게이트웨이 StackRunner) ----
+  const [svcs, setSvcs] = useState<StackService[] | null>(null);
+  const [stackBusy, setStackBusy] = useState(false);
+  const refreshStack = async () => setSvcs(await stackStatus());
+  useEffect(() => {
+    refreshStack();
+    const t = window.setInterval(refreshStack, 3000);
+    return () => window.clearInterval(t);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const allUp = !!svcs && svcs.filter((x) => x.enabled).every((x) => x.running);
 
   // ---- 목업 폴백 상태 (기존 연출 보존) ----
   const [mockLog, setMockLog] = useState<{ t: string; id: string; name: string }[]>([]);
@@ -154,6 +166,54 @@ export default function SimulatorScreen() {
                 <span className="num" style={{ marginLeft: "auto", color: "var(--label)", fontSize: 10 }}>{l.id}</span>
               </div>
             ))}
+          </div>
+          <div className="card">
+            <div className="chead">
+              <span className="t">백엔드 스택</span>
+              <span className="cap num">gateway StackRunner · run_stack 대체</span>
+            </div>
+            {svcs == null ? (
+              <div className="krow num" style={{ color: "var(--faint)" }}>게이트웨이 미접속 — uvicorn 기동 필요</div>
+            ) : (
+              <>
+                {svcs.map((v) => (
+                  <div className="krow" key={v.name}>
+                    <span className="dot" style={{ width: 6, height: 6,
+                      background: v.running ? "var(--mint)" : v.enabled ? "var(--alarm)" : "#c3cdd6" }} />
+                    <b className="num">{v.name}</b>
+                    <span className="num" style={{ marginLeft: 6, fontSize: 10, color: "var(--faint)" }}>
+                      {v.running ? `pid ${v.pid} · ${Math.floor((v.uptime_sec ?? 0) / 60)}m` : v.enabled ? "정지" : "비활성"}
+                    </span>
+                    <span className="num" title={v.last_line ?? undefined}
+                      style={{ marginLeft: "auto", color: "var(--label)", fontSize: 10,
+                               maxWidth: 150, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {v.last_line ?? ""}
+                    </span>
+                    {v.enabled && (
+                      <button className="runbtn num" style={{ marginLeft: 6, fontSize: 10, padding: "2px 8px" }}
+                        disabled={stackBusy}
+                        onClick={async () => {
+                          setStackBusy(true);
+                          await (v.running ? stackStop(v.name) : stackStart(v.name));
+                          await refreshStack(); setStackBusy(false);
+                        }}>
+                        {v.running ? "■" : "▶"}
+                      </button>
+                    )}
+                  </div>
+                ))}
+                <div className="krow" style={{ justifyContent: "flex-end", gap: 6 }}>
+                  <button className="gopill num" style={{ fontSize: 11 }} disabled={stackBusy || allUp}
+                    onClick={async () => { setStackBusy(true); await stackStart(); await refreshStack(); setStackBusy(false); }}>
+                    {allUp ? "● 전체 가동 중" : "서비스 모두 시작 ▶"}
+                  </button>
+                  <button className="runbtn num" style={{ fontSize: 11 }} disabled={stackBusy}
+                    onClick={async () => { setStackBusy(true); await stackStop(); await refreshStack(); setStackBusy(false); }}>
+                    모두 정지
+                  </button>
+                </div>
+              </>
+            )}
           </div>
           <div className="card">
             <div className="chead"><span className="t">발행 채널 상태</span></div>

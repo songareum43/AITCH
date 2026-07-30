@@ -129,7 +129,9 @@ def _wire_approval_gate() -> None:
 
 @app.on_event("shutdown")
 def _teardown_approval_gate() -> None:
-    """종료 정리 — Kafka flush(이벤트 유실 방지) + 체크포인터/풀/커넥션 닫기."""
+    """종료 정리 — Kafka flush(이벤트 유실 방지) + 체크포인터/풀/커넥션 닫기 + 스택 자식 정리."""
+    if _stack.get("runner") is not None:
+        _stack["runner"].shutdown()                  # P6-4 — 자식 서비스 고아화 방지
     p = _gate.get("producer")
     if p is not None:
         try:
@@ -698,3 +700,53 @@ def requalify_package(incident_id: str) -> dict:
         "warning": (None if converged is not False
                     else "정착 미수렴 상태의 재수립 제안 — 승인 검토 주의 (#53)"),
     }
+
+# ---- P6-4 원클릭 리허설 — 백엔드 스택 관리 (S11 스택 패널 소스) ----------------------
+#   서비스 정의 = params.yaml stack.services (화이트리스트 — REST는 name만 받는다).
+#   기동 흐름: docker compose up -d → GATEWAY(본 프로세스) → 브라우저 [서비스 모두 시작].
+_stack: dict = {"runner": None}
+
+
+def _stack_runner():
+    """지연 생성 — params 로드 실패해도 /health 는 산다 (지연 배선 규약)."""
+    if _stack["runner"] is None:
+        from .stack_runner import StackRunner
+        _stack["runner"] = StackRunner()
+    return _stack["runner"]
+
+
+@app.get("/stack/status")
+def stack_status() -> dict:
+    """서비스 상태 목록 — S11 스택 패널 3초 폴링 소스."""
+    r = _stack_runner()
+    return {"services": r.status()}
+
+
+@app.post("/stack/start")
+def stack_start(body: dict = Body(default={})) -> dict:
+    """서비스 기동 — body.name 지정 시 1개, 생략 시 enabled 전체 (registered 순서)."""
+    r = _stack_runner()
+    try:
+        return {"services": r.start((body or {}).get("name"))}
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=f"미등록 서비스: {e} (params stack.services 참조)")
+
+
+@app.post("/stack/stop")
+def stack_stop(body: dict = Body(default={})) -> dict:
+    """서비스 정지 — body.name 지정 시 1개, 생략 시 전체."""
+    r = _stack_runner()
+    try:
+        return {"services": r.stop((body or {}).get("name"))}
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=f"미등록 서비스: {e}")
+
+
+@app.get("/stack/logs/{name}")
+def stack_logs(name: str, n: int = 120) -> dict:
+    """서비스 로그 꼬리 — 링버퍼 (new_console 서비스는 빈 목록: 로그는 그 창에)."""
+    r = _stack_runner()
+    try:
+        return {"name": name, "lines": r.logs(name, n)}
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"미등록 서비스: {name}")

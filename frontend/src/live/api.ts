@@ -135,3 +135,38 @@ export function modifyGuard(v: string): string | null {
   if (unit === "σ" && n > 0.5) return `A2 상한(0.5σ) 초과 — 자동 적용 불가, 승인 재심 대상`;
   return null;
 }
+
+// ---- P6-4 백엔드 스택 관리 (S11 스택 패널) — GET /stack/status · POST /stack/start|stop ----
+export interface StackService {
+  name: string; enabled: boolean; running: boolean;
+  pid: number | null; returncode: number | null;
+  uptime_sec: number | null; last_line: string | null; new_console: boolean;
+}
+
+export async function stackStatus(): Promise<StackService[] | null> {
+  try {
+    const r = await fetch("/api/stack/status", { signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (!r.ok) return null;
+    return (await r.json())?.services ?? null;
+  } catch { return null; }
+}
+
+export async function stackStart(name?: string): Promise<boolean> {
+  try {
+    const r = await fetch("/api/stack/start", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(name ? { name } : {}), signal: AbortSignal.timeout(20000),
+    });
+    return r.ok;
+  } catch { return false; }
+}
+
+export async function stackStop(name?: string): Promise<boolean> {
+  try {
+    const r = await fetch("/api/stack/stop", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(name ? { name } : {}), signal: AbortSignal.timeout(15000),
+    });
+    return r.ok;
+  } catch { return false; }
+}

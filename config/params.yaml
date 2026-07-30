@@ -204,3 +204,20 @@ simulator:
 operations:
   pending_timeout_h: 24                 # E4 (데모 모드에서는 비활성)
   dashboard_poll_sec: 5                 # E5 (푸시 + 폴링)
+
+# --- P6-4. 원클릭 리허설 스택 (gateway StackRunner — S11 스택 패널) 2026-07-30 ---
+#   run_stack.ps1 5창 수동 기동 대체: docker + GATEWAY + FRONTEND만 사람이 띄우고
+#   나머지 서비스는 브라우저 [서비스 모두 시작] 버튼으로. 커맨드는 run_stack.ps1 정본과 동일.
+stack:
+  services:
+    - name: b-spc
+      cmd: "python -m src.agent_b_spc.spc_consumer"
+    - name: a-pred
+      cmd: "python -m src.agent_a_mlops.consumer"
+      env: { LEAN85_AE_MODE: live }
+      # new_console: true              # TSR-0001 — torch가 파이프 자식에서 WDAC에 막히면 해제
+    - name: grouper
+      cmd: "python -m src.orchestrator.incident_grouper"
+    - name: c-agent
+      cmd: "python -m src.agent_service.app.run"
+      enabled: false                   # AGENT_* env 준비 후 true (run_stack.ps1과 동일 보류)
