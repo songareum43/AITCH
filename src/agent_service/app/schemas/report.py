@@ -140,14 +140,17 @@ class LimitOption(OptionReportBase):
 
     option_type: Literal["limit_option"] = "limit_option"
 
-    # B(RecalcProposal)가 채번하는 재설정 건의 신원. db `limit_corrections.correction_id` 가
+    # B 가 채번하는 재설정 건의 신원. db `limit_corrections.correction_id` 가
     # VARCHAR(64) NOT NULL UNIQUE 라 이 값이 없으면 승인·적용 결과를 그 행에 못 붙인다
     # (chamber_id 와 같은 이유 — 2026-07-21 B 요청으로 추가).
     # ⚠️ LLM 이 만드는 값이 아니다 — 코드가 recalc 값을 **그대로** 주입한다(tools/limit.py).
     #    포맷은 LIM-<YYYYMMDD>-<CHAMBER>-<SEQ> (B 확인 2026-07-21)이나 C 가 검증·가공하지 않고
     #    받은 값을 그대로 싣는다(B 요청). B 미연결 구간은 null.
+    # 🔄 출처 정정 (2026-07-30): 구 주석은 `RecalcProposal` 이 채번한다고 적었으나 그 dataclass 에는
+    #    이 필드가 없다. 실제로는 `recalc_writer` 가 `limit_corrections` INSERT 시 SEQ 를 조회해
+    #    `LIM-{date}-{ch}-{seq}` 로 조립한다. 채번 주체가 B 라는 점(헌법 6-4)은 그대로다.
     correction_id: Optional[str] = Field(
-        default=None, description="B RecalcProposal.correction_id 값 그대로 (LIM-<YYYYMMDD>-<CHAMBER>-<SEQ> — B 확인 2026-07-21). C 는 가공·검증하지 않는다"
+        default=None, description="B recalc_writer 가 limit_corrections 기록 시 채번한 값 그대로 (LIM-<YYYYMMDD>-<CHAMBER>-<SEQ> — B 확인 2026-07-21). C 는 가공·검증하지 않는다"
     )
     sensor_id: Optional[str] = Field(default=None, description="C코드 센서 ID (6-4)")
     # 이 제안이 **어느 버전의 관리선을 대체하는가**. 계약 §6 `fdc.correction.limit_version` 과 동명이고
