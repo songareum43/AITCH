@@ -119,6 +119,13 @@ prediction_cache:                       # B4-1 Step2 예측 캐시 (A 김민지)
                                         #   wafer 완료~조인 지연 여유. 실측 캐던스로 튜닝(non-blocking).
   max_entries: 5000                     # 보관 항목 상한. null=무제한. 초과 시 최오래 ts부터 제거(용량 가드).
 
+# pm_log — A 예측(lean-85) 메타 피처·이벤트 재학습의 입력 파일 (B6-3-f, 2026-07-28)
+#   작성자 = B 1곳(spc_consumer, 요란 판정 확정 시 append) · A는 읽기 전용 (계약 §8-B)
+pm_log:
+  path: pm_log.json                     # 리포 루트 상대 = **정본**. README §2 "운영은 루트 최신본".
+                                        #   ⚠️ lean85/pm_log.json 사본이 생기면 A find_file이 먼저 집어
+                                        #   split-brain — 기동 시 경고(pm_log_writer.warn_if_shadow_copy)
+
 incident:                               # PM 권한
   merge_window_wafers: 20               # B5 같은 chamber 병합 창
   reopen_window_wafers: 30              # B6 verifying 내 동일 센서·룰 재발
@@ -152,6 +159,16 @@ ct:
     reset_on: loud_pm_verdict           # C8 요란 판정 PM에서만 bias=0 리셋, 소정비·조용 PM은 bias 연속 (신규 결정 5)
                                         #    ※ 구 placeholder 'reset_on_pm: bool'은 全PM 리셋 의미 — 신규 결정 5와 모순이라 키 교체
     min_labels_for_auto: 50             # 자동 적용 최소 표본 (SE≈σ/√50≈10.7 — 사이클_정의 §4). ✅ 회의 확정 (2026-07-11, C3478와 함께)
+  # --- CT²(AE) 자동 생성 (2026-07-29 — 헌법 3-3 ② 개정안 + CT2_배선_설계_v1. 개정 승인 전 발동 금지) ---
+  ct2_auto_generate: false              # 자동 생성 스위치 — 개정 승인 + 챔버 스코프 선결 + AE 재보정 착지 후 true
+  ct2_min_train_wafers: 1000            # 최소 표본 게이트 (원 학습 VAL ~980 실증 하한 — 설계 D5·D7)
+  ct2_require_converged: true           # converged=False(미수렴 폴백) 생성 금지 — limit_corrections.settle_converged 조회 (D8)
+  ct2_exclude_violation_wafers: true    # 소급 필터 (firm 한계 소급 재평가 — D6, scripts/ct2_assemble_trainset.py)
+  ct2_backfill_hours: 24                # D10 근사 되감기 창 (requalified_at backward) — 실브로커 실측 후 조정
+  ct2_target_train_wafers: 2000         # 권장 표본 (VAL 400 — P98.5가 상위 6번째). 하한 도달=생성 가능/권장 도달=앵커 건전. A 스윕으로 확정
+  ct2_auto_deploy: false                # 전환 조항 스위치 — 게이트 3종+감시·롤백 실증(프로브 미탐 0건) 전 절대 true 금지
+  ct2_retrain_cmd: null                 # A retrain 인터페이스 확정 후 등재 — null이면 오케스트레이터 IFACE_WAIT
+                                        #   (예: "python -m src.agent_a_mlops.Autoencoder.ae_pipeline.retrain --data {data} --out {out}")
 
 # --- C-2. lean-85 C65 예측 모델 (A 김민지) — handoff v1.0 이관 (2026-07-20, PR① 정합화, 헌법 6-4) ---
 # 값은 handoff 동결 스펙과 동일(Phase 0 재현성). lean85_pipeline._load_lean85_config() 폴백 기본값과 일치.
@@ -191,6 +208,9 @@ agent:
                                         #   W6 storm 시나리오에서 지연 > D4 관측 시 score 분포로 재산정 (B·C)
   no_case_policy: explicit_empty        # D5 유사 사례 0건 → "사례 없음" 명시 (환각 금지)
   recipe_delta_max_pct: 3.0             # D6 setpoint ±3% / 1회 (초과 제안 = 에스컬레이션)
+  prediction_scan_limit: 500            # D23 suspect_window.member_wafers 부재 시 wafer_predictions 챔버 스캔 상한
+                                        #   (db.fetch_predictions). 눈금은 A4 rolling_window_n(500)에서 따왔으나
+                                        #   목적이 다른 **별개 키** — A9 recalc_interval_wafers 선례. 무한 스캔 시 구 레짐 수치 혼입
 
 llm:                                    # 운용 방침: 로컬 LLM + AWS GPU 셀프호스팅 (외부 API 미사용)
   embedding_model: bge-m3               # D7 ✅확정 (C 벤치 2026-07-09, g6e — 골든셋 47문항 MRR 0.901 1위, hybrid dense+sparse)
@@ -230,6 +250,14 @@ simulator:
   demo_speedup: 30                      # E2 (3초 → 0.1초)
   chamber_offset_sigma: 0.5             # E3 실데이터 센서 std 대비 랜덤 오프셋 폭
   chamber_noise_sigma: 0.05             # E3-보조 행 단위 노이즈 폭 (센서 std 비율) — 코드 매직넘버 이관 (헌법 6-1)
+  replay_post_reset_only: true          # 2026-07-28 — replay를 마지막 major 리셋 이후(seg1)로 필터. C17 등 레짐 운반 센서가 seg0(리셋 전) 발행 시 seg1 시딩 관리선 대비 대편차 오탐(C17 +52.7σ 실측). 시딩 소스가 seg1(settled_after_reset·R3)이라 발행도 맞춤. offset std는 전체 유지(chamber_offsets 불변). false면 전체 replay(구 동작)
+  inject_control:               # M3 ② 실행 중 주입 — 파일드롭 제어 채널 (S11 RUN=주입)
+    enabled: true
+    dir: control/inject         # ROOT 상대 — 드롭된 yaml을 producer 루프가 폴링
+    min_interval_sec: 1.0       # 디렉토리 스캔 최소 간격(초)
+  persistent_run:               # 상시프로세스 baseline 기본값 (S11 최초 기동 시)
+    delay_sec: 0.01
+    limit_wafers: 200000        # 사실상 무제한 — 데모 1세션 상한
   throughput_wafers_per_day: 231        # 근거: 3분할 합산 15,919장÷69일=230.7 실측 (구 170은 train 단독 과소집계, 2026-07-08 정정)
   pm_cycle_months: 4                    # 기본 챔버 PM 주기 (equipment_02는 3 — EAL pm_config에서 오버라이드)
   label_delay:                          # E6 [비율 정의 — 스케일 불변]

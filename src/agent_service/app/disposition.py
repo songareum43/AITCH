@@ -16,7 +16,16 @@ LLM 을 부를 이유가 없다. 헌법 1-4 의 "리포트 3종"도 tool 을 셋
     STEP 0. held_wafers ← 의심 윈도우 ∩ 실재 wafer 목록 (범위는 B, 목록은 A 예측 API)
             ※ 번호 연번 전개 금지 — 실데이터 결손률 62.4% (`endpoints_only` 참조)
     STEP 1. predicted_c65 조회 불가        → HOLD   (값 없으면 창작 금지 · 원위치 유지)
-    STEP 2. predicted_c65 ≤ B9(1572)       → RELEASE(품질 근거 없음 — 잡아둘 이유가 없다)
+    STEP 2. predicted_c65 ≤ B9(1572)
+            ├ anomaly ≥ 임계               → HOLD   (계측 대기 — anomaly 가드, PM 결정 2026-07-29)
+            └ 그 외                         → RELEASE(품질 근거 없음 — 잡아둘 이유가 없다)
+            ※ anomaly 는 품질의 제2의 자가 아니라 **예측 유효성 게이트**다 — AE 가 탐지하는 것이
+              "이 입력이 모델이 학습한 세계 안인가"이므로. 급변 wafer 는 예측이 정상에 머물러
+              (실측: 부스트 20조합 전부 임계 미달 — 트리 모델은 분포 밖을 외삽하지 않는다)
+              가드가 없으면 센서가 튀고 AE 가 만점이어도 RELEASE 가 나온다.
+              결과적으로 SCRAP 의 이중 확인과 대칭이 된다(자 2개가 "정상"을 가리켜야 RELEASE).
+              **임계 미등재 구간에 미발동하는 것은 결함이 아니라 PM 이 정한 적용 순서**다
+              (AE 포화 중 등재 = RELEASE 전멸 — 결정안 §8. 상세는 decide_wafer 주석).
     STEP 3. 초과 wafer 가 2장 이상          → HOLD   (공정 문제 — R2R 경로. "여러 장이면 R2R")
     STEP 4. 초과 1장(spot) + anomaly ≥ 임계  → SCRAP  ("한 장만 높게 나오면 스크랩")
             그 외                            → HOLD   (이중 확인 미충족 — 자 하나로는 못 버린다)
@@ -149,6 +158,34 @@ def decide_wafer(
         )
 
     if predicted <= threshold:
+        # ── anomaly 가드 (PM 결정 2026-07-29 — 결정안 §8 "RELEASE 는 유효한 예측에만") ──
+        # **실측 근거**(§7ⓐ 모델 감도 프로브): C31·C11·C17·C62·C4 × 4~10σ 부스트 **20조합
+        # 전부** predicted_c65 1572 미달(최대 반응 C11 +8σ → Δ+5.0). 트리 모델(XGBoost)은
+        # 학습 분포 밖에서 리프가 포화되어 **외삽하지 않는다** — 급변 wafer 는 예측이 정상에
+        # 머문다. 가드가 없으면 센서가 튀고 AE 가 만점이어도 "풀어줘라"가 나온다.
+        #
+        # **의미론(PM 확정)**: anomaly 는 품질의 제2의 자가 아니라 **예측 유효성 게이트**다 —
+        # AE 가 탐지하는 것이 정확히 *"이 입력이 모델이 학습한 세계 안인가"* 이기 때문.
+        #   · 모델이 **자격 있는 입력을 정상 판정**(AE 정상 + 예측 정상) → RELEASE
+        #   · 모델이 **판정할 자격이 없는 입력**(AE 이상 → 예측값 자체가 무의미) → HOLD(계측 대기)
+        # "모델 한계로 정상처럼 보이는 것"과 "정말 정상인 것"을 권고가 구분해야 한다.
+        # 결과적으로 SCRAP 의 이중 확인과 대칭이 된다(자 2개가 "정상"을 가리켜야 RELEASE).
+        if anomaly is not None and anomaly_min is not None and anomaly >= anomaly_min:
+            return WaferVerdict(
+                wafer_id=wafer_id, recommendation="HOLD",
+                reason=(f"predicted_c65 {predicted:g} ≤ B9 임계 {threshold:g} 이나 "
+                        f"anomaly {anomaly:g} ≥ 임계 {anomaly_min:g} — 계측 대기"),
+                predicted_c65=predicted, anomaly_score=anomaly,
+            )
+        # ⚠️ 임계 미등재(anomaly_min=None) 구간에는 이 가드가 **발동하지 않는다** — 현행 RELEASE 유지.
+        #   **이것은 결함이 아니라 PM 이 정한 적용 순서다**(결정안 §8 "적용 순서 — 키 등재가 스위치").
+        #   값 0.5 는 확정됐으나(= AE 보정 앵커 P99.5, B 동의) **등재는 AE 정상화 후**다:
+        #     · §7ⓑ 실측 — `LEAN85_AE_MODE=live` 에서 예측 200건 **전부 anomaly ≥ 0.5, max=1.0**.
+        #       AE 가 시뮬 세계 전체를 극단 이상으로 판정 중이다(챔버 오프셋이 상관구조를 깨서).
+        #     · 지금 등재하면 ⓐ **RELEASE 전멸**(전량 "이상" → 라인 정지) ⓑ 포화 anomaly 가
+        #       SCRAP 의 절반-가짜 근거가 된다.
+        #     · 포화 상태에선 SCRAP 도 어차피 c65 축이 막아 유효하게 안 나오므로 **잃는 것이 없다.**
+        #   등재 시점 = SCRAP 개통 + 이 가드가 **동시에 켜지는 단일 스위치**(AE 재보정 = A, ~8/3).
         return WaferVerdict(
             wafer_id=wafer_id, recommendation="RELEASE",
             reason=f"predicted_c65 {predicted:g} ≤ B9 임계 {threshold:g} — 품질 근거 없음",

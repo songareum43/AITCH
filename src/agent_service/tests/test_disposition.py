@@ -162,6 +162,39 @@ def test_release_when_prediction_under_threshold() -> None:
     assert f"{B9:g}" in v.reason
 
 
+def test_hold_when_prediction_normal_but_anomaly_high() -> None:
+    """STEP 2 anomaly 가드 (PM 결정 2026-07-29, 결정안 §8) — 예측 정상 + anomaly 높음 → RELEASE 금지.
+
+    **왜**: anomaly 는 품질의 제2의 자가 아니라 **예측 유효성 게이트**다. 급변 wafer 는 예측이
+    정상에 머문다(실측 — 부스트 20조합 전부 임계 미달. 트리 모델은 분포 밖을 외삽하지 않는다).
+    즉 그 예측값 자체가 무의미한데, 가드가 없으면 "정상이니 풀어줘라"가 나온다.
+    """
+    v = decide_wafer("C64_1", B9 - 1, 0.83, n_exceed=0, threshold=B9, anomaly_min=ANOM_MIN)
+    assert v.recommendation == "HOLD"
+    assert "계측 대기" in v.reason
+    assert v.predicted_c65 == B9 - 1 and v.anomaly_score == 0.83   # 두 자 모두 근거에 남는다
+
+
+def test_release_when_both_rulers_normal() -> None:
+    """대칭의 반대편 — 예측·anomaly 둘 다 정상이면 RELEASE (가드가 과잉 발동하지 않는다)."""
+    v = decide_wafer("C64_1", B9 - 1, 0.01, n_exceed=0, threshold=B9, anomaly_min=ANOM_MIN)
+    assert v.recommendation == "RELEASE"
+
+
+def test_release_guard_inactive_while_threshold_unset() -> None:
+    """임계 미등재 구간에는 가드가 발동하지 않는다 — **결함이 아니라 PM 이 정한 적용 순서**.
+
+    값 0.5 는 확정됐으나 등재는 **AE 정상화 후**다(결정안 §8). AE 가 라이브에서 포화 중이라
+    (예측 200건 전부 anomaly ≥ 0.5) 지금 등재하면 **RELEASE 가 전멸**해 라인이 선다.
+    포화 상태에선 SCRAP 도 c65 축이 막아 유효하지 않으므로 미등재로 잃는 것이 없다.
+
+    이 테스트는 그 중간 상태를 명시적으로 고정한다 — 등재 시 여기가 깨지는 것이
+    **가드 활성 신호**이고, 그때 기대값을 HOLD 로 바꾸면 된다.
+    """
+    v = decide_wafer("C64_1", B9 - 1, 0.83, n_exceed=0, threshold=B9)  # anomaly_min 미지정
+    assert v.recommendation == "RELEASE"
+
+
 def test_scrap_only_with_spot_and_anomaly() -> None:
     """'한 장만 높게 나오면 스크랩' — 초과 1장 + anomaly 가 인정 임계 이상(이중 확인)."""
     v = decide_wafer("C64_1", B9 + 100, 0.83, n_exceed=1, threshold=B9, anomaly_min=ANOM_MIN)
