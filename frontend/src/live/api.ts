@@ -74,7 +74,8 @@ export interface LiveIncident {
   created_at: string;
   updated_at: string;
   alarms: number;
-  context_score: number;
+  context_score: number;          // max — 분류용(가장 심각한 알람)
+  context_score_avg: number | null;  // avg — 전반 수준
   title: string | null;           // agent_reports 최신 supervisor_reason (Agent 미가동이면 null)
   verdict: string | null;
   age_sec: number | null;

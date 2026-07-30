@@ -38,16 +38,17 @@ function adaptIncident(r: LiveIncident): Incident & { live?: boolean } {
     ageMin: Math.max(0, Math.round((r.age_sec ?? 0) / 60)),
     status: LIFECYCLE_TO_STATUS[String(r.lifecycle ?? "").toLowerCase()] ?? "pending",
     owner: r.claimed_by ? { name: r.claimed_by.slice(0, 1), color: "#33739c" } : null,
-    score: Math.round(r.context_score ?? 0),
+    score: Math.round(r.context_score ?? 0),          // max — 게이트 판정 축
+    scoreAvg: r.context_score_avg == null ? null : Math.round(r.context_score_avg),
     regime: r.incident_type === "regime_transition",
     live: true,
-  } as Incident & { live?: boolean };
+  } as Incident & { live?: boolean; scoreAvg?: number | null };
 }
 
 export default function IncidentsScreen({ onOpen }: { onOpen: (id: string) => void }) {
   const [f, setF] = useState("all");
   const [asked, setAsked] = useState<Set<string>>(new Set());
-  const [rowsAll, setRowsAll] = useState<(Incident & { live?: boolean })[]>(incidentsAll);
+  const [rowsAll, setRowsAll] = useState<(Incident & { live?: boolean; scoreAvg?: number | null })[]>(incidentsAll);
   const [live, setLive] = useState(false);
 
   useEffect(() => {
@@ -106,9 +107,17 @@ export default function IncidentsScreen({ onOpen }: { onOpen: (id: string) => vo
                 </div>
                 <div className="qs">{inc.id} · {inc.chamber} · {inc.alarms} ALARM{inc.alarms > 1 ? "S" : ""}</div>
               </div>
-              <span className="isc num" title="Context Score (B7 가동 임계 31)">
+              {/* 막대·굵은 수 = max(가장 심각한 알람 = 게이트 판정 축) · 옆 작은 수 = avg(전반).
+                  max 만 보이면 알람 수백 건 중 1건만 높아도 Incident 가 만점으로 보여 DB 평균과
+                  어긋나 읽힌다 (2026-07-30 실사용 혼선). */}
+              <span className="isc num"
+                    title={`Context Score — max ${inc.score}${inc.scoreAvg != null ? ` · 평균 ${inc.scoreAvg}` : ""} (B7 가동 임계 31)`}>
                 <i style={{ width: `${Math.min(100, inc.score)}%`, background: inc.score >= 31 ? "var(--pink)" : "#c3cdd6" }} />
                 <b>{inc.score}</b>
+                {inc.scoreAvg != null && inc.scoreAvg !== inc.score &&
+                  <em style={{ fontStyle: "normal", fontSize: 9.5, color: "var(--faint)", marginLeft: 3 }}>
+                    ~{inc.scoreAvg}
+                  </em>}
               </span>
               {!gated && openable && (
                 <button
@@ -126,7 +135,7 @@ export default function IncidentsScreen({ onOpen }: { onOpen: (id: string) => vo
       </div>
       <div className="scrfoot num">
         행 클릭 → Approvals 체인 · 저점수 건의 수동 요청 = "사람이 중요하다 판단한 사례" RAG 태깅
-        {live && " · 제목 없는 행 = Agent 미가동 구간(알람 수합만)"}
+        {live && " · 점수 = max(굵게) / ~평균 · 제목 없는 행 = Agent 미가동 구간(알람 수합만)"}
       </div>
     </div>
   );

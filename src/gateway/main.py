@@ -730,6 +730,9 @@ def incidents_recent(n: int = 60, chamber: str | None = None) -> dict:
     화면이 목업이던 자리(2026-07-30 리허설 실측 — 백엔드는 관통했는데 S3 에 안 보였다).
     · `alarms`/`context_score` = incident_alerts 집계. 멤버십 정본이 이 테이블이므로
       spc_violations 가 아니라 여기서 센다(계약 §4 — 그룹핑=PM 소관).
+    · **점수는 max 와 avg 를 함께 낸다** — max 는 분류(가장 심각한 알람이 우선순위를 끈다),
+      avg 는 전반 수준. max 만 내면 알람 925건 중 1건만 100이어도 Incident 가 100으로 보여
+      DB 평균과 대조할 때 오해가 난다(2026-07-30 PM 실사용 혼선).
     · `title`/`verdict` = agent_reports 최신 1행(LATERAL). Agent 미가동 구간에는 NULL —
       프론트가 incident_type 으로 대체 문구를 만든다(실값 위장 금지, 계약 §6 각주 준수).
     · 정렬은 updated_at DESC — 그루퍼가 알람 편입마다 갱신하므로 "최근 움직인 사건" 순.
@@ -743,11 +746,13 @@ def incidents_recent(n: int = 60, chamber: str | None = None) -> dict:
                i.created_at, i.updated_at, i.closed_at,
                COALESCE(a.n, 0)          AS alarms,
                COALESCE(a.max_score, 0)  AS context_score,
+               a.avg_score               AS context_score_avg,
                r.supervisor_reason        AS title,
                r.supervisor_recommendation AS verdict,
                EXTRACT(EPOCH FROM (NOW() - i.created_at)) AS age_sec
           FROM incidents i
-          LEFT JOIN (SELECT incident_id, count(*) AS n, max(context_score) AS max_score
+          LEFT JOIN (SELECT incident_id, count(*) AS n, max(context_score) AS max_score,
+                            round(avg(context_score)::numeric, 1) AS avg_score
                        FROM incident_alerts GROUP BY incident_id) a
                  ON a.incident_id = i.incident_id
           LEFT JOIN LATERAL (SELECT supervisor_reason, supervisor_recommendation
