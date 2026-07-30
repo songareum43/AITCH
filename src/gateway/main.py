@@ -398,14 +398,18 @@ def simulator_logs(n: int = 120) -> dict:
 
 @app.post("/simulator/scenarios/{sid}/run")
 def simulator_run(sid: str, body: dict = Body(default={})) -> dict:
-    """시나리오 기동 — 동시 1개 가드(409). body: {delay?: float, limit?: int}."""
+    """S11 RUN = 상시 세계에 주입 (M3 ② 상주화) — 세계 미기동 시 baseline 자동 기동 후 주입.
+
+    body {delay?, limit?}는 baseline 최초 기동에만 적용 (기본 = params persistent_run).
+    응답 mode: "injected"(주입만) / "started+injected"(기동+주입). STOP만 세계 종료.
+    """
     try:
         return _runner.start(sid,
-                             delay=float(body.get("delay", 0.01)),
-                             limit=int(body.get("limit", 900)))
+                             delay=(float(body["delay"]) if "delay" in body else None),
+                             limit=(int(body["limit"]) if "limit" in body else None))
     except UnknownScenario as e:
         raise HTTPException(status_code=404, detail=str(e))
-    except RunnerBusy as e:
+    except RunnerBusy as e:                    # 상주화 이후 미발생 — 호환 보존 (구 클라이언트)
         raise HTTPException(status_code=409, detail=str(e))
 
 

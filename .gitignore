@@ -149,3 +149,5 @@ src/agent_a_mlops/lean85/v13_fdc_pool_wf_oof.csv.gz
 /src/agent_service/logs/
 
 scripts/_arm_brief.json
+/control/
+/sim_events_chain.jsonl

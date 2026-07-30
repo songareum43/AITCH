@@ -44,19 +44,17 @@ PATTERNS = {"drift", "shift", "spike", "oscillation", "pm_reset"}
 DEFAULT_OSC_PERIOD = 2  # oscillation 기본 주기(wafer) — 매 wafer 교대 (N4 유도)
 
 
-def load_scenario(path: Path) -> dict:
-    """시나리오 YAML 로드 + 필수 키 검증 + 대상 필드 정규화 (실패 시 명시적 에러).
+def normalize_scenario(sc: dict, origin: str = "<dict>") -> dict:
+    """시나리오 dict 필수 키 검증 + 대상 필드 정규화 (실패 시 명시적 에러).
 
+    load_scenario(파일)와 InjectControl(파일드롭 — M3 ②)이 공유하는 단일 검증 소스.
     반환 dict에는 정규화된 `chambers`(list)·`sensors`(list)가 추가된다.
     """
-    with open(path, encoding="utf-8") as f:
-        sc = yaml.safe_load(f)
-
     # pm_reset은 공학단위 shifts 기반 — magnitude_sigma 면제 (문서 헤더 단위 원칙)
     required = REQUIRED_KEYS - ({"magnitude_sigma"} if sc.get("pattern") == "pm_reset" else set())
     missing = required - set(sc)
     if missing:
-        raise ValueError(f"시나리오 {path} 필수 키 누락: {missing}")
+        raise ValueError(f"시나리오 {origin} 필수 키 누락: {missing}")
     if sc["pattern"] not in PATTERNS:
         raise ValueError(f"지원하지 않는 pattern: {sc['pattern']} (지원: {PATTERNS})")
     if sc["pattern"] == "drift" and "duration_wafers" not in sc:
@@ -76,12 +74,21 @@ def load_scenario(path: Path) -> dict:
     else:
         sensors = sc.get("sensors") or ([sc["sensor"]] if "sensor" in sc else None)
     if not chambers:
-        raise ValueError(f"시나리오 {path}: target_chamber(s) 필수")
+        raise ValueError(f"시나리오 {origin}: target_chamber(s) 필수")
     if not sensors:
-        raise ValueError(f"시나리오 {path}: sensor(s) 필수")
+        raise ValueError(f"시나리오 {origin}: sensor(s) 필수")
     sc["chambers"] = list(chambers)
     sc["sensors"] = list(sensors)
     return sc
+
+
+def load_scenario(path: Path) -> dict:
+    """시나리오 YAML 로드 → normalize_scenario (utf-8-sig — BOM 내성, 헌법 §7 PS1 교훈)."""
+    with open(path, encoding="utf-8-sig") as f:
+        sc = yaml.safe_load(f)
+    if not isinstance(sc, dict):
+        raise ValueError(f"시나리오 {path}: YAML 최상위가 dict가 아님")
+    return normalize_scenario(sc, origin=str(path))
 
 
 class ScenarioInjector:
@@ -203,3 +210,34 @@ class ScenarioInjector:
         """C65(라벨) 이동 합 — fdc.actual 발행 직전에 가산 (raw 미포함, 헌법 1-3)."""
         return sum(float(sc["y_shift"])
                    for sc, _k in self._active(chamber_id, chamber_wafer_index, pattern="pm_reset"))
+
+    # ---- 월드스테이트 개조 (M3 ② — 실행 중 주입 + 잔류 승계) ---------------------
+
+    def inject_now(self, sc: dict, at_index: int) -> dict:
+        """실행 중 주입 — start_after_wafers를 현재 챔버 순번(at_index)으로 스탬프해 장전.
+
+        상시프로세스가 도는 중 S11 클릭에 대응하는 런타임 주입. 이후 이 시나리오의 효과는
+        at_index부터 k=0으로 시작하고, **shift·drift(램프 후 유지)·pm_reset은 원복되지
+        않으므로** 컷이 바뀌어도 잔류한다 (§0-2 잔류 승계 맵 — 원복 금지가 존재 이유).
+
+        원본 dict를 복제해 장전한다 (YAML 원본 불변 — 같은 시나리오를 다른 컷/챔버에
+        재주입해도 서로 간섭하지 않음). 반환값은 장전된 사본.
+        """
+        loaded = dict(sc)
+        loaded["start_after_wafers"] = int(at_index)
+        self.scenarios.append(loaded)
+        return loaded
+
+    def active_summary(self, idx_by_chamber: dict[str, int]) -> dict[str, list[str]]:
+        """현재 월드스테이트 — 챔버별 활성(k≥0) 시나리오 id 목록 (원복 금지 가시화).
+
+        idx_by_chamber: {chamber_id: 현재 ch_wafer_index}. 컷이 진행될수록 활성 집합은
+        (잔류 패턴에 한해) 단조 증가한다 — 체인 dry-run의 잔류 승계 판정 소스.
+        """
+        out: dict[str, list[str]] = {}
+        for ch, idx in idx_by_chamber.items():
+            act = [sc["scenario_id"] for sc in self.scenarios
+                   if ch in sc["chambers"] and (idx - sc["start_after_wafers"]) >= 0]
+            if act:
+                out[ch] = act
+        return out
