@@ -47,7 +47,16 @@ export default function DispositionScreen({ onApprove }: { onApprove: (incidentI
         const r = await fetch("/api/dispositions/pending?n=100");
         if (!r.ok) return;
         const raw = (await r.json())?.dispositions ?? [];
-        if (alive && raw.length) { setRows(raw.map(adaptDispo)); setLive(true); }
+        if (alive && raw.length) {
+          const next: Row[] = raw.map(adaptDispo);
+          setRows(next); setLive(true);
+          // 목록에서 밀린(LIMIT 100) 선택은 정리한다 — 안 그러면 `선택 N건` 표시가 실제
+          // 전송 대상과 어긋난다 (C 소비자 리뷰 #67 ②). 동일하면 참조 유지(재렌더 억제).
+          setSel((prev) => {
+            const keep = new Set([...prev].filter((w) => next.some((d) => d.wafer === w)));
+            return keep.size === prev.size ? prev : keep;
+          });
+        }
       } catch { /* 목업 유지 */ }
     };
     pull();
@@ -61,10 +70,17 @@ export default function DispositionScreen({ onApprove }: { onApprove: (incidentI
   const openRows = rows.filter(isProvisional);
   const scrap = openRows.filter((d) => d.rec === "SCRAP").length;
   const decidedN = rows.length - openRows.length;
-  const selIncident = useMemo(() => {
-    const first = rows.find((d) => sel.has(d.wafer));
-    return first?.incident ?? rows[0]?.incident ?? "";
-  }, [sel, rows]);
+  // 선택 → Incident 해석 (C 소비자 리뷰 #67 ①·③).
+  //  ① 폴백은 **잠정 행**만 — 구 `rows[0]`은 확정 행일 수 있어 엉뚱한 Incident로 승인이 나가고,
+  //     PENDING 없는 incident에 POST /approvals는 200을 주면서 approval_records엔 안 남는다(조용한 실패).
+  //  ③ 선택이 여러 Incident에 걸치면 전송을 막는다 — 구현은 첫 Incident 1건만 보내는데 버튼은
+  //     `선택 N건`이라 나머지가 조용히 누락됐다. 헌법 1-4(Incident당 동시 pending 1건)와도 정합.
+  const selRows = useMemo(() => rows.filter((d) => sel.has(d.wafer)), [sel, rows]);
+  const selIncidents = useMemo(
+    () => Array.from(new Set(selRows.map((d) => d.incident))), [selRows]);
+  const multiIncident = selIncidents.length > 1;
+  const selIncident = selIncidents[0] ?? openRows[0]?.incident ?? "";
+  const canApprove = selRows.length > 0 && !multiIncident && !!selIncident;
 
   return (
     <div className="scr">
@@ -82,12 +98,16 @@ export default function DispositionScreen({ onApprove }: { onApprove: (incidentI
         </div>
         <button
           className="gopill"
-          style={{ opacity: sel.size ? 1 : .45 }}
-          disabled={!sel.size}
+          style={{ opacity: canApprove ? 1 : .45 }}
+          disabled={!canApprove}
           onClick={() => onApprove(selIncident)}
-          title="처분 실행은 승인 게이트(S4) 경유 — 여기서 직접 실행되지 않음"
+          title={multiIncident
+            ? `Incident ${selIncidents.length}건이 함께 선택됨 — 하나씩 요청하세요 (헌법 1-4)`
+            : "처분 실행은 승인 게이트(S4) 경유 — 여기서 직접 실행되지 않음"}
         >
-          선택 {sel.size}건 처분 승인 요청 →
+          {multiIncident
+            ? `Incident ${selIncidents.length}건 — 하나만 선택`
+            : `선택 ${selRows.length}건 처분 승인 요청 →`}
         </button>
       </div>
 
