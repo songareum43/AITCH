@@ -130,6 +130,8 @@ zz_ox_test/
 src/agent_a_mlops/lean85/lean85env/
 src/agent_a_mlops/lean85/models/
 src/agent_a_mlops/lean85/pm_log.json
+# B6-3-f — pm_log 원자 쓰기 tmp (write~replace 사이 크래시 시 잔존 가능)
+pm_log.json.tmp.*
 src/agent_a_mlops/lean85/core10_meta_wf.csv
 src/agent_a_mlops/lean85/v13_fdc_pool_wf_oof.csv.gz
 �鳻��_Ŭ��.html
@@ -154,3 +156,5 @@ src/agent_a_mlops/lean85/v13_fdc_pool_wf_oof.csv.gz
 /logs/
 
 scripts/_arm_brief.json
+/control/
+/sim_events_chain.jsonl

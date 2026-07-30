@@ -227,7 +227,7 @@ class SpcConsumer:
     def __init__(self, *, consumer, engine=None, limits: dict | None = None, whitelist=None,
                  nelson=None, tttm=None, collector=None, prediction_cache=None,
                  provisional=None, establish_cfg=None,
-                 requalified_live: bool = False,
+                 requalified_live: bool = False, pm_log_writer=None,
                  idle_flush_sec: float | None = None, topic_raw: str = TOPIC_RAW,
                  topic_correction: str = TOPIC_CORRECTION, topic_agent: str = TOPIC_AGENT,
                  topic_prediction: str = TOPIC_PREDICTION,
@@ -248,6 +248,10 @@ class SpcConsumer:
         self.topic_agent = topic_agent
         self.topic_prediction = topic_prediction
         self.provisional = provisional          # B6-3-c — 가한계 상태머신(a). None이면 순수 D0-2
+        # B6-3-f — pm_log writer **인스턴스**(seam은 `.append`만 주입되므로 별도 보관).
+        #   poll 루프가 `flush_pending()`을 상시 호출해 기입 실패분을 회수한다(리뷰 M1):
+        #   append 시점 재시도만으로는 다음 기회가 "다음 요란 PM"=3~4개월 뒤라 사실상 없다.
+        self.pm_log_writer = pm_log_writer
         # ChamberRequalified 발행 모드(결정6): True면 이벤트가 firm 후속 구동·correction fallback OFF
         # (전 그룹 후 1회 → 조기 fleet 재참여 없음). False(기본)면 발행 전이라 correction-apply fallback.
         self._requalified_live = requalified_live
@@ -329,6 +333,7 @@ class SpcConsumer:
                 msg = self.consumer.poll(POLL_TIMEOUT_SEC)
                 self._sweep_idle()               # tail 상시 점검 (결정 2)
                 self._maybe_purge()              # B4-1 Step3b — 예측 캐시 만료 회수(캐던스)
+                self._flush_pm_log()             # B6-3-f — pm_log 기입 실패분 회수 (빈 큐=O(1))
                 if msg is None:
                     continue
                 if msg.error():
@@ -382,6 +387,21 @@ class SpcConsumer:
         except Exception:                          # noqa: BLE001
             logger.exception("prediction 캐시 purge 실패")
         self._last_purge_at = self.clock()
+
+    def _flush_pm_log(self) -> None:
+        """pm_log 기입 실패분 재시도 (B6-3-f, poll마다). 미주입·빈 큐면 즉시 반환.
+
+        writer는 실패 엔트리를 `pending`에 보관하는데, 재시도 계기가 `append`(= 다음 요란
+        PM 확정 = 대PM 주기 3~4개월 뒤)뿐이면 실전에서 재시도가 없는 것과 같다(리뷰 M1).
+        여기서 상시 회수한다 — 빈 큐 가드가 있어 상시 호출 비용은 O(1). 실패는 삼킨다
+        (pm_log는 A 피처 최신성 문제지 안전 경로가 아니다 — 6-2).
+        """
+        if self.pm_log_writer is None:
+            return
+        try:
+            self.pm_log_writer.flush_pending()
+        except Exception:                        # noqa: BLE001 — 루프 보호
+            logger.exception("pm_log 보류분 재시도 실패 — 다음 poll에 재시도")
 
     # ── 처리 ────────────────────────────────────────────────────────
     def _deserialize(self, msg) -> dict | None:
@@ -490,7 +510,8 @@ class SpcConsumer:
             tttm_obj = None
         # ⓐ 가한계 상태머신 구동 (B6-3-c) — 매 wafer, 판정 유무와 무관(카운터·버퍼 유실 방지)
         self._drive_provisional(chamber_id, rows[-1]["wafer_id"],
-                                rows[-1].get("pm_count"), points)
+                                rows[-1].get("pm_count"), points,
+                                ts=rows[-1].get("timestamp"))   # B6-3-f — PM 개방 시각 소스
         if chamber_id in self._verify:               # firm 후 forward 오탐 tally(결정3)
             self._tally_verify(chamber_id, bool(violations))
         wafer_id = rows[-1]["wafer_id"]
@@ -534,13 +555,17 @@ class SpcConsumer:
         """
         return self._settled_at.get(chamber, self.establish_cfg.seasoning_loud)
 
-    def _drive_provisional(self, chamber: str, wafer_id: str, pm_count, points: list) -> None:
+    def _drive_provisional(self, chamber: str, wafer_id: str, pm_count, points: list,
+                           ts=None) -> None:
         """가한계 상태머신 구동 — PM↑ 감지·on_wafer·정착 backward 버퍼. 미주입=no-op.
 
         **on_pm은 pm_count↑ 감지 시에만** 호출한다 — on_pm 첫 호출이 곧 PHASE_0 전이라(멱등
         진입), 매 wafer 호출하면 정상 챔버가 오진입한다. 첫 관측은 베이스라인(호출 X). 정착
         버퍼는 **post_pm_count > seasoning_loud(과도 제외)** 만·`rolling_window_n` 바운드(결정3
         인메모리). PHASE2_SIGNAL은 pending 표시(실 제안=`_try_phase2_proposal`, firm apply 배선).
+
+        `ts`(B6-3-f) = pm_count↑를 감지한 wafer의 `timestamp` = **PM 개방 시각**. 요란 확정 시
+        pm_log `date`가 되며(D2), 이 시각을 관측하는 유일한 지점이 여기다(계약 §8-B에 없음).
         """
         if self.provisional is None or pm_count is None:
             return
@@ -549,7 +574,7 @@ class SpcConsumer:
             self._prov_pm[chamber] = pm_count                 # 베이스라인(on_pm 미호출)
         elif pm_count > prev:                                 # 진짜 PM 이벤트
             self._prov_pm[chamber] = pm_count
-            self.provisional.on_pm(chamber, pm_count)         # → PHASE_0(억제)
+            self.provisional.on_pm(chamber, pm_count, ts)     # → PHASE_0(억제) · ts=개방 시각(f)
             self._backward[chamber] = deque(maxlen=self.establish_cfg.rolling_window_n)
             self._post_pm[chamber] = 0
             self._last_wafer.pop(chamber, None)               # PM 리셋 시 dedup 마커도 리셋
@@ -1033,17 +1058,33 @@ def _build_provisional(consumer, engine, limits):
     """실 seam으로 ProvisionalMode 조립 (B6-3-c) + 재시작 복구(결정2 ⓓ).
 
     writer=ProvisionalWriter(DB) · reload_fn=컨슈머 리로드(late binding) · tttm=컨슈머 엔진 ·
-    persist=None(무저장). 시작 시 control_limits(provisional 활성)에서 phase 복구.
+    persist=None(무저장) · **pm_logger=PmLogWriter(pm_log 정본)**(B6-3-f). 시작 시
+    control_limits(provisional 활성)에서 phase 복구.
     """
+    from src.agent_b_spc.pm_log_writer import (
+        PmLogWriter, resolve_pm_log_path, warn_if_shadow_copy)
     from src.agent_b_spc.provisional_mode import ProvisionalConfig, ProvisionalMode
     from src.agent_b_spc.provisional_seams import (
         ProvisionalWriter, derive_restore_state, derive_settle_sigma_ref)
 
     prov_cfg = ProvisionalConfig.load()
+    # B6-3-f — pm_log 기입 seam. **config 키 부재가 컨슈머 기동을 죽이면 안 된다**(6-2 정신·
+    #   pm_log는 A 피처 최신성 문제지 안전 경로가 아님) → 실패 시 pm_logger=None으로 계속.
+    try:
+        pm_log_path = resolve_pm_log_path()         # params `pm_log.path`(정본=루트)
+        warn_if_shadow_copy(pm_log_path)            #   사본 split-brain 기동 가드(§3-5)
+        pm_log_writer = PmLogWriter(pm_log_path)
+        consumer.pm_log_writer = pm_log_writer      # poll 루프 flush_pending용 인스턴스(M1)
+        pm_logger = pm_log_writer.append
+        logger.info("pm_log 기입 경로(요란 확정 시 append, 단일 작성자=B): %s", pm_log_path)
+    except Exception:                               # noqa: BLE001 — 기동 보호
+        logger.exception("pm_log 경로 해석 실패 — 기입 비활성으로 기동(A 피처 갱신 중단)")
+        pm_logger = None
     prov = ProvisionalMode(
         prov_cfg, limits=limits, writer=ProvisionalWriter(engine),
         reload_fn=lambda: consumer.reload_limits(control_limits_loader.load(engine)[0]),
         tttm=consumer.tttm, persist=None,
+        pm_logger=pm_logger,                        # B6-3-f — 요란 확정 → pm_log 1건 기입
         whitelist=consumer.whitelist)               # B6-3-e — 정착 판정 대상=whitelist(준-꺼짐 배제, 리뷰3#1)
     with engine.connect() as conn:                  # 재시작 복구 (ⓓ 파생)
         state = derive_restore_state(conn, prov_cfg.seasoning_loud)

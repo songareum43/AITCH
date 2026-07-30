@@ -28,17 +28,24 @@ class ChamberReplicator:
     """단일 챔버 실데이터 → 가상 챔버 N대 스트림."""
 
     def __init__(self, df: pd.DataFrame, chamber_count: int,
-                 offset_sigma: float, noise_sigma: float = 0.05, seed: int = 42):
-        """df는 원본 순서(시간순) 그대로여야 한다."""
+                 offset_sigma: float, noise_sigma: float = 0.05, seed: int = 42,
+                 stats_df: "pd.DataFrame | None" = None):
+        """df는 원본 순서(시간순) 그대로여야 한다.
+
+        stats_df: std·offset 계산용 모집단(기본=df). replay는 seg1로 좁히되(df) 통계는 전체로
+        유지하려면 stats_df=전체 df를 넘긴다 — chamber_offsets(B 시딩) 재현성 보존
+        (PM 결정 2026-07-28: replay만 seg1, offset std는 불변 — C17 오탐 수정, offset·재시딩 무영향).
+        """
         self.df = df
         self.chamber_count = chamber_count
         self.rng = np.random.default_rng(seed)
+        stats = stats_df if stats_df is not None else df
 
-        # 센서별 std (수치 컬럼만)
-        numeric = df.select_dtypes(include=[np.number]).columns
+        # 센서별 std (수치 컬럼만) — stats(전체 모집단) 기준: offset 스케일 재현성 소스
+        numeric = stats.select_dtypes(include=[np.number]).columns
         self._std = {
-            c: float(df[c].std()) for c in numeric
-            if c not in NON_PERTURB_COLUMNS and df[c].std() > 0
+            c: float(stats[c].std()) for c in numeric
+            if c not in NON_PERTURB_COLUMNS and stats[c].std() > 0
         }
 
         # 챔버별 고정 오프셋 (E3: ±offset_sigma × std 내 균등)
@@ -50,11 +57,12 @@ class ChamberReplicator:
                 for c, s in self._std.items()
             }
         self.noise_sigma = noise_sigma
-        log.info(f"챔버 {chamber_count}대 오프셋 생성 (±{offset_sigma}σ, seed={seed})")
+        log.info(f"챔버 {chamber_count}대 오프셋 생성 (±{offset_sigma}σ, seed={seed}, "
+                 f"stats={'전체' if stats_df is not None else 'replay'})")
 
-        # wafer 경계 인덱스 (원본 순서 보존)
+        # wafer 경계 인덱스 (df = replay 소스, 원본 순서 보존)
         self._wafer_groups = [g for _, g in df.groupby("C64", sort=False)]
-        log.info(f"원본 wafer {len(self._wafer_groups):,}장 로드")
+        log.info(f"replay wafer {len(self._wafer_groups):,}장 로드")
 
     def perturb(self, chamber_id: str, col: str, value: float) -> float:
         """챔버 오프셋 + 행 노이즈 적용."""

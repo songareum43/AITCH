@@ -398,14 +398,18 @@ def simulator_logs(n: int = 120) -> dict:
 
 @app.post("/simulator/scenarios/{sid}/run")
 def simulator_run(sid: str, body: dict = Body(default={})) -> dict:
-    """시나리오 기동 — 동시 1개 가드(409). body: {delay?: float, limit?: int}."""
+    """S11 RUN = 상시 세계에 주입 (M3 ② 상주화) — 세계 미기동 시 baseline 자동 기동 후 주입.
+
+    body {delay?, limit?}는 baseline 최초 기동에만 적용 (기본 = params persistent_run).
+    응답 mode: "injected"(주입만) / "started+injected"(기동+주입). STOP만 세계 종료.
+    """
     try:
         return _runner.start(sid,
-                             delay=float(body.get("delay", 0.01)),
-                             limit=int(body.get("limit", 900)))
+                             delay=(float(body["delay"]) if "delay" in body else None),
+                             limit=(int(body["limit"]) if "limit" in body else None))
     except UnknownScenario as e:
         raise HTTPException(status_code=404, detail=str(e))
-    except RunnerBusy as e:
+    except RunnerBusy as e:                    # 상주화 이후 미발생 — 호환 보존 (구 클라이언트)
         raise HTTPException(status_code=409, detail=str(e))
 
 
@@ -479,6 +483,60 @@ async def raw_stream() -> StreamingResponse:
     return StreamingResponse(_raw_sse(), media_type="text/event-stream")
 
 
+# ---------------------------------------------------------------------------
+# P6-2 — 실측 C65 지연 피드백 릴레이 (fdc.actual → REST + SSE)
+# 코어는 gateway/actual_feed.py (fastapi 무의존). raw_feed와 동일 수명주기·조회 시그니처.
+# ⚠ label_delay(≈13,900 wafer)로 시나리오 1회 중엔 실측이 거의 안 옴 — 발행자 활성화 시
+#   자동 작동하는 아키텍처 완결용 순배선. 미발행 시 빈 스트림으로 무해 degrade.
+# ---------------------------------------------------------------------------
+from .actual_feed import ActualFeed  # noqa: E402
+
+_actual = ActualFeed()
+
+
+@app.on_event("startup")
+def _start_actual_feed() -> None:
+    """fdc.actual 소비 스레드 기동 — Kafka 미가용이어도 gateway는 산다."""
+    try:
+        _actual.start()
+        log.info("✅ fdc.actual 릴레이 기동 (consumer-group-dashboard-actual)")
+    except Exception as e:                               # noqa: BLE001
+        log.warning(f"actual 릴레이 미기동: {e}")
+
+
+@app.on_event("shutdown")
+def _stop_actual_feed() -> None:
+    """소비 스레드 graceful 종료 (헌법 6-2)."""
+    _actual.stop()
+
+
+@app.get("/actual/recent")
+def actual_recent(n: int = 40, chamber: str | None = None) -> dict:
+    """실측 라벨 초기 이력 — 최근 n장(최신 우선) + 피드 상태."""
+    return {"status": _actual.status(), "items": _actual.recent(n, chamber)}
+
+
+async def _actual_sse():
+    """SSE 제너레이터 — 접속 시점 이후 신규 실측만 push (이력은 REST 담당)."""
+    cursor = _actual.head_seq()
+    while True:
+        items = _actual.since(cursor)
+        if items:
+            cursor = items[-1]["_seq"]
+            for it in items:
+                yield f"event: actual\ndata: {json.dumps(it, ensure_ascii=False)}\n\n"
+        else:
+            yield ": keep-alive\n\n"                     # 프록시 idle 타임아웃 방지
+        await asyncio.sleep(1.0)
+
+
+@app.get("/actual/stream")
+async def actual_stream() -> StreamingResponse:
+    """실측 라벨 append 채널 — 실측 1건 = 이벤트 1건."""
+    return StreamingResponse(_actual_sse(), media_type="text/event-stream")
+
+
+
 def _rows_as_dicts(cur) -> list[dict]:
     """커서 결과 → dict 리스트 (timestamptz는 ISO 문자열로)."""
     cols = [c[0] for c in cur.description]
@@ -494,11 +552,15 @@ def _rows_as_dicts(cur) -> list[dict]:
 
 @app.get("/limits/active")
 def limits_active(chamber: str | None = None) -> dict:
-    """현행 관리선(is_active·settled) — F3 버전 칩 소스 (S1 표시 센서 한정 아님 — 전 센서)."""
+    """현행 관리선(is_active·settled) — F3 버전 칩 소스 (S1 표시 센서 한정 아님 — 전 센서).
+
+    P6-2 S2: trigger_type·k_sigma 동봉 — trigger_type='provisional'(가한계 Phase 0~1, 광폭
+    관리선)이면 S2가 '가한계·추정' 배지 표시 (일정 v5 S2 provisional 요구).
+    """
     if _gate["conn"] is None:
         raise HTTPException(status_code=503, detail="DB not wired (DATABASE_URL 필요)")
     sql = """SELECT chamber_id, recipe_id, step, sensor_id, limit_version, method,
-                    center, sigma, ucl, lcl, effective_from
+                    center, sigma, ucl, lcl, k_sigma, trigger_type, effective_from
              FROM control_limits
              WHERE is_active AND sensor_window = 'settled'"""
     args: list = []
@@ -541,3 +603,98 @@ def limits_corrections(chamber: str | None = None, n: int = 10) -> dict:
         cur.close()
         _gate["conn"].commit()          # read-only tx 종료
     return {"corrections": rows}
+
+
+@app.get("/quals/recent")
+def quals_recent(chamber: str | None = None, n: int = 10) -> dict:
+    """Qual 판정 이력 — S7 화면 소스 (P6-2). 4지표·proposed/confirmed verdict·상태 (최신순).
+
+    proposed_verdict PASS=조용/FAIL=요란 (S7 매핑은 프론트). confirmed_verdict는 R9 확정 후.
+    데이터 없으면 빈 배열 — A5-3(Qual 4지표 취합) 적재 전엔 목업 폴백(프론트).
+    """
+    if _gate["conn"] is None:
+        raise HTTPException(status_code=503, detail="DB not wired (DATABASE_URL 필요)")
+    n = max(1, min(int(n), 50))
+    sql = """SELECT qual_id, chamber_id, wafer_ids, ae_anomaly_mean, tttm_gap_pct,
+                    nelson_violations, c65_within_normal, thresholds, proposed_verdict,
+                    approval_status, confirmed_verdict, confirmed_at, created_at
+             FROM quals"""
+    args: list = []
+    if chamber:
+        sql += " WHERE chamber_id = %s"
+        args.append(chamber)
+    sql += " ORDER BY created_at DESC LIMIT %s"
+    args.append(n)
+    cur = _gate["conn"].cursor()
+    try:
+        cur.execute(sql, args)
+        rows = _rows_as_dicts(cur)
+    finally:
+        cur.close()
+        _gate["conn"].commit()
+    return {"quals": rows}
+
+
+@app.get("/dispositions/pending")
+def dispositions_pending(chamber: str | None = None, n: int = 50) -> dict:
+    """wafer 처분 목록 — S6 화면 소스 (P6-2). 잠정(HOLD)·확정 행 (최신순).
+
+    per_wafer 장별 판정 = wafer_dispositions 행 자체(wafer당 1행 — 계약 §4-B 상태 전이).
+    predicted_c65·anomaly_score는 대응 컬럼 없이 recommendation_basis/hold_reason에 텍스트
+    인용(계약 §6 각주) — 프론트가 필요 시 파싱, 없으면 미표시(실값 위장 금지).
+    """
+    if _gate["conn"] is None:
+        raise HTTPException(status_code=503, detail="DB not wired (DATABASE_URL 필요)")
+    n = max(1, min(int(n), 200))
+    sql = """SELECT wafer_id, lot_id, chamber_id, incident_id, status,
+                    hold_reason, system_recommendation, recommendation_basis,
+                    decided_by, decided_at, created_at
+             FROM wafer_dispositions"""
+    args: list = []
+    if chamber:
+        sql += " WHERE chamber_id = %s"
+        args.append(chamber)
+    sql += " ORDER BY created_at DESC LIMIT %s"
+    args.append(n)
+    cur = _gate["conn"].cursor()
+    try:
+        cur.execute(sql, args)
+        rows = _rows_as_dicts(cur)
+    finally:
+        cur.close()
+        _gate["conn"].commit()
+    return {"dispositions": rows}
+
+
+@app.get("/requalify/{incident_id}/package")
+def requalify_package(incident_id: str) -> dict:
+    """R9 승인 패키지 (§8-D 정본) — 대상 챔버 limit_corrections PROPOSED 수합 + settle_converged 경고.
+
+    조립 orchestrator(PM) · 데이터 정본 B(PROPOSED) · C 무관. settle_converged=false(미수렴 폴백)면
+    S7 승인 화면에 경고 배지 필수 (#53 연동 — "정착 미수렴, 승인 검토 주의"). 대표값 = 행들의 AND.
+    """
+    if _gate["conn"] is None:
+        raise HTTPException(status_code=503, detail="DB not wired (DATABASE_URL 필요)")
+    cur = _gate["conn"].cursor()
+    try:
+        cur.execute(
+            """SELECT correction_id, sensor_id, step, center_before, center_after,
+                      ucl_after, lcl_after, calc_window_n, settle_converged, chamber_id
+                 FROM limit_corrections
+                WHERE incident_id = %s AND status = 'PROPOSED'
+                ORDER BY sensor_id, step""",
+            (incident_id,))
+        corrections = _rows_as_dicts(cur)
+    finally:
+        cur.close()
+        _gate["conn"].commit()
+    # settle_converged 대표값 = AND (하나라도 false면 경고). NULL(비-재수립)은 판단 제외
+    flags = [c.get("settle_converged") for c in corrections if c.get("settle_converged") is not None]
+    converged = all(flags) if flags else None
+    return {
+        "request_type": "requalify", "incident_id": incident_id,
+        "chamber_id": corrections[0]["chamber_id"] if corrections else None,
+        "corrections": corrections, "settle_converged": converged,
+        "warning": (None if converged is not False
+                    else "정착 미수렴 상태의 재수립 제안 — 승인 검토 주의 (#53)"),
+    }
