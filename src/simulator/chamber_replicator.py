@@ -106,6 +106,16 @@ class ChamberReplicator:
             out += float(self.rng.normal(0.0, self.noise_sigma * ns))
         return out
 
+    def local_std(self, col: str, recipe=None, step=None, c42=None):
+        """(recipe,step,C42) 구간 std — **주입 σ 해석용** (2026-07-31, 노이즈와 동일 원리).
+
+        시나리오 magnitude_sigma 를 전역 std 로 해석하면 관리선(정착 노이즈) 자로는
+        15~155σ 가 된다 (실측: 스톰 4σ 지정 → S1 155.8σ 표기 — 현업 비현실).
+        우선순위 (recipe,step,C42) → (step,C42) → None(주입 생략) — perturb 노이즈와 동일.
+        """
+        return (self._std_rsw.get((recipe, step, c42, col))
+                or self._std_sw.get((step, c42, col)))
+
     # PM 리셋 판정: C33이 직전 대비 이 비율 미만으로 떨어져야 리셋으로 인정
     # (±1 수준의 자연 요동을 리셋으로 오인하지 않기 위함 — 진짜 리셋은 예: 39 → 1)
     PM_RESET_DROP_RATIO = 0.5

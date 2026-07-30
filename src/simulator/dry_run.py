@@ -86,7 +86,7 @@ def run_dry(args) -> int:
     if DRYRUN_EVENTS_PATH.exists():
         DRYRUN_EVENTS_PATH.unlink()  # 이전 dry-run 답안지 초기화
     scenarios = [load_scenario(Path(p)) for p in args.scenario]
-    injector = ScenarioInjector(scenarios, replicator._std,
+    injector = ScenarioInjector(scenarios, replicator._std, std_lookup=replicator.local_std,
                                 events_path=DRYRUN_EVENTS_PATH)
     log.info("💉 시나리오 장전: " + ", ".join(s["scenario_id"] for s in scenarios))
 

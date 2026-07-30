@@ -145,7 +145,9 @@ def build_message(chamber_id: str, row: pd.Series, seq_in_step: int,
                                    c42=msg["stabilization_flag"])
             if injector is not None:
                 v += injector.delta(chamber_id, col, chamber_wafer_index,
-                                    transient=(msg["stabilization_flag"] == 1))
+                                    transient=(msg["stabilization_flag"] == 1),
+                                    recipe=msg["recipe_id"], step=msg["step"],
+                                    c42=msg["stabilization_flag"])
             if recipe_applier is not None:
                 v = recipe_applier.apply(chamber_id, msg["recipe_id"], msg["step"],
                                          col, v)

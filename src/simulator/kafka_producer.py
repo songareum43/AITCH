@@ -78,7 +78,7 @@ def run(args) -> None:
     injector = None
     if args.scenario:
         scenarios = [load_scenario(Path(p)) for p in args.scenario]
-        injector = ScenarioInjector(scenarios, replicator._std,
+        injector = ScenarioInjector(scenarios, replicator._std, std_lookup=replicator.local_std,
                                     events_path=SIM_EVENTS_PATH)
         log.info("💉 시나리오 장전: " + ", ".join(s["scenario_id"] for s in scenarios))
 
@@ -88,7 +88,7 @@ def run(args) -> None:
     ic_cfg = sim_cfg.get("inject_control") or {}
     if args.inject_control or ic_cfg.get("enabled", False):
         if injector is None:
-            injector = ScenarioInjector([], replicator._std, events_path=SIM_EVENTS_PATH)
+            injector = ScenarioInjector([], replicator._std, std_lookup=replicator.local_std, events_path=SIM_EVENTS_PATH)
         ctl = InjectControl(ROOT / ic_cfg.get("dir", "control/inject"), injector,
                             min_interval_sec=float(ic_cfg.get("min_interval_sec", 1.0)))
         log.info(f"🎚  라이브 주입 대기: {ctl.control_dir} "
