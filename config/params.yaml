@@ -147,6 +147,9 @@ agent:
                                         #   W6 storm 시나리오에서 지연 > D4 관측 시 score 분포로 재산정 (B·C)
   no_case_policy: explicit_empty        # D5 유사 사례 0건 → "사례 없음" 명시 (환각 금지)
   recipe_delta_max_pct: 3.0             # D6 setpoint ±3% / 1회 (초과 제안 = 에스컬레이션)
+  prediction_scan_limit: 500            # D23 suspect_window.member_wafers 부재 시 wafer_predictions 챔버 스캔 상한
+                                        #   (db.fetch_predictions). 눈금은 A4 rolling_window_n(500)에서 따왔으나
+                                        #   목적이 다른 **별개 키** — A9 recalc_interval_wafers 선례. 무한 스캔 시 구 레짐 수치 혼입
 
 llm:                                    # 운용 방침: 로컬 LLM + AWS GPU 셀프호스팅 (외부 API 미사용)
   embedding_model: bge-m3               # D7 ✅확정 (C 벤치 2026-07-09, g6e — 골든셋 47문항 MRR 0.901 1위, hybrid dense+sparse)

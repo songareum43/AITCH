@@ -81,6 +81,7 @@
 | D6 | Recipe Tuning delta 상한 | **setpoint의 ±3% / 1회** | ✅ | 승인돼도 소폭만 — 초과 제안은 에스컬레이션 (v4.5) |
 | D7 | 임베딩 모델 | **기본 BAAI/bge-m3 (dense+sparse 하이브리드)** · 임베딩 전용 대안 = **Qwen3-Embedding** (정확 표기) | 🔄 | "Qwen 계열"은 생성 LLM(Qwen-Instruct)과 혼동 — 임베딩/생성(D9) 분리. 한국어 후보 **KORPatent-BGE**(bge-m3 기반, 특허 특화)는 KB 청크 hit@k 실측 비교 후 채택 결정 (특허 도메인 ↔ 공정 로그 어긋날 수 있음). 기한: cases_v1 시딩 착수 전 (Qdrant 재생성 방지, 헌법 4-2). PDF/PPT 페이지 청킹 + Vision LLM 유지. ⚠️ 기획서 v4.5 "Qwen 계열(bge-m3 대체)" 문구와 상이 — 문서 동기화(헌법 4-3) 필요 |
 | D8 | KB 시딩 목표 | **KB 전체 합산 ≈ 10,000 청크** — Historical Case 단독 아님. *(2026-07-07 KB 5타입 체계 채택 — 집계는 벡터 3컬렉션 기준인지 이력 포함인지 C가 확정)* | 🔄 | 멘토의 "1만" = KB 전체 청크 수 해석 (C v2). 결정 포인트: 타입 간 **배분 비율 합의**. near-duplicate 대량 생성 금지(D2·D5 환각 가드 무력화 방지), provenance 라벨(pm_anchored / domain_case / simulator) 유지 |
+| D23 🆕 | wafer 예측 조회 챔버 스캔 상한 | **500 행** | 🆕 | `suspect_window.member_wafers`(B 발행) 부재 시 `wafer_predictions` 를 챔버 최근 N행만 훑는 상한 (`db.fetch_predictions` — wafer별 처분 판정 입력). 눈금은 A4 `rolling_window_n`(500)에서 따왔으나 **별개 키**다: A4 는 재산정 표본 폭, 이쪽은 소급 조회 범위이며 A4 주석에 *"E2 확정 후 재점검"* 이 걸려 있어 재사용하면 B 의 표본 폭 튜닝이 C 의 조회 범위를 조용히 바꾼다 (같은 값·다른 목적을 분리한 A9 `recalc_interval_wafers` 선례). 무한 스캔 시 오래된 레짐 수치가 판정에 섞인다. *(코드 상수 → params 이관: PM 권고 2026-07-30 · PR #65)* |
 
 ### D9~D14 — 생성 LLM 모델·추론/서빙 *(D9 ✅확정 qwen3:30b-a3b 2026-07-10 / D10·D12·D13 확정 / D11·D14 출발값)*
 

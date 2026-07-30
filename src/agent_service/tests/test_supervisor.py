@@ -353,18 +353,36 @@ def test_non_escalate_null_is_left_as_signal() -> None:
     assert brief.supervisor_recommendation.verdict == "baseline_aging"
 
 
-def test_brief_disposition_is_code_decided() -> None:
+def test_brief_disposition_is_code_decided(monkeypatch) -> None:
     """C6-1 배선 — Supervisor 통과 후 wafer_disposition 이 **코드 판정**으로 채워진다.
 
-    predictions 미주입(A 예측 API 미연동)이므로 전 wafer HOLD(안전 폴백)이고, per_wafer 가
-    코드에 의해 채워져 있어야 한다(구 가드⑤ 은퇴 → apply_disposition 배선 확인).
+    DB 조회를 빈 결과로 고정해 외부 의존을 없앤다 — 그러면 **alert 보험 경로만** 남는다.
+    C6-2 배선 전에는 여기서 전 wafer HOLD(값 없음)였는데, 배선 후에는 조회가 비어도
+    **대표 wafer 1장은 alert `prediction_context` 값으로 판정된다**(레이스 보험).
+    수치는 alert 이 실어온 A 예측값 그대로이고 코드가 지어내지 않는다.
     """
-    _, brief = _run_brief(_alert())
+    from agent_service.app import db as db_mod
+
+    monkeypatch.setattr(db_mod, "fetch_predictions", lambda *a, **k: {})
+
+    alert = _alert()
+    pc = alert.prediction_context
+    _, brief = _run_brief(alert)
     wd = brief.wafer_disposition
+
     assert wd.per_wafer, "per_wafer 가 채워져야 한다(코드 판정 배선)"
-    assert wd.recommendation == "HOLD"                       # predictions=None → 안전 폴백
-    assert all(v.recommendation == "HOLD" for v in wd.per_wafer)
-    assert all(v.predicted_c65 is None for v in wd.per_wafer)  # 조회 없음 = 창작 안 함
+    rep = next((v for v in wd.per_wafer if v.wafer_id == pc.wafer_id), None)
+    assert rep is not None, "대표 wafer 는 DB 미적재여도 alert 값으로 판정돼야 한다"
+    assert rep.predicted_c65 == pc.predicted_c65               # 인용이지 창작이 아니다
+
+    # 임계(B9) 비교 결과는 fixture 값에 달려 있다 — 판정 자체를 못박지 않고 트리 정합만 본다.
+    threshold = float(SETTINGS.require("spc.crazy_wafer.predicted_c65_threshold"))
+    expected = "RELEASE" if pc.predicted_c65 <= threshold else "HOLD"  # 초과+anomaly 미확정 → HOLD
+    assert rep.recommendation == expected
+
+    # 조회로 못 채운 나머지 wafer 는 여전히 "조회 불가 → HOLD"(원위치) — 창작 금지 유지
+    others = [v for v in wd.per_wafer if v.wafer_id != pc.wafer_id]
+    assert all(v.predicted_c65 is None and v.recommendation == "HOLD" for v in others)
 
 
 def test_pipeline_yields_three_reports_and_one_brief() -> None:
