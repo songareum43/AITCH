@@ -15,6 +15,7 @@ consumer 를 모른다(`__init__` 경계·의존 방향 agent_b_spc → common).
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import os
@@ -41,18 +42,31 @@ _JOIN_LOG_EVERY = 500       # 예측 조인 hit/miss 요약 주기(wafer) — �
 _JOINED_DUMP_ENV = "SPC_JOINED_DUMP_PATH"
 
 
-def _dump_joined(joined: dict, path: Path) -> None:
-    """joined 1건을 JSONL 로 append (Step 6 재채점 입력).
+def _verdict_to_dict(verdict) -> Optional[dict]:
+    """CrazyVerdict(frozen dataclass) → dict (JSON 직렬화용). None(비-crazy)은 None."""
+    return dataclasses.asdict(verdict) if verdict is not None else None
 
-    **예외를 삼킨다** — 덤프는 분석용 side-channel 이라 실패가 알람 경로를 막으면 안 된다.
-    조용한 실패를 막기 위해 warning 은 남긴다(로그 스팸 방지로 exc_info 는 생략).
+
+def _dump_record(joined: dict, path: Path, *, score, verdict, alert_ids, skip_reason) -> None:
+    """joined + 라이브 판정(score·verdict·alert_ids·skip_reason)을 JSONL 1줄 append (①).
+
+    **왜 라이브 판정을 함께 남기나**: `score` 는 모드 A(`rescore`)가 joined 에서 재현 가능하나,
+    `verdict`(is_crazy — 런타임 `y_cache` P99 의존)·`alert_ids`(런타임 채번·Phase 억제)는
+    **사후 복구 불가**다. 리플레이가 길어(13.7h) 끝난 뒤 붙이면 재실행이라 반드시 리플레이 중 캡처.
+
+    **flat 키**: joined 위에 4필드를 얹는다 → 모드 A(`load_joined`→`score_one`, joined 필드만 읽음)·
+    모드 B(`replay`, bare joined)의 스키마를 **깨지 않는다**(추가 키는 무시된다).
+
+    **예외를 삼킨다** — 덤프는 분석용 side-channel 이라 실패가 알람 경로를 막으면 안 된다(warning 만).
     """
+    rec = {**joined, "score": score, "verdict": _verdict_to_dict(verdict),
+           "alert_ids": list(alert_ids), "skip_reason": skip_reason}
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(joined, ensure_ascii=False, default=str) + "\n")
+            f.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
     except Exception as exc:                         # noqa: BLE001 — side-channel 격리
-        logger.warning("joined 덤프 실패(무시하고 진행): %s", exc)
+        logger.warning("재채점 덤프 실패(무시하고 진행): %s", exc)
 
 
 def make_alert_collector(consumer, engine, cs_cfg, crazy_cfg: CrazyConfig,
@@ -121,27 +135,28 @@ def make_alert_collector(consumer, engine, cs_cfg, crazy_cfg: CrazyConfig,
             #   pred 축은 v0-off(pred_weight=null → score_pred 0)라 현재 무영향이나, Step6 활성 시 방향 정합.
             pred["p95_threshold"] = y_cache.p95(chamber_id, recipe_id)
 
-        # Step 6 P0-2 — joined 덤프. **enrichment 이후·is_qual skip 이전**에 둔다:
-        #   ⓐ enrichment 후여야 `p95_threshold` 가 담겨 재채점에서 pred 축을 켤 수 있다(T21).
-        #   ⓑ is_qual skip 전이어야 Qual wafer 도 덤프에 남아 억제 검증(T4)이 가능하다.
-        if dump_path is not None:
-            _dump_joined(joined, dump_path)
-
         # Q3 **확정: skip 유지** (2026-07-28, B). Qual wafer 는 챔버 개방(PM) 직후 5장
         #   (`qual.wafer_count`) 발행되고, 새 레짐의 첫 wafer 를 리샘플한 것이라 관리선을 벗어나는
-        #   게 정상이다 → 알람을 내면 PM 마다 오탐 5장.
-        #   감시 공백 아님: Qual 합불은 `qual_engine` 이 `qual.pass_*` 기준으로 **별도 판정**한다.
-        #   적재·발행 둘 다 skip 이라 Phase 0 억제(D-8)와 규칙이 같다(예외 하나로 통일).
-        #   ※ 시뮬레이터의 "Qual 전용 코드 경로 없음" 원칙과 상충하지 않는다 — 그건 발행·소비
-        #     **파이프라인 구조** 얘기이고, 여기는 알람을 낼지 마는지의 **정책 분기**다.
+        #   게 정상이다 → 알람을 내면 PM 마다 오탐 5장. 감시 공백 아님: Qual 합불은 `qual_engine` 이
+        #   `qual.pass_*` 기준으로 **별도 판정**한다. 적재·발행 둘 다 skip(Phase 0 억제 D-8과 동일 규칙).
+        #   ① is_qual 은 **채점도 안 한다** — `context_score()` 안의 기여도 로그가 라이브에 없던
+        #      행을 만들기 때문(로그 오염). `skip_reason='is_qual'` 만 남기고 덤프엔 포함(T4).
         if joined.get("is_qual"):
             counters.qual_skipped += 1
             logger.debug("is_qual wafer — 적재·발행 skip: wafer=%s chamber=%s", wafer_id, chamber_id)
-            return
+            score, verdict, alert_ids, skip_reason = None, None, [], "is_qual"
+        else:
+            score = int(round(context_score(joined, cs_cfg)))   # int 변환 단일 지점(D-5)
+            verdict = is_crazy(pred, chamber_id, recipe_id, crazy_cfg, y_cache)
+            alert_ids = process(joined, score, verdict, deps, counters)  # 발행 alert_id (dry-run도 채번)
+            skip_reason = None
 
-        score = int(round(context_score(joined, cs_cfg)))   # int 변환 단일 지점(D-5)
-        verdict = is_crazy(pred, chamber_id, recipe_id, crazy_cfg, y_cache)
-        process(joined, score, verdict, deps, counters)
+        # Step 6 P0-2/① — 재채점 덤프. **collect 끝에서 1회**(enrichment·판정 후):
+        #   ⓐ enrichment 후여야 `p95_threshold`(T21) 가 담긴다. ⓑ is_qual 도 남는다(T4).
+        #   ⓒ 라이브 판정(verdict·alert_ids)은 **사후 복구 불가**라 여기서 캡처(_dump_record 참조).
+        if dump_path is not None:
+            _dump_record(joined, dump_path, score=score, verdict=verdict,
+                         alert_ids=alert_ids, skip_reason=skip_reason)
 
     collect.counters = counters                          # 관측 노출(테스트·리허설 계측)
     collect.join_counter = join_counter

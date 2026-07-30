@@ -213,6 +213,7 @@ def test_joined_dump_writes_index_and_covers_qual(engine, tmp_path, monkeypatch)
     """P0-2 — 덤프에 `chamber_wafer_index` 가 실리고, **is_qual wafer 도 남는다**.
 
     훅이 skip 이후였다면 Qual 억제 검증(T4)의 모집단이 통째로 비어버린다.
+    ①(2026-07-30): is_qual 은 `skip_reason='is_qual'` + `score=None`(채점 안 함 — 기여도 로그 오염 방지).
     """
     p = tmp_path / "d" / "joined.jsonl"
     monkeypatch.setenv("SPC_JOINED_DUMP_PATH", str(p))
@@ -223,6 +224,49 @@ def test_joined_dump_writes_index_and_covers_qual(engine, tmp_path, monkeypatch)
     rec = json.loads(p.read_text(encoding="utf-8").strip())
     assert rec["chamber_wafer_index"] == 1 and rec["is_qual"] is True
     assert rec["prediction"]["p95_threshold"] is not None or "p95_threshold" in rec["prediction"]
+    assert rec["skip_reason"] == "is_qual"               # ① 억제 사유 기록(T4)
+    assert rec["score"] is None                          # ① qual 은 채점 안 함(로그 오염 방지)
+    assert rec["alert_ids"] == []
+
+
+# ── ① 덤프 라이브 판정 캡처 (verdict·alert_ids — 사후 복구 불가) ────────────────
+def test_dump_captures_live_decision_nonqual(engine, tmp_path, monkeypatch):
+    """비-qual wafer 덤프 = joined(flat) + score(int)·verdict(None)·alert_ids·skip_reason(None)."""
+    p = tmp_path / "j.jsonl"
+    monkeypatch.setenv("SPC_JOINED_DUMP_PATH", str(p))
+    cache = _Cache({"C64_995": {"pred": 100.0, "anomaly": 0.01, "shap": ["C11"]}})
+    collect = _seam(engine, cache, producer=_Producer())
+    collect(_payload(violations=[_v()]))
+    rec = json.loads(p.read_text(encoding="utf-8").strip())
+    assert isinstance(rec["score"], int)                 # 라이브 v0 점수(재현O지만 함께 기록)
+    assert rec["verdict"] is None                        # crazy 아님
+    assert rec["skip_reason"] is None
+    assert len(rec["alert_ids"]) == 1                    # 발행(채번)된 alert_id — 재현X
+    assert rec["wafer_id"] == "C64_995"                  # joined 필드 그대로(flat)
+
+
+def test_dump_captures_verdict_on_crazy(engine, tmp_path, monkeypatch):
+    """crazy wafer 덤프 = verdict dict(pred_hit 등) + alert_ids(B9 마커)."""
+    p = tmp_path / "j.jsonl"
+    monkeypatch.setenv("SPC_JOINED_DUMP_PATH", str(p))
+    cache = _Cache({"C64_995": {"pred": 9999.0, "anomaly": 0.01, "shap": ["C11"]}})
+    collect = _seam(engine, cache, producer=_Producer())
+    collect(_payload(violations=[]))                     # 위반 0 + 극단 예측 → crazy
+    rec = json.loads(p.read_text(encoding="utf-8").strip())
+    assert rec["verdict"] is not None and rec["verdict"]["pred_hit"] is True
+    assert len(rec["alert_ids"]) == 1                    # B9 마커 발행
+
+
+def test_dump_still_consumable_by_mode_a(engine, tmp_path, monkeypatch):
+    """enrich된 덤프를 rescore.load_joined→rescore 가 그대로 소비(flat 키 무시·스키마 무변경)."""
+    p = tmp_path / "j.jsonl"
+    monkeypatch.setenv("SPC_JOINED_DUMP_PATH", str(p))
+    collect = _seam(engine, _Cache(), producer=_Producer())
+    collect(_payload(violations=[_v()]))
+    from src.common.context_score.analysis.step6 import rescore
+    joined = rescore.load_joined(p)
+    rows = rescore.rescore(joined, _CS, gate=31.0)
+    assert len(rows) == 1 and rows[0]["wafer_id"] == "C64_995"
 
 
 def test_joined_dump_failure_does_not_break_alert(engine, tmp_path, monkeypatch):
