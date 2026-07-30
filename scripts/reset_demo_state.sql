@@ -53,28 +53,37 @@ BEGIN
   END IF;
 END $$;
 
--- ── 5. 가한계(provisional) 잔류 복구 — 시연 정상 동작이 우선 ──────────────
--- 앞 데모가 가한계 진입에서 끝나면 control_limits 에 trigger_type='provisional' 행이
--- active 로 남는다. 그 챔버는 **광폭 관리선**으로 시작해 알람이 안 뜨고 시나리오가 죽는다.
--- 시뮬 시나리오는 PM 담당이므로 여기서 되돌린다 — provisional 을 내리고 그 그룹의
--- **직전 firm 버전**(initial·periodic·incident·qual)을 다시 active 로 올린다.
+-- ── 5. 관리선을 **시딩 상태(initial)로 원복** — 매 리허설 같은 출발선 ──────────
+-- 두 가지를 한 번에 되돌린다.
+--   ⓐ 가한계(provisional) 잔류 — 남아 있으면 그 챔버가 광폭 기준선으로 시작해 알람이
+--      안 뜨고 시나리오가 죽는다.
+--   ⓑ **승인 누적 표류** — 2026-07-30 실측: SIM_CH_3/C11 이 v1(-273.48) → v12(-141.53)
+--      으로 11회 재설정을 거치며 한 방향으로 3.7σ 이동해 있었다. 매 단계는 0.12σ 라
+--      단건 상한에 안 걸렸지만 누적이 컸다. 그 상태로 시연하면 정상 데이터가 이미 LCL
+--      아래에 있어 알람이 상시로 뜨고, 주입 효과와 구분되지 않는다.
 --
--- 순서 주의: 부분 유니크 인덱스 idx_control_limits_active_one 이 (chamber,recipe,step,
--- window,sensor)당 active 1행만 허용하므로, **내린 뒤에 올려야** 한다.
--- ⚠️ 문 안에는 주석을 넣지 않는다 — 인코딩/개행 처리에 따라 뒷줄이 삼켜져 구문 오류가 났다
---    (2026-07-30 실측: CTE 마지막 줄 인라인 주석이 닫는 괄호를 먹어 "syntax error near UPDATE").
---    같은 이유로 CTE 대신 서브쿼리를 쓴다.
+-- 순서 주의: 부분 유니크 인덱스 idx_control_limits_active_one 이 그룹당 active 1행만
+-- 허용하므로 **전부 내린 뒤 initial 만 올린다**.
+--
+-- ⚠️ 문 안에는 주석을 넣지 않는다 (2026-07-30: 인라인 주석이 다음 줄을 삼켜 구문 오류).
 
-UPDATE control_limits SET is_active = FALSE
- WHERE is_active AND trigger_type = 'provisional';
+UPDATE control_limits SET is_active = FALSE WHERE is_active;
 
 UPDATE control_limits c SET is_active = TRUE
  WHERE c.id IN (
         SELECT DISTINCT ON (chamber_id, recipe_id, step, sensor_window, sensor_id) id
           FROM control_limits
-         WHERE trigger_type <> 'provisional'
+         WHERE trigger_type = 'initial'
          ORDER BY chamber_id, recipe_id, step, sensor_window, sensor_id,
-                  effective_from DESC, id DESC
+                  effective_from ASC, id ASC
+       );
+
+UPDATE control_limits c SET is_active = TRUE
+ WHERE c.id IN (
+        SELECT DISTINCT ON (chamber_id, recipe_id, step, sensor_window, sensor_id) id
+          FROM control_limits
+         ORDER BY chamber_id, recipe_id, step, sensor_window, sensor_id,
+                  effective_from ASC, id ASC
        )
    AND NOT EXISTS (
         SELECT 1 FROM control_limits o
@@ -103,6 +112,13 @@ ORDER BY 1;
 -- provisional_active 는 **0**, active 는 그룹 수(45센서 × 4챔버 = 180)여야 한다.
 SELECT trigger_type, count(*) AS active_rows
   FROM control_limits WHERE is_active GROUP BY 1 ORDER BY 1;
+
+-- 표류 점검 — active 가 그 그룹의 **가장 오래된 버전**이 아니면 원복이 안 된 것이다.
+-- 0행이어야 정상.
+SELECT a.chamber_id, a.sensor_id, a.step, a.limit_version, a.trigger_type
+  FROM control_limits a
+ WHERE a.is_active AND a.trigger_type <> 'initial'
+ ORDER BY 1, 2 LIMIT 20;
 
 -- active 가 비어버린 그룹 점검 — 0행이어야 정상 (있으면 그 센서는 판정에서 빠진다)
 SELECT c.chamber_id, c.sensor_id, c.step, c.sensor_window
