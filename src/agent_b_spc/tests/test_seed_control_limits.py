@@ -184,3 +184,43 @@ def test_load_offsets_reads_offsets_key(tmp_path):
     p.write_text(json.dumps({"seed": 42, "offsets": {"SIM_CH_1": {"C11": 1.0}}}), encoding="utf-8")
     result = sc.load_offsets(p)
     assert result == {"SIM_CH_1": {"C11": 1.0}}
+
+
+# ── B6-2 G6: DB 복원력 (pool_pre_ping + connect_timeout, params 경유) ──────
+def test_pg_connect_timeout_from_params():
+    """connect_timeout 인라인 금지 — params(agent.pg_connect_timeout_sec=3) 경유(6-1)."""
+    assert sc._pg_connect_timeout() == 3
+
+
+def test_make_engine_pool_pre_ping():
+    """죽은 커넥션 자동 재확립 — pool_pre_ping."""
+    eng = sc.make_engine("postgresql://u:p@localhost:5432/db")
+    assert eng.pool._pre_ping is True
+
+
+def test_make_engine_wires_pool_and_timeout(monkeypatch):
+    """create_engine에 pool_pre_ping·connect_timeout(params 3)이 실제 전달되는지 직접 검증."""
+    captured = {}
+
+    def _fake_create_engine(url, **kw):
+        captured["url"] = url
+        captured.update(kw)
+        return "ENGINE"
+
+    monkeypatch.setattr(sc, "create_engine", _fake_create_engine)
+    assert sc.make_engine("postgresql://u:p@localhost:5432/db") == "ENGINE"
+    assert captured["pool_pre_ping"] is True
+    assert captured["connect_args"] == {"connect_timeout": 3}
+
+
+# ── B6-2 G4: --skip-if-seeded (재기동 멱등, §1-⑤) ─────────────────────────
+def test_seeded_count_reads_scalar():
+    class _R:
+        def scalar(self):
+            return 7
+
+    class _C:
+        def execute(self, *a, **k):
+            return _R()
+
+    assert sc._seeded_count(_C()) == 7

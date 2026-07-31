@@ -2737,3 +2737,14 @@ def test_process_wafer_forwards_timestamp_to_drive():
     c._drive_provisional = lambda ch, wid, pmc, pts, ts=None: got.update(ts=ts)
     c._process_wafer([_row(timestamp="2026-07-28T05:12:33.000Z")])
     assert got["ts"] == "2026-07-28T05:12:33.000Z"
+
+
+# ── B6-2 G5: 진입 가드 — 감시 화이트리스트 공집합 → 무음 정지 차단 ──────────
+def test_require_whitelist_raises_on_empty():
+    """시딩 부재/실패로 whitelist 공집합이면 루프 진입 전 명시적 RuntimeError(무음 정지 방지)."""
+    with pytest.raises(RuntimeError):
+        sc._require_whitelist(set())
+
+
+def test_require_whitelist_passes_nonempty():
+    sc._require_whitelist({("SIM_CH_1", "C6_0", 4, "settled", "C11")})   # no raise
