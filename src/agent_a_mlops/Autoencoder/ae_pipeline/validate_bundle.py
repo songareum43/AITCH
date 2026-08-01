@@ -32,7 +32,10 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
+import os
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -362,8 +365,7 @@ def probe_detection(scorer, scaler, feats_val, feat_cols, calib: dict,
 def validate(bundle_dir, data_path, params_path=None, val_frac=None,
              device=None, input_schema="auto") -> dict:
     """번들 + 학습 데이터 → 게이트 리포트 딕셔너리 (`gate_pass` 가 최종 판정)."""
-    from .retrain import load_data, prepare_input
-    from .model import load_model, Scorer            # torch 의존 — 지연 import
+    from .retrain import load_data, prepare_input   # torch 무의존 (numpy·pandas 만)
 
     bundle_dir = Path(bundle_dir)
     gate = load_gate_params(params_path)
@@ -399,6 +401,12 @@ def validate(bundle_dir, data_path, params_path=None, val_frac=None,
                                  critical=True))
 
     if val_wafers and all(c["pass"] or c["check"] == "D3_게이트_홀드아웃" for c in checks):
+        # torch 의존은 **실제 스코어링 직전에만** 건다. 함수 최상단에 두면, 채점에 도달하지
+        # 않는 경로(A군 무결성 FAIL · VAL 0장 봉인)까지 torch 를 요구해 **판정(exit 2) 대신
+        # 실행 오류(exit 1)로 강등**되고 리포트조차 남지 않는다 — `check_bundle_files` 가
+        # 파일·해시 검사를 앞으로 당긴 것과 같은 논리다. torch 로드 차단은 이 팀에서 실제로
+        # 일어난 사고다(WDAC/detached — docs/adr/TSR-0001).
+        from .model import load_model, Scorer
         spec = io_bundle.load_json(bundle_dir / A["feature_spec"])
         feat_cols = spec["columns"]
         model = load_model(bundle_dir / A["model"],
@@ -478,6 +486,79 @@ def validate(bundle_dir, data_path, params_path=None, val_frac=None,
     }
 
 
+# ── 리포트 영속화 (프로세스 간 공유 JSON — 헌법 7장) ──────────────────────────
+def _json_safe(obj):
+    """비유한 수치(NaN/Inf)를 `None` 으로 정규화 — 표준 JSON 보장 (헌법 7장).
+
+    `metrics` 의 `recon_rmse`·`val_mean`·`val_p95` 는 전부 `float(np.…)` 산출이라
+    표본이 퇴화하면 NaN 이 될 수 있다. 그대로 두면 `json.dumps` 가 비표준 리터럴
+    `NaN` 을 쓰고, 배포 판정 근거 파일이 소비자(JS `JSON.parse`)에서 깨진다.
+    `allow_nan=False` 만 걸면 이번엔 리포트 쓰기 자체가 ValueError 로 죽으므로,
+    **먼저 정규화하고 그 다음 엄격 직렬화**한다 (consumer.`_finite` 와 같은 처방).
+    """
+    if isinstance(obj, dict):
+        return {k: _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    if isinstance(obj, bool) or obj is None:
+        return obj
+    if isinstance(obj, (int, float)):
+        return obj if math.isfinite(float(obj)) else None
+    return obj
+
+
+REPLACE_ATTEMPTS = 5          # Windows 잠금 대비 재시도 횟수 (헌법 7장)
+REPLACE_BACKOFF_SEC = 0.05    # 초기 대기 — 시도마다 2배 (총 ≈0.75s 상한)
+
+
+def _replace_with_retry(tmp: Path, out: Path,
+                        attempts: int = REPLACE_ATTEMPTS,
+                        backoff: float = REPLACE_BACKOFF_SEC) -> None:
+    """`os.replace` + **짧은 backoff 재시도** (헌법 7장 — "Windows는 잠금 대비 필요").
+
+    POSIX 에서 `os.replace` 는 원자적이지만, Windows 는 **대상 파일에 열린 핸들이
+    있으면 `PermissionError`(WinError 5)** 를 낸다. 읽는 쪽
+    (`ct2_deploy_approval.validate_gate_report`)이 리포트를 여는 순간과 겹치면
+    교체가 실패하고, 그러면 게이트가 판정을 내고도 근거 파일을 갱신하지 못한다.
+    실운영이 Windows 이므로 짧게 여러 번 시도한다.
+
+    `PermissionError` 만 재시도한다 — 다른 `OSError`(경로 오류·디스크 등)는 기다려도
+    풀리지 않으므로 즉시 올린다(무의미한 지연 방지).
+    """
+    for i in range(attempts):
+        try:
+            os.replace(tmp, out)
+            return
+        except PermissionError:
+            if i == attempts - 1:
+                raise
+            log.warning("리포트 교체 잠금 — %.2fs 후 재시도 (%d/%d): %s",
+                        backoff * (2 ** i), i + 1, attempts, out)
+            time.sleep(backoff * (2 ** i))
+
+
+def write_report(report: dict, out) -> Path:
+    """게이트 리포트를 **원자 교체**로 저장 (같은 디렉토리 tmp → `os.replace`).
+
+    이 파일은 프로세스 간 공유물이다 — `ct2_orchestrator` 가 존재를 확인하고
+    `ct2_deploy_approval.validate_gate_report()` 가 읽어 배포를 판정한다. 제자리
+    덮어쓰기는 읽는 쪽에 **부분 쓰기**를 노출시켜, PASS 리포트가 파손 판정으로
+    둔갑할 수 있다 (헌법 7장 "공유 JSON 을 열어놓고 제자리 덮어쓰기 금지" — tmp +
+    `os.replace` + Windows 잠금 backoff 재시도).
+    """
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(out.suffix + ".tmp")       # 같은 디렉토리 = 같은 파일시스템
+    tmp.write_text(json.dumps(_json_safe(report), ensure_ascii=False, indent=2,
+                              allow_nan=False), encoding="utf-8")
+    try:
+        _replace_with_retry(tmp, out)
+    except OSError:
+        tmp.unlink(missing_ok=True)                 # 잔여 tmp 청소 (다음 실행 혼선 방지)
+        raise
+    return out
+
+
 # ── CLI ───────────────────────────────────────────────────────────────────
 def build_argparser():
     """CLI 파서 구성 (게이트 실행 인자)."""
@@ -511,9 +592,7 @@ def main(argv=None) -> int:
         log.error("게이트 실행 오류(판정 불가): %s", e)
         return 1
 
-    out = Path(args.out) if args.out else Path(args.bundle) / VALIDATION_REPORT
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    out = write_report(report, args.out or Path(args.bundle) / VALIDATION_REPORT)
 
     for c in report["checks"]:
         log.info("  %s %-22s %s", "OK " if c["pass"] else "★FAIL", c["check"], c["detail"])

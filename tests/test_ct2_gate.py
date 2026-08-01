@@ -542,13 +542,19 @@ def test_l5_threshold_is_measurable_at_default_floor():
     1건 기여 = 1% ≤ l5_max(2%). 세 값 중 하나만 바꾸면 이 테스트가 깨진다.
     """
     import yaml
-    from ae_pipeline.retrain import GATE_HOLDOUT_FRAC
+    from ae_pipeline.retrain import GATE_HOLDOUT_FRAC, MIN_GATE_HOLDOUT_WAFERS
     ct = yaml.safe_load((REPO_ROOT / "config" / "params.yaml").read_text(encoding="utf-8"))["ct"]
     g = V.load_gate_params()
     n_hold = int(ct["ct2_min_train_wafers"] * 0.2 * GATE_HOLDOUT_FRAC)
     assert n_hold >= g["min_gate_wafers"], (
         f"표본 설계 불일치 — 예상 홀드아웃 {n_hold}장 < 하한 {g['min_gate_wafers']}장. "
         "min_train_wafers·val_frac·gate_holdout_frac 를 함께 조정해야 한다")
+    # ★carve 결정 상수도 같은 그물에 넣는다 — 위 3값은 **기본 경로**만 덮는다.
+    #   `--gate-holdout-frac` 을 내리면(WP-D 스윕 항목) 3값 검사는 통과하는데 carve 가
+    #   게이트 하한 미만의 홀드아웃을 만들어, 학습을 다 태운 뒤 D1 에서 떨어진다.
+    assert MIN_GATE_HOLDOUT_WAFERS >= g["min_gate_wafers"], (
+        f"carve 하한({MIN_GATE_HOLDOUT_WAFERS})이 게이트 하한({g['min_gate_wafers']})보다 "
+        "느슨하다 — 게이트가 항상 FAIL 하는 홀드아웃이 만들어진다")
     assert 1.0 / g["min_gate_wafers"] <= g["l5_max"], (
         f"L5 상한 {g['l5_max']} 이 표본 해상도 {1.0 / g['min_gate_wafers']:.4f} 보다 촘촘해 "
         "오경보 1건이 곧 FAIL 이 된다 (임계 측정 불가)")
@@ -607,6 +613,91 @@ def test_gate_params_warn_on_weakening(tmp_path, caplog):
         p = V.load_gate_params(y)
     assert p["probe_min_detect"] == 0.0
     assert any("게이트 완화" in r.message for r in caplog.records)
+
+
+# ── PM 리뷰 대응 — torch 지연 import · 리포트 원자 쓰기 ────────────────────────
+def test_validate_defers_torch_import_to_scoring():
+    """★`.model`(torch) import 는 **스코어링 블록 안**에 있어야 한다.
+
+    함수 최상단에 두면 채점에 도달하지 않는 경로(A군 무결성 FAIL·VAL 0장 봉인)까지
+    torch 를 요구해 **판정(exit 2)이 실행 오류(exit 1)로 강등**되고 리포트조차 남지
+    않는다 (CI torch 부재에서 H2 2건이 실패했던 회귀). torch 설치 여부에 결과가
+    좌우되지 않도록 **소스 구조**로 고정한다.
+    """
+    import inspect
+    import textwrap
+    src = textwrap.dedent(inspect.getsource(V.validate)).splitlines()
+    hits = [ln for ln in src if "from .model import" in ln]
+    assert len(hits) == 1, f"`.model` import 가 {len(hits)}곳 — 단일 지점이어야 한다"
+    assert hits[0].startswith("        "), (
+        "validate() 의 `.model` import 가 함수 최상단에 있다 — 스코어링 블록 안으로 "
+        "내려야 torch 없이도 무결성 판정이 리포트로 남는다")
+
+
+def test_write_report_normalizes_nonfinite(tmp_path):
+    """NaN/Inf → null · 표준 JSON (헌법 7장 — 비표준 리터럴 발행 금지)."""
+    out = tmp_path / "sub" / V.VALIDATION_REPORT
+    got = V.write_report({"gate_pass": True,
+                          "metrics": {"recon_rmse": float("nan"), "val_p95": float("inf"),
+                                      "nested": [float("-inf"), 1.0],
+                                      "ok": True, "none": None}}, out)
+    assert got == out and out.exists()
+    assert not out.with_suffix(out.suffix + ".tmp").exists(), "tmp 파일 잔류"
+    raw = out.read_text(encoding="utf-8")
+    assert "NaN" not in raw and "Infinity" not in raw
+    back = json.loads(raw)
+    assert back["metrics"]["recon_rmse"] is None and back["metrics"]["val_p95"] is None
+    assert back["metrics"]["nested"] == [None, 1.0] and back["metrics"]["ok"] is True
+
+
+def test_write_report_failure_leaves_previous_intact(tmp_path, monkeypatch):
+    """★교체 실패해도 기존 리포트가 파손되지 않는다 = 제자리 덮어쓰기가 아님의 증명.
+
+    이 파일은 프로세스 간 공유물(`ct2_deploy_approval` 이 읽어 배포를 판정)이라
+    부분 쓰기 노출이 PASS 리포트를 파손 판정으로 둔갑시킨다 (헌법 7장).
+    """
+    out = tmp_path / V.VALIDATION_REPORT
+    V.write_report({"gate_pass": False, "failed_checks": ["A1_번들_7파일_완결"]}, out)
+    monkeypatch.setattr(V.os, "replace",
+                        lambda *a: (_ for _ in ()).throw(OSError("교체 실패")))
+    with pytest.raises(OSError):
+        V.write_report({"gate_pass": True, "failed_checks": []}, out)
+    back = json.loads(out.read_text(encoding="utf-8"))
+    assert back["gate_pass"] is False, "제자리 덮어쓰기였다면 기존 리포트가 파손된다"
+    assert not out.with_suffix(out.suffix + ".tmp").exists(), "실패 후 tmp 잔류"
+
+
+def test_write_report_retries_windows_lock(tmp_path, monkeypatch):
+    """★Windows 잠금(PermissionError)은 짧은 backoff 로 재시도한다 (헌법 7장).
+
+    읽는 쪽이 리포트를 여는 순간과 교체가 겹치면 Windows 는 WinError 5 를 낸다 —
+    한 번에 포기하면 게이트가 판정을 내고도 근거 파일을 갱신하지 못한다.
+    """
+    out = tmp_path / V.VALIDATION_REPORT
+    calls = {"n": 0}
+    real = V.os.replace
+
+    def flaky(src, dst):
+        calls["n"] += 1
+        if calls["n"] < 3:                      # 두 번 잠기고 세 번째 성공
+            raise PermissionError(5, "다른 프로세스가 사용 중")
+        return real(src, dst)
+
+    monkeypatch.setattr(V.os, "replace", flaky)
+    monkeypatch.setattr(V.time, "sleep", lambda s: None)     # 테스트 지연 제거
+    V.write_report({"gate_pass": True}, out)
+    assert calls["n"] == 3 and json.loads(out.read_text(encoding="utf-8"))["gate_pass"] is True
+
+
+def test_write_report_gives_up_after_attempts(tmp_path, monkeypatch):
+    """무한 재시도는 하지 않는다 — 상한 도달 시 예외 + tmp 청소."""
+    out = tmp_path / V.VALIDATION_REPORT
+    monkeypatch.setattr(V.os, "replace",
+                        lambda *a: (_ for _ in ()).throw(PermissionError(5, "잠김")))
+    monkeypatch.setattr(V.time, "sleep", lambda s: None)
+    with pytest.raises(PermissionError):
+        V.write_report({"gate_pass": True}, out)
+    assert not out.with_suffix(out.suffix + ".tmp").exists(), "실패 후 tmp 잔류"
 
 
 if __name__ == "__main__":                     # pragma: no cover
