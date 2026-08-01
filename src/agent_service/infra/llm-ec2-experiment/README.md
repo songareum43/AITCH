@@ -1,6 +1,6 @@
 # LLM 실험용 GPU EC2 (Terraform)
 
-로컬 LLM을 올려 실험하기 위한 **일회성/stateless** GPU 스팟 인스턴스.
+로컬 LLM을 올려 실험하기 위한 **일회성/stateless** GPU 인스턴스 (기본 온디맨드 · 스팟 선택 가능).
 모델은 S3에 두고 부팅 시 받아오며, **Ollama / vLLM** 으로 서빙한다. `terraform destroy` 한 번으로 전부 정리된다.
 
 ---
@@ -35,7 +35,7 @@ cd src\agent_service\infra\llm-ec2-experiment
 # IP 가 바뀌었으면 tfvars 의 allowed_cidrs 갱신 (유동 IP — 안 붙으면 여기부터 확인)
 (Invoke-RestMethod https://checkip.amazonaws.com).Trim()
 
-terraform apply                     # 1~2분. 측정 라운드면 -var use_spot=false
+terraform apply                     # 1~2분. 기본 온디맨드 — 비용 우선이면 -var use_spot=true
 .\sync_llm_endpoint.ps1             # .env 의 AGENT_LLM_BASE_URL 갱신 (필수)
 
 # 서빙 준비까지 약 20분 — 준비됐는지 확인
@@ -59,7 +59,7 @@ aws ssm start-session --target (terraform output -raw instance_id) --region ap-n
 | `sync_llm_endpoint.ps1` **필수** | IP 가 매번 바뀐다. 안 돌리면 `.env` 가 죽은 주소를 가리켜 LLM 호출이 전부 실패한다 |
 | **서빙까지 20분** | `apply` 완료 ≠ 서빙 준비. bootstrap 후 GPU 적재가 8~9분 더 걸린다. 리허설·측정 시각을 역산할 것 |
 | **`.env` 의 `AGENT_LLM_MAX_MODEL_LEN` 과 서버값 일치** | 어긋나면 프롬프트 예산을 오인해 재시도가 붙는다(2026-07-29 실측 max 43.8→27.0초). 확인: `curl -s "$($env:AGENT_LLM_BASE_URL)/v1/models"` 의 `max_model_len` ↔ `.env` 값 ↔ tfvars `vllm_max_model_len`(기본 **12288**) |
-| **스팟은 언제든 회수** | 측정 중 끊기면 그 때문이다. 라운드를 돌릴 땐 `-var use_spot=false`(온디맨드) |
+| **스팟은 언제든 회수** | 측정 중 끊기면 그 때문이다. **기본이 온디맨드로 바뀌었으니**(2026-07-31) 굳이 `-var use_spot=true` 를 주지 말 것 |
 
 ---
 
@@ -68,7 +68,7 @@ aws ssm start-session --target (terraform output -raw instance_id) --region ap-n
 | 항목 | 값 |
 |---|---|
 | 리전 | `ap-northeast-2` (서울) |
-| 인스턴스 | GPU **스팟** — `variables.tf` 기본 `g5.xlarge`(A10G 24GB) · **현 운영값 `g6e.xlarge`**(L40S 48GB, `terraform.tfvars`). `one-time` 요청 |
+| 인스턴스 | GPU **온디맨드**(기본) / 스팟 선택(`-var use_spot=true`) — `variables.tf` 기본 `g5.xlarge`(A10G 24GB) · **현 운영값 `g6e.xlarge`**(L40S 48GB, `terraform.tfvars`). 스팟 선택 시 `one-time` 요청 |
 | AMI | Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 22.04) — 드라이버·CUDA·Docker·awscli 프리로드 |
 | 스토리지 | 루트 gp3만, `delete_on_termination=true` (stateless). 현 운영 `root_volume_size = 200` |
 | 모델 | Ollama: S3 `/opt/models` sync 또는 레지스트리 pull · vLLM: HF 다운로드(`/opt/hf-cache`) |
@@ -145,17 +145,22 @@ terraform output -raw test_command | bash
 
 ## 스팟 / 온디맨드 전환 (`use_spot`)
 
-기본은 **스팟**이다. 스팟은 AWS가 노는 용량을 빌려주는 것이라, 정가(온디맨드) 수요가
-생기면 **이유 없이 2분 예고 후 회수**된다. 부팅이 stateless(가중치는 S3)라 평소엔 스팟이 맞다.
-
-**단, 평가 라운드(약 20분)를 돌릴 때는 온디맨드로 올린다.**
+**기본은 온디맨드다** (2026-07-31 변경 — 구 기본은 스팟). 스팟은 AWS가 노는 용량을
+빌려주는 것이라, 정가(온디맨드) 수요가 생기면 **이유 없이 2분 예고 후 회수**된다.
+부팅이 stateless(가중치는 S3)라 죽어도 다시 뜨지만, **회수 시점의 측정 결과가 버려지는 것**이
+문제이고 재측정 비용이 차액(+$0.4/회)보다 크다.
 
 ```bash
-terraform apply -var use_spot=false     # 측정용 — 회수 없음
-terraform apply                          # 평소 — 스팟(기본)
+terraform apply                          # 기본 — 온디맨드(회수 없음)
+terraform apply -var use_spot=true       # 비용 우선 — 스팟(회수 위험)
 
 terraform output purchase_mode           # 지금 어느 모드인지 확인
 ```
+
+> **G 온디맨드 vCPU 쿼터**(`L-DB2E81BA`, ap-northeast-2)는 **2026-07-22 증설 승인 완료 = 8**.
+> `g5.xlarge`·`g6e.xlarge` 가 4 vCPU 이므로 **동시 1대**까지 뜬다. 2대를 띄우려 하면
+> `VcpuLimitExceeded` 가 난다 — 남의 인스턴스가 떠 있는지 먼저 확인할 것.
+> 확인: `aws service-quotas get-service-quota --service-code ec2 --quota-code L-DB2E81BA --region ap-northeast-2`
 
 | | 스팟 | 온디맨드 |
 |---|---|---|
@@ -206,13 +211,15 @@ aws ssm start-session --target $(terraform output -raw instance_id) --region ap-
 `terraform destroy` 만 하면 `.env` 의 `AGENT_LLM_BASE_URL` 이 **죽은 EC2 IP를 계속 가리킨다**.
 다음 실행이 거기로 붙어 실패하므로, 정리는 헬퍼로 한다(이미 내려가 있으면 조용히 끝난다).
 
-- 스팟 요청은 `one-time` + `terminate` → 잔여 요청/좀비 인스턴스 없음.
+- 스팟(`use_spot=true`) 요청은 `one-time` + `terminate` → 잔여 요청/좀비 인스턴스 없음.
 - 루트 EBS는 종료 시 삭제, 별도 볼륨 없음.
 - IAM 역할/프로필/SG 전부 TF 소유 → 함께 삭제.
 - **모델 S3 버킷은 기본적으로 삭제하지 않는다**(기존 버킷 참조). TF가 만들게 하려면 `create_model_bucket=true`(이 경우 `force_destroy`로 destroy 시 버킷·모델 함께 삭제됨 — 주의).
 
 ## 비용 메모
-- 스팟이라 온디맨드 대비 60~70%↓지만, 중단(interruption) 시 인스턴스가 사라지고 재적용하면 IP가 바뀔 수 있다(stateless 설계라 안전).
+- **기본 온디맨드**라 스팟 대비 시간당 약 +$0.3~1.2 (인스턴스 타입별). 20분 라운드 1회 기준 **약 +$0.4**.
+  회수로 라운드를 다시 도는 비용이 이보다 커서 기본을 뒤집었다(2026-07-31).
+- 비용이 우선인 장시간 대기에는 `-var use_spot=true`. 단 중단 시 인스턴스가 사라지고 재적용하면 IP가 바뀐다(stateless 설계라 복구 자체는 안전).
 - 실험이 끝나면 반드시 `destroy` 또는 콘솔에서 종료. 방치 시 GPU 인스턴스는 비용이 크다.
 
 ## 보안
