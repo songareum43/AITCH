@@ -68,7 +68,14 @@ MIN_NORMAL_WAFERS = 20         # 재학습 가능 최소 정상셋 크기
 # 1000 기준 800/100/100 이 되어 양쪽 다 게이트 하한(100)을 만족한다. 세 값
 # (min_train_wafers · val_frac · gate_holdout_frac)은 **함께 조정**해야 한다 — WP-4 스윕 항목.
 GATE_HOLDOUT_FRAC = 0.5
-MIN_GATE_HOLDOUT_WAFERS = 30   # 홀드아웃 최소 크기. 미달이면 홀드아웃을 떼지 않는다
+# 홀드아웃 최소 크기. 미달이면 홀드아웃을 떼지 않는다. 게이트의 `ct2_gate_min_gate_wafers`
+# 와 **같은 값이어야 한다** (아래 MIN_CALIB_FIT_WAFERS ↔ ct2_gate_min_val_wafers 와 같은 짝).
+# 구 30 은 두 가지로 나빴다: ⓐ frac<0.5 스윕에서 홀드아웃 30~99 장짜리 번들이 만들어져,
+# 조립·학습(최대 2h)을 다 태운 뒤 게이트 D1 에서 떨어진다 — 게다가 리포트가 "표본 하한
+# 미달"을 가리켜 원인(carve 설정)이 아니라 정상셋 부족으로 오진된다. ⓑ 그 크기에서는
+# 오경보 1건이 3.3% 라 L5(2%)가 비율이 아니라 **이진 판정**이 된다(측정 불가능한 표본).
+# 하한 미달 경로는 진단이 훨씬 낫다(아래 경고) — 애초에 그쪽으로 보낸다.
+MIN_GATE_HOLDOUT_WAFERS = 100
 # 홀드아웃을 뗀 뒤 남는 calib·scorer 적합 표본의 하한. 게이트의 `ct2_gate_min_val_wafers`
 # 와 같은 값이어야 한다 — 여기서 20(MIN_NORMAL_WAFERS)만 요구하면 학습은 통과하지만
 # 게이트 D4가 매번 FAIL 하는 조합이 만들어진다 (앵커 분위수 불안정).
