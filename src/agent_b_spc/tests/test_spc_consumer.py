@@ -751,7 +751,8 @@ def test_live_kafka_end_to_end_nelson_fires():
     consumer = sc.make_consumer(bootstrap, group=group, auto_offset_reset="earliest")
     c = sc.SpcConsumer(consumer=consumer, limits=_limits(gk), whitelist={gk},
                        collector=collected.append, idle_flush_sec=3.0,
-                       topic_raw=topic)
+                       topic_raw=topic, topic_correction="test.fdc.correction.d02",
+                       topic_agent="test.fdc.agent.d02", topic_prediction="test.fdc.prediction.d02")
 
     t = threading.Thread(target=c.run, daemon=True)
     t.start()
@@ -1108,6 +1109,7 @@ def test_live_kafka_correction_e2e():
             consumer=sc.make_consumer(bootstrap, group=f"corr-e2e-{ns}",
                                       auto_offset_reset="earliest"),
             engine=engine, topic_raw=raw_topic, topic_correction=corr_topic,
+            topic_agent=f"test.agent.{ns}", topic_prediction=f"test.pred.{ns}",
             limits={gk: {"center": 100.0, "sigma": 10.0, "ucl": 130.0, "lcl": 70.0,
                          "method": "sigma", "limit_version": "v1"}}, whitelist={gk})
         t = threading.Thread(target=c.run, daemon=True)
@@ -2273,6 +2275,10 @@ def _seed_recalc_initial(engine, ch, gk, center=100.0, sigma=10.0):
 def _wire_periodic(engine, ch):
     """Step7 정기 리캘리 배선한 consumer — 작은 interval·seasoning·min_group_n."""
     c, prov = _e2e_agent_consumer(engine, [])
+    # 이 챔버로 격리 — loader가 DB 전체 active 행을 로드하므로, 다른 챔버 잔여(시딩·타 테스트)가
+    # 있으면 chambers 수가 늘어 stagger_threshold 가 interval 을 넘겨(예: 5챔버·40 → 72) 40장에
+    # 미발동한다. 단일 챔버 가정을 self.limits 로 보장(DB 잔여 무관 — 테스트 격리).
+    c.limits = {gk: v for gk, v in c.limits.items() if gk[0] == ch}
     c.establish_cfg = _dc.replace(c.establish_cfg, seasoning_quiet=2, rolling_window_n=100)
     c._recalc_cfg = _dc.replace(_RecalcConfig.load(), min_group_n=5)
     c._resolutions = {}
@@ -2374,7 +2380,8 @@ def test_c_live_kafka_qual_verdict_drives_provisional():
         c = sc.SpcConsumer(consumer=consumer, engine=engine, limits=limits, whitelist=set(limits),
                            tttm=TTTMEngine(limits, set(limits)), establish_cfg=_ecfg(2),
                            idle_flush_sec=3.0, topic_raw=f"test.raw.{_time.time_ns()}",
-                           topic_correction=f"test.corr.{_time.time_ns()}", topic_agent=agent_topic)
+                           topic_correction=f"test.corr.{_time.time_ns()}", topic_agent=agent_topic,
+                           topic_prediction=f"test.pred.{_time.time_ns()}")
         prov = ProvisionalMode(_pcfg(2), limits=limits, writer=ProvisionalWriter(engine),
                                reload_fn=lambda: c.reload_limits(control_limits_loader.load(engine)[0]),
                                tttm=c.tttm, persist=None)
