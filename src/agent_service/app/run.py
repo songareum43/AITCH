@@ -21,7 +21,7 @@ import logging
 import signal
 
 from .config import Settings, SourceMode, load_settings
-from .pipeline import handle_alert, handle_alert_with_brief
+from .pipeline import handle_alert, handle_alert_with_brief, kb_empty_counts
 from .report_writer import save_brief
 from .source import iter_replay_alerts
 
@@ -161,6 +161,18 @@ async def run_kafka(settings: Settings) -> dict[str, int]:
         logger.warning(
             "⚠️ 처리 실패 %d 건 — 해당 incident 는 Brief 가 없다. "
             "POST /incidents/{id}/analyze 로 재분석 필요.", failed,
+        )
+    # 근거 0장은 **실패가 아니다** — Brief 는 정상 생성되고 화면에도 뜬다. 그래서 위 failed
+    # 카운터로는 안 잡히고, 로그를 안 보면 "근거 3층이 빈 Brief"가 조용히 나간다 (W16).
+    # 대표 원인: Qdrant 미기동 · KB 미적재 · 임베딩(torch) 차단(TSR-0001 — 파이프 자식 실행).
+    kb_empty = kb_empty_counts()
+    if kb_empty:
+        # summary 값은 int 로 통일한다(소비처가 카운터로 읽음) — 컬렉션별 내역은 로그에.
+        summary["kb_empty"] = sum(kb_empty.values())
+        logger.warning(
+            "⚠️ 근거 0장 %d건 (컬렉션별 %s) — Brief 는 나왔지만 근거가 비었다. "
+            "Qdrant 기동·KB 적재·임베딩 로드를 확인할 것.",
+            sum(kb_empty.values()), kb_empty,
         )
     return summary
 

@@ -74,6 +74,36 @@ def _evidence_top_k() -> int:
     return int(load_settings().require("agent.rag_top_k"))
 
 
+# ── 근거 0장 계측 (W16 · 2026-08-01) ──────────────────────────────────────────
+# 근거 검색은 **실패해도 성공해도 빈 리스트**로 끝난다(무중단 6-2). 실패 경로는 아래 except 가
+# 경고를 남기지만 **검색이 성공하고 0건**인 경우는 지금까지 아무 흔적이 없었다 — 컬렉션 미적재·
+# 컬렉션명 오타·payload 불일치가 전부 "근거 없는 정상 Brief"로 나온다. 위 28~31행의
+# 2026-07-20 사례(import 실패가 '유사 사례 0건'으로 위장)와 TSR-0001(임베딩 torch 가 파이프
+# 자식에서 WDAC 에 막힘)이 같은 모양으로 드러난다.
+# → 흐름은 그대로 두고 **삼킨 자리에 카운터를 남긴다** (2026-07-28 관통 원칙 "조용히 실패하는
+#   것을 눈에 보이게"). 판정·발행에는 관여하지 않는 계측 전용이다.
+_KB_EMPTY: dict[str, int] = {}
+
+
+def _note_kb_empty(collection: str, reason: str) -> None:
+    """근거 0장을 컬렉션별로 세고 경고를 남긴다 (계측 전용 — 흐름 무변경)."""
+    _KB_EMPTY[collection] = _KB_EMPTY.get(collection, 0) + 1
+    logger.warning(
+        "근거 0장 — collection=%s (%s · 누적 %d건). Brief 는 근거 없이 생성된다.",
+        collection, reason, _KB_EMPTY[collection],
+    )
+
+
+def kb_empty_counts() -> dict[str, int]:
+    """컬렉션별 근거 0장 누적 건수(사본) — 종료 요약·테스트용."""
+    return dict(_KB_EMPTY)
+
+
+def reset_kb_empty_counts() -> None:
+    """카운터 초기화 — 테스트·라운드 경계용."""
+    _KB_EMPTY.clear()
+
+
 def _search_recipe_evidence(alert: AlertModel) -> dict:
     """레시피 근거 재료(kb_hits·cases)를 컬렉션별 검색어로 Qdrant 에서 조회한다 (1-3).
 
@@ -92,9 +122,17 @@ def _search_recipe_evidence(alert: AlertModel) -> dict:
         client = get_qdrant_client()
         kb = [p.payload for p in search_kb(client, "process_knowledge", build_kb_query(alert), limit=top_k)]
         cases = [p.payload for p in search_kb(client, "historical_case", build_case_query(alert), limit=top_k)]
+        if not kb:
+            _note_kb_empty("process_knowledge", "검색 성공·히트 0")
+        if not cases:
+            _note_kb_empty("historical_case", "검색 성공·히트 0")
         return {"kb_hits": kb, "cases": cases}
     except Exception as exc:  # Qdrant 연결/검색 실패 — 무중단
         logger.warning("근거 검색 실패 — kb_hits/cases 없이 진행 (%s)", exc)
+        # 실패도 결과는 0장이다 — 성공·실패를 한 카운터로 합쳐야 "이 라운드에 근거가
+        # 몇 번 비었나"가 하나의 수로 잡힌다 (사유는 로그로 구분).
+        _note_kb_empty("process_knowledge", f"검색 실패: {type(exc).__name__}")
+        _note_kb_empty("historical_case", f"검색 실패: {type(exc).__name__}")
         return {"kb_hits": [], "cases": []}
 
 
@@ -117,9 +155,13 @@ def _search_manual_evidence(alert: AlertModel) -> dict:
         hits = search_kb(
             get_qdrant_client(), "error_manual", build_manual_query(alert), limit=top_k
         )
-        return {"manual_hits": [p.payload for p in hits]}
+        manual = [p.payload for p in hits]
+        if not manual:
+            _note_kb_empty("error_manual", "검색 성공·히트 0")
+        return {"manual_hits": manual}
     except Exception as exc:  # Qdrant 연결/검색 실패 — 무중단
         logger.warning("정비 매뉴얼 검색 실패 — manual_hits 없이 진행 (%s)", exc)
+        _note_kb_empty("error_manual", f"검색 실패: {type(exc).__name__}")
         return {"manual_hits": []}
 
 
