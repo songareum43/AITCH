@@ -52,9 +52,10 @@ def _viol(sensor, *, current, ucl, lcl, rule_id="N3", severity="WARNING"):
             "current_value": current, "control_limit_upper": ucl, "control_limit_lower": lcl}
 
 
-def _run(violations, shap, *, recipe_id="C6_0", applied=None, cfg=None):
+def _run(violations, shap, *, recipe_id="C6_0", applied=None, temp_tuned=False, cfg=None):
     return compute_tuning(violations=violations, shap_top3=shap, chamber_id="SIM_CH_1",
                           recipe_id=recipe_id, applied_setpoints=applied,
+                          temp_tuned_this_incident=temp_tuned,
                           cfg=cfg if cfg is not None else _cfg())
 
 
@@ -291,22 +292,32 @@ def test_temp_target_value_pair_present():
 
 
 def test_temp_target_first_step_proposes():
-    """온도 첫 스텝(applied 이력 없음) → temp_target 제안 (옵션4 — 1스텝은 허용)."""
+    """온도 첫 스텝(이 Incident에서 온도 튜닝 이력 없음) → temp_target 제안 (A — 1스텝 허용)."""
     v = _viol("C17", current=180.0, ucl=179.0, lcl=176.0)
-    p = _run([v], ["C17"], applied=None)
+    p = _run([v], ["C17"], temp_tuned=False)
     assert p.parameter_id == "temp_target" and p.value_proposed is not None
 
 
-def test_temp_target_repeat_escalates():
-    """온도 반복(applied에 temp_target 이력) → 누적 기준 부재로 반복 대신 에스컬 (옵션4·C ⓑ).
+def test_temp_target_repeat_in_incident_escalates():
+    """같은 Incident에서 온도 반복(temp_tuned_this_incident=True) → 에스컬 (A·C ⓑ).
 
-    온도는 setpoint가 데이터에 없어(C17=측정값 std~42) 명목 앵커가 없다 → 누적 상한을 못 잰다.
-    무한 드리프트 차단 위해 1스텝만 제안하고, 적용 이력이 있으면 에스컬레이션한다.
+    온도는 명목 앵커가 없어(setpoint 부재·C17 측정값 std~42) 누적 상한을 못 잰다 → 한 Incident에
+    1스텝만 자동 제안하고, 같은 사안 반복이면 사람에게 넘긴다(에스컬).
     """
     v = _viol("C17", current=180.0, ucl=179.0, lcl=176.0)
-    p = _run([v], ["C17"], applied={"temp_target": 178.2})
+    p = _run([v], ["C17"], temp_tuned=True)
     assert p.escalate_reason is not None
     assert p.value_proposed is None and p.delta_pct is None
+
+
+def test_temp_target_new_incident_re_proposes():
+    """새 Incident(temp_tuned_this_incident=False)면 과거 적용 이력이 있어도 다시 1스텝 제안 (A — Incident 단위 리셋).
+
+    챔버 평생 1회용(B)이 아니라, 사안이 바뀌면(새 Incident) 다시 보수 스텝을 낸다.
+    """
+    v = _viol("C17", current=180.0, ucl=179.0, lcl=176.0)
+    p = _run([v], ["C17"], applied={"temp_target": 178.2}, temp_tuned=False)   # 과거 적용 O, 이번 Incident는 처음
+    assert p.parameter_id == "temp_target" and p.value_proposed is not None
 
 
 # ── sensitivity 재정의 ──────────────────────────────────────────────────

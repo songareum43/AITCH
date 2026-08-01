@@ -177,20 +177,24 @@ def _escalate(cfg: RecipeTuningConfig, reason: str, *, axis=None, basis=None) ->
 # ── 진입점 ───────────────────────────────────────────────────────────────
 def compute_tuning(*, violations: list, shap_top3: list, chamber_id: str,
                    recipe_id: str | None, applied_setpoints: dict | None = None,
+                   temp_tuned_this_incident: bool = False,
                    cfg: RecipeTuningConfig) -> TuningProposal | None:
     """SHAP + 위반 → 1스텝 튜닝안. total(무raise, D7). None = 튜닝 대상 자체 없음(위반 0 등).
 
     C가 `resolve_alert_context`로 얻은 recipe_id·step과 `applied_setpoints`(직전 적용분, D10)를
-    주입한다. escalate 제안은 수치 필드 전부 None.
+    주입한다. `temp_tuned_this_incident`(C ⓑ·A) = **이 Incident에서 이미 온도 튜닝했는가** —
+    온도는 명목 앵커가 없어 누적 상한을 못 재므로, Incident당 1스텝만 자동 제안하고 반복이면
+    에스컬(True)하되 **새 Incident면 리셋**(False)돼 다시 제안한다. escalate 제안은 수치 전부 None.
     """
     try:
-        return _compute(violations, shap_top3, recipe_id, applied_setpoints, cfg)
+        return _compute(violations, shap_top3, recipe_id, applied_setpoints,
+                        temp_tuned_this_incident, cfg)
     except Exception:                        # noqa: BLE001 — C 프로세스 장애 전파 금지(D7·6-2)
         logger.exception("recipe_engine 예외 — 수치 없이 escalate")
         return _escalate(cfg, "엔진 내부 예외 — 튜닝 보류")
 
 
-def _compute(violations, shap_top3, recipe_id, applied_setpoints, cfg):
+def _compute(violations, shap_top3, recipe_id, applied_setpoints, temp_tuned_this_incident, cfg):
     axes = cfg.knob_map.get("axes", {})
     # 0) 입력 위생: 원소를 dict로 강제(Violation 객체 seam 방어) 후 dict·B9 마커 아님만 실위반.
     #    비유한(NaN/Inf)은 여기서 버리지 않고(§3-2 step0과 §5 상충 — §5=escalate 채택) basis 값
@@ -241,9 +245,9 @@ def _compute(violations, shap_top3, recipe_id, applied_setpoints, cfg):
     if ucl - lcl <= 0:                       # 3) 밴드 퇴화 (D14)
         return _escalate(cfg, "관리선 밴드 퇴화 — 방향 산출 불가", axis=axis_name, basis=basis)
 
-    # temp_target(BL8) 분기 — 목표 지정형, 게인 불요(D8). applied_setpoints=반복 감지(옵션4)
+    # temp_target(BL8) 분기 — 목표 지정형, 게인 불요(D8). incident 플래그로 반복 감지(A)
     if axis.get("mode") == "target":
-        return _temp_target(cfg, v, cur, ucl, lcl, axis_name, basis, applied_setpoints)
+        return _temp_target(cfg, v, cur, ucl, lcl, axis_name, basis, temp_tuned_this_incident)
 
     # 3) 방향 판정 (D14 — center 부재 대응)
     mid = (ucl + lcl) / 2.0
@@ -289,20 +293,22 @@ def _compute(violations, shap_top3, recipe_id, applied_setpoints, cfg):
                           applied_value=applied)          # C ⓐ — 직전 적용값(없으면 None)
 
 
-def _temp_target(cfg, v, cur, ucl, lcl, axis_name, basis, applied_setpoints):
+def _temp_target(cfg, v, cur, ucl, lcl, axis_name, basis, temp_tuned_this_incident):
     """temp_target(BL8) — 밴드 중심 방향으로 정책 스텝 이동, 절대값 쌍(게인 불요, D8).
 
-    ⚠️ **옵션4 (C ⓑ)**: 온도는 데이터에 setpoint 컬럼이 없고(D3) C17은 측정값(step4 정착 std~42)
-    이라 **명목 고정 앵커가 없어 누적 상한을 못 잰다** → delta_pct 가 매번 그 시점 cur 대비 ±step_pct
-    라 D6(3%) 상한에 원리적으로 안 걸린다(무한 드리프트). 차단 위해 **1스텝만 제안하고, 적용 이력
-    (applied_setpoints['temp_target'])이 있으면 반복 대신 에스컬**. (v2: 온도 setpoint 수집 시 옵션1 명목 앵커 승격)
+    ⚠️ **온도 반복 정책 (C ⓑ·A)**: 온도는 데이터에 setpoint 컬럼이 없고(D3) C17은 측정값(step4
+    정착 std~42)이라 **명목 고정 앵커가 없어 누적 상한을 못 잰다** → delta_pct 가 매번 cur 대비
+    ±step_pct라 D6(3%) 상한에 원리적으로 안 걸린다(무한 드리프트). 그래서 **Incident당 1스텝만
+    자동 제안하고, 같은 Incident에서 반복(temp_tuned_this_incident=True)이면 사람에게 넘긴다(에스컬)**.
+    **새 Incident면 False라 다시 제안** — 챔버 평생 1회용이 아니라 사안 단위(헌법 1-4). 누적 드리프트는
+    매 스텝 승인(HITL)이 게이트한다. (v2: 온도 setpoint 수집 시 명목 앵커로 자동 누적 상한 승격)
 
     ⚠️ **ⓒ 미확정**: value_proposed 는 C17(측정값)에 스텝을 곱한 값을 temp_target(설정값)으로 제안한다.
     C17≡temp_target(오프셋 0) 가정 — 오프셋이 있으면 방향이 뒤집힐 수 있어 **BL8 시뮬에서 확인 필요**
     (C few-shot도 동일 가정 — 다르면 양쪽 동반 수정). 승인(HITL)이 1차 방어.
     """
-    if (applied_setpoints or {}).get("temp_target") is not None:
-        return _escalate(cfg, "온도축 1스텝 후 반복 — 누적 기준(명목 앵커) 부재로 반복 대신 에스컬(옵션4)",
+    if temp_tuned_this_incident:
+        return _escalate(cfg, "온도축 — 이 Incident에서 이미 1스텝 튜닝(반복) — 명목 앵커 부재로 사람 판단으로 에스컬(A)",
                          axis=axis_name, basis=basis)
     mid = (ucl + lcl) / 2.0
     if cur > ucl:
