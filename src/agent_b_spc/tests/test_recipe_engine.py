@@ -179,6 +179,32 @@ def test_applied_setpoints_advances_not_reverses():
     assert p.value_proposed == pytest.approx(39.6 * 0.99, abs=1e-9)   # 39.204 전진
 
 
+def test_applied_value_field_carries_current_applied():
+    """일반 knob: 제안에 applied_value(직전 적용값) 포함 — 승인 화면 '현재값' 정확화(C ⓐ).
+
+    value_current은 명목(누적 기준)이라 실제 장비값(applied)과 다를 수 있어, applied 를 함께 실어
+    리포트가 '현재 39.6(명목 40.0 대비 누적 −1.0%) → …'로 정확히 서술하게 한다.
+    """
+    v = _viol("C15", current=30.0, ucl=29.0, lcl=27.0)
+    p = _run([v], ["C15"], applied={"C4": 39.6})
+    assert p.applied_value == 39.6
+    assert p.value_current == 40.0                        # 명목(누적 기준)은 유지
+
+
+def test_applied_value_none_on_first_step():
+    """applied 이력 없으면 applied_value None (첫 스텝 = 명목이 곧 현재)."""
+    v = _viol("C15", current=30.0, ucl=29.0, lcl=27.0)
+    p = _run([v], ["C15"], applied=None)
+    assert p.applied_value is None
+
+
+def test_applied_value_in_tuning_dict():
+    """to_tuning_dict 에 applied_value 포함 (C 리포트가 소비)."""
+    v = _viol("C15", current=30.0, ucl=29.0, lcl=27.0)
+    d = to_tuning_dict(_run([v], ["C15"], applied={"C4": 39.6}))
+    assert d["applied_value"] == 39.6
+
+
 def test_applied_zero_does_not_fallback_to_nominal():
     """applied=0.0이 nominal로 폴백하면 역주행 재발 — `is None` 검사(or 함정 회귀)."""
     v = _viol("C15", current=30.0, ucl=29.0, lcl=27.0)
@@ -264,12 +290,23 @@ def test_temp_target_value_pair_present():
     assert abs(p.delta_pct) <= 3.0
 
 
-def test_temp_target_ignores_applied():
-    """temp_target은 applied 무관(목표 지정형)."""
+def test_temp_target_first_step_proposes():
+    """온도 첫 스텝(applied 이력 없음) → temp_target 제안 (옵션4 — 1스텝은 허용)."""
     v = _viol("C17", current=180.0, ucl=179.0, lcl=176.0)
-    p_none = _run([v], ["C17"], applied=None)
-    p_app = _run([v], ["C17"], applied={"temp_target": 999.0})
-    assert p_none.value_proposed == p_app.value_proposed
+    p = _run([v], ["C17"], applied=None)
+    assert p.parameter_id == "temp_target" and p.value_proposed is not None
+
+
+def test_temp_target_repeat_escalates():
+    """온도 반복(applied에 temp_target 이력) → 누적 기준 부재로 반복 대신 에스컬 (옵션4·C ⓑ).
+
+    온도는 setpoint가 데이터에 없어(C17=측정값 std~42) 명목 앵커가 없다 → 누적 상한을 못 잰다.
+    무한 드리프트 차단 위해 1스텝만 제안하고, 적용 이력이 있으면 에스컬레이션한다.
+    """
+    v = _viol("C17", current=180.0, ucl=179.0, lcl=176.0)
+    p = _run([v], ["C17"], applied={"temp_target": 178.2})
+    assert p.escalate_reason is not None
+    assert p.value_proposed is None and p.delta_pct is None
 
 
 # ── sensitivity 재정의 ──────────────────────────────────────────────────

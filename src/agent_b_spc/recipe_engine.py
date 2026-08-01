@@ -68,6 +68,8 @@ class TuningProposal:
     direction: str | None            # 'down' | 'up'
     sensitivity: dict                # 기울기 아님 — 방향 근거·불확실성(D2 재정의)
     escalate_reason: str | None
+    applied_value: float | None = None   # 직전 적용값(있으면) — C ⓐ: 승인 화면 '현재값' 정확화.
+                                         #   value_current(=명목·누적 기준)과 별개. 첫 스텝·escalate·temp=None
 
 
 # ── 순수 헬퍼 ────────────────────────────────────────────────────────────
@@ -239,9 +241,9 @@ def _compute(violations, shap_top3, recipe_id, applied_setpoints, cfg):
     if ucl - lcl <= 0:                       # 3) 밴드 퇴화 (D14)
         return _escalate(cfg, "관리선 밴드 퇴화 — 방향 산출 불가", axis=axis_name, basis=basis)
 
-    # temp_target(BL8) 분기 — 목표 지정형, 게인 불요(D8)
+    # temp_target(BL8) 분기 — 목표 지정형, 게인 불요(D8). applied_setpoints=반복 감지(옵션4)
     if axis.get("mode") == "target":
-        return _temp_target(cfg, v, cur, ucl, lcl, axis_name, basis)
+        return _temp_target(cfg, v, cur, ucl, lcl, axis_name, basis, applied_setpoints)
 
     # 3) 방향 판정 (D14 — center 부재 대응)
     mid = (ucl + lcl) / 2.0
@@ -283,11 +285,25 @@ def _compute(violations, shap_top3, recipe_id, applied_setpoints, cfg):
     return TuningProposal(parameter_id=knob, knob_axis=axis_name, basis_sensor=basis,
                           value_current=value_current, value_proposed=value_proposed,
                           delta_pct=delta_pct, direction=direction,
-                          sensitivity=_sensitivity(cfg), escalate_reason=None)
+                          sensitivity=_sensitivity(cfg), escalate_reason=None,
+                          applied_value=applied)          # C ⓐ — 직전 적용값(없으면 None)
 
 
-def _temp_target(cfg, v, cur, ucl, lcl, axis_name, basis):
-    """temp_target(BL8) — 밴드 중심 방향으로 정책 스텝 이동, 절대값 쌍(게인 불요, D8)."""
+def _temp_target(cfg, v, cur, ucl, lcl, axis_name, basis, applied_setpoints):
+    """temp_target(BL8) — 밴드 중심 방향으로 정책 스텝 이동, 절대값 쌍(게인 불요, D8).
+
+    ⚠️ **옵션4 (C ⓑ)**: 온도는 데이터에 setpoint 컬럼이 없고(D3) C17은 측정값(step4 정착 std~42)
+    이라 **명목 고정 앵커가 없어 누적 상한을 못 잰다** → delta_pct 가 매번 그 시점 cur 대비 ±step_pct
+    라 D6(3%) 상한에 원리적으로 안 걸린다(무한 드리프트). 차단 위해 **1스텝만 제안하고, 적용 이력
+    (applied_setpoints['temp_target'])이 있으면 반복 대신 에스컬**. (v2: 온도 setpoint 수집 시 옵션1 명목 앵커 승격)
+
+    ⚠️ **ⓒ 미확정**: value_proposed 는 C17(측정값)에 스텝을 곱한 값을 temp_target(설정값)으로 제안한다.
+    C17≡temp_target(오프셋 0) 가정 — 오프셋이 있으면 방향이 뒤집힐 수 있어 **BL8 시뮬에서 확인 필요**
+    (C few-shot도 동일 가정 — 다르면 양쪽 동반 수정). 승인(HITL)이 1차 방어.
+    """
+    if (applied_setpoints or {}).get("temp_target") is not None:
+        return _escalate(cfg, "온도축 1스텝 후 반복 — 누적 기준(명목 앵커) 부재로 반복 대신 에스컬(옵션4)",
+                         axis=axis_name, basis=basis)
     mid = (ucl + lcl) / 2.0
     if cur > ucl:
         dev_sign = 1
