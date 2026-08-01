@@ -358,6 +358,71 @@ def test_search_recipe_evidence_empty_on_qdrant_failure(monkeypatch) -> None:
     assert out == {"kb_hits": [], "cases": []}
 
 
+def test_kb_empty_counter_counts_search_failure(monkeypatch) -> None:
+    """[W16] 검색 실패로 근거가 비면 컬렉션별 카운터에 잡힌다 — 조용히 넘어가지 않는다."""
+    from src.agent_service.app import pipeline as P
+    import src.agent_service.vectordb as V
+
+    P.reset_kb_empty_counts()
+    monkeypatch.setattr(V, "get_qdrant_client", lambda: (_ for _ in ()).throw(ConnectionError("down")))
+    P._search_recipe_evidence(_alert("40_escalate_critical.json"))
+
+    counts = P.kb_empty_counts()
+    # 실패 1회로 두 컬렉션이 각각 1건 — 실패도 "근거 0장"이므로 성공·실패를 한 수로 센다.
+    assert counts == {"process_knowledge": 1, "historical_case": 1}
+    P.reset_kb_empty_counts()
+
+
+def test_kb_empty_counter_counts_successful_zero_hit(monkeypatch) -> None:
+    """[W16] **검색이 성공하고 0건**인 경우도 잡힌다 — 종전에는 아무 흔적이 없던 경로."""
+    from src.agent_service.app import pipeline as P
+    import src.agent_service.vectordb as V
+
+    P.reset_kb_empty_counts()
+    monkeypatch.setattr(V, "get_qdrant_client", lambda: object())
+    monkeypatch.setattr(V, "search_kb", lambda *a, **kw: [])          # 성공·히트 0
+    out = P._search_recipe_evidence(_alert("40_escalate_critical.json"))
+
+    assert out == {"kb_hits": [], "cases": []}                        # 흐름은 그대로(계측 전용)
+    assert P.kb_empty_counts() == {"process_knowledge": 1, "historical_case": 1}
+    P.reset_kb_empty_counts()
+
+
+def test_kb_empty_counter_counts_knob_map_loss(monkeypatch) -> None:
+    """[W16] knob_map 조회 실패도 계측 — 비면 `enforce_knob_guard` 가 통째로 비활성된다."""
+    from src.agent_service.app import pipeline as P
+    import src.agent_service.vectordb as V
+
+    P.reset_kb_empty_counts()
+    monkeypatch.setattr(V, "get_qdrant_client", lambda: (_ for _ in ()).throw(ConnectionError("down")))
+    assert P._load_knob_map() is None                                  # 흐름은 그대로(무중단 6-3)
+    assert P.kb_empty_counts() == {"knob_map": 1}
+    P.reset_kb_empty_counts()
+
+    # 조회 성공·카드 0 도 같은 결과 — 가드가 꺼지는 건 동일하다
+    monkeypatch.setattr(V, "get_qdrant_client", lambda: object())
+    monkeypatch.setattr(V, "fetch_knob_map", lambda *a, **kw: [])
+    P._load_knob_map()
+    assert P.kb_empty_counts() == {"knob_map": 1}
+    P.reset_kb_empty_counts()
+
+
+def test_kb_empty_counter_silent_when_hits_exist(monkeypatch) -> None:
+    """[W16] 근거가 있으면 카운터는 비어 있다 — 정상 경로에 잡음을 만들지 않는다."""
+    from types import SimpleNamespace
+    from src.agent_service.app import pipeline as P
+    import src.agent_service.vectordb as V
+
+    P.reset_kb_empty_counts()
+    monkeypatch.setattr(V, "get_qdrant_client", lambda: object())
+    monkeypatch.setattr(V, "search_kb",
+                        lambda *a, **kw: [SimpleNamespace(payload={"doc_id": "PK-TUNE-TEMP"})])
+    P._search_recipe_evidence(_alert("40_escalate_critical.json"))
+
+    assert P.kb_empty_counts() == {}
+    P.reset_kb_empty_counts()
+
+
 def test_recipe_payload_carries_kb_hits_and_cases() -> None:
     """[1-3] recipe.build_payload 는 주입된 kb_hits·cases 를 그대로 payload 에 싣는다."""
     from src.agent_service.app.tools import recipe as R
