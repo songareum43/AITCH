@@ -710,7 +710,7 @@ def limits_active(chamber: str | None = None) -> dict:
     """
     if _gate["conn"] is None:
         raise HTTPException(status_code=503, detail="DB not wired (DATABASE_URL 필요)")
-    sql = """SELECT chamber_id, recipe_id, step, sensor_id, limit_version, method,
+    sql = """SELECT chamber_id, recipe_id, step, sensor_window, sensor_id, limit_version, method,
                     center, sigma, ucl, lcl, k_sigma, trigger_type, effective_from
              FROM control_limits
              WHERE is_active AND sensor_window = 'settled'"""

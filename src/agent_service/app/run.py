@@ -110,7 +110,7 @@ def _incident_has_brief(gconn, incident_id: str) -> bool:
     """
     try:
         with gconn.cursor() as cur:
-            cur.execute("SELECT 1 FROM agent_reports WHERE incident_id=%s LIMIT 1", (incident_id,))
+            cur.execute("SELECT 1 FROM agent_reports WHERE incident_id=%s AND report_id LIKE 'SUP-%%' LIMIT 1", (incident_id,))
             return cur.fetchone() is not None
     except Exception as exc:                     # noqa: BLE001
         # 조회 실패는 **False(없음)** 로 본다 — 보수적 방향이 어느 쪽인지의 문제다.
@@ -170,10 +170,6 @@ async def run_kafka(settings: Settings) -> dict[str, int]:
                                 alert, settings, incident_id=incident_id)
                             if brief is not None and save_brief(brief):
                                 briefs += 1
-                        try:
-                            gconn.commit()        # 역조회/게이트 SELECT 의 tx 잔류 방지 (R6 동형)
-                        except Exception as exc:  # noqa: BLE001 — Brief 는 이미 저장됐다
-                            logger.warning("그루퍼 커넥션 commit 실패(무시): %s", exc)
                 except Exception as exc:  # noqa: BLE001 — 파이프라인 생존 우선(6-2)
                     failed += 1
                     # ⚠️ 아래에서 오프셋은 전진한다 — 즉 이 alert 은 **재시도되지 않는다.**
@@ -187,6 +183,13 @@ async def run_kafka(settings: Settings) -> dict[str, int]:
                         "incident 행은 남으므로 수동 재분석으로 복구: alert=%s: %s",
                         alert.alert_id, exc,
                     )
+                finally:
+                    # 세 갈래(정상 / 역조회 None / 예외) 전부 tx 를 닫는다 (R6 동형).
+                    #   SELECT 만 하고 열어둔 tx 가 남으면 idle-in-transaction 으로 잠금이 쌓인다.
+                    try:
+                        gconn.commit()
+                    except Exception as exc:  # noqa: BLE001 - Brief 는 이미 저장됐다
+                        logger.warning("그루퍼 커넥션 commit 실패(무시): %s", exc)
             # 처리 완료(성공/스킵/실패) 후 오프셋 전진 (6-2·1-2).
             # kafka-python: 다음에 읽을 오프셋 = 현재+1 을 커밋한다.
             # 커밋 실패(그룹 리밸런스로 쫓겨남 등)는 삼킨다 — 다음 poll 에서 재조인하고,
