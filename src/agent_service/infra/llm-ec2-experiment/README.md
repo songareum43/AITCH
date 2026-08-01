@@ -3,28 +3,94 @@
 로컬 LLM을 올려 실험하기 위한 **일회성/stateless** GPU 스팟 인스턴스.
 모델은 S3에 두고 부팅 시 받아오며, **Ollama / vLLM** 으로 서빙한다. `terraform destroy` 한 번으로 전부 정리된다.
 
+---
+
+## ⚡ 요약 — 이것만 보면 된다
+
+> 실행 위치는 항상 `src/agent_service/infra/llm-ec2-experiment` 다. PowerShell 기준.
+
+### 최초 실행 시 (이 레포를 처음 받은 사람 · 1회)
+
+```powershell
+cd src\agent_service\infra\llm-ec2-experiment
+
+# 1) 내 IP 확인 — allowed_cidrs 에 넣을 값
+(Invoke-RestMethod https://checkip.amazonaws.com).Trim()
+
+# 2) tfvars 작성 — allowed_cidrs 에 "<위에서 나온 IP>/32" 를 추가한다
+copy terraform.tfvars.example terraform.tfvars
+notepad terraform.tfvars
+
+# 3) AWS 자격증명 (한 번만)
+aws configure                       # ap-northeast-2
+
+terraform init
+```
+
+### 일반 실행 시 (매번)
+
+```powershell
+cd src\agent_service\infra\llm-ec2-experiment
+
+# IP 가 바뀌었으면 tfvars 의 allowed_cidrs 갱신 (유동 IP — 안 붙으면 여기부터 확인)
+(Invoke-RestMethod https://checkip.amazonaws.com).Trim()
+
+terraform apply                     # 1~2분. 측정 라운드면 -var use_spot=false
+.\sync_llm_endpoint.ps1             # .env 의 AGENT_LLM_BASE_URL 갱신 (필수)
+
+# 서빙 준비까지 약 20분 — 준비됐는지 확인
+curl.exe -s "$($env:AGENT_LLM_BASE_URL)/v1/models"
+
+# ─── 끝나면 반드시 (GPU 방치 = 비용) ───
+.\teardown_llm.ps1                  # destroy + .env 로컬 복귀 (idempotent)
+```
+
+**진행 로그를 보려면:**
+
+```powershell
+aws ssm start-session --target (terraform output -raw instance_id) --region ap-northeast-2
+#   sudo tail -f /var/log/llm-bootstrap.log
+```
+
+### ⚠️ 놓치기 쉬운 것 4개
+
+| | |
+|---|---|
+| `sync_llm_endpoint.ps1` **필수** | IP 가 매번 바뀐다. 안 돌리면 `.env` 가 죽은 주소를 가리켜 LLM 호출이 전부 실패한다 |
+| **서빙까지 20분** | `apply` 완료 ≠ 서빙 준비. bootstrap 후 GPU 적재가 8~9분 더 걸린다. 리허설·측정 시각을 역산할 것 |
+| **`.env` 의 `AGENT_LLM_MAX_MODEL_LEN` 과 서버값 일치** | 어긋나면 프롬프트 예산을 오인해 재시도가 붙는다(2026-07-29 실측 max 43.8→27.0초). 확인: `curl -s "$($env:AGENT_LLM_BASE_URL)/v1/models"` 의 `max_model_len` ↔ `.env` 값 ↔ tfvars `vllm_max_model_len`(기본 **12288**) |
+| **스팟은 언제든 회수** | 측정 중 끊기면 그 때문이다. 라운드를 돌릴 땐 `-var use_spot=false`(온디맨드) |
+
+---
+
 ## 구성
 
 | 항목 | 값 |
 |---|---|
 | 리전 | `ap-northeast-2` (서울) |
-| 인스턴스 | GPU **스팟** (기본 `g5.xlarge` A10G 24GB / 권장 `g6e.xlarge` L40S 48GB) — `deploy.yaml` D20, `one-time` 요청 |
+| 인스턴스 | GPU **스팟** — `variables.tf` 기본 `g5.xlarge`(A10G 24GB) · **현 운영값 `g6e.xlarge`**(L40S 48GB, `terraform.tfvars`). `one-time` 요청 |
 | AMI | Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 22.04) — 드라이버·CUDA·Docker·awscli 프리로드 |
-| 스토리지 | 루트 gp3만, `delete_on_termination=true` (stateless) |
+| 스토리지 | 루트 gp3만, `delete_on_termination=true` (stateless). 현 운영 `root_volume_size = 200` |
 | 모델 | Ollama: S3 `/opt/models` sync 또는 레지스트리 pull · vLLM: HF 다운로드(`/opt/hf-cache`) |
-| 서빙 | `serving_engine` = **ollama**(`:11434`) / **vllm**(`:8000`) / **both** |
+| 서빙 | `serving_engine` = **ollama**(`:11434`) / **vllm**(`:8000`) / **both**. **현 운영값 `vllm`** |
 | 접속 | SSM Session Manager(키페어 불필요) + 선택적 SSH |
+
+> ⚠️ **기본값(`variables.tf`)과 현 운영값(`terraform.tfvars`)이 다르다.** 표의 "기본"은 변수 선언값이고,
+> 실제로 뜨는 조합은 tfvars 다 — `g6e.xlarge` + `serving_engine=vllm` + AWQ 모델.
+> 남의 환경에서 `tfvars` 없이 `apply` 하면 **g5 + Ollama** 로 떠서 우리 실측과 다른 서버가 된다.
+> `terraform.tfvars.example` 을 복사해 시작할 것.
 
 ## 서빙 엔진 선택 (`serving_engine`) — C4-3 / D21 검증
 
 | 값 | 동작 |
 |---|---|
-| `ollama` (기본) | 기존 경로. Ollama만 설치·기동 |
-| `vllm` | vLLM(공식 Docker)만 기동. `vllm_model` 기본 = `Qwen/Qwen3.6-35B-A3B-FP8` |
+| `ollama` (변수 기본) | 기존 경로. Ollama만 설치·기동 |
+| **`vllm`** (현 운영) | vLLM(공식 Docker)만 기동. `vllm_model` 기본 = **`QuantTrio/Qwen3.6-35B-A3B-AWQ`** · `vllm_max_model_len` = **12288** |
 | `both` | 둘 다 설치 + **가중치 사전 다운로드**. 부팅은 Ollama, `sudo use_vllm.sh` 로 전환 |
 
-> **`both` 가 순차 전환인 이유**: L40S 48GB 에 FP8 35B(~35GB) + Ollama Q4(~20GB) **동시 적재 불가**.
+> **`both` 가 순차 전환인 이유**: L40S 48GB 에 35B 가중치 + Ollama Q4(~20GB) **동시 적재 불가**.
 > 같은 박스·같은 GPU 에서 **순차 측정**해야 공정한 비교가 된다.
+> (AWQ 4bit 는 가중치 ≈20GB 지만 KV캐시까지 합쳐 **실측 40GB** 사용 — tfvars 주석)
 
 ```bash
 # 엔진 전환 (SSM 접속 후)
@@ -36,7 +102,8 @@ python -m src.agent_service.benchmarks.compare_serving_engines \
   --vllm-url http://<ip>:8000 --storm-size 8 --report bench.md
 ```
 
-- **FP8/AWQ**: `g6e`(L40S, Ada)는 FP8 HW 지원 → 공식 FP8 권장. `g5`(A10G)는 FP8 불가 → AWQ 대안으로 `vllm_model` 교체.
+- 🔄 **FP8/AWQ — 권고가 뒤집혔다 (2026-07-20 실측)**: `g6e`(L40S, Ada)가 FP8 HW 를 지원하므로 처음엔 공식 FP8 을 권했으나, **단일 L40S 에서 KV캐시 OOM** 이 나 `QuantTrio/…-AWQ`(4bit)로 확정했다(params `llm.vllm_model` D9-b). `g5`(A10G)는 애초에 FP8 불가라 AWQ 가 유일 경로다. **지금은 g6e·g5 모두 AWQ 를 쓴다.**
+- **`vllm_max_model_len`(12288)은 `.env` 의 `AGENT_LLM_MAX_MODEL_LEN` 과 반드시 같아야 한다.** 프롬프트 예산 = `max_model_len − 출력토큰` 이라 어긋나면 예산을 오인해 재시도가 붙는다. 앱은 `.env` 값이 없으면 **예산 검사를 건너뛰고 1회 경고**한다(조용한 기본값 없음 — PR #69).
 - **guided_json**(D13)은 요청 단위 파라미터라 서버는 기본 기동으로 충분하다.
 
 인스턴스에는 상태를 남기지 않는다. 모델·설정은 전부 S3(모델)와 TF(인프라)가 소스.
@@ -63,13 +130,18 @@ terraform init
 terraform plan
 terraform apply
 
-# 부팅(모델 sync + ollama create)은 수 분 소요. 로그 확인:
+./sync_llm_endpoint.ps1        # ★ .env 의 AGENT_LLM_BASE_URL 갱신 — 빠뜨리면 죽은 주소를 가리킨다
+
+# 부팅(모델 다운로드 + GPU 적재)은 **약 20분**. 로그 확인:
 aws ssm start-session --target $(terraform output -raw instance_id) --region ap-northeast-2
 #   sudo tail -f /var/log/llm-bootstrap.log
 
 # 준비되면 테스트:
 terraform output -raw test_command | bash
 ```
+
+> `apply` 가 끝나도 서빙은 아직이다 — bootstrap 완료 후 GPU 적재가 8~9분 더 걸린다(부팅 타임아웃 1800초).
+> `/v1/models` 가 응답하면 준비 완료다.
 
 ## 스팟 / 온디맨드 전환 (`use_spot`)
 

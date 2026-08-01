@@ -149,7 +149,84 @@ services:
              python src/agent_a_mlops/prediction_sink.py"
     restart: unless-stopped
 
+  # ---------------------------------------------------------------------------
+  # 6. Agent Service (팀원 C — fdc.alert → 조수 3종 → Supervisor → Brief)  [2026-07-29 추가·C6-2]
+  # ---------------------------------------------------------------------------
+  # ⚠ docker-compose 는 PM/인프라 소유(헌법 3-1) — 본 서비스 등재는 **PM 리뷰 대상**.
+  #   prediction-sink(5번) 등재 선례와 같은 방식으로 올린다.
+  #
+  # 이미지 구성 (src/agent_service/Dockerfile):
+  #   🔥 굽는 것  : 코드·라이브러리·**CPU 전용 torch**·config·fixtures
+  #   📦 볼륨     : 임베딩 모델 가중치 bge-m3 약 2GB (HF_HOME=/models)
+  #   🌐 이미지 밖: LLM. vLLM/Ollama 는 별도 서버라 AGENT_LLM_BASE_URL 만 주면 된다
+  #
+  # 모델 볼륨 최초 채우기 (HF 재다운로드 회피 — EC2 부트스트랩과 같은 S3 사본):
+  #   docker volume create aitch_hf_cache
+  #   docker run --rm -v aitch_hf_cache:/models -v ~/.aws:/root/.aws:ro amazon/aws-cli \
+  #     s3 sync s3://aitch-agent-service/hf_cache/ /models/hub/ --exclude "*model.onnx*"
+  #   · ONNX 2.1GB 는 FlagEmbedding 이 안 쓴다(우리는 pytorch_model.bin) → 6.9GB에서 4.7GB로.
+  #   · ⚠️ Git Bash 에서는 `MSYS_NO_PATHCONV=1` 을 앞에 붙일 것 — 안 붙이면 /models 가
+  #     C:/Program Files/Git/models 로 치환돼 볼륨이 아닌 컨테이너 내부에 받고 사라진다
+  #     (2026-07-29 실측). PowerShell·cmd 는 그대로.
+  #   비워둬도 기동은 된다 — FlagEmbedding 이 HuggingFace 에서 자동으로 받는다(느릴 뿐).
+  agent-service:
+    build:
+      context: .                                  # ⚠ repo 루트 — config/params.yaml 을 루트 기준으로 찾는다
+      dockerfile: src/agent_service/Dockerfile
+    image: aitch-agent-service:c6-2
+    container_name: fdc-agent-service
+    environment:
+      # --- 스위치 3종 (RUN_MODES.md) ---
+      AGENT_SOURCE_MODE: kafka                    # fdc.alert 실구독 (replay 로 바꾸면 fixtures 재생)
+      AGENT_API_MODE: mock                        # B 정량 API 미대조 구간 — 스텁 유지
+      AGENT_LLM_MODE: api                         # ⚠️ LlmMode 는 ollama|api 뿐이다. vLLM 은 api(D13 guided_json)
+      # ⚠️ 두 키 모두 **기본값·필수표시(`:-` / `:?`)를 두지 않는다** (PM 리뷰 #70, 2026-07-30):
+      #   · `:?` 는 **파일 로드 시점**에 평가돼, 키가 없으면 `docker compose up postgres` 같은
+      #     무관한 명령까지 전부 실패한다(실측 확인). `.env` 는 gitignore 이므로 clone 직후
+      #     인프라만 띄우려는 팀원이 막힌다 — dev compose 의 변수 보간이 0건이던 이유다.
+      #     미설정 검사는 앱 기동 시 `config.py` 가 한다(백엔드 생성 시 명시적 에러).
+      #   · `:-12288` 은 PR #69 에서 **코드의 조용한 기본값(8192)을 없앤 것과 모순**이다.
+      #     같은 자리에 기본값을 다시 놓으면 terraform `vllm_max_model_len` 이 바뀔 때 똑같이
+      #     조용히 어긋난다. 미설정이면 #69 설계대로 "예산 검사 skip + 1회 경고"로 떨어진다.
+      #   ⚠️ 값은 **서버 실제값과 일치**시킬 것 (terraform `vllm_max_model_len`).
+      #      어긋나면 예산을 오인해 recipe 프롬프트가 전건 초과 경고 → 불필요한 재시도·fallback
+      #      (2026-07-29 실측: recipe 실패 16건 vs limit 4·manual 2 · max 43.8초).
+      #      확인: curl -s $AGENT_LLM_BASE_URL/v1/models | jq '.data[0].max_model_len'
+      AGENT_LLM_BASE_URL: ${AGENT_LLM_BASE_URL}
+      AGENT_LLM_MAX_MODEL_LEN: ${AGENT_LLM_MAX_MODEL_LEN}
+      # --- 인프라 ---
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9093         # 내부 리스너 (호스트 실행 시 localhost:9092)
+      QDRANT_URL: http://qdrant:6333
+      # ⚠️ DSN 환경변수가 **둘**이다 (2026-07-29 실측 — 하나만 주면 조용히 localhost 로 붙는다):
+      #   · AGENT_PG_DSN  — app/db.py (조치로그 페어링·wafer_predictions 조회)
+      #   · DATABASE_URL  — app/run.py 의 그루퍼 연결(psycopg2, PM 규약 승계)
+      AGENT_PG_DSN: postgresql://fdc_admin:fdc_pass_2026@postgres:5432/fdc_platform
+      DATABASE_URL: postgresql://fdc_admin:fdc_pass_2026@postgres:5432/fdc_platform
+      # --- 임베딩 모델 위치 (볼륨 마운트 지점. Dockerfile ENV 와 동일 — 명시로 남긴다) ---
+      HF_HOME: /models
+      # 볼륨에 모델이 이미 있으므로 HF 조회를 끈다. 안 끄면 매 기동마다 파일 목록·해시를
+      # HEAD 로 확인하러 나가 느리고(2026-07-29 실측 수십 초) 네트워크가 없으면 더 오래 끈다.
+      # ⚠️ 볼륨이 비어 있으면 **명시적으로 실패**한다 — 조용히 4GB 를 받는 것보다 낫다.
+      HF_HUB_OFFLINE: "1"
+    volumes:
+      - hf_cache:/models                          # 모델 가중치 — 컨테이너를 지워도 남는다
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+    restart: unless-stopped
+
 volumes:
   # kafka_data:
   pg_data:
   qdrant_data:
+  # 임베딩 모델 가중치(bge-m3) — 이미지에 굽지 않고 여기 둔다 (C6-2).
+  # ⚠️ `name:` 을 **반드시 고정**한다. 안 그러면 compose 가 프로젝트명을 붙여
+  #    `aitch-agent_service_hf_cache` 라는 **다른 빈 볼륨**을 만들고, 위 안내대로 채운
+  #    `aitch_hf_cache` 는 안 붙는다 → 매 기동마다 HF 에서 4GB 를 새로 받는다
+  #    (2026-07-29 실측 — 로그에 huggingface.co 요청이 뜨면 이 증상이다).
+  hf_cache:
+    name: aitch_hf_cache

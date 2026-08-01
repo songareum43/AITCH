@@ -97,9 +97,13 @@ def make_kafka_consumer():
     )
 
 
-def iter_kafka_alerts(consumer, *, poll_timeout_ms: int = 1000, should_stop=lambda: False
+def iter_kafka_alerts(consumer, *, poll_timeout_ms: int, should_stop=lambda: False
                       ) -> Iterator[tuple[AlertModel, Any]]:
     """fdc.alert 을 구독하며 (파싱된 AlertModel, 원본 record) 를 방출한다.
+
+    ⚠️ `poll_timeout_ms` 는 **기본값을 두지 않는다** — 호출자가 params
+    `agent.kafka_poll_timeout_ms`(D25)에서 읽어 넘긴다 (헌법 6-1 조용한 기본값 금지).
+    구 기본값 1000 은 코드에 박힌 매직 넘버였다 (2026-07-30 이관).
 
     replay 와 달리 **원본 record 도 함께** 준다 — 호출자(run.py)가 처리 완료 후 그 오프셋을
     수동 커밋해야 하기 때문(at-least-once). 손상 메시지(JSON/스키마 실패)는 스킵+로그하되

@@ -27,11 +27,47 @@ M = TypeVar("M", bound=BaseModel)
 # 서버가 400 을 돌려주는데, 응답 본문에 원인이 없어 "LLM 실패"로만 보인다.
 #   실측 사고 3건: 2026-07-21 recipe 18/25 · 07-23 fewshot2 41/41 · 07-28 round9 42/42
 # 여기서는 **토크나이저 없이** 문자수로 어림잡아 경고만 한다(런타임에 토크나이저를 올릴 수 없다).
-#   문자/토큰 비율은 2026-07-28 실측 역산값의 하한(안전측): limit 2.27·maint 2.49·recipe 2.23
-_CHARS_PER_TOKEN = 2.2
-# 서버 설정과 맞춰야 하는 값 — .env 로 덮어쓸 수 있게 둔다(인프라 변경 시 코드 수정 불필요).
-_MAX_MODEL_LEN = int(os.environ.get("AGENT_LLM_MAX_MODEL_LEN", "8192"))
-_DEFAULT_OUTPUT_RESERVE = 2048   # max_output_tokens 미지정 시 가정하는 생성 여유
+# 계수는 params (헌법 6-4) — 재측정하면 바뀌는 값이라 코드 상수로 두지 않는다.
+#   D26 llm.chars_per_token       : 문자/토큰 비 (2026-07-28 실측 역산 하한)
+#   D11 llm.max_output_tokens     : 생성 여유 기본 — 호출측이 안 넘길 때만 쓴다.
+#                                   구 `_DEFAULT_OUTPUT_RESERVE = 2048` 을 대체(소스 이중화 제거).
+# import 시점 `require` 라 키가 없으면 즉시 명시적 에러 — 조용한 기본값 금지(6-1).
+from ..config import load_settings  # noqa: E402 — 순환 없음(config 는 llm 을 임포트하지 않는다)
+
+_PARAMS = load_settings()
+_CHARS_PER_TOKEN = float(_PARAMS.require("llm.chars_per_token"))
+_OUTPUT_RESERVE_DEFAULT = int(_PARAMS.require("llm.max_output_tokens"))
+del _PARAMS
+
+# 서버 `--max-model-len` 은 **인프라 값**이라 .env 가 정본이다(params 아님 — config.py 주석 규약).
+_MAX_MODEL_LEN_ENV = "AGENT_LLM_MAX_MODEL_LEN"
+_warned_max_model_len_unset = False
+
+
+def _max_model_len() -> Optional[int]:
+    """서버 max_model_len — .env 에서 읽는다. **폴백을 두지 않는다.**
+
+    🔴 구 코드는 미설정 시 `8192` 를 가정했다. 2026-07-29 실측에서 compose 가 이 변수를
+    안 넘긴 것을 아무도 모른 채 예산을 6144(=8192−2048)로 오인해, recipe 프롬프트(중위
+    6,439 토큰)가 **전건 초과**로 판정되고 재시도가 붙어 max 43.8초까지 부풀었다.
+    조용한 기본값이 그 사고를 만든 자리라 없앴다.
+
+    미설정이면 검사를 **건너뛰고 1회 경고**한다 — 어림 경고가 본 호출을 막을 이유는 없으므로
+    예외는 던지지 않는다(6-2). 대신 조용히 지나가지도 않게 한다.
+    확인: `curl -s $AGENT_LLM_BASE_URL/v1/models | jq '.data[0].max_model_len'`
+    """
+    global _warned_max_model_len_unset
+    raw = (os.environ.get(_MAX_MODEL_LEN_ENV) or "").strip()
+    if raw.isdigit() and int(raw) > 0:
+        return int(raw)
+    if not _warned_max_model_len_unset:
+        _warned_max_model_len_unset = True
+        logger.warning(
+            "%s 미설정(값=%r) — 프롬프트 예산 사전검사를 **건너뛴다**. vLLM 400 이 나도 원인이 "
+            "로그에 안 남으니 서버 실제값으로 설정할 것 (infra variables.tf vllm_max_model_len 과 동일값).",
+            _MAX_MODEL_LEN_ENV, raw,
+        )
+    return None
 
 
 def _warn_if_over_budget(
@@ -42,17 +78,20 @@ def _warn_if_over_budget(
     어림값이라 판정에 쓰지 않는다 — **원인 특정용 신호**다. 정확한 게이트는
     `scripts/measure_prompt_budget.py`(토크나이저 실측, exit 1)가 담당한다.
     """
+    max_model_len = _max_model_len()
+    if max_model_len is None:
+        return False                      # .env 미설정 — 검사 불가(경고는 _max_model_len 이 1회)
     chars = sum(len(m.get("content", "")) for m in messages)
-    est_tokens = int(chars / _CHARS_PER_TOKEN + 0.5)
-    reserve = max_output_tokens or _DEFAULT_OUTPUT_RESERVE
-    budget = _MAX_MODEL_LEN - reserve
+    est_tokens = int(chars / _CHARS_PER_TOKEN + 0.5)   # +0.5 = 반올림 관용구(매직 넘버 아님)
+    reserve = max_output_tokens or _OUTPUT_RESERVE_DEFAULT
+    budget = max_model_len - reserve
     if est_tokens <= budget:
         return False
     logger.warning(
         "프롬프트 예산 초과 추정 (%s): ~%d 토큰 > 예산 %d "
         "(max_model_len %d − 출력 %d). 400 Bad Request 가 예상된다 — "
         "max_model_len 상향 또는 재료 축소 필요.",
-        model_name, est_tokens, budget, _MAX_MODEL_LEN, reserve,
+        model_name, est_tokens, budget, max_model_len, reserve,
     )
     return True
 
