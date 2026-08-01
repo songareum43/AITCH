@@ -198,7 +198,7 @@ def approvals_decide(incident_id: str, body: dict = Body(...)) -> dict:
         if _gate["conn"] is not None:
             with _gate["conn"].cursor() as _c:
                 _c.execute("SELECT request_type FROM approval_records "
-                           "WHERE incident_id=%s AND status='PENDING' LIMIT 1", (incident_id,))
+                           "WHERE incident_id=%s AND status='PENDING' ORDER BY requested_at DESC, id DESC LIMIT 1", (incident_id,))
                 _row = _c.fetchone()
                 pending_found = _row is not None
                 rtype = _row[0] if _row else None

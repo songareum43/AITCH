@@ -51,7 +51,7 @@ A 가 우연히 잡히는 바람에 "가드가 있다"고 오인됐다. 실제�
 ## Consequences
 
 - **해결 결과**: 케이스 A·B 모두 409. 정상 경로(열린 PENDING + 재개 지점 존재)는 그대로 통과. 라우트가 그래프를 건드리기 전에 걸러 불필요한 체크포인터 왕복도 사라진다.
-- **회귀 방어**: `tests/test_ghost_success_guard.py` 신설. A절은 실 LangGraph + MemorySaver 로 `has_resume_point` 의미를 4상태(미접촉·대기·닫힘·조회실패)에서 고정하고, **"닫힌 thread 재개가 예외 없이 통과한다"는 버그의 전제 자체를 단언**한다 — LangGraph 가 이 동작을 바꾸면 이 테스트가 먼저 깨져 재검토 신호가 된다. B절은 라우트 가드를 fake conn 으로 검증(langgraph 불요).
+- **회귀 방어**: `tests/test_ghost_success_guard.py` 신설. A절은 실 LangGraph + MemorySaver 로 `has_resume_point` 의미를 4상태(미접촉·대기·닫힘·조회실패)에서 고정하고, **"닫힌 thread 재개가 예외 없이 통과한다"는 버그의 전제 자체를 단언**한다 — LangGraph 가 이 동작을 바꾸면 이 테스트가 먼저 깨져 재검토 신호가 된다. B절은 라우트 가드를 fake conn 으로 검증(langgraph 불요). **이 신호가 실제로 울리려면 CI 가 의존성을 갖고 있어야 한다** — `.github/workflows/tests.yml` 에 `fastapi`·`langgraph`·`psycopg2-binary` 를 함께 넣었다(안 넣으면 8건 중 7건이 조용히 skip 되어 가드가 이름만 남는다, 2026-08-02 C 리뷰).
 - **실사용 경로였다**: 추론이 아니다. S6 Disposition 화면이 5초 폴링으로 목록을 갱신하는데 사용자 선택(`sel`)이 남아, 이미 확정된 incident 에 승인을 다시 보내면 정확히 케이스 B 다 (PR #67 `selIncident` 지적과 같은 자리 — 그쪽은 `5cb693b` 로 별도 수정).
 - **트레이드오프**: 라우트가 매 결정마다 `get_state` 를 1회 더 호출한다. 체크포인터 조회 1회(수 ms)이고 승인은 사람이 누르는 저빈도 경로라 무시 가능.
 - **재발 방지**: CLAUDE.md 7장 한 줄 추가 — "예외가 안 났으니 성공"으로 간주하지 말 것.
