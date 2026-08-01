@@ -42,6 +42,13 @@ _HAS_PROPOSED = text(
     "WHERE incident_id = :iid AND status = 'PROPOSED' LIMIT 1"
 )
 
+# 온도 A 정책 — 이 incident에 temp_target correction이 이미 있는가(손잡이 필터, _HAS_PROPOSED와 별개)
+_TEMP_TUNED_THIS_INCIDENT = text(
+    "SELECT 1 FROM recipe_corrections "
+    "WHERE incident_id = :iid AND parameter_id = 'temp_target' "
+    "AND status IN ('PROPOSED', 'APPLIED', 'VERIFIED') LIMIT 1"
+)
+
 _NEXT_SEQ = text(
     """
     SELECT COALESCE(MAX(CAST(SUBSTRING(recipe_correction_id FROM '[0-9]+$') AS INTEGER)), 0) + 1
@@ -88,6 +95,23 @@ def resolve_applied_setpoints(conn, chamber_id: str, recipe_id: str | None,
 def _has_proposed(conn, incident_id: str) -> bool:
     """동일 incident에 이미 PROPOSED 행이 있는가."""
     return conn.execute(_HAS_PROPOSED, {"iid": incident_id}).scalar() is not None
+
+
+def resolve_temp_tuned_this_incident(conn, incident_id: str) -> bool:
+    """이 incident에 temp_target correction이 이미 있는가 (온도 A 정책, C ⓑ).
+
+    C가 `compute_tuning(temp_tuned_this_incident=…)`에 주입할 값을 B가 대신 조회한다
+    (`resolve_applied_setpoints`와 동일 패턴, recipe_corrections 도메인은 B 소유). 온도는
+    명목 앵커가 없어(setpoint 부재) 누적 상한을 못 재므로 **Incident당 1스텝 자동 + 반복은 사람**:
+      · 이 incident에 temp_target 이력 있음 → True → 엔진이 에스컬(사람 판단)
+      · 없음(첫 온도 알람 또는 새 incident) → False → 엔진이 1스텝 자동 제안
+    새 Incident는 incident_id가 달라 자동으로 False가 되어 리셋된다(A = Incident 단위).
+    `_has_proposed`(손잡이 무관·PROPOSED만)와 달리 `parameter_id='temp_target'`로 한정하고
+    APPLIED/VERIFIED까지 본다 — C4 등 타 손잡이 제안이 온도를 오탐 에스컬시키지 않도록.
+    """
+    return conn.execute(
+        _TEMP_TUNED_THIS_INCIDENT, {"iid": incident_id}
+    ).scalar() is not None
 
 
 def record_recipe_proposed(conn, proposal, incident_id: str, chamber_id: str,

@@ -66,12 +66,13 @@ class _FakeConn:
     """SQLAlchemy conn 미러 — 쿼리 SQL 부분문자열로 분기."""
 
     def __init__(self, *, has_proposed=False, next_seq=1, alert_row=None, integrity_fails=0,
-                 applied_rows=None):
+                 applied_rows=None, temp_tuned=False):
         self.has_proposed = has_proposed
         self.next_seq = next_seq
         self.alert_row = alert_row
         self.integrity_fails = integrity_fails
         self.applied_rows = applied_rows or []
+        self.temp_tuned = temp_tuned
         self.inserts: list[dict] = []
         self.committed = self.rolled_back = 0
 
@@ -81,6 +82,8 @@ class _FakeConn:
             return _FakeResult(rows=self.applied_rows)
         if "FROM spc_violations" in sql:
             return _FakeResult(row=self.alert_row)
+        if "parameter_id = 'temp_target'" in sql and "SELECT 1" in sql:
+            return _FakeResult(scalar=1 if self.temp_tuned else None)
         if "status = 'PROPOSED'" in sql and "SELECT 1" in sql:
             return _FakeResult(scalar=1 if self.has_proposed else None)
         if "COALESCE(MAX" in sql:
@@ -131,6 +134,19 @@ def test_resolve_applied_none_context_returns_empty(rc, st):
     """recipe_id/step None → 빈 dict(쿼리 안 함)."""
     conn = _FakeConn(applied_rows=[{"parameter_id": "C4", "value_after": 39.6}])
     assert rw.resolve_applied_setpoints(conn, "SIM_CH_1", rc, st) == {}
+
+
+# ── resolve_temp_tuned_this_incident (온도 A 정책, C ⓑ) ──────────────────
+def test_temp_tuned_true_when_temp_correction_exists():
+    """이 incident에 temp_target 이력 있음 → True(엔진이 반복 에스컬)."""
+    conn = _FakeConn(temp_tuned=True)
+    assert rw.resolve_temp_tuned_this_incident(conn, "INC-1") is True
+
+
+def test_temp_tuned_false_on_new_incident():
+    """이력 없음(첫 온도 알람 또는 새 incident) → False(엔진이 1스텝 제안 = A 리셋)."""
+    conn = _FakeConn(temp_tuned=False)
+    assert rw.resolve_temp_tuned_this_incident(conn, "INC-2") is False
 
 
 # ── record 선검사 (적재 skip) ───────────────────────────────────────────
