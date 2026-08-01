@@ -199,6 +199,7 @@ def approvals_decide(incident_id: str, body: dict = Body(...)) -> dict:
                            "WHERE incident_id=%s AND status='PENDING' LIMIT 1", (incident_id,))
                 _row = _c.fetchone()
                 rtype = _row[0] if _row else None
+            _gate["conn"].commit()                    # WP-B5 — read-only tx 종료 (idle-in-transaction 방지, 타 엔드포인트와 일관)
     except Exception:                                 # noqa: BLE001 — 조회 실패 시 본편 경로
         try:
             _gate["conn"].rollback()
