@@ -104,6 +104,22 @@ def load_watch_params(params_path=None) -> dict:
         except (TypeError, ValueError):
             log.warning("ct2_watch_%s 값 %r 수치 아님 → 기본값 %s", key, p[key], WATCH_DEFAULTS[key])
             p[key] = float(WATCH_DEFAULTS[key])
+    # ★표본 하한 캡 — 0 이 들어오면 감시가 **조용히 죽는다** (헌법 7장 "분모가 되는
+    #   baseline·임계를 검증 없이 사용"). `cross_silence_min_events: 0` 이면 SPC 발화
+    #   0건일 때 표본 부족 가드(`n_spc < min_events`)를 지나쳐 `silent / n_spc` 가
+    #   ZeroDivisionError 를 내고, 판정이 아니라 실행 오류(exit 1)로 끝난다 — 사람은
+    #   감시가 도는 줄 안다. `min_wafers`·`window_wafers` 0 도 같은 계열(창 충전 유예가
+    #   사라져 빈 창에서 오발화 / LIMIT 0 조회).
+    for key in ("cross_silence_min_events", "min_wafers", "window_wafers"):
+        if p[key] < 1:
+            log.warning("★감시 무력화 감지 — ct2_watch_%s=%s < 1 → 1 로 캡. "
+                        "임계 완화는 PM 승인 사항 (헌법 3-3 ③ ⓑ 준용).", key, p[key])
+            p[key] = 1.0
+    if p["cross_silence_max"] <= 0:                          # 0 이하면 rate>=0 이 항상 참 = 상시 발화
+        log.warning("★감시 오발화 위험 — ct2_watch_cross_silence_max=%s ≤ 0 이면 "
+                    "SPC 발화가 있는 모든 창에서 미탐으로 판정된다. 기본값 %s 로 되돌린다.",
+                    p["cross_silence_max"], WATCH_DEFAULTS["cross_silence_max"])
+        p["cross_silence_max"] = float(WATCH_DEFAULTS["cross_silence_max"])
     return p
 
 
@@ -120,7 +136,9 @@ def cross_silence(ae_scores, spc_flags, qual: float, params: dict) -> tuple[bool
     if len(ae) != len(spc):
         raise ValueError(f"ae_scores({len(ae)})·spc_flags({len(spc)}) 길이 불일치")
     n_spc = int(spc.sum())
-    if n_spc < params["cross_silence_min_events"]:
+    # `n_spc == 0` 을 **명시 조건으로** 둔다 — 호출자가 캡을 거치지 않고 params 를 직접
+    # 넘기는 경로(테스트·타 모듈)에서도 0 분모가 성립하지 않게 하는 2층 방어.
+    if n_spc == 0 or n_spc < params["cross_silence_min_events"]:
         return False, {"n_spc": n_spc, "silent_rate": None,
                        "note": "SPC 위반 표본 부족 — 판정 유예"}
     silent = int((spc & (ae < qual)).sum())

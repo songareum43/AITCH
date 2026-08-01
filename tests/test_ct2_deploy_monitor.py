@@ -309,5 +309,42 @@ def test_rollback_request_type_fits_column():
     assert len("ROLLED_BACK") <= 16                  # ct_decisions.retrain_status
 
 
+# ── PM 리뷰 대응 — 0 분모 방어 (헌법 7장 "임계를 검증 없이 사용") ───────────────
+def test_watch_params_caps_zero_sample_floors(tmp_path, caplog):
+    """★표본 하한 0 은 감시를 **조용히 죽인다** — 로드 시점 캡 + 경고.
+
+    `cross_silence_min_events: 0` 이면 SPC 발화 0건일 때 표본 부족 가드를 지나쳐
+    `silent / n_spc` 가 ZeroDivisionError 를 내고, 판정이 아니라 실행 오류(exit 1)로
+    끝난다 — 사람은 감시가 도는 줄 안다.
+    """
+    y = tmp_path / "params.yaml"
+    y.write_text("ct:\n  ct2_watch_cross_silence_min_events: 0\n"
+                 "  ct2_watch_min_wafers: 0\n  ct2_watch_window_wafers: 0\n",
+                 encoding="utf-8")
+    with caplog.at_level("WARNING"):
+        p = M.load_watch_params(y)
+    assert p["cross_silence_min_events"] == 1.0
+    assert p["min_wafers"] == 1.0 and p["window_wafers"] == 1.0
+    assert sum("감시 무력화" in r.message for r in caplog.records) == 3
+
+
+def test_watch_params_rejects_nonpositive_silence_max(tmp_path, caplog):
+    """`cross_silence_max ≤ 0` 이면 SPC 발화가 있는 모든 창이 미탐 판정 — 기본값 복귀."""
+    y = tmp_path / "params.yaml"
+    y.write_text("ct:\n  ct2_watch_cross_silence_max: 0\n", encoding="utf-8")
+    with caplog.at_level("WARNING"):
+        p = M.load_watch_params(y)
+    assert p["cross_silence_max"] == float(M.WATCH_DEFAULTS["cross_silence_max"])
+    assert any("오발화 위험" in r.message for r in caplog.records)
+
+
+def test_cross_silence_no_zero_division_when_min_events_zero():
+    """캡을 우회해 params 를 직접 넘겨도 0 분모가 성립하지 않는다 (2층 방어)."""
+    raw = dict(M.WATCH_DEFAULTS)
+    raw["cross_silence_min_events"] = 0
+    fired, detail = M.cross_silence([0.01] * 50, [False] * 50, QUAL, raw)
+    assert fired is False and detail["n_spc"] == 0 and detail["silent_rate"] is None
+
+
 if __name__ == "__main__":                           # pragma: no cover
     sys.exit(pytest.main([__file__, "-q"]))
