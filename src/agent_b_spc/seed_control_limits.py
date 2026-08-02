@@ -241,8 +241,15 @@ def seed(engine: Engine, rows: list[dict]) -> int:
 
 
 def _seeded_count(conn: Connection) -> int:
-    """control_limits 적재 행수 — 재기동 시 재시딩 여부 판정(G4, §1-⑤)."""
-    return int(conn.execute(text("SELECT count(*) FROM control_limits")).scalar() or 0)
+    """control_limits **활성** 행수 — 재기동 시 재시딩 여부 판정(G4, §1-⑤).
+
+    `is_active` 한정이 핵심: 전체 행수로 판정하면 **비활성 이력만 남은 DB**(승인으로 구버전이
+    전부 은퇴한 경우)에서 count>0 → 시딩 skip → 활성 관리선 0 → G5(`_require_whitelist`)가
+    fail-fast로 컨슈머를 죽이는 조합이 생긴다(PM #88 리뷰 ③). 활성만 세면 이 함정이 닫힌다.
+    """
+    return int(
+        conn.execute(text("SELECT count(*) FROM control_limits WHERE is_active")).scalar() or 0
+    )
 
 
 def _log_summary(rows: list[dict]) -> None:

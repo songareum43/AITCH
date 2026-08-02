@@ -224,3 +224,23 @@ def test_seeded_count_reads_scalar():
             return _R()
 
     assert sc._seeded_count(_C()) == 7
+
+
+def test_seeded_count_filters_active_only():
+    """활성 행만 센다 (PM #88 ③) — 비활성 이력만 남은 DB에서 skip+G5 사망 방지.
+
+    쿼리에 `is_active` 필터가 실려야 한다. 전체 count면 비활성 이력이 skip을 유발한다.
+    """
+    seen_sql = {}
+
+    class _R:
+        def scalar(self):
+            return 0
+
+    class _C:
+        def execute(self, stmt, *a, **k):
+            seen_sql["sql"] = str(stmt)
+            return _R()
+
+    sc._seeded_count(_C())
+    assert "is_active" in seen_sql["sql"]
