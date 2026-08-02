@@ -126,8 +126,8 @@ SCHEMA_EXAMPLE = """{
 _STUB_DELTA_SIGMA = 0.3  # A2 상한(0.5σ) 이내 대역. B4-3 확정 시 실 재산정값으로 대체.
 
 
-def _stub_recalc_api(alert: AlertModel) -> dict[str, Any] | None:
-    """[잠정] B4-3 재산정 API 대역 — 대표 위반 센서의 rolling mean ± 3σ 재산정안을 만든다.
+def _stub_recalc_api(alert: AlertModel, settings: Settings) -> dict[str, Any] | None:
+    """[잠정] B4-3 재산정 API 대역 — 대표 위반 센서의 rolling mean ± kσ 재산정안을 만든다.
 
     ⚠️ **계약 상태: C 단독 초안 — B 미대조.** 반환 dict 의 필드는 프롬프트 §2 [입력] recalc
     명세(method·center/ucl/lcl before·after·delta_pct·shadow_eval)를 따른 것이나, B4-3 의
@@ -141,9 +141,12 @@ def _stub_recalc_api(alert: AlertModel) -> dict[str, Any] | None:
     v = primary_violation(alert)  # B9 마커 배제 후 대표 위반 (B 는 재산정 대상 그룹으로 선정)
     if v is None:
         return None  # 위반 0건 또는 crazy-only alert → 규칙6(recalc null → 창작 금지)
+    # 관리선 폭의 σ 배수는 params A1 이 정본이다 — 리터럴 3·6 을 박으면 A1 을 바꿔도 안 따라온다.
+    # 밴드가 center ± kσ 이므로 폭 = 2k·σ → σ = (ucl − lcl) / (2k). (round 자리수 4 는 표시용)
+    k_sigma = float(settings.require("limit_engine.control_limit_k_sigma"))
     ucl, lcl = v.control_limit_upper, v.control_limit_lower
     center_before = (ucl + lcl) / 2.0
-    sigma = (ucl - lcl) / 6.0  # ±3σ 밴드에서 역산 (KEEP* 분위수 그룹의 robust σ 와 같은 방식)
+    sigma = (ucl - lcl) / (2 * k_sigma)  # ±kσ 밴드 역산 (KEEP* 분위수 그룹의 robust σ 와 같은 방식)
     center_after = round(center_before + _STUB_DELTA_SIGMA * sigma, 4)
     return {
         "method": "sigma",  # KEEP* 그룹이면 quantile — B4-3 이 판정(1-1 예외2). 스텁은 sigma 고정.
@@ -151,8 +154,8 @@ def _stub_recalc_api(alert: AlertModel) -> dict[str, Any] | None:
         "sensor_window": v.window,
         "center_before": center_before,
         "center_after": center_after,
-        "ucl_after": round(center_after + 3 * sigma, 4),
-        "lcl_after": round(center_after - 3 * sigma, 4),
+        "ucl_after": round(center_after + k_sigma * sigma, 4),
+        "lcl_after": round(center_after - k_sigma * sigma, 4),
         # B RecalcProposal 은 % 를 산출하지 않는다 → null 유지(창작 금지). σ 가 이동량 정본.
         "delta_pct": None,
         "delta_sigma": _STUB_DELTA_SIGMA,  # 상한 가드의 정답지 (config A2 와 같은 σ 단위)
@@ -177,7 +180,7 @@ def fetch_recalc(alert: AlertModel, settings: Settings) -> dict[str, Any] | None
         logger.warning(
             "API_MODE=real 이지만 B4-3 재산정 API 미연결(응답 모양 미대조) — 스텁으로 진행"
         )
-    return _stub_recalc_api(alert)
+    return _stub_recalc_api(alert, settings)
 
 
 def build_case_query(alert: AlertModel) -> str:

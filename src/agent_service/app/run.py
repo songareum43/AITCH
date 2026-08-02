@@ -21,7 +21,7 @@ import logging
 import signal
 
 from .config import Settings, SourceMode, load_settings
-from .pipeline import handle_alert, handle_alert_with_brief
+from .pipeline import handle_alert, handle_alert_with_brief, kb_empty_counts
 from .report_writer import save_brief
 from .source import iter_replay_alerts
 
@@ -150,7 +150,11 @@ async def run_kafka(settings: Settings) -> dict[str, int]:
     #   grouped  : 그루퍼가 Incident 로 받음 · failed : 처리 중 예외
     consumed = skipped = grouped = briefs = failed = dedup = 0
     try:
-        for alert, record in iter_kafka_alerts(consumer, should_stop=lambda: stop["flag"]):
+        # poll 대기는 params D25 — 짧으면 CPU 회전, 길면 SIGTERM 반응이 그만큼 늦다(6-2).
+        poll_ms = int(settings.require("agent.kafka_poll_timeout_ms"))
+        for alert, record in iter_kafka_alerts(
+            consumer, poll_timeout_ms=poll_ms, should_stop=lambda: stop["flag"]
+        ):
             if alert is None:
                 skipped += 1          # 손상 메시지 — 이미 source 에서 로그됨(6-2)
             else:
@@ -213,6 +217,26 @@ async def run_kafka(settings: Settings) -> dict[str, int]:
             "⚠️ 처리 실패 %d 건 — 해당 incident 는 Brief 가 없다. "
             "POST /incidents/{id}/analyze 로 재분석 필요.", failed,
         )
+    # 재료 0장은 **실패가 아니다** — Brief 는 정상 생성되고 화면에도 뜬다. 그래서 위 failed
+    # 카운터로는 안 잡히고, 로그를 안 보면 "근거 3층이 빈 Brief"가 조용히 나간다 (W16).
+    # 대표 원인: Qdrant 미기동 · KB 미적재 · 임베딩(torch) 차단(TSR-0001 — 파이프 자식 실행).
+    kb_empty = kb_empty_counts()
+    if kb_empty:
+        # summary 값은 int 로 통일한다(소비처가 카운터로 읽음) — 컬렉션별 내역은 로그에.
+        summary["kb_empty"] = sum(kb_empty.values())
+        logger.warning(
+            "⚠️ 재료 0장 %d건 (컬렉션별 %s) — 리포트는 나왔지만 그 재료가 비었다. "
+            "Qdrant 기동·KB 적재·임베딩 로드를 확인할 것.",
+            sum(kb_empty.values()), kb_empty,
+        )
+        # knob_map 이 비면 recipe 손잡이 가드가 **비활성**된다(오탐 방지 설계). 근거가 얕아지는
+        # 것과 달리 **검사가 꺼지는** 것이라 따로 눈에 띄게 남긴다.
+        if kb_empty.get("knob_map"):
+            logger.warning(
+                "⚠️ knob_map 재료 0장 %d건 — `enforce_knob_guard` 가 그 동안 **비활성**이었다"
+                "(허용 손잡이 화이트리스트 검사 없음). Qdrant tuning_axis 카드 적재를 확인할 것.",
+                kb_empty["knob_map"],
+            )
     return summary
 
 

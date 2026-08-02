@@ -73,7 +73,7 @@
 
 | # | 파라미터 | 초기값 | 상태 | 근거 / 결정 포인트 |
 |---|---------|-------|------|------|
-| D1 | RAG Top-K | **5** (필터 후) | ✅ | Evidence Card 3장 내외 목표 |
+| D1 | RAG Top-K | 🔄 **3 현행화 (2026-07-30, C)** — 구 **5** (필터 후) | ✅ | 구 값의 근거는 *"Evidence Card 3장 내외 목표"* 로 **5를 검색해 3장을 선별**하는 구조였다. 그 선별이 D2 `similarity_min` 필터인데 **코드 미사용**이다 — D7 에서 임베딩을 bge-m3 **hybrid** 로 확정하며 융합이 RRF(rank fusion)가 되어 융합 점수가 cosine 이 아니고, RRF 최댓값이 `2/(k+1)` 이라 **어떤 k 에서도 0.7 을 못 넘는다**(걸면 근거가 전멸). 전제가 사라져 "5 검색 → 3 선별"이 성립하지 않으므로 실동작(3)에 맞춰 현행화했다. 3 인 실질 이유는 **프롬프트 예산** — 가변분(cases·kb_hits·logs) 한도 ≈3,600 토큰이고 이 키가 손잡이다. recipe 는 여유가 거의 0이라 늘리면 400 이 재발한다(사고 3건). Brief 근거도 계약 §6 상 3층 고정. **필터 복원 + top_k 5 실험은 D18 재검토 항목**(예산 실측 동반) |
 | D2 | similarity 최소 컷 | **0.7** | ✅ | M6 지표와 정렬 (D18 확정 후 "코사인 0.7"로 명시) |
 | D3 | JSON 파싱 재시도 | **2회** | ✅ | 헌법 6-3 고정 — D13 guided decoding 병용 시 최후 안전망 |
 | D4 | slow-path 목표 지연 | **< 30초** | ✅ | 비동기 — 시연 체감 기준. fast/slow **분기 기준 = D4-보조 cutoff 31 ✅확정 (2026-07-07, 분기 비활성)** |
@@ -82,6 +82,18 @@
 | D7 | 임베딩 모델 | **기본 BAAI/bge-m3 (dense+sparse 하이브리드)** · 임베딩 전용 대안 = **Qwen3-Embedding** (정확 표기) | 🔄 | "Qwen 계열"은 생성 LLM(Qwen-Instruct)과 혼동 — 임베딩/생성(D9) 분리. 한국어 후보 **KORPatent-BGE**(bge-m3 기반, 특허 특화)는 KB 청크 hit@k 실측 비교 후 채택 결정 (특허 도메인 ↔ 공정 로그 어긋날 수 있음). 기한: cases_v1 시딩 착수 전 (Qdrant 재생성 방지, 헌법 4-2). PDF/PPT 페이지 청킹 + Vision LLM 유지. ⚠️ 기획서 v4.5 "Qwen 계열(bge-m3 대체)" 문구와 상이 — 문서 동기화(헌법 4-3) 필요 |
 | D8 | KB 시딩 목표 | **KB 전체 합산 ≈ 10,000 청크** — Historical Case 단독 아님. *(2026-07-07 KB 5타입 체계 채택 — 집계는 벡터 3컬렉션 기준인지 이력 포함인지 C가 확정)* | 🔄 | 멘토의 "1만" = KB 전체 청크 수 해석 (C v2). 결정 포인트: 타입 간 **배분 비율 합의**. near-duplicate 대량 생성 금지(D2·D5 환각 가드 무력화 방지), provenance 라벨(pm_anchored / domain_case / simulator) 유지 |
 | D23 🆕 | wafer 예측 조회 챔버 스캔 상한 | **500 행** | 🆕 | `suspect_window.member_wafers`(B 발행) 부재 시 `wafer_predictions` 를 챔버 최근 N행만 훑는 상한 (`db.fetch_predictions` — wafer별 처분 판정 입력). 눈금은 A4 `rolling_window_n`(500)에서 따왔으나 **별개 키**다: A4 는 재산정 표본 폭, 이쪽은 소급 조회 범위이며 A4 주석에 *"E2 확정 후 재점검"* 이 걸려 있어 재사용하면 B 의 표본 폭 튜닝이 C 의 조회 범위를 조용히 바꾼다 (같은 값·다른 목적을 분리한 A9 `recalc_interval_wafers` 선례). 무한 스캔 시 오래된 레짐 수치가 판정에 섞인다. *(코드 상수 → params 이관: PM 권고 2026-07-30 · PR #65)* |
+
+### D24~D26 — 코드 상수 → config 이관 *(🆕 2026-07-30 · 헌법 6-1·6-4 정합 스윕. PM 권고(PR #65 D23)의 연장)*
+
+> 스캔 방식: `src/agent_service/app` 전 파일 AST 로 숫자 리터럴 전수(24건) 추출 → 튜닝 대상만 이관.
+> **이관하지 않은 것**은 코드에 사유를 한 줄씩 남겼다 — 계약 고정값(근거 3층·evidence 2~4장·score 0~100),
+> 단위·포맷(%→비율 100.0 · round 자리수 · 반올림 +0.5), 경로 깊이, 스텁 도장(`_STUB_*`, B 실물 오면 소멸).
+
+| # | 파라미터 | 초기값 | 상태 | 근거 / 결정 포인트 |
+|---|---------|-------|------|------|
+| D24 | Postgres 연결 타임아웃 | **3초** | 🆕 | `db.CONNECT_TIMEOUT_SEC`. **무중단의 핵심** — 미기동 시 OS 기본(수십초~분)까지 파이프라인이 멈춘다. "빈 결과로 진행"이 의미를 가지려면 빨리 포기해야 하고, D4(30초) 예산 안에서 근거 조회가 전체를 잡아먹지 않아야 한다. DSN 자체는 인프라 값이라 `.env`, 이 값은 **예산**이라 params |
+| D25 | Kafka poll 대기 | **1,000ms** | 🆕 | `source.iter_kafka_alerts`. 짧으면 CPU 회전, 길면 graceful shutdown(SIGTERM) 반응이 그만큼 늦다 — 헌법 6-2 트레이드. 기본값을 없애고 호출측(run.py)이 주입 |
+| D26 | 프롬프트 예산 문자/토큰 비 | **2.2** | 🆕 | `llm.client._CHARS_PER_TOKEN`. 런타임에 토크나이저를 올릴 수 없어 문자수로 근사한다. 2026-07-28 실측 역산의 **하한**(안전측): limit 2.27·maint 2.49·recipe 2.23. 재측정하면 바뀌는 값. ⚠️ 경고용 어림이고 정밀 게이트는 `scripts/measure_prompt_budget.py`(토크나이저 실측·exit 1). **`max_model_len` 은 서버 설정이라 params 아님 — `.env AGENT_LLM_MAX_MODEL_LEN`**(구 코드의 `8192` 폴백은 2026-07-29 사고 원인이라 제거, 미설정 시 검사 skip + 경고) |
 
 ### D9~D14 — 생성 LLM 모델·추론/서빙 *(D9 ✅확정 qwen3:30b-a3b 2026-07-10 / D10·D12·D13 확정 / D11·D14 출발값)*
 
@@ -156,5 +168,10 @@
 | D9·D20·D21 | ✅ **확정 (C 재대결 2026-07-10)** | D9=qwen3:30b-a3b / D20=g5.xlarge 단일 / D21=벤치 Ollama·운영 vLLM 전환 검증만 잔여(C4-3) |
 | D9~D22 | ✅ **확정 (D 섹션 회의, 2026-07-07)** — C 제안 초기값 채택 | D7·D8만 C 위임(실측 후). D10~D12·D14·D17~D19·D22는 출발값 — 시뮬 후 조정 원칙 유지 |
 | D4-보조 (fast/slow 분기 X값) | ✅ **운영 방침 확정 (PM)** — 출발값 31(분기 비활성) | W6 storm 테스트에서 지연 초과 시 B·C가 score 분포로 재산정 |
+| **CT² 인터페이스·자동 배포 (2026-07-30 PM)** | ✅ **등재 (PM 권한 — 헌법 3-3 ③)** — `ct2_auto_promote:false`·`ct2_cmd_cwd`·`ct2_retrain_cmd`·`ct2_validate_cmd` (구 `ct2_auto_deploy` 대체·제거) | 선두 `python`은 `sys.executable` 치환, `{data}/{out}/{bundle}` 치환자. `auto_promote:true`는 헌법 3-3 ③ 개통 조건 5종 충족 전 금지 |
+| **CT² 게이트 임계 11종 (2026-07-30)** | 🔧 **등재 — 전부 「출발값」** (확정 아님) | `ct2_gate_*` (l5_max 0.02·recon_rmse_max 1.0·calib_mean 0.05±0.02·val_p95_max 0.2·min_val_wafers 100·min_gate_wafers 100·anchor_gap_min_ratio 0.01·probe_sigma 4.0·probe_min_detect 0.90·probe_sigma_grid). 근거 = REPORT_05 역산. 단일 소스 = `validate_bundle.DEFAULTS`(헌법 3-3 ③ ⓑ 위임). **삭제·완화는 PM 승인**. WP-D 스윕 재산정 |
+| **CT² 배포 후 감시 8종 (2026-07-30 WP-C)** | 🔧 **등재 — 「출발값」** (실증 전 스위치 false) | `ct2_watch_*` (enabled·window_wafers 200·min_wafers 100·cross_silence_min_events 10·cross_silence_max 0.5·p95_drop_ratio 0.3·p95_floor 0.02·auto_rollback). 단일 소스 = `ct2_deploy_monitor.WATCH_DEFAULTS`(헌법 3-3 ③ ⓔ). 시뮬 Scorecard 미탐 0건 실증 후 스위치 on |
 
 **후속 조치**: 합의 즉시 `config/params.yaml` 생성 (PM) → 각 모듈은 하드코딩 없이 이 파일만 참조.
+
+**16차 잔여 등재 대기** *(2026-07-30)*: Kafka retention 정책 키(되감기 D9 전제) · `ct2_backfill_hours` 실측 조정값(현 24 근사) · `ct2_gate_*`·`ct2_watch_*` WP-D 스윕 확정값.

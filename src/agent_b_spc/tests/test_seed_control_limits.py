@@ -163,6 +163,21 @@ def test_guard_b_join_mismatch_raises(limits_df, whitelist_df, offsets):
         sc.build_seed_rows(limits_df, mismatched_wl, offsets)
 
 
+def test_seed_empty_rows_raises_before_db_touch():
+    """rows가 비면 DB를 건드리기 전에 RuntimeError.
+
+    빈 rows로 진행하면 DELETE(initial/v1)만 커밋되고 INSERT는 0건이라 기존 initial 행이
+    조용히 소실된다. 가드는 engine.begin() 이전에 fail-fast 해야 하므로, begin()이 호출되면
+    터지는 가짜 엔진으로 'DB 미접촉 + RuntimeError'를 동시에 검증한다.
+    """
+    class _ExplodingEngine:
+        def begin(self):
+            raise AssertionError("가드 실패 — 빈 rows인데 DB 트랜잭션이 열렸다")
+
+    with pytest.raises(RuntimeError, match="0건"):
+        sc.seed(_ExplodingEngine(), [])
+
+
 def test_load_offsets_reads_offsets_key(tmp_path):
     import json
     p = tmp_path / "chamber_offsets.json"

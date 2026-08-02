@@ -186,10 +186,19 @@ def assert_no_conflicting_active(conn: Connection) -> None:
 def seed(engine: Engine, rows: list[dict]) -> int:
     """`rows`(build_seed_rows 결과)를 하나의 트랜잭션으로 control_limits에 delete-then-insert한다.
 
-    순서: 가드(assert_no_conflicting_active) → DELETE(trigger_type+limit_version 기준) →
-    bulk INSERT(DDL_COLUMNS). 삭제 기준이 그룹키가 아니라 trigger_type+version이므로,
+    순서: 빈 rows 가드 → 가드(assert_no_conflicting_active) → DELETE(trigger_type+limit_version
+    기준) → bulk INSERT(DDL_COLUMNS). 삭제 기준이 그룹키가 아니라 trigger_type+version이므로,
     재생성으로 사라진 그룹의 옛 행도 통째로 제거·재구성된다. 반환값 = 적재 행 수(len(rows)).
     """
+    # 가드 ⓐ: rows가 비면 DELETE만 커밋되어 기존 initial 행이 조용히 소실된다(INSERT 0건은
+    # 무연산). csv-dir/offsets 경로 오지정·화이트리스트 필터 공집합 등으로 rows가 빌 수 있으므로
+    # DB를 건드리기 전에 fail-fast 한다 (헌법 7장 — 조용한 기능 정지 방지).
+    if not rows:
+        raise RuntimeError(
+            "시딩할 rows가 0건입니다 — 진행하면 DELETE만 커밋되어 기존 initial 행이 소실됩니다. "
+            "--csv-dir/--offsets 경로와 화이트리스트(KEEP/KEEP*) 필터 결과를 확인하세요."
+        )
+
     columns_clause = ", ".join(DDL_COLUMNS)
     params_clause = ", ".join(f":{col}" for col in DDL_COLUMNS)
     insert_sql = text(

@@ -35,7 +35,7 @@ except ImportError:  # python-dotenv 미설치 환경도 허용
 
 # --- 경로 (repo 루트 기준) -----------------------------------------------------
 # 이 파일: src/agent_service/app/config.py → parents[3] = repo 루트
-REPO_ROOT = Path(__file__).resolve().parents[3]
+REPO_ROOT = Path(__file__).resolve().parents[3]   # 3 = 디렉토리 깊이(app→agent_service→src→repo). 튜닝값이 아니라 파일 위치라 params 대상 아님
 SERVICE_ROOT = Path(__file__).resolve().parents[1]  # src/agent_service
 
 PARAMS_PATH = REPO_ROOT / "config" / "params.yaml"

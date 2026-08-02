@@ -1,6 +1,6 @@
 # 능동형 제조 AI 플랫폼 v4 — 시스템 간 데이터 통신 규약 (API & Event Contract)
 
-**버전**: v4.5 (Recipe R2R 부활 + Model R2R + Cycle 기반 CT — 2026-07-06 개정) / **v4.6 초안 (2026-07-10 확장)**: ① `fdc.actual`(실측 C65 지연 피드백) 신설 ② `QualVerdictConfirmed` 이벤트(§8-B — 레짐 스위치 단일 소스) ③ CorrectionApplied recipe형 예시(§6) ④ §0 C54·C56 Window 정정 — **소비자 A·B 리뷰 대기 (7/15, 헌법 2-2)** + §0은 C 확인 1건 / **v4.6-b (2026-07-22)**: ⑤ **§8-C `ChamberRequalified` 스키마 신설** + §0 B 구독 필터 갱신 + §8-B quals 복구 갭 각주 (B6-3-c 요청 — 소비자 = 요청자 B라 리뷰 충족) / **v4.6-c (2026-07-28)**: ⑥ **§8-B-1 `pm_log.json` 기입 계약 신설** (B6-3-f — 작성자 = B 1곳·A 읽기 전용, 스키마·naive UTC 시간축·멱등 키). **소비자 A 리뷰 승인 필요**(헌법 2-2) + PM 승인(docs/ 소유권)
+**버전**: v4.5 (Recipe R2R 부활 + Model R2R + Cycle 기반 CT — 2026-07-06 개정) / **v4.6 초안 (2026-07-10 확장)**: ① `fdc.actual`(실측 C65 지연 피드백) 신설 ② `QualVerdictConfirmed` 이벤트(§8-B — 레짐 스위치 단일 소스) ③ CorrectionApplied recipe형 예시(§6) ④ §0 C54·C56 Window 정정 — **소비자 A·B 리뷰 대기 (7/15, 헌법 2-2)** + §0은 C 확인 1건 / **v4.6-b (2026-07-22)**: ⑤ **§8-C `ChamberRequalified` 스키마 신설** + §0 B 구독 필터 갱신 + §8-B quals 복구 갭 각주 (B6-3-c 요청 — 소비자 = 요청자 B라 리뷰 충족) / **v4.6-c (2026-07-28)**: ⑥ **§8-B-1 `pm_log.json` 기입 계약 신설** (B6-3-f — 작성자 = B 1곳·A 읽기 전용, 스키마·naive UTC 시간축·멱등 키). **소비자 A 리뷰 승인 필요**(헌법 2-2) + PM 승인(docs/ 소유권) / **v4.6-d (2026-07-30)**: ⑦ **§8-E 배포 자동화 개정** — 자동 검증 게이트를 문지기로, `ct2_auto_promote` 2모드 · `retrain_status` 값 목록 · 게이트 리포트/exit code 규약 명문화 (헌법 3-3 ③·1-1 예외 3 연동). 소비자 = A consumer·게이트웨이 — promote 신호 채널·resume 규약 **무변경**이라 하위 호환 / ⑧ **§8-E 배포 후 감시·자동 롤백 (WP-C)** — 롤백 promote 신호(`promote_*-rollback.json`) + 신규 `request_type='ct2_rollback'` 감사 행. promote 채널 재사용이라 consumer 무변경
 **목적**: 팀원 A, B, C가 서로의 코드 완성을 기다리지 않고, 이 문서의 JSON 포맷만 믿고 즉시 병렬 개발을 시작할 수 있도록 한다.
 **v4.2 → v4.4 주요 변경**: ① `fdc.r2r` → **`fdc.correction`** (Recipe 보정 폐기 → 실력치 재설정), ② `fdc.raw`에 **`is_qual`** 필드 추가, ③ prediction에 **`spc_flags`** 독립 채널 추가, ④ **`incident_id`** 도입 (승인은 Incident당 1건), ⑤ 컬럼 의미를 데이터 사전 v3 기준으로 정정 (C11=Vdc 등), ⑥ chamber_id는 **시뮬레이터가 부여하는 가상 챔버**(SIM_CH_1~4 — *2026-07-20 6→4 정정, 장비 1대=4PM 멘토 확정·시뮬 스펙 v1.3*).
 **v4.4 → v4.5 변경**: ⑦ `fdc.correction`에 **`correction_type`**(limit/recipe) 추가 — recipe면 **시뮬레이터가 구독해 setpoint 반영**, ⑧ Agent 리포트 옵션 3종(Recipe/실력치/정비) + Supervisor 4지선다, ⑨ CT① 트리거 = ~~PM Cycle 종료~~ **일간 슬라이딩·창 365일 (2026-07-22 재확정, 멘토 7/21 — CT① 캐던스는 계약 필드가 아닌 A 내부 동작)**, Model R2R(bias)은 ct_type='ct0_bias'로 기록, ⑩ C33 = **RF time**(리셋=PM).
@@ -477,13 +477,25 @@ S7 판정(조용/요란)이 엔지니어 승인으로 확정되는 순간, 승�
 - **`settle_converged` 경고 규약** (#53 연동): 패키지 대표값 = 행들의 AND. **`false`(상한 폴백 — 미수렴)면 승인 화면(S7)에 경고 배지 필수** — "정착 미수렴 상태의 재수립 제안, 승인 검토 주의" (B 로그와 동일 문구 계열). `null`=비-재수립 경로(해당 없음).
 - **승인 후**: resume이 firm corrections를 `fdc.correction`으로 그룹별 발행 → 전부 완료 후 **`ChamberRequalified` 1회**(§8-C) → B가 firm apply + verify 경계 + Y-임계 write. 거부 시 PROPOSED 유지(재검토) 또는 폐기 = 엔지니어 선택 (reject 규약 준용).
 
-### 8-E. CT²(AE) 배포 승인 — 모델 게이트 규약 *(2026-07-29 신설 — 헌법 3-3② 개정·1-4 파생 thread. 설계 정본 = `docs/CT2_배선_설계_v1.md`)*
+### 8-E. CT²(AE) 배포 — 모델 게이트 규약 *(2026-07-29 신설 / **2026-07-30 배포 자동화 개정** — 헌법 3-3 ③·1-1 예외 3. 설계 정본 = `docs/CT2_배선_설계_v2.md`)*
 
-- **분류**: Incident 알람 승인이 아니라 **모델 게이트 승인** — 종결(R9 완료)된 Incident의 후속. `approval_records`에 `request_type='ct2_deploy'` 적재 (incident_id 참조 = 감사 연결, 헌법 1-1).
-- **thread**: LangGraph `thread_id = <incident_id>-CT2` (파생 — 본편 thread 무접촉·재invoke 불요, C 확인 2026-07-29). 그래프 = `src/orchestrator/ct2_deploy_approval.build_ct2_graph` (gate→promote/reject **2지선다, modify 불허**).
+- **분류**: Incident 알람 승인이 아니라 **모델 게이트** — 종결(R9 완료)된 Incident의 후속. 경로가 자동이든 수동이든 `approval_records`에 `request_type='ct2_deploy'` 적재 (incident_id 참조 = 감사 연결, 헌법 1-1).
+- **문지기 = 자동 검증 게이트** *(7/30 개정)*: `ae_pipeline/validate_bundle.py` 전 항목 PASS가 배포의 선행 조건이다. 항목·임계의 단일 소스 = 해당 모듈 + `params.yaml` `ct.ct2_gate_*` (계약 문서는 수치를 규정하지 않는다). FAIL = challenger 보존·미배포 + `ct_decisions(BLOCKED)` + 에스컬레이션, **재요청 발의는 사람**.
+- **PASS 시 2모드** — `ct.ct2_auto_promote`:
+  - `true` (**자동 promote**) — 승인 화면 미경유. `approval_records`에 `status='APPROVED'`·`approver='ct2_auto_gate'`·`approver_role='system'`·`decision_reason`에 **게이트 리포트 경로**를 담은 1행 + `ct_decisions('AUTO_PROMOTED')` + `models/CHANGELOG.md`. 인간 개입의 근거는 상류 R9(`request_type='requalify'`) 승인이다 (헌법 1-1 예외 3).
+  - `false` (**승인 회귀** — 현재) — 파생 thread 배포 승인을 오픈한다 (아래 thread·resume 규약).
+- **thread**: LangGraph `thread_id = <incident_id>-CT2` (파생 — 본편 thread 무접촉·재invoke 불요, C 확인 2026-07-29). 그래프 = `src/orchestrator/ct2_deploy_approval.build_ct2_graph` (gate→promote/reject **2지선다, modify 불허**). 자동 promote 경로는 그래프를 타지 않는다(interrupt 없음).
 - **resume**: 기존 `POST /approvals/{incident_id}` 재사용 — gateway가 PENDING row의 `request_type`을 보고 ct2 그래프+파생 thread로 라우팅. `incidents.lifecycle`은 **무접촉** (종결 상태기계 보호 — P6-1).
-- **promote 효과**: `control/ct2/promote_<incident>.json` 신호 드롭 → A consumer가 스캔 주기마다 감지해 **관리형 리로드** (AE 번들 재적재 = DriftTracker 리셋) + `ct_decisions` PROMOTED + `models/CHANGELOG.md` 기록. reject = challenger 보존·미배포.
-- **생성 동의 (v1)**: R9 승인 실존 = 동의 승계. R9 페이로드(§8-D)에 `ct2_consent` 명시 필드 추가는 후속 (2-2 절차 — S7 표시 포함).
+- **promote 효과**: `control/ct2/promote_<incident_id>.json` 신호 드롭(`{incident_id, bundle(절대경로), ct_id, promoted_at}` · 원자 교체 `.tmp`→`os.replace`) → A consumer가 스캔 주기마다 감지해 **관리형 리로드** (AE 번들 재적재 = DriftTracker 리셋). 자동·수동 경로가 **같은 신호 채널**을 쓴다 (consumer 무변경). consumer는 처리 완료 신호를 `processed/`·`failed/`로 이동.
+- **`retrain_status` 값 (`ct_decisions`, ≤16자)**: `DRYRUN`/`SKIP`/`GATED`/`IFACE_WAIT`/`FAILED`/`BLOCKED`/`RUNNING`/`SHADOW`/`AUTO_PROMOTED`/`PROMOTED`/`REJECTED`/`ROLLED_BACK` — 전부 VARCHAR(16) 이내 (최장 `AUTO_PROMOTED` 13자).
+- **게이트 리포트 규약**: `<bundle>/validation.json` — 필수 키 `gate_source`(발급자 접두 `ae_pipeline/validate_bundle.py`) · `gate_pass` · `failed_checks` · `bundle_name` · `checks[]` · `metrics{}`. **조립 `meta.json`의 `gate_pass`(표본 수 게이트)와 혼동 금지** — 발급자·번들명 확인이 그 방어다.
+- **exit code**: `0`=PASS · `2`=FAIL(봉인) · `1`=실행 오류(판정 불가 — PASS로 오해 금지).
+- **동의 (v2)**: R9 승인 실존 = **생성 + 자동 배포** 동의 승계. R9 Brief는 게이트 항목을 열거해야 한다(백지 승인 금지 — 설계 v2 D2). R9 페이로드(§8-D)에 `ct2_consent` 명시 필드 추가는 후속 (2-2 절차 — S7 표시 포함).
+- **배포 후 감시·자동 롤백 (WP-C, 2026-07-30)**: 배포된 번들은 `src/agent_a_mlops/ct2_deploy_monitor.py`가 감시한다 (헌법 3-3 ③ ⓔ). 발화(SPC↑/AE 침묵 교차 · ae_score 분포 붕괴) 시 **직전 정상 번들로 promote 신호 재드롭** — `control/ct2/promote_<incident_id>-rollback.json`(`promote_*.json` glob 매칭, `bundle`=복귀 대상 절대경로, `rollback:true`). consumer는 전방 배포와 동일하게 관리형 리로드 + DriftTracker 리셋. 감사: `ct_decisions('ROLLED_BACK', model_version_before=복귀 대상)` + `approval_records(request_type='ct2_rollback', status='APPROVED', approver='ct2_deploy_monitor')` + `CHANGELOG`. 롤백 대상이 없으면 신호를 드롭하지 않고 에스컬레이션만(서빙 보호). 감시 임계 = `ct.ct2_watch_*`(단일 소스 = `ct2_deploy_monitor.WATCH_DEFAULTS`). **개통 조건**: `ct2_watch_enabled`·`ct2_watch_auto_rollback` 둘 다 실증(시뮬 Scorecard 프로브 미탐 0건) 전 false.
+  - **신규 `request_type='ct2_rollback'`** (VARCHAR(32)) — 자동 롤백 감사 전용 행. `ct2_deploy`의 pending-1 로직과 무간섭(다른 타입). 소비자 = 대시보드(이력 표시)·감사.
+  - **감시 데이터 소스 규약** *(2026-07-30 H3 정합 — `db/init.sql` 정본 대조)*: 감시는 **`wafer_predictions` 단일 테이블**을 읽는다. 점수 = **`anomaly_score`**(계약 §2 `fdc.prediction` 필드명 — consumer가 AE의 `ae_score`를 이 이름으로 발행·적재. `ae_score` 컬럼은 **없다**), SPC 플래그 = **같은 행 `spc_flags`(JSONB)**. `spc_violations`에는 `wafer_id`가 없어(alert 단위) wafer 조인은 성립하지 않는다 — 조인 금지.
+    - **더미 폴백 배제**: AE 미가동·번들 로드 실패 구간의 `anomaly_score`는 난수 더미다. 감시는 기본적으로 `model_version='dummy'` 행을 제외하고 `--since`(배포 시각)로 창을 제한하며, 잔여 혼입은 `dummy_suspect_rate`로 리포트한다. **행 단위 AE 더미 식별에는 스키마 확장이 필요**(AE 버전/실값 여부 컬럼 — 2-2 + 헌법 3-2 PM 승인, 후속).
+    - ⚠️ **감시 ①(교차 침묵)은 `spc_flags` 실발행에 의존**한다. 현재 consumer가 빈 배열로 발행(TODO A3-2 — Nelson 병렬 채널 미구현)하므로 ①은 판정 유예로 **비활성**이고 ②(분포 붕괴)만 유효하다. S3 개통 조건의 "감시 2종 실증"은 **A3-2 착지 후 완결**된다.
 
 
 ---

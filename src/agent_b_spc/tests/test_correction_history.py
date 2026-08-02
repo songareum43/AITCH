@@ -55,6 +55,28 @@ def test_resolve_base_only_sigma():
     assert out == {"center": 100.0, "sigma_ref": 10.0, "limit_version": "v1"}
 
 
+# ── cum_from_initial (A-warn — v1 initial 대비 누적 표류, 비차단 경고) ──────────
+
+def test_cum_from_initial_ref_sigma():
+    """sigma method: |center − v1.center| / v1.sigma."""
+    assert ch.cum_from_initial_ref(_sigma_row(100.0, 10.0), 130.0, K) == pytest.approx(3.0)
+
+
+def test_cum_from_initial_ref_quantile_robust_sigma():
+    """quantile: σ_ref = (ucl−lcl)/2k → (118−82)/6 = 6 → (118−100)/6 = 3.0."""
+    assert ch.cum_from_initial_ref(_quantile_row(100.0, 118.0, 82.0), 118.0, K) == pytest.approx(3.0)
+
+
+def test_cum_from_initial_ref_none_base_is_none():
+    """v1 기저 부재 → None (경고 판정 불가)."""
+    assert ch.cum_from_initial_ref(None, 130.0, K) is None
+
+
+def test_cum_from_initial_ref_zero_sigma_is_none():
+    """σ_ref 붕괴(≤EPS) → None (0 분모 방지)."""
+    assert ch.cum_from_initial_ref(_sigma_row(0.0, 0.0), 5.0, K) is None
+
+
 def test_resolve_override_wins():
     """override(승인적용/qual/incident) 있으면 base를 덮어쓴다."""
     out = ch.resolve_reset_ref(_sigma_row(100.0, 10.0), _sigma_row(120.0, 8.0), K)

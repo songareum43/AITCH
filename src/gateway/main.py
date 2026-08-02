@@ -213,25 +213,37 @@ def approvals_decide(incident_id: str, body: dict = Body(...)) -> dict:
     """엔지니어 결정(approve/modify/reject/escalate) → 그래프 resume (헌법 1-1 HITL)."""
     if _gate["app"] is None:
         raise HTTPException(status_code=503, detail="approval gate not wired")
-    from .approvals import resume_decision, validate_decision
+    from .approvals import has_resume_point, resume_decision, validate_decision
     try:
         payload = validate_decision(body)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     # CT² 배포(ct2_deploy)는 전용 그래프 + 파생 thread로 라우팅 (§8-E — 모델 게이트)
+    # 같은 조회가 **유령 성공 가드 ①** 을 겸한다 (아래 pending_found — 추가 왕복 0).
     rtype = None
+    pending_found: bool | None = None                 # None = 조회 불가 → 판정 보류(fail-open)
     try:
         if _gate["conn"] is not None:
             with _gate["conn"].cursor() as _c:
                 _c.execute("SELECT request_type FROM approval_records "
-                           "WHERE incident_id=%s AND status='PENDING' LIMIT 1", (incident_id,))
+                           "WHERE incident_id=%s AND status='PENDING' ORDER BY requested_at DESC, id DESC LIMIT 1", (incident_id,))
                 _row = _c.fetchone()
+                pending_found = _row is not None
                 rtype = _row[0] if _row else None
+            _gate["conn"].commit()                    # WP-B5 — read-only tx 종료 (idle-in-transaction 방지, 타 엔드포인트와 일관)
     except Exception:                                 # noqa: BLE001 — 조회 실패 시 본편 경로
         try:
             _gate["conn"].rollback()
         except Exception:
             pass
+    # 🔴 유령 성공 차단 ① — 열린 승인 요청이 없으면 재개할 대상 자체가 없다 (PR #71).
+    #   구 가드는 예외에만 의존해, **이미 결정된 Incident** 에 두 번째 결정을 보내면
+    #   LangGraph 가 조용히 통과시켜 200 + `approval_records` 무변화가 됐다 — 엔지니어는
+    #   반려했다고 믿는데 감사 추적엔 없다(헌법 1-1 훼손). S6 5초 폴링의 stale 선택이 실경로.
+    if pending_found is False:
+        raise HTTPException(
+            status_code=409,
+            detail=f"열린 승인 요청 없음 — 이미 결정됐거나 요청 미생성: {incident_id}")
     if rtype == "ct2_deploy":
         if _gate.get("ct2_app") is None:
             raise HTTPException(status_code=503, detail="ct2 approval graph not wired")
@@ -239,13 +251,23 @@ def approvals_decide(incident_id: str, body: dict = Body(...)) -> dict:
             raise HTTPException(status_code=400,
                                 detail="ct2_deploy는 approve/reject 2지선다 (번들 modify 불가 — §8-E)")
         from ..orchestrator.ct2_deploy_approval import thread_id_for
+        _tid = thread_id_for(incident_id)
+        if has_resume_point(_gate["ct2_app"], _tid) is False:      # 유령 성공 차단 ②
+            raise HTTPException(status_code=409,
+                                detail=f"재개할 CT² PENDING 없음 — thread 닫힘: {incident_id}")
         try:
-            resume_decision(_gate["ct2_app"], thread_id_for(incident_id), payload)
+            resume_decision(_gate["ct2_app"], _tid, payload)
         except Exception as e:                        # noqa: BLE001
             raise HTTPException(status_code=409,
                                 detail=f"재개할 CT² PENDING 없음: {incident_id} ({type(e).__name__})")
         return {"incident_id": incident_id, "action": payload["action"],
                 "status": "resumed", "request_type": "ct2_deploy"}
+    # 유령 성공 차단 ② — DB 는 PENDING 인데 thread 가 닫힌 불일치까지 거른다.
+    #   크래시 후 재개 지점이 남은 thread(next 비어있지 않음)는 재개가 정당하므로 통과시킨다.
+    if has_resume_point(_gate["app"], incident_id) is False:
+        raise HTTPException(
+            status_code=409,
+            detail=f"재개 지점 없음 — thread 가 닫혔거나 미시작: {incident_id}")
     # 결정 시점 증거층 스냅샷 (2026-07-31 — PR #70). resume **전에** 굳힌다: resume 이 끝나면
     # PENDING 행이 판정 상태로 넘어가 "무엇을 보고 결정했는가"를 붙일 자리가 사라진다.
     # 실패해도 결정은 막지 않는다 — 감사 보강이 승인을 인질로 잡으면 본말전도다(6-2).

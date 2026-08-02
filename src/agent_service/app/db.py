@@ -32,7 +32,14 @@ _DEFAULT_DSN = "postgresql://fdc_admin:fdc_pass_2026@localhost:5432/fdc_platform
 # 연결 타임아웃 (초) — **무중단의 핵심**. 없으면 Postgres 미기동 시 OS 기본 타임아웃(수십 초~분)
 # 까지 파이프라인이 멈춘다. "빈 결과로 진행"이 의미가 있으려면 빨리 포기해야 한다.
 # 리포트 지연 예산(D4 slow_path_max_sec=30) 안에서 근거 조회가 전체를 잡아먹지 않도록 짧게.
-CONNECT_TIMEOUT_SEC = 3
+#
+# params `agent.pg_connect_timeout_sec`(D24)에서 읽는다 (헌법 6-4 — 매직 넘버는 전부 params).
+# **모듈 속성으로 남기는 이유**: 테스트가 `monkeypatch.setattr(db, "CONNECT_TIMEOUT_SEC", 1)` 로
+# 짧게 줄여 미기동 경로를 검증한다(test_pipeline_fanout). 함수로 바꾸면 그 축이 깨진다.
+# import 시점에 `require` 로 읽으므로 키가 없으면 **즉시 명시적 에러** — 조용한 기본값 금지(6-1).
+from .config import load_settings  # noqa: E402 — 순환 없음(config 는 db 를 임포트하지 않는다)
+
+CONNECT_TIMEOUT_SEC = int(load_settings().require("agent.pg_connect_timeout_sec"))
 
 
 def dsn() -> str:

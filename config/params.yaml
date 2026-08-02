@@ -14,6 +14,7 @@ limit_engine:
   reset_delta_max_sigma: 0.5            # A2 1회 재설정 폭 상한 (σ 단위, B4-4ⓐ %→σ). 실제 상한 = max(0.5σ, 분해능)
                                         #    σ = 현행 활성 관리선 σ. 정기 자동 적용 한계 겸함. (구 5%)
   reset_cum_max_sigma_per_cycle: 1.0    # A3 PM 사이클 내 누적 상한 (σ 단위). σ = 사이클 시작값 고정. (구 10%)
+  reset_cum_from_initial_warn_sigma: 2.0  # A-warn (2026-07-31) — v1 initial 대비 누적 표류 경고 임계(σ). **비차단**(S4 승인 화면 표시만). A3는 reset_ref 기준이라 승인/incident마다 리셋 → v1 고정 기준 안전망(실측: 11회 승인 3.7σ 미검출). 표시층(승인워크플로/S4)이 correction_history.cum_from_initial과 비교. 잠정 2.0
   # 분해능 = 그룹 정상표본 고유값의 최소 인접 간격 (계산·집행은 B4-3).
   # KEEP* 분위수 그룹(σ 없음): robust σ = (ucl − lcl)/6 [±3σ 등가 밴드 역산] 대입 후 동일 0.5/1.0 배수 + 분해능 하한.
   #   상·하한 비대칭 크면 side별 분리는 B4-3 재량.
@@ -163,16 +164,44 @@ ct:
     reset_on: loud_pm_verdict           # C8 요란 판정 PM에서만 bias=0 리셋, 소정비·조용 PM은 bias 연속 (신규 결정 5)
                                         #    ※ 구 placeholder 'reset_on_pm: bool'은 全PM 리셋 의미 — 신규 결정 5와 모순이라 키 교체
     min_labels_for_auto: 50             # 자동 적용 최소 표본 (SE≈σ/√50≈10.7 — 사이클_정의 §4). ✅ 회의 확정 (2026-07-11, C3478와 함께)
-  # --- CT²(AE) 자동 생성 (2026-07-29 — 헌법 3-3 ② 개정안 + CT2_배선_설계_v1. 개정 승인 전 발동 금지) ---
+  # --- CT²(AE) 자동 생성 (헌법 3-3 ②. 설계 정본 docs/CT2_배선_설계_v2.md. 개정 승인 전 발동 금지) ---
   ct2_auto_generate: false              # 자동 생성 스위치 — 개정 승인 + 챔버 스코프 선결 + AE 재보정 착지 후 true
   ct2_min_train_wafers: 1000            # 최소 표본 게이트 (원 학습 VAL ~980 실증 하한 — 설계 D5·D7)
   ct2_require_converged: true           # converged=False(미수렴 폴백) 생성 금지 — limit_corrections.settle_converged 조회 (D8)
   ct2_exclude_violation_wafers: true    # 소급 필터 (firm 한계 소급 재평가 — D6, scripts/ct2_assemble_trainset.py)
   ct2_backfill_hours: 24                # D10 근사 되감기 창 (requalified_at backward) — 실브로커 실측 후 조정
   ct2_target_train_wafers: 2000         # 권장 표본 (VAL 400 — P98.5가 상위 6번째). 하한 도달=생성 가능/권장 도달=앵커 건전. A 스윕으로 확정
-  ct2_auto_deploy: false                # 전환 조항 스위치 — 게이트 3종+감시·롤백 실증(프로브 미탐 0건) 전 절대 true 금지
-  ct2_retrain_cmd: null                 # A retrain 인터페이스 확정 후 등재 — null이면 오케스트레이터 IFACE_WAIT
-                                        #   (예: "python -m src.agent_a_mlops.Autoencoder.ae_pipeline.retrain --data {data} --out {out}")
+  # --- CT²(AE) v2 — 배포 자동화 (설계 v2 D3·D12·D13. 헌법 3-3 ③) ---
+  ct2_auto_promote: false               # 자동 배포 스위치 (구 auto_deploy 키 대체 — 코드 정본과 정합).
+                                        #   false = 차단기 모드: FAIL은 봉인, PASS는 파생 thread 승인으로 회귀 (D13)
+                                        #   true 금지 조건: 배포 후 감시·롤백 미구현 (WP-C) — 헌법 3-3 ③ 개통 조건 ②
+  ct2_cmd_cwd: "src/agent_a_mlops/Autoencoder"   # retrain·validate subprocess 실행 cwd (ae_pipeline 패키지 루트)
+  ct2_retry_backoff_sec: 30             # handle_event 실패 후 seek 되감기 재시도 대기(초) — DB 다운 등 일시 장애의 바쁜 루프 방지 (H1)
+  ct2_retrain_cmd: "python -m ae_pipeline.retrain --data {data} --out {out} --input-schema ct2 --model-version z16_rev3_ct2 --calib-version calib_v2"
+  ct2_validate_cmd: "python -m ae_pipeline.validate_bundle --bundle {bundle} --data {data} --out {out} --input-schema ct2"
+  # 게이트 임계 11종 — 단일 소스는 validate_bundle.DEFAULTS, 여기서 override (D12).
+  #   ⚠️ 값은 원 학습(REPORT_05) 역산 출발값 — WP-D 스윕에서 재산정 대상
+  ct2_gate_l5_max: 0.02                 # B: 홀드아웃 ae_score > qual 비율 상한
+  ct2_gate_recon_rmse_max: 1.0          # B: 채널가중 재구성 RMSE 상한 (정상화 실패 1.046 → 0.332 실측)
+  ct2_gate_calib_mean: 0.05             # B: calib ① 목표 평균
+  ct2_gate_calib_mean_tol: 0.02         # B: calib ① 허용 편차 (±)
+  ct2_gate_val_p95_max: 0.2             # B: calib ② P95 상한 (= qual 임계)
+  ct2_gate_min_val_wafers: 100          # D: calib·scorer 적합 표본 하한
+  ct2_gate_min_gate_wafers: 100         # D: 홀드아웃 하한 — l5_max 0.02를 측정 가능하게 하는 값 (100장=1건 1%)
+  ct2_gate_anchor_gap_min_ratio: 0.01   # D: 인접 앵커 간격/전체 폭 하한 (뭉침 차단)
+  ct2_gate_probe_sigma: 4.0             # C: 프로브 채점 σ 배수 (판정 기준점)
+  ct2_gate_probe_min_detect: 0.90       # C: probe_sigma 에서 요구 검출률
+  ct2_gate_probe_sigma_grid: [1.0, 2.0, 3.0, 4.0, 6.0]   # C: 리포트용 그리드 (판정은 probe_sigma)
+  # --- CT²(AE) 배포 후 감시·자동 롤백 (WP-C. 헌법 3-3 ③ ⓔ·개통 조건 ②) ---
+  #   단일 소스는 ct2_deploy_monitor.WATCH_DEFAULTS, 여기서 override. ⚠️ 값은 출발값 — WP-D 재산정 대상
+  ct2_watch_enabled: false              # 감시 스위치 — WP-C 미실증 구간 기본 off (개통 조건 실증 후 true)
+  ct2_watch_window_wafers: 200          # 배포 후 감시 창 (최근 N wafer) — 분포/교차 판정 표본
+  ct2_watch_min_wafers: 100             # 창 최소 충전 — 미달이면 판정 유예(조기 오발화 방지)
+  ct2_watch_cross_silence_min_events: 10   # SPC 위반 최소 건수 — 이 미만이면 교차 미탐 판정 불가(표본 부족)
+  ct2_watch_cross_silence_max: 0.5      # SPC 위반 wafer 중 AE 침묵(ae_score<qual) 비율 상한 — 초과 시 미탐 발화
+  ct2_watch_p95_drop_ratio: 0.3         # 분포 붕괴 — 배포 후 ae_score P95 < 배포 전 P95 × 이 비율이면 발화(AE 침묵화)
+  ct2_watch_p95_floor: 0.02             # 분포 붕괴 하한 — 배포 후 P95가 이 값 미만(전 0 근접)이면 발화
+  ct2_watch_auto_rollback: false        # 자동 롤백 스위치 — 발화 시 직전 번들로 promote 신호 재드롭. false면 발화만 기록·에스컬레이션
 
 # --- C-2. lean-85 C65 예측 모델 (A 김민지) — handoff v1.0 이관 (2026-07-20, PR① 정합화, 헌법 6-4) ---
 # 값은 handoff 동결 스펙과 동일(Phase 0 재현성). lean85_pipeline._load_lean85_config() 폴백 기본값과 일치.
@@ -201,7 +230,15 @@ anomaly_ae:
 
 # --- D. Agent / LLM (C 신은비) --------------------------------------------------
 agent:
-  rag_top_k: 5                          # D1 (필터 후)
+  rag_top_k: 3                          # D1 🔄 **5 → 3 현행화 (2026-07-30, 사유: 실동작 정합 + 예산)**
+                                        #   구 값 `5 (필터 후)` 는 D2 similarity_min 필터를 전제했으나 그 필터가
+                                        #   **코드 미사용**이다 — hybrid RRF 융합 점수는 cosine 이 아니고 RRF 최댓값이
+                                        #   2/(k+1) 이라 어떤 k 에서도 0.7 을 못 넘는다(걸면 근거 전멸). 전제가 없어
+                                        #   "5 검색 → 3 선별"이 성립하지 않는다.
+                                        #   그리고 3 인 실질 이유는 **프롬프트 예산**이다 — 가변분(cases·kb_hits·logs)
+                                        #   한도 ≈3,600 토큰이고 이 키가 그 손잡이다. recipe 는 여유가 거의 0이라
+                                        #   늘리면 400(예산 초과)이 재발한다(사고 3건). Brief 근거도 계약상 3층 고정.
+                                        #   ⚠️ 필터 복원 + top_k 5 실험 = D18 재검토 항목 (예산 실측 동반 필요)
   similarity_min: 0.7                   # D2 cosine 기준 (D18). ⚠️ **현재 코드 미사용** —
                                         #   검색이 hybrid(dense+sparse RRF 융합)라 융합 점수는 cosine 이 아니고,
                                         #   임계를 dense prefetch 단계에 걸지 융합 후에 걸지 미정이다(D18 재검토 대상).
@@ -211,6 +248,13 @@ agent:
   fast_slow_cutoff: 31                  # D4-보조 — 31 = 분기 비활성(가동 건 전부 slow).
                                         #   W6 storm 시나리오에서 지연 > D4 관측 시 score 분포로 재산정 (B·C)
   no_case_policy: explicit_empty        # D5 유사 사례 0건 → "사례 없음" 명시 (환각 금지)
+  # --- D 신규 등재 (2026-07-30 — 코드 상수 → config 이관, 헌법 6-1·6-4. PM 권고 PR #65 연장) ---
+  pg_connect_timeout_sec: 3             # D24 Postgres 연결 타임아웃(초) — **무중단의 핵심**. 미기동 시 OS 기본
+                                        #   타임아웃(수십초~분)까지 파이프라인이 멈춘다. "빈 결과로 진행"이 의미를
+                                        #   가지려면 빨리 포기해야 하고, D4(30초) 예산 안에서 근거 조회가 전체를
+                                        #   잡아먹지 않아야 한다. 인프라 값(DSN)은 .env — 이건 예산 값이라 params
+  kafka_poll_timeout_ms: 1000           # D25 fdc.alert consumer poll 대기(ms). 짧으면 CPU 회전, 길면 graceful
+                                        #   shutdown(SIGTERM) 반응이 그만큼 늦어진다 (헌법 6-2 트레이드)
   recipe_delta_max_pct: 3.0             # D6 setpoint ±3% / 1회 (초과 제안 = 에스컬레이션)
   prediction_scan_limit: 500            # D23 suspect_window.member_wafers 부재 시 wafer_predictions 챔버 스캔 상한
                                         #   (db.fetch_predictions). 눈금은 A4 rolling_window_n(500)에서 따왔으나
@@ -232,6 +276,12 @@ llm:                                    # 운용 방침: 로컬 LLM + AWS GPU �
   serving: vllm_guided_json             # D13 vLLM + guided decoding (스키마 토큰 레벨 강제)
   call_timeout_sec: 20                  # D14
   call_retry: 1                         # D14 (D3 파싱 재시도와 별개)
+  chars_per_token: 2.2                  # D26 프롬프트 예산 어림용 문자/토큰 비 — 런타임에 토크나이저를 올릴 수
+                                        #   없어 문자수로 근사한다. 2026-07-28 실측 역산값의 **하한**(안전측):
+                                        #   limit 2.27 · maint 2.49 · recipe 2.23. 재측정하면 바뀌는 값이라 config.
+                                        #   ⚠️ 이 값은 **경고용 어림**이고 정밀 게이트는 scripts/measure_prompt_budget.py
+                                        #   (토크나이저 실측·초과 시 exit 1). max_model_len 은 서버 설정이라 .env
+                                        #   (AGENT_LLM_MAX_MODEL_LEN) — infra variables.tf vllm_max_model_len 과 동일값
 
 retrieval:
   chunk_tokens: 400                     # D15 설계목표(300~500). 구현(chunking.py)은 섹션heading 우선분할 + 문자기준

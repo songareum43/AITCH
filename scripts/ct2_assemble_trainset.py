@@ -1,8 +1,13 @@
 # -*- coding: utf-8 -*-
-"""CT² 학습셋 조립 배치 — 되감기 + 소급 필터 + 최소 표본 게이트 (배선 설계 v1 §2-②).
+"""CT² 학습셋 조립 배치 — 되감기 + 소급 필터 + 최소 표본 게이트 (배선 설계 v2 §1-②).
 
 역할: ChamberRequalified 이후 "B 창 완전 포함 + firm 관리선 소급 필터"를 통과한
 wafer trace CSV를 만든다 (AE 재학습 입력 — `Data/ae_repro/*.csv`와 동일 스키마).
+
+⚠️ Kafka 경로 산출물은 `C10`·`C46` 이 없다(`_ts` 만 있음). retrain 쪽
+`ae_pipeline.retrain.adapt_ct2_trainset` 이 `_ts→C10` 매핑 + `C46` 합성으로 흡수하며,
+적용 내역은 번들 manifest `input_adaptation` 에 기록된다 (WP-1, 2026-07-30).
+본 스크립트는 PM 소유라 스키마를 바꾸지 않고 어댑터를 retrain(A 소유)에 두었다.
 
 경로 2종:
   --from-csv   trace CSV에서 조립 (재현·테스트·재보정 지원 — 샌드박스 실측 완료)
@@ -47,10 +52,18 @@ def _params_default_min_wafers() -> int | None:
 
 
 def load_limits(path: Path) -> list[dict]:
-    """firm 한계 목록 로드. 형식: [{"sensor","step"(null=전 스텝),"lcl","ucl"}]."""
+    """firm 한계 목록 로드. 형식: [{"sensor","step"(null=전 스텝),"lcl","ucl"}].
+
+    ⚠️ `assert` 금지 (헌법 7장): `python -O` 플래그 하나로 방어선이 사라지고, 형식 깨진
+    limits는 소급 필터가 **아무 wafer도 안 거르는** 최악의 모드(오염 학습셋 통과)가 된다.
+    명시 `raise ValueError`로 방어한다. `json.loads` 성공 ≠ 리스트라 컨테이너 타입도 가드.
+    """
     rows = json.loads(path.read_text(encoding="utf-8"))
-    for r in rows:
-        assert "sensor" in r and ("lcl" in r or "ucl" in r), f"limits 형식 오류: {r}"
+    if not isinstance(rows, list):
+        raise ValueError(f"limits 최상위가 리스트 아님: {type(rows).__name__} ({path})")
+    for i, r in enumerate(rows):
+        if not isinstance(r, dict) or "sensor" not in r or not ("lcl" in r or "ucl" in r):
+            raise ValueError(f"limits[{i}] 형식 오류 — sensor + (lcl|ucl) 필수: {r!r}")
     return rows
 
 
@@ -62,6 +75,19 @@ def rows_from_csv(csv: Path, chamber: str) -> pd.DataFrame:
     return df
 
 
+def _utc(s: str) -> datetime:
+    """ISO 문자열 → tz-aware UTC datetime.
+
+    naive 입력은 **UTC로 간주**한다 (로컬시간 오해석 방지). 오케스트레이터는 UTC ISO를
+    넘기지만 CLI 수동 호출은 naive가 흔하고, naive면 `.timestamp()`가 로컬시간으로 해석돼
+    되감기 시작점이 어긋난다. 또 naive `until`과 aware 메시지 ts를 비교하면 `TypeError`가
+    나는데, 그게 되감기 루프의 `except`에 삼켜져 "대상 행 0 — 챔버/창 확인"으로 **오진**된다
+    (헌법 7장 `pm_log.json` tz 사고와 같은 계열). 세 시각을 전부 이 함수로 정규화한다.
+    """
+    d = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
 def rows_from_kafka(bootstrap: str, topic: str, chamber: str,
                     since_iso: str, until_iso: str, timeout_s: float) -> pd.DataFrame:
     """fdc.raw 되감기 (D9). ⚠️ 미실측 — 실브로커 스모크 후 사용.
@@ -71,8 +97,8 @@ def rows_from_kafka(bootstrap: str, topic: str, chamber: str,
     """
     from confluent_kafka import Consumer, TopicPartition  # 지연 import — CSV 경로 무의존
 
-    since_ms = int(datetime.fromisoformat(since_iso).timestamp() * 1000)
-    until_dt = datetime.fromisoformat(until_iso)
+    since_ms = int(_utc(since_iso).timestamp() * 1000)       # WP-B6 — naive→UTC 정규화
+    until_dt = _utc(until_iso)
     c = Consumer({"bootstrap.servers": bootstrap,
                   "group.id": f"ct2-assemble-{int(datetime.now().timestamp())}",
                   "enable.auto.commit": False, "auto.offset.reset": "earliest"})
@@ -93,7 +119,7 @@ def rows_from_kafka(bootstrap: str, topic: str, chamber: str,
             if m.get("chamber_id") != chamber:
                 continue
             ts = m.get("timestamp", "")
-            if ts and datetime.fromisoformat(ts.replace("Z", "+00:00")) > until_dt:
+            if ts and _utc(ts) > until_dt:               # 둘 다 aware — TypeError 불가 (WP-B6)
                 break
             row = {WAFER_COL: m["wafer_id"], CHAMBER_COL: m["chamber_id"],
                    STEP_COL: m.get("step"), "C41": m.get("elapsed_in_step"),

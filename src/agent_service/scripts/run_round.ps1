@@ -7,8 +7,8 @@
 #   순서를 기억에 맡기지 않기 위해 스크립트로 고정한다.
 #
 # 사용:
-#   ./run_round.ps1 -Tag round8                  # 스팟(기본) — 끝나면 자동 destroy
-#   ./run_round.ps1 -Tag round8 -OnDemand        # 온디맨드 (G 온디맨드 쿼터 승인 후에만)
+#   ./run_round.ps1 -Tag round8                  # 온디맨드(기본) — 끝나면 자동 destroy
+#   ./run_round.ps1 -Tag round8 -Spot            # 스팟 (비용 우선 · 회수되면 라운드 무효)
 #   ./run_round.ps1 -Tag round8 -KeepServer      # 연속 측정 — 서버 유지(요금 주의)
 #   ./run_round.ps1 -Tag round8 -Resume          # 중단분 이어서
 #
@@ -18,7 +18,9 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)][string]$Tag,
-  [switch]$OnDemand,
+  # 구매 모드: 기본 온디맨드. -Spot 을 줄 때만 스팟(회수 위험 감수).
+  #   구 -OnDemand 스위치는 기본이 뒤집히면서 의미가 없어져 제거했다 (2026-07-31).
+  [switch]$Spot,
   [switch]$KeepServer,
   [switch]$Resume,
   [int]$Concurrency = 2,
@@ -57,16 +59,16 @@ Pop-Location
 # --- 2. GPU 인스턴스 ---------------------------------------------------------
 Step 2 "Terraform — GPU 인스턴스"
 Push-Location $TfDir
-if ($OnDemand) {
-  Write-Host "    구매 모드: 온디맨드 (회수 없음 · 약 +`$0.4/회)"
-  terraform apply -var use_spot=false -auto-approve | Out-Null
+if ($Spot) {
+  Write-Host "    구매 모드: 스팟 (비용 우선 · 언제든 회수 가능 — 회수되면 라운드 무효)"
+  terraform apply -var use_spot=true -auto-approve | Out-Null
 } else {
-  Write-Host "    구매 모드: 스팟 (기본 · 언제든 회수 가능)"
+  Write-Host "    구매 모드: 온디맨드 (기본 · 회수 없음 · 약 +`$0.4/회)"
   terraform apply -auto-approve | Out-Null
 }
 if ($LASTEXITCODE -ne 0) {
   Pop-Location
-  Die "terraform apply 실패. VcpuLimitExceeded 라면 G 온디맨드 쿼터(L-DB2E81BA)가 0이다 — -OnDemand 를 빼고 스팟으로 돌려라."
+  Die "terraform apply 실패. VcpuLimitExceeded 면 G 온디맨드 vCPU(L-DB2E81BA, 현재 8)를 이미 쓰는 인스턴스가 있다 — 기존 인스턴스를 destroy 하거나 -Spot 으로 돌려라."
 }
 $ip = (terraform output -raw public_ip)
 Ok "인스턴스 $ip ($(terraform output -raw purchase_mode))"

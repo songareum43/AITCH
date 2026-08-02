@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 from .config import Settings
 from .llm.client import LlmBackend
@@ -28,6 +29,40 @@ logger = logging.getLogger(__name__)
 # repo 루트가 sys.path 에 있어야만 해석되어, 실행 위치가 바뀌면 조용히 ImportError 가 난다.
 # 무중단 설계(6-2)가 그 예외를 삼키므로 **KB 근거가 통째로 빠진 채 리포트가 나온다** —
 # 2026-07-20 EC2 스모크에서 '유사 사례 0건'으로 위장되어 실측 발견.
+
+# ── 재료 0장 계측 (W16 · 2026-08-01) ──────────────────────────────────────────
+# RAG 재료(KB 근거·knob_map) 조회는 **실패해도 성공해도 빈 값**으로 끝난다(무중단 6-2).
+# 실패 경로는 각 except 가 경고를 남기지만 **조회가 성공하고 0건**인 경우는 지금까지 아무 흔적이
+# 없었다 — 컬렉션 미적재·컬렉션명 오타·payload 불일치가 전부 "근거 없는 정상 Brief"로 나온다.
+# 바로 위 2026-07-20 사례(import 실패가 '유사 사례 0건'으로 위장)와 TSR-0001(임베딩 torch 가
+# 파이프 자식에서 WDAC 에 막힘)이 같은 모양으로 드러난다.
+#
+# knob_map 은 특히 조용하다 — 비면 `recipe.enforce_knob_guard` 가 판정 근거가 없어
+# **가드 자체를 비활성**한다(오탐 방지 설계·의도된 동작). 즉 손잡이 화이트리스트 검사가 꺼진 채
+# 계속 도는데, 지금은 기동 시 경고 한 줄 말고는 그 상태를 알 방법이 없다.
+#
+# → 흐름은 그대로 두고 **삼킨 자리에 카운터를 남긴다** (2026-07-28 관통 원칙 "조용히 실패하는
+#   것을 눈에 보이게"). 판정·발행에는 관여하지 않는 계측 전용이다.
+_KB_EMPTY: dict[str, int] = {}
+
+
+def _note_kb_empty(collection: str, reason: str) -> None:
+    """재료 0장을 컬렉션별로 세고 경고를 남긴다 (계측 전용 — 흐름 무변경)."""
+    _KB_EMPTY[collection] = _KB_EMPTY.get(collection, 0) + 1
+    logger.warning(
+        "재료 0장 — collection=%s (%s · 누적 %d건). 리포트는 그 재료 없이 생성된다.",
+        collection, reason, _KB_EMPTY[collection],
+    )
+
+
+def kb_empty_counts() -> dict[str, int]:
+    """컬렉션별 재료 0장 누적 건수(사본) — 종료 요약·테스트용."""
+    return dict(_KB_EMPTY)
+
+
+def reset_kb_empty_counts() -> None:
+    """카운터 초기화 — 테스트·라운드 경계용."""
+    _KB_EMPTY.clear()
 
 
 def gate_open(alert: AlertModel, settings: Settings) -> bool:
@@ -45,10 +80,36 @@ def _load_knob_map() -> list[dict] | None:
     try:
         from ..vectordb import fetch_knob_map, get_qdrant_client
 
-        return fetch_knob_map(get_qdrant_client())
+        cards = fetch_knob_map(get_qdrant_client())
+        if not cards:
+            _note_kb_empty("knob_map", "조회 성공·카드 0")
+        return cards
     except Exception as exc:  # Qdrant 연결/조회 실패 — 무중단
         logger.warning("knob_map 조회 실패 — knob_map 없이 진행 (%s)", exc)
+        _note_kb_empty("knob_map", f"조회 실패: {type(exc).__name__}")
         return None
+
+
+def _evidence_top_k() -> int:
+    """근거 검색 상한 — params `agent.rag_top_k`(D1).
+
+    **왜 3인가** (2026-07-30 D1 을 5→3 으로 현행화하며 정리):
+      ⓐ 프롬프트 예산 — 가변분(cases·kb_hits·logs) 한도 ≈3,600 토큰이고 top_k 가 그 손잡이다.
+         recipe 는 여유가 거의 0이라 늘리면 400(예산 초과)이 재발한다 (사고 3건 이력).
+      ⓑ Brief 근거가 계약상 3층 고정(`EvidenceBrief.evidence` min/max_length=3)이라 3건이면 닿는다.
+
+    구 D1 값 `5 (필터 후)` 는 D2 `similarity_min` 필터를 전제했는데, 그 필터가 **코드 미사용**이다
+    — 검색이 hybrid RRF 융합이라 융합 점수가 cosine 이 아니고, RRF 최댓값이 `2/(k+1)` 이라
+    어떤 k 에서도 0.7 을 넘지 못한다(걸면 근거가 전멸한다). 전제가 없어 "5 검색 → 3 선별"이
+    성립하지 않으므로 실동작(3)에 맞춰 문서를 현행화했다.
+    필터 복원 + top_k 5 실험은 D18 재검토 항목이다.
+
+    `require` 이므로 키가 없으면 명시적 에러 — 조용한 기본값 금지(6-1). 시그니처를 바꾸지 않고
+    함수 안에서 읽는 이유: 호출부(`handle_alert*`)와 그 소스 형태를 고정하는 테스트가 있다.
+    """
+    from .config import load_settings
+
+    return int(load_settings().require("agent.rag_top_k"))
 
 
 def _search_recipe_evidence(alert: AlertModel) -> dict:
@@ -62,16 +123,24 @@ def _search_recipe_evidence(alert: AlertModel) -> dict:
     """
     from .tools.recipe import build_case_query, build_kb_query
 
-    top_k = 3  # 근거 상위 K (프롬프트 rationale 3층에 충분 — params 승격은 값 확정 후)
+    top_k = _evidence_top_k()
     try:
         from ..vectordb import get_qdrant_client, search_kb
 
         client = get_qdrant_client()
         kb = [p.payload for p in search_kb(client, "process_knowledge", build_kb_query(alert), limit=top_k)]
         cases = [p.payload for p in search_kb(client, "historical_case", build_case_query(alert), limit=top_k)]
+        if not kb:
+            _note_kb_empty("process_knowledge", "검색 성공·히트 0")
+        if not cases:
+            _note_kb_empty("historical_case", "검색 성공·히트 0")
         return {"kb_hits": kb, "cases": cases}
     except Exception as exc:  # Qdrant 연결/검색 실패 — 무중단
         logger.warning("근거 검색 실패 — kb_hits/cases 없이 진행 (%s)", exc)
+        # 실패도 결과는 0장이다 — 성공·실패를 한 카운터로 합쳐야 "이 라운드에 근거가
+        # 몇 번 비었나"가 하나의 수로 잡힌다 (사유는 로그로 구분).
+        _note_kb_empty("process_knowledge", f"검색 실패: {type(exc).__name__}")
+        _note_kb_empty("historical_case", f"검색 실패: {type(exc).__name__}")
         return {"kb_hits": [], "cases": []}
 
 
@@ -87,16 +156,20 @@ def _search_manual_evidence(alert: AlertModel) -> dict:
     """
     from .tools.maintenance import build_manual_query
 
-    top_k = 3  # 근거 상위 K (recipe 근거 검색과 동일 — params 승격은 값 확정 후)
+    top_k = _evidence_top_k()
     try:
         from ..vectordb import get_qdrant_client, search_kb
 
         hits = search_kb(
             get_qdrant_client(), "error_manual", build_manual_query(alert), limit=top_k
         )
-        return {"manual_hits": [p.payload for p in hits]}
+        manual = [p.payload for p in hits]
+        if not manual:
+            _note_kb_empty("error_manual", "검색 성공·히트 0")
+        return {"manual_hits": manual}
     except Exception as exc:  # Qdrant 연결/검색 실패 — 무중단
         logger.warning("정비 매뉴얼 검색 실패 — manual_hits 없이 진행 (%s)", exc)
+        _note_kb_empty("error_manual", f"검색 실패: {type(exc).__name__}")
         return {"manual_hits": []}
 
 
@@ -278,6 +351,12 @@ async def handle_alert_with_brief(
     from .schemas.report import INC_PREFIX, make_report_id
     from .supervisor import run as supervisor_run
 
+    # 지연 계측 (C6-2) — DoD "slow-path 지연 목표 내". 예산은 params `agent.slow_path_max_sec`(D4).
+    # 단계를 쪼개 재는 이유: 총계만 보면 초과 시 **어디를 손댈지 모른다**. 실제로 후보가 셋이다 —
+    # 근거 준비(Qdrant+PG), 팬아웃(LLM 3콜 병렬), Supervisor(LLM 1콜). 첫 알람은 임베딩 모델
+    # 로딩(bge-m3 약 2GB)이 prep 에 얹혀 유난히 느리다 → 웜업 여부 판단도 이 로그로 한다.
+    t_start = time.perf_counter()
+
     # ⚠️ 재료를 **여기서 먼저 준비**한다. handle_alert 안에서 만들면 그건 지역 변수라
     #    Supervisor 인용 가드의 정답지(evidence_sources)가 비어 버린다 — 실존 문서 ID
     #    (PK-TUNE-PLASMA 등)가 "미확인 인용"으로 오탐됐다(2026-07-20 실측 10~11건).
@@ -291,10 +370,12 @@ async def handle_alert_with_brief(
             }
         if manual_inputs is None:
             manual_inputs = _search_manual_evidence(alert)
+    t_prep = time.perf_counter() - t_start
 
     reports = await handle_alert(
         alert, settings, tools, backend, recipe_inputs, manual_inputs
     )
+    t_fanout = time.perf_counter() - t_start - t_prep
     # ⚠️ 이 조건은 **"게이트 미통과"의 대용 표현**이다 (2026-07-28 명문화).
     #    `handle_alert` 가 빈 리스트를 내는 경우가 게이트 미통과뿐이라 지금은 두 조건이 등가다
     #    — tool 은 실패해도 fallback 리포트를 내므로 통과분은 항상 3건이다.
@@ -307,7 +388,13 @@ async def handle_alert_with_brief(
     #    하려면 supervisor 진입 조건까지 함께 바꿔야 한다 — 별건.
     #    (crazy 에 한해선 그루퍼가 게이트와 무관하게 선행 격리하므로 wafer 안전은 보장된다)
     if not reports:
-        return [], None  # 게이트 미통과 — Supervisor 도 돌리지 않는다
+        # 게이트 미통과 — Supervisor 도 돌리지 않는다.
+        # ⚠️ 여기서도 계측을 남긴다 (Claude 리뷰 #70, 2026-07-30): 이 return 이 `_log_latency`
+        #    보다 먼저라 **게이트-미스 케이스의 소요가 전혀 안 남던** 자리다. 게이트 판정 자체가
+        #    느려지는 회귀(예: alert 파싱·그루퍼 조회 지연)를 관측할 수단이 없어진다.
+        #    게이트 미통과분은 prep·fanout·supervisor 가 모두 0 이라 total 이 곧 게이트 소요다.
+        _log_latency(alert, t_start, t_prep, t_fanout, settings, gated=True)
+        return [], None
 
     if backend is None:
         backend = make_backend(settings)
@@ -337,4 +424,49 @@ async def handle_alert_with_brief(
         # 판정은 "예측 조회 불가 → HOLD"(원위치·가역)로 간다. 파이프라인은 멈추지 않는다.
         predictions=_fetch_predictions(alert),
     )
+
+    _log_latency(alert, t_start, t_prep, t_fanout, settings)
     return reports, brief
+
+
+def _log_latency(
+    alert: AlertModel, t_start: float, t_prep: float, t_fanout: float, settings: Settings,
+    *, gated: bool = False,
+) -> None:
+    """관통 1건의 단계별 소요를 남긴다 — C6-2 지연 실측 (params D4 예산 대비).
+
+    예산 초과는 **WARNING 으로만** 남기고 파이프라인은 건드리지 않는다. 늦었다고 중간에
+    끊으면 이미 쓴 LLM 비용을 버리면서 리포트도 못 내기 때문 — 지연은 관측 대상이지
+    차단 대상이 아니다. 초과가 반복되면 대응은 코드가 아니라 config 다:
+    일정표·params 주석대로 **게이트 점수 분포 재산정**(`fast_slow_cutoff`, B·C 공동)이 경로다.
+
+    예산 키가 없으면 조용히 넘어가지 않고 INFO 로만 남긴다 — 계측 자체는 살려둔다.
+
+    Args:
+        gated: 게이트 미통과분(LLM 미가동). `gated` 표지를 붙이고 **예산 판정은 하지 않는다** —
+            D4 는 slow-path(LLM 경로) 예산이라 미가동분에 적용하면 지표가 오염된다. 그래도
+            남기는 이유는 게이트 판정 자체가 느려지는 회귀를 관측하기 위함이다
+            (Claude 리뷰 #70 — 이 경로가 그동안 통째로 누락됐다).
+    """
+    total = time.perf_counter() - t_start
+    t_sup = total - t_prep - t_fanout
+    budget = settings.get("agent.slow_path_max_sec")
+
+    if gated:
+        logger.info(
+            "latency: alert=%s total=%.1fs [gated — LLM 미가동, D4 예산 판정 제외]",
+            alert.alert_id, total,
+        )
+        return
+
+    detail = (
+        "latency: alert=%s total=%.1fs (prep=%.1fs fanout=%.1fs supervisor=%.1fs)%s"
+    )
+    over = ""
+    if isinstance(budget, (int, float)) and total > float(budget):
+        over = f" ⚠️ D4 예산 {float(budget):g}s 초과"
+        logger.warning(detail, alert.alert_id, total, t_prep, t_fanout, t_sup, over)
+        return
+    if isinstance(budget, (int, float)):
+        over = f" [예산 {float(budget):g}s]"
+    logger.info(detail, alert.alert_id, total, t_prep, t_fanout, t_sup, over)

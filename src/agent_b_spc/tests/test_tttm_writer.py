@@ -160,13 +160,15 @@ def test_write_comparisons_does_not_commit():
 # ── Task 3: 왕복·롤백 통합 (실 DB — 무DB 환경은 skip) ────────────────
 
 # is_reference_suspect True·False + gap_pct=None 을 모두 포함하는 정적 rollup(왕복 타입 검증).
+# 챔버는 TEST_CH_*(실 SIM_CH_* 와 격리) — 라이브 데이터가 tttm_comparisons 에 있어도
+# WHERE 로 이 테스트 행만 세도록(아래 롤백 테스트). SIM_CH_* 로 두면 실 행과 섞여 count 가 터진다.
 _ROUNDTRIP_ROLLUPS = [
     {"reference": "fleet_median", "score": 3.2, "top_gap_sensor": "C17",
-     "gap_pct": 12.5, "reference_suspect": True, "reference_id": "v1", "chamber_id": "SIM_CH_1"},
+     "gap_pct": 12.5, "reference_suspect": True, "reference_id": "v1", "chamber_id": "TEST_CH_1"},
     {"reference": "fleet_median", "score": 1.1, "top_gap_sensor": "C11",
-     "gap_pct": None, "reference_suspect": False, "reference_id": "v1", "chamber_id": "SIM_CH_2"},
+     "gap_pct": None, "reference_suspect": False, "reference_id": "v1", "chamber_id": "TEST_CH_2"},
     {"reference": "fleet_median", "score": 4.7, "top_gap_sensor": "C22",
-     "gap_pct": -8.0, "reference_suspect": True, "reference_id": "v1", "chamber_id": "SIM_CH_3"},
+     "gap_pct": -8.0, "reference_suspect": True, "reference_id": "v1", "chamber_id": "TEST_CH_3"},
 ]
 
 
@@ -184,7 +186,9 @@ def test_roundtrip_and_rollback_leaves_db_untouched():
 
     # 사전 상태(롤백 무결성 대조군) — 별도 커넥션.
     with engine.connect() as conn:
-        tttm_before = conn.execute(text("SELECT count(*) FROM tttm_comparisons")).scalar()
+        tttm_before = conn.execute(
+            text("SELECT count(*) FROM tttm_comparisons WHERE chamber_id = ANY(:c)"),
+            {"c": list(expected.keys())}).scalar()
         cl_before = conn.execute(text("SELECT count(*) FROM control_limits")).scalar()
 
     with engine.connect() as conn:
@@ -197,8 +201,10 @@ def test_roundtrip_and_rollback_leaves_db_untouched():
                 text(
                     "SELECT chamber_id, reference_type, reference_id, tttm_score, "
                     "top_gap_sensor, gap_pct, is_reference_suspect "
-                    "FROM tttm_comparisons ORDER BY chamber_id"
-                )
+                    "FROM tttm_comparisons WHERE chamber_id = ANY(:chambers) "
+                    "ORDER BY chamber_id"
+                ),
+                {"chambers": list(expected.keys())},   # 이 테스트가 넣은 TEST_CH_* 3행만 (실 데이터 격리)
             ).mappings().all()
 
             assert len(fetched) == 3
@@ -217,7 +223,9 @@ def test_roundtrip_and_rollback_leaves_db_untouched():
 
     # 롤백 후: writer가 넣은 행은 사라지고(tttm 원복) control_limits는 무변경.
     with engine.connect() as conn:
-        tttm_after = conn.execute(text("SELECT count(*) FROM tttm_comparisons")).scalar()
+        tttm_after = conn.execute(
+            text("SELECT count(*) FROM tttm_comparisons WHERE chamber_id = ANY(:c)"),
+            {"c": list(expected.keys())}).scalar()
         cl_after = conn.execute(text("SELECT count(*) FROM control_limits")).scalar()
     assert tttm_after == tttm_before  # 롤백으로 삽입 3행 원복 (§3-1 — 라이브 직전 비우기 방식)
     assert cl_after == cl_before      # control_limits 불변
