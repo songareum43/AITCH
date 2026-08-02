@@ -491,6 +491,8 @@ S7 판정(조용/요란)이 엔지니어 승인으로 확정되는 순간, 승�
 ## 9. 🌐 게이트웨이 REST API (P6-1 신설 2026-07-28 — 전 엔드포인트 등재. 코드 정본 `src/gateway/main.py`·`predictions_router.py`)
 
 > #54 리뷰 후속 합의: REST가 계약 문서에 0건이던 것을 본 절로 해소. **이후 라우트 추가·변경 시 본 표 동시 갱신** (헌법 4-3). 모든 응답 JSON. 프론트는 `/api` 프록시 경유(vite — `/api` 접두 제거).
+>
+> **2026-08-02 갱신 (#80 리뷰 ③)**: 아래 신규 7종 등재 (S3·S4·S11 배선 + P6-4 원클릭 스택). API 외 동작 — startup **승인 자동시작 폴러**: SUP Brief 존재 + `approval_records` 0행인 Incident 주기 스캔 → `start_incident` invoke (`params incident.approval_autostart_poll_sec` 미설정 시 비활성 = CLI 수동 대역). ⚠️ **08-02 리허설 실측 계약 공백 2건**: ① 승인 발행 payload 정량 필드 null — `agent_reports.limit_option/recipe_option` jsonb 에 요약(action 문자열)만 적재되어 §6 매핑이 빈 값으로 나감 ("실값 소스 아직" 상태 지속 — C 적재 필드 확장 + PM 매퍼 키 정합 진행 중, limit 적용은 과도기에 `/corrections/{id}/retry` 재처리 레인 사용) ② reanalyze 는 표시 전용 — 소비자(C 재생성) 미구현.
 
 | 메서드·경로 | 역할 | 비고 |
 |---|---|---|
@@ -512,6 +514,13 @@ S7 판정(조용/요란)이 엔지니어 승인으로 확정되는 순간, 승�
 | GET `/requalify/{incident_id}/package` | R9 승인 근거 패키지 (S7) | settle_converged AND·미수렴 warning (P6-2·#53) |
 | GET `/simulator/scenarios` · `/status` · `/logs` | 시나리오 목록·상태·로그 (S11) | |
 | POST `/simulator/scenarios/{sid}/run` · `/simulator/stop` | **RUN=상시 세계 주입 · STOP=세계 종료** (S11 — M3 ② 상주화) | 미기동 시 baseline 자동 기동 + 주입 · 응답 `mode`=injected/started+injected · delay/limit=최초 기동만 |
+| GET `/incidents/recent` | Incident 목록 + 알람 집계·최신 Agent 판정 (S3 — P6-2 후속) | `n`≤200 · `chamber` 필터 · 점수 **max+avg 동봉**(max 만이면 오해 — 7/30 실사용 혼선) · Agent 미가동 구간 title/verdict NULL(실값 위장 금지) · 정렬 updated_at DESC |
+| GET `/incidents/{incident_id}/evidence` | S4 02 증거층 — 위반 목록·센서 집합·`since_brief` 배지 (조회 시점 최신) | 집계는 Incident 전체·목록만 상한(집계·목록 분리 — 7/31 버그 수정) · `since_brief.new_sensors`=Brief 이후 **처음** 등장한 센서만 |
+| POST `/incidents/{incident_id}/reanalyze` | [재분석] — 최신 SUP Brief 에 `needs_reanalysis` 플래그 (사람이 당기는 구조, PR #70) | ⚠️ **표시 전용 — 소비자(C 재생성 폴링) 미구현** (08-02 실측). 구현 전 시연 사용 금지 · Brief 없으면 404 |
+| GET `/stack/status` | 서비스 상태 목록 (S11 스택 패널 폴링) | P6-4 — 서비스 정의 정본 = params `stack.services` (REST 는 name 만 받음 — 임의 커맨드 API 금지) |
+| POST `/stack/start` | 서비스 기동 — `body.name` 1개 / 생략 시 enabled 전체 (등록 순서·400ms 간격) | 화이트리스트 밖 name 404 · 자식은 **게이트웨이 셸 env 상속**(DSN·KAFKA_BOOTSTRAP 를 게이트웨이 창에서 주입 필수) |
+| POST `/stack/stop` | 서비스 정지 — name 1개 / 생략 시 전체 | terminate→5s→kill · 게이트웨이 종료 훅이 전체 정리(고아 방지) |
+| GET `/stack/logs/{name}` | 서비스 로그 꼬리 (링버퍼 ≤400행) | ⚠️ `new_console: true` 서비스(a-pred·c-agent — TSR-0001 회피)는 **빈 목록** — 로그는 자동 스폰된 콘솔 창에 |
 
 ---
 
