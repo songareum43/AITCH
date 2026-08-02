@@ -51,6 +51,23 @@ def resume_decision(graph_app, incident_id: str, resume_payload: dict) -> dict:
     return graph_app.invoke(Command(resume=resume_payload), cfg)
 
 
+def has_resume_point(graph_app, thread_id: str) -> bool | None:
+    """이 thread에 **재개 지점이 남아 있는가** (interrupt 대기 중 = True).
+
+    🔴 닫힌 thread(승인 완료)·미접촉 thread는 `get_state().next` 가 비어 있다. LangGraph 는
+    재개 지점이 없는 thread 에 `Command(resume)` 을 보내도 **예외 없이 조용히 통과**하고
+    과거 상태를 그대로 돌려준다 (C 진단 프로브 실증 — PR #71, 2026-07-30). 따라서
+    예외 기반 가드(`except -> 409`)로는 못 잡는다. "에러가 안 나는 것"이 증상이다.
+
+    조회 자체가 실패하면 None — 호출자가 판정을 보류한다 (가드가 정상 승인을 막지 않도록).
+    """
+    try:
+        st = graph_app.get_state({"configurable": {"thread_id": thread_id}})
+    except Exception:                                  # noqa: BLE001 — 판정 보류(가드 fail-open)
+        return None
+    return bool(getattr(st, "next", ()) or ())
+
+
 def fetch_pending(conn, pending_timeout_sec: float | None = None) -> list:
     """대시보드 승인 대기 목록 — approval_records PENDING + incidents 조인 (우선순위순).
 

@@ -254,6 +254,7 @@ test: SPC 단위 테스트 추가
 - ❌ NaN/Inf를 그대로 Kafka에 발행 → ✅ 발행 길목에서 유한값 정규화 + `json.dumps(..., allow_nan=False)` (NaN은 표준 JSON이 아니라 대시보드 `JSON.parse`와 DB NOT NULL을 동시에 깨뜨린다)
 - ❌ 분모가 되는 baseline·임계를 검증 없이 사용 → ✅ 산출·로드 양쪽에 캡+경고 (0 분모 → 매 건 예외 → 전량 폴백 = 조용한 기능 정지)
 - ❌ Git Bash(MSYS)에서 `docker run -v vol:/models ... /models/hub/` 실행 → **경로가 조용히 치환**돼 `/models` → `C:/Program Files/Git/models` 가 되고, 볼륨이 아니라 **컨테이너 내부**에 받은 뒤 `--rm` 으로 사라짐 (2026-07-29: 4.7GB 를 받고도 볼륨이 비어 있었고, `--only-show-errors` 라 에러도 안 떴다) → ✅ **Git Bash 에서는 `MSYS_NO_PATHCONV=1` 을 앞에 붙이거나 PowerShell 로 실행**한다. 증상은 "성공했다는데 결과물이 없음" — 볼륨 크기부터 확인할 것
+- ❌ 예외가 안 났으니 성공으로 간주 (`try/except`만으로 가드) → ✅ **상태를 직접 확인**한다. LangGraph는 재개 지점이 없는 thread에 `Command(resume)`을 보내도 예외 없이 조용히 통과하고 과거 상태를 그대로 돌려줘, 이미 결정된 Incident 재승인이 200 + 기록 무변화로 샜다 (엔지니어는 반려했다고 믿는데 감사 추적엔 없음 — 헌법 1-1). 가드는 `get_state().next`·DB PENDING 유무 같은 **상태**로 판정할 것 (상세 `docs/adr/TSR-0002`)
 - ❌ "대시보드가 목업만 나옴" → `frontend/vite.config.js`가 없다고 판단해 재생성 → ✅ 정본은 `vite.config.ts`(react()+tailwindcss() 플러그인 포함, `/api` 프록시 동일). Vite는 설정파일 탐색 시 `.js`를 `.ts`보다 먼저 찾아 로드하므로, `.js`가 존재하면 플러그인 없는 부실 설정이 `.ts`를 조용히 가린다. **2026-07-22 한 번 삭제(5f4e80d)한 뒤 2026-07-24 리허설 중 "유실"로 오판되어 재발** — 증상 발생 시 먼저 `ls frontend/vite.config.*`로 중복 존재부터 확인할 것 (재발 원인은 미상 — 조사 필요, `docs/회의_브리핑_2026-07-24.md` §4-1 참조)
 
 ---
