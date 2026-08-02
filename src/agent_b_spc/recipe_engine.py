@@ -219,7 +219,7 @@ def _compute(violations, shap_top3, recipe_id, applied_setpoints, temp_tuned_thi
             basis, axis_name, axis = s, name, ax
             break
     if basis is None:
-        return _escalate(cfg, "원인 축 미대응(압력/레짐) — 튜닝 불가")
+        return _escalate(cfg, "원인 축에 유효 측정 짝 없음 — 자동 튜닝 불가, 사람 판단 필요")
 
     # escalate_only 축 → 맵 reason 인용 (D11)
     if axis.get("status") == "escalate_only":

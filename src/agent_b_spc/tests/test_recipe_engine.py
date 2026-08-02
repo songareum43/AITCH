@@ -28,8 +28,8 @@ KNOB_MAP = {
                 "direction_sign": 1},
         "temp": {"status": "active", "knobs": ["temp_target"], "monitors": ["C17"],
                  "mode": "target"},
-        "power": {"status": "escalate_only", "knobs": ["C1"], "monitors": ["C11"],
-                  "reason": "설정값 변화 +0.85%로 관측 불가"},
+        "power": {"status": "escalate_only", "knobs": ["C1"], "monitors": [],
+                  "reason": "측정 짝 부재(앵커 1개·rank 1) — 자동 귀속 불가, 사람 판단 필요"},
         "gas_b": {"status": "escalate_only", "knobs": ["C5"], "monitors": [],
                   "reason": "측정 짝 부재"},
         "time": {"status": "escalate_only", "knobs": ["C41"], "monitors": [],
@@ -70,10 +70,10 @@ def test_b9_marker_only_returns_none():
 
 
 def test_shap_string_order_preserved_no_reorder():
-    """shap 문자열 리스트 — 주어진 순서 그대로(재정렬 금지, §1-5). 첫 매칭 gas."""
+    """shap 문자열 리스트 — 주어진 순서 그대로(재정렬 금지, §1-5). 첫 매칭 우선."""
     v = _viol("C15", current=30.0, ucl=29.0, lcl=27.0)
-    p = _run([v], ["C11", "C15"])   # C11=power(escalate_only)가 먼저 → power escalate (순서 존중)
-    assert p.knob_axis == "power" and p.escalate_reason is not None
+    p = _run([v], ["C5", "C15"])   # C5=gas_b(escalate_only)가 먼저 → escalate (순서 존중)
+    assert p.knob_axis == "gas_b" and p.escalate_reason is not None
 
 
 def test_forbidden_c12_regime_escalates():
@@ -86,6 +86,18 @@ def test_unmapped_pressure_escalates():
     v = _viol("C50", current=5.0, ucl=4.0, lcl=2.0)
     p = _run([v], ["C50"])
     assert p.parameter_id is None and p.escalate_reason is not None
+
+
+def test_c11_unpaired_escalates_generic():
+    """C11 파워축 monitor 해제(A, 2026-08-01) — 어느 축에도 매칭 안 됨 → 일반 escalate.
+
+    파워축은 원래 escalate_only라 판정(에스컬)은 불변. 바뀐 건 사유 경로뿐: power 축의
+    인과 주장 사유 대신, 축 미매칭의 인과 없는 일반 사유로 빠진다(knob_axis=None).
+    """
+    v = _viol("C11", current=30.0, ucl=29.0, lcl=27.0)
+    p = _run([v], ["C11"])
+    assert p.parameter_id is None and p.knob_axis is None
+    assert p.escalate_reason is not None
 
 
 # ── C15·C16 동축 — 대표 치환 금지 ────────────────────────────────────────
@@ -107,10 +119,13 @@ def test_both_gas_monitors_single_proposal():
 
 
 # ── escalate_only ───────────────────────────────────────────────────────
-@pytest.mark.parametrize("sensor,axis", [("C11", "power"), ("C5", "gas_b"),
+@pytest.mark.parametrize("sensor,axis", [("C1", "power"), ("C5", "gas_b"),
                                           ("C41", "time"), ("C48", "gas_main")])
 def test_escalate_only_axes(sensor, axis):
-    """C1(power)·C5·C41·C48 축 → 수치 없이 escalate + 맵 reason 인용."""
+    """C1(power)·C5·C41·C48 축 → 수치 없이 escalate + 맵 reason 인용.
+
+    power는 C11 monitor 해제(A) 후 knob(C1)으로만 매칭 — C11은 별도 test_c11_unpaired_escalates_generic.
+    """
     v = _viol(sensor, current=30.0, ucl=29.0, lcl=27.0)
     p = _run([v], [sensor])
     assert p.knob_axis == axis and p.parameter_id is None
