@@ -189,7 +189,11 @@ def fetch_bundle(conn, incident_id: str) -> Optional[tuple[dict, Optional[dict],
             # 정본 = supervisor_verdict 컬럼 (2026-07-31 신설). 구 행(NULL)은 관례 매핑 폴백.
             "verdict": verdict or (lim or {}).get("verdict") or (rcp or {}).get("verdict")
                        or _verdict_from_selected(sel),
-            "evidence": (evid or (lim or {}).get("evidence") or []),
+            # 정본 = supervisor_evidence 컬럼. `or` 폴백 금지 — evidence=[] 는 "인용 가드 통과
+            # 근거 0건"이라는 **유효한 판정**이라, 구 limit_option 근거로 되살리면 신설 컬럼
+            # 정본 원칙과 반대로 동작한다 (C 리뷰 #80-⑦). None(신설 이전 구 행)만 폴백.
+            "evidence": (evid if evid is not None
+                         else ((lim or {}).get("evidence") or [])),
             "counter_evidence": (counter if counter is not None
                                  else (lim or {}).get("counter_evidence")),
             "confidence": conf,
