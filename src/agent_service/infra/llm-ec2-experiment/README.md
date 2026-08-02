@@ -69,6 +69,18 @@ curl.exe -s "$($env:AGENT_LLM_BASE_URL)/v1/models"
 | **스크립트가 필요한 이유** | vLLM 은 systemd 가 아니라 docker 컨테이너인데 재시작 정책 없이 떠 있었다 → 맨손 stop/start 는 Exited 로 남는다. 템플릿에는 `--restart unless-stopped` 반영(2026-08-02, 새 apply 부터), 기존 박스에는 `-Off`/`-On` 이 SSM 으로 심는다(멱등) |
 | **stopped 비용** | 인스턴스 과금 0 · EBS 만 잔존(200GB gp3 ≈ **$18/월**). 실험 자체가 끝나면 그때는 teardown |
 
+**완전 소등 — 종료↔재생성 (비용 0원)**
+
+stopped 의 EBS(월 $18)마저 끊으려면 destroy 한다. 부팅이 전자동(S3 가중치 복원 → vLLM 자동
+기동)이라 재생성도 원커맨드다. 단 **tfstate S3 백엔드 이사(아래 절)가 끝난 뒤에만** 사용.
+
+```powershell
+.\scripts\llm_power.ps1 -Down     # terraform destroy (teardown_llm.ps1 위임) — 비용 0원
+.\scripts\llm_power.ps1 -Up       # 재생성: IP 사전점검 → apply → .env 동기화 → READY (~20분)
+```
+
+기준: **몇 시간 휴식 = `-Off`/`-On`**(재개 3~8분, EBS 하루 ~$0.6) · **며칠 공백 = `-Down`/`-Up`**(0원, ~20분).
+
 **진행 로그를 보려면:**
 
 ```powershell
@@ -76,7 +88,7 @@ aws ssm start-session --target (terraform output -raw instance_id) --region ap-n
 #   sudo tail -f /var/log/llm-bootstrap.log
 ```
 
-### ⚠️ 놓치기 쉬운 것 5개
+### ⚠️ 놓치기 쉬운 것 6개
 
 | | |
 |---|---|
@@ -85,8 +97,23 @@ aws ssm start-session --target (terraform output -raw instance_id) --region ap-n
 | **`.env` 의 `AGENT_LLM_MAX_MODEL_LEN` 과 서버값 일치** | 어긋나면 프롬프트 예산을 오인해 재시도가 붙는다(2026-07-29 실측 max 43.8→27.0초). 확인: `curl -s "$($env:AGENT_LLM_BASE_URL)/v1/models"` 의 `max_model_len` ↔ `.env` 값 ↔ tfvars `vllm_max_model_len`(기본 **12288**) |
 | **스팟은 언제든 회수** | 측정 중 끊기면 그 때문이다. **기본이 온디맨드로 바뀌었으니**(2026-07-31) 굳이 `-var use_spot=true` 를 주지 말 것 |
 | **stop/start 재개는 `-On` 으로만** | 재시작하면 IP 가 바뀌는데 `terraform output` 은 부팅 시점 값에 멈춰 있다. `sync_llm_endpoint.ps1` 대신 `.\scripts\llm_power.ps1 -On` (.env 갱신 + 기동 보장 + READY 대기) — 「소등」 절 |
+| **동시 apply 금지** | tfstate 는 S3 백엔드 공유인데 **잠금이 없다**. 두 머신이 동시에 만지면 장부가 갈라진다 — 시연 기간 apply/destroy 는 PM 단독 |
 
 ---
+
+## tfstate 공유 — S3 백엔드 (2026-08-02)
+
+tfstate 는 **깃에 올리지 않는다**: state 에는 hf_token 같은 민감값이 평문으로 남고, 낡은 사본으로
+apply 하면 장부 밖 유령 리소스(과금)가 생긴다. 대신 `backend.tf` 가 상태를 운영 버킷
+`s3://aitch-agent-service/tfstate/llm-ec2-experiment.tfstate` 에 둔다 — 팀원 누구든 자기 자리에서
+apply/destroy 할 수 있고 장부는 한 곳이다.
+
+- **기존 로컬 상태 보유자 (1회)**: `terraform init -migrate-state` — 로컬 tfstate 가 S3 로 이사.
+- **신규 참여자**: `terraform init` → `terraform.tfvars` 작성(example 참고). 현 운영값:
+  `instance_type="g6e.xlarge"` · `serving_engine="vllm"` · `root_volume_size=200` ·
+  `allowed_cidrs=[본인 IP/32, 같이 쓰는 팀원 IP/32]`.
+- ⚠️ **잠금(lock) 없음** — 동시 apply 금지. 시연 기간(~8/13) apply/destroy 는 PM 단독 원칙.
+- 보유자의 이사가 끝나기 전에 다른 머신에서 `terraform apply`/`-Up`/`-Down` 금지(장부 두 개 → 유령 리소스).
 
 ## 구성
 
@@ -249,6 +276,8 @@ aws ssm start-session --target $(terraform output -raw instance_id) --region ap-
   회수로 라운드를 다시 도는 비용이 이보다 커서 기본을 뒤집었다(2026-07-31).
 - **stopped(소등) 비용 = EBS 뿐**: 200GB gp3 ≈ **$18/월**(≈$0.025/h) — 운영 g6e $1.86/h 의 약 1/74.
   발표 기간(≤8/13)의 밤·유휴 시간은 destroy 가 아니라 소등으로 넘긴다(재개 3~8분).
+- **완전 소등(`-Down`) = 0원** — 인스턴스·EBS 모두 삭제. 재생성 `-Up` ~20분(부팅 전자동).
+  가중치는 S3 `llm_cache/` 에 있어 HF 재다운로드 없음.
 - 비용이 우선인 장시간 대기에는 `-var use_spot=true`. 단 중단 시 인스턴스가 사라지고 재적용하면 IP가 바뀐다(stateless 설계라 복구 자체는 안전).
 - 실험이 끝나면 반드시 `destroy` 또는 콘솔에서 종료. 방치 시 GPU 인스턴스는 비용이 크다.
 
