@@ -37,6 +37,27 @@ if ($Local) {
     if (-not $endpoint -or $endpoint -like "(*") {
         Write-Error "vllm_endpoint 를 못 읽었다. terraform apply 가 됐는지, serving_engine 이 vllm|both 인지 확인. (현재값: '$endpoint')"
     }
+    # 🔴 호스트 자리가 빈 주소를 잡는다 — "http://:8000" (2026-08-03 신설)
+    #
+    #   인스턴스가 stopped 면 공인 IP 가 사라진다. 그 상태에서 state 를 refresh 하면
+    #   output 이 "http://:8000" 이 되는데, 위 가드는 **빈 문자열만** 보므로 통과한다.
+    #   그대로 .env 에 들어가면 "엔드포인트가 왜 안 붙지" 로 한참 헤맨다 — 낡은 IP 는 최소한
+    #   접속 실패로 티가 나지만 빈 호스트는 더 조용하다.
+    #
+    #   그리고 애초에 **stop/start 뒤에는 이 스크립트를 쓰면 안 된다**: terraform output 은
+    #   부팅 시점 값에 멈춰 있어 재시작으로 바뀐 IP 를 모른다(README 「소등」 절).
+    #   그 경우의 정답은 scripts\llm_power.ps1 -On 이며, describe-instances 로 직조회한다.
+    if ($endpoint -match "^https?://:") {
+        Write-Error @"
+vllm_endpoint 의 호스트가 비어 있다 (현재값: '$endpoint').
+인스턴스가 stopped 이거나 state 가 그 시점으로 refresh 된 상태다.
+
+  · 재시작해서 쓰려면 : .\scripts\llm_power.ps1 -On   (새 IP 를 직조회해 .env 갱신)
+  · 새로 만들려면     : terraform apply  후 이 스크립트
+
+stop/start 뒤에는 이 스크립트를 쓰지 않는다 — terraform output 이 낡은 IP 를 준다.
+"@
+    }
     $mode = "api"
     Write-Output "vLLM 엔드포인트: $endpoint"
 }
