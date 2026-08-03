@@ -152,6 +152,72 @@ def brief_to_row(
     }
 
 
+# 재분석 재생성 — **같은 행 UPDATE** (PR #70 결정 4).
+#   새 행을 만들지 않는 이유: fetch_bundle 이 `ORDER BY id DESC LIMIT 1` 로 최신 1행만
+#   읽으므로 새 행을 쌓으면 옛 행이 버려지는 작업이 되고, 승인 화면이 어느 것을 봐야
+#   하는지도 흐려진다.
+#   `needs_reanalysis` 는 **내용 갱신과 같은 문장에서** 내린다 — 먼저 내리고 재생성이
+#   실패하면 요청이 조용히 사라진다(사람이 버튼을 눌렀는데 아무 일도 안 일어남).
+_UPDATE = """
+UPDATE agent_reports SET
+    chamber_id = %(chamber_id)s,
+    severity_score = %(severity_score)s,
+    suspected_root_causes = %(suspected_root_causes)s,
+    recipe_option = %(recipe_option)s,
+    limit_option = %(limit_option)s,
+    manual_option = %(manual_option)s,
+    supervisor_recommendation = %(supervisor_recommendation)s,
+    supervisor_reason = %(supervisor_reason)s,
+    supervisor_confidence = %(supervisor_confidence)s,
+    -- 0002 신설 3종. 빠뜨리면 재생성해도 **판정·근거·반증만 옛 값**이 남아
+    -- S4 화면이 새 판단과 옛 근거를 섞어 보여준다 (테스트가 잡은 실수 2026-08-03).
+    supervisor_verdict = %(supervisor_verdict)s,
+    supervisor_evidence = %(supervisor_evidence)s,
+    supervisor_counter = %(supervisor_counter)s,
+    disposition_recommendation = %(disposition_recommendation)s,
+    brief_version = COALESCE(brief_version, 1) + 1,
+    needs_reanalysis = FALSE
+WHERE report_id = %(report_id)s
+RETURNING brief_version
+"""
+
+
+def update_brief(
+    brief: "SupervisorBrief", reports: "list[OptionReport] | None" = None
+) -> Optional[int]:
+    """재생성된 Brief 로 **기존 행을 덮어쓴다**. 성공 시 새 `brief_version`, 실패 시 None.
+
+    `brief.report_id` 로 행을 찾으므로 **호출측이 기존 report_id 를 유지**해야 한다
+    (재생성은 alert 에서 새 report_id 를 파생시키므로 덮어써 넘긴다 — `reanalysis.py`).
+
+    ⚠️ **판단 변경 이력은 남지 않는다** (미결 D10). `brief_version` 은 카운터일 뿐이라
+    "③에서 ①로 왜 바뀌었나"는 추적되지 않는다 — 헌법 1-1 이 approval_records 를
+    "감사 추적 + RAG 학습 자산"으로 규정한 취지에서 보면 값이 높은 쪽이 유실된다.
+    스키마 확장은 PM 결정 대기이므로, 그때까지는 **verdict 가 바뀌면 경고 로그**로 남긴다.
+    """
+    row = brief_to_row(brief, reports)
+    try:
+        with connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(_UPDATE, row)
+                got = cur.fetchone()
+            conn.commit()
+    except Exception as exc:  # noqa: BLE001 — 파이프라인 생존 우선 (6-2)
+        logger.warning("[gate] 재생성 UPDATE 실패 (스킵·무중단): report=%s: %s",
+                       brief.report_id, exc)
+        return None
+    if got is None:
+        # report_id 가 안 맞는다 = 덮어쓸 행이 없다. 새로 INSERT 하지 않는다 —
+        # 재분석은 "기존 판단을 갱신"하는 경로이고, 여기서 INSERT 하면 원본과 별개 행이 생긴다.
+        logger.warning("[gate] 재생성 대상 행 없음 — report_id=%s (UPDATE 0행)", brief.report_id)
+        return None
+    version = int(got[0])
+    logger.info("[gate] Brief 재생성: report=%s incident=%s v%d selected=%s",
+                brief.report_id, brief.incident_id, version,
+                brief.supervisor_recommendation.selected)
+    return version
+
+
 def save_brief(
     brief: "SupervisorBrief", reports: "list[OptionReport] | None" = None
 ) -> bool:
