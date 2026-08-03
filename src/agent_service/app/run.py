@@ -22,6 +22,7 @@ import signal
 
 from .config import Settings, SourceMode, load_settings
 from .pipeline import handle_alert, handle_alert_with_brief, kb_empty_counts
+from .reanalysis import start_poller as start_reanalysis_poller
 from .report_writer import save_brief
 from .source import iter_replay_alerts
 
@@ -149,6 +150,12 @@ async def run_kafka(settings: Settings) -> dict[str, int]:
     #   consumed : 파싱 성공(정상 alert)   · skipped : 손상·계약위반(스킵)
     #   grouped  : 그루퍼가 Incident 로 받음 · failed : 처리 중 예외
     consumed = skipped = grouped = briefs = failed = dedup = 0
+
+    # [재분석] 버튼 소비 폴러 (PM-4) — consumer 루프와 **독립 스레드**로 돈다.
+    #   여기 끼우지 않는 이유: poll 이 최대 1초 블로킹이고, 알람이 없는 구간에는 루프
+    #   본문이 아예 안 돌아 버튼을 눌러도 한참 반응이 없다.
+    reanalysis_stop = start_reanalysis_poller(settings)
+
     try:
         # poll 대기는 params D25 — 짧으면 CPU 회전, 길면 SIGTERM 반응이 그만큼 늦다(6-2).
         poll_ms = int(settings.require("agent.kafka_poll_timeout_ms"))
@@ -207,6 +214,10 @@ async def run_kafka(settings: Settings) -> dict[str, int]:
             except Exception as exc:  # noqa: BLE001 — 커밋 실패로 루프가 죽지 않게
                 logger.warning("오프셋 커밋 실패(다음 poll 재조인·재전달 흡수): %s", exc)
     finally:
+        # 폴러를 먼저 세운다 — 데몬이라 프로세스는 어차피 죽지만, 재생성 도중 커넥션이
+        # 닫히면 "종료 중 예외"가 로그를 어지럽힌다. 종료 신호는 다음 주기에 반영된다.
+        if reanalysis_stop is not None:
+            reanalysis_stop.set()
         consumer.close()
         gconn.close()
     summary = {"consumed": consumed, "skipped": skipped, "grouped": grouped,
