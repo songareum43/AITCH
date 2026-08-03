@@ -191,9 +191,39 @@ def test_manual_option_has_no_quant() -> None:
     assert set(mnt) <= {"report_id", "action", "feasibility", "confidence", "rejected_because"}
 
 
+# ---------------------------------------------------------------------------
+# 6. 🔴 알려진 잔여 갭 — recipe_correction_id 는 아직 null 이다 (명시적으로 고정)
+# ---------------------------------------------------------------------------
+def test_recipe_correction_id_is_still_null_known_gap() -> None:
+    """`recipe_correction_id` 는 **B 채번 승계값**이라 B5-4 연동(#83) 전까지 null 이다.
+
+    limit 쪽 `correction_id` 와 **대칭이 아니다.** 아래 5번 테스트가 "두 옵션 모두 같은
+    경로"를 검증하는데, 그 문장만 보면 이 갭이 가려진다(Claude 리뷰 #96 지적).
+    그래서 갭을 **테스트로 고정**한다 — 값이 차는 순간 이 테스트가 깨지고, 그때가
+    `recipe_corrections.recipe_correction_id`(NOT NULL UNIQUE) 매칭을 배선할 시점이다.
+
+    ⚠️ 이 테스트가 깨졌는데 B 연동을 안 했다면 **C 가 ID 를 창작한 것**이다 (헌법 6-4 위반).
+    """
+    row = brief_to_row(_brief("recipe_option"), [_limit_report(), _recipe_report()])
+    parts = _bundle_from_row(row)
+    report = to_gate_report(_brief("recipe_option").model_dump(mode="json"),
+                            parts["lim"], parts["rcp"])
+    payload = build_correction_payload(INC, "recipe_option", report)
+
+    assert payload["recipe_correction_id"] is None      # ← #83 배선 시 이 줄을 바꾼다
+    assert payload["correction_id"] is None             # recipe 경로에는 limit ID 가 없다
+    # 대조: limit 쪽은 이미 채워진다
+    lim_payload = build_correction_payload(INC, "limit_option", report)
+    assert lim_payload["correction_id"] == LIM_CORRECTION_ID
+
+
 @pytest.mark.parametrize("option", ["limit_option", "recipe_option"])
-def test_roundtrip_is_symmetric_for_both_options(option: str) -> None:
-    """두 옵션 모두 같은 경로를 탄다 — 한쪽만 고쳐지는 일이 없게."""
+def test_value_proposed_survives_for_both_options(option: str) -> None:
+    """두 옵션 모두 **`value_proposed` 경로**는 같다 — 한쪽만 고쳐지는 일이 없게.
+
+    ⚠️ 이름을 좁혔다(구 `..._is_symmetric_for_both_options`). 두 경로가 **완전 대칭은
+    아니다** — correction ID 는 recipe 쪽이 아직 비어 있다(위 6번 참조).
+    """
     row = brief_to_row(_brief(option), [_limit_report(), _recipe_report()])
     parts = _bundle_from_row(row)
     report = to_gate_report(_brief(option).model_dump(mode="json"), parts["lim"], parts["rcp"])

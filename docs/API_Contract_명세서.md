@@ -504,7 +504,7 @@ S7 판정(조용/요란)이 엔지니어 승인으로 확정되는 순간, 승�
 
 > #54 리뷰 후속 합의: REST가 계약 문서에 0건이던 것을 본 절로 해소. **이후 라우트 추가·변경 시 본 표 동시 갱신** (헌법 4-3). 모든 응답 JSON. 프론트는 `/api` 프록시 경유(vite — `/api` 접두 제거).
 >
-> **2026-08-02 갱신 (#80 리뷰 ③)**: 아래 신규 7종 등재 (S3·S4·S11 배선 + P6-4 원클릭 스택). API 외 동작 — startup **승인 자동시작 폴러**: SUP Brief 존재 + `approval_records` 0행인 Incident 주기 스캔 → `start_incident` invoke (`params incident.approval_autostart_poll_sec` 미설정 시 비활성 = CLI 수동 대역). ⚠️ **08-02 리허설 실측 계약 공백 2건**: ① 승인 발행 payload 정량 필드 null — `agent_reports.limit_option/recipe_option` jsonb 에 요약(action 문자열)만 적재되어 §6 매핑이 빈 값으로 나감 ("실값 소스 아직" 상태 지속 — C 적재 필드 확장 + PM 매퍼 키 정합 진행 중, limit 적용은 과도기에 `/corrections/{id}/retry` 재처리 레인 사용) ② reanalyze 는 표시 전용 — 소비자(C 재생성) 미구현.
+> **2026-08-02 갱신 (#80 리뷰 ③)**: 아래 신규 7종 등재 (S3·S4·S11 배선 + P6-4 원클릭 스택). API 외 동작 — startup **승인 자동시작 폴러**: SUP Brief 존재 + `approval_records` 0행인 Incident 주기 스캔 → `start_incident` invoke (`params incident.approval_autostart_poll_sec` 미설정 시 비활성 = CLI 수동 대역). ⚠️ **08-02 리허설 실측 계약 공백 2건**: ① ~~승인 발행 payload 정량 필드 null~~ → ✅ **해소 (2026-08-03, C)**: `agent_reports.limit_option/recipe_option` jsonb 에 요약뿐 아니라 **정량 필드를 병합 적재**한다. 원인은 상세 리포트가 `save_brief` 까지 **전달되지 않던 것**이었고(요약 `OptionSummary` 만 적재됨), PM 매퍼 키 정합은 **불필요**했다 — `supervisor_adapter._pick` 이 C 정본 이름(`sensor_id`·`center_after`·`limit_version`)을 이미 흡수하고 있다(2026-07-22 반영분). **잔여 1건**: `recipe_correction_id` 는 **B 채번 승계값**이라 B5-4 연동(#83) 전까지 계속 null 이다 — `recipe_corrections.recipe_correction_id` 가 NOT NULL UNIQUE 이므로 Recipe R2R 실적용 단계에서 B 쪽 PK 매칭이 필요하다. ② reanalyze 는 표시 전용 — 소비자(C 재생성) 미구현.
 
 | 메서드·경로 | 역할 | 비고 |
 |---|---|---|
