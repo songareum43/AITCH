@@ -504,7 +504,7 @@ else:
 | 온도(C17) 위반 + 급변(N1/CRITICAL) 동반 | 온도 튜닝안 금지 *(2026-07-26)* | recipe 수치 제거 + escalate_reason("급변 — 정비/에스컬 판정 대상"), hypothesis 는 유지 |
 | 온도(C17) 위반 + C12 동반 | 온도 튜닝안 금지 *(2026-07-26)* | recipe hypothesis=`regime_signal` — 레짐 도장이 온도 손잡이보다 우선 |
 | 가한계(provisional) 구간 alert | 정기 재설정 금지 (R2) | limit_option escalate_reason="Phase 2 정식 재산정 대기" |
-| delta_pct > D6(±3%) 필요 상황 | 상한 초과 제안 금지 | recipe escalate_reason="1스텝 상한 초과 — 분할 스텝 또는 에스컬레이션" |
+| delta_pct > D6(±3%) 필요 상황 | 상한 초과 제안 금지 | recipe escalate_reason="누적 상한 초과 — 분할 스텝 또는 에스컬레이션" |
 
 ---
 

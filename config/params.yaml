@@ -260,7 +260,13 @@ agent:
                                         #   그 경우 버튼을 눌러도 재생성이 안 되므로 기동 로그에 경고를 남긴다.
   kafka_poll_timeout_ms: 1000           # D25 fdc.alert consumer poll 대기(ms). 짧으면 CPU 회전, 길면 graceful
                                         #   shutdown(SIGTERM) 반응이 그만큼 늦어진다 (헌법 6-2 트레이드)
-  recipe_delta_max_pct: 3.0             # D6 setpoint ±3% / 1회 (초과 제안 = 에스컬레이션)
+  recipe_delta_max_pct: 3.0             # D6 setpoint ±3% — **명목값 대비 누적** (초과 제안 = 에스컬레이션)
+                                        #   🔄 2026-08-03 정정: 구 주석 "1회"는 B 엔진과 정면으로 달랐다. B는
+                                        #   delta_pct를 nominal_setpoints 대비 누적으로 산출하므로 −2% 적용 후
+                                        #   다시 −2% 제안이면 B가 주는 값은 −4%다. 우리 코드는 B가 준 값을 그대로
+                                        #   3.0과 비교하므로 **동작은 원래 맞았고 문구만 낡았다** (B와 합의분 ⑤).
+                                        #   ⚠️ 온도(temp_target)는 nominal_setpoints에 없어 매번 "현재값 대비"로
+                                        #   재산출돼 항상 ±1% → 이 상한이 사실상 무력하다 (미결 D12 — B·PM 결정 대기)
   prediction_scan_limit: 500            # D23 suspect_window.member_wafers 부재 시 wafer_predictions 챔버 스캔 상한
                                         #   (db.fetch_predictions). 눈금은 A4 rolling_window_n(500)에서 따왔으나
                                         #   목적이 다른 **별개 키** — A9 recalc_interval_wafers 선례. 무한 스캔 시 구 레짐 수치 혼입
