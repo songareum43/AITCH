@@ -294,7 +294,7 @@ class IncidentGrouper:
             같은 컬럼을 두 작성자가 경쟁하지 않게 하는 역할 분리 (2026-07-28 설계).
         멱등: 같은 (wafer_id, incident_id) 행 존재 시 skip (Kafka 재전달 방어).
         """
-        wafer_id = alert.get("wafer_id")
+        wafer_id = (alert.get("prediction_context") or {}).get("wafer_id")
         if not wafer_id:
             log.warning(f"B9 alert에 wafer_id 없음 — HOLD 행 생략: {alert.get('alert_id')}")
             return False
