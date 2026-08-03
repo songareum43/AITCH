@@ -210,8 +210,68 @@ def time_split(wafers_ordered, val_frac=0.2):
     return wafers_ordered[:cut], wafers_ordered[cut:]
 
 
-def _carve_gate_holdout(val_ordered, frac=GATE_HOLDOUT_FRAC):
+def chamber_split(df, wafers_ordered, val_frac=0.2, gate_frac=GATE_HOLDOUT_FRAC,
+                  chamber_col="C24") -> tuple[list, list, list]:
+    """**챔버별** 시간순 3분할 → (TRAIN, calib적합 VAL, 게이트 홀드아웃). `split_mode="chamber"`.
+
+    왜 필요한가 (2026-08-02): 정상셋이 챔버별로 **시간축에서 잘려 있으면** 전역 시간순
+    분할이 홀드아웃을 특정 챔버로 쏠리게 한다. 실측 — 주입 제외 정상 1,254장(CH1 477·
+    CH2 100·CH3 200·CH4 477)을 전역 시간순으로 자르면 게이트 홀드아웃이 **CH1·CH4만**
+    남아(CH2·CH3 0장) "모든 챔버에서 조용한가"를 검증할 수 없다.
+
+    각 챔버 안에서는 시간 방향이 보존된다(챔버별로 뒤쪽을 VAL·홀드아웃으로 뗌). 대가는
+    **전역 시간 순서가 어긋난다**는 것 — 어떤 챔버의 홀드아웃이 다른 챔버의 TRAIN보다
+    벽시계상 앞일 수 있다. 누수(헌법 1-3)는 아니다(타겟 무관·wafer 단위 분리 유지)지만,
+    "미래 예측" 성격은 약해지므로 **기본값은 `time`** 이고 이 모드는 명시 선택이다.
+
+    반환 3버킷은 각각 **전역 시간순으로 재정렬**한다 — 하류(drift EWMA 스트림·`reindex`)가
+    시간순 입력을 전제하기 때문이다.
+
+    Args:
+        df: `prepare_frame` 후 프레임 (chamber_col·C10 필요).
+        wafers_ordered: 전역 시간순 정상 wafer 목록.
+        val_frac: 챔버별 VAL 비율. gate_frac: VAL 중 홀드아웃 비율.
+
+    Raises:
+        ValueError: chamber_col 부재 (조용한 폴백 금지 — 전역 분할로 몰래 되돌아가면
+            manifest 는 chamber 라고 적힌 채 실제는 time 분할이 된다).
+    """
+    if chamber_col not in df.columns:
+        raise ValueError(f"split_mode='chamber' 인데 {chamber_col} 컬럼이 없음 — "
+                         "챔버 분할 불가 (time 모드를 쓰거나 입력을 확인하세요)")
+    keep = set(map(str, wafers_ordered))
+    cham = (df[df["C64"].astype(str).isin(keep)]
+            .groupby("C64")[chamber_col].first().astype(str))
+    rank = {w: i for i, w in enumerate(wafers_ordered)}          # 전역 시간순 위치
+    train, val, gate = [], [], []
+    for ch in sorted(set(cham.values)):
+        seq = [w for w in wafers_ordered if cham.get(str(w)) == ch]   # 챔버 내 시간순
+        tr, va = time_split(seq, val_frac)
+        # ★`_carve_gate_holdout` 을 쓰지 않는다 — 그 하한(적합 100·홀드아웃 100)은 **합계**
+        # 기준이라 챔버 단위로 적용하면 작은 챔버(CH2 100장 → VAL 50)가 매번 홀드아웃을
+        # 못 받고, 정확히 이 모드가 없애려던 쏠림이 재현된다. 여기서는 비율만 쓰고
+        # 하한은 합계에서 한 번 검사한다(아래).
+        n_hold = int(len(va) * float(gate_frac)) if 0.0 < float(gate_frac) < 1.0 else 0
+        va, ga = (va, []) if n_hold == 0 else (va[:-n_hold], va[-n_hold:])
+        train += tr; val += va; gate += ga
+        log.info("  챔버 %s: 정상 %d → TRAIN %d / fit %d / gate %d",
+                 ch, len(seq), len(tr), len(va), len(ga))
+    train, val, gate = (sorted(b, key=lambda w: rank[w]) for b in (train, val, gate))
+    for n, floor, what in ((len(gate), MIN_GATE_HOLDOUT_WAFERS, "홀드아웃"),
+                           (len(val), MIN_CALIB_FIT_WAFERS, "calib 적합")):
+        if n < floor:
+            log.warning("챔버 분할 %s 합계 %d장 < 하한 %d — 게이트 D1/D4 FAIL 예상. "
+                        "val_frac·gate_holdout_frac 을 키우거나 정상셋을 더 모으세요.",
+                        what, n, floor)
+    return train, val, gate
+
+
+def _carve_gate_holdout(val_ordered, frac=GATE_HOLDOUT_FRAC, quiet=False):
     """VAL → (calib·scorer 적합용, 게이트 홀드아웃). 시간순 뒤쪽을 홀드아웃으로 뗀다.
+
+    quiet=True 는 **챔버별 호출** 전용이다 (`chamber_split`). 하한(적합 100·홀드아웃 100)은
+    전체 합계 기준이라 챔버 단위로는 당연히 미달하며, 챔버마다 경고를 띄우면 진짜 신호가
+    묻힌다. 합계 미달 경고는 `chamber_split` 이 한 번만 낸다.
 
     **왜 필요한가 (리뷰 지적 반영, 2026-07-30)**: calib 앵커는 정의상 "VAL raw의 P50·P90·
     P98.5…"이므로, **calib을 적합한 그 표본으로** 오경보율(L5)·평균·P95를 재면 결과가
@@ -248,13 +308,21 @@ def run_ct2(data_path, out_dir, regime=None, normal_col=None, normal_value=None,
             wafers=None, val_frac=0.2, seed=SEED,
             model_version="z16_rev3_seg2", calib_version="calib_v2",
             cfg_overrides=None, device=None, verbose=True,
-            input_schema="auto", gate_holdout_frac=GATE_HOLDOUT_FRAC) -> dict:
+            input_schema="auto", gate_holdout_frac=GATE_HOLDOUT_FRAC,
+            split_mode="time") -> dict:
     """전체 CT② 재학습 → 번들 저장. summary 딕셔너리 반환.
 
     Args:
         gate_holdout_frac: VAL 중 게이트 홀드아웃 비율 (calib·scorer 미적합 구간).
             0 이면 홀드아웃 없음 — `_carve_gate_holdout` docstring의 항진명제 주의 참조.
+        split_mode: `"time"`(기본 — 전역 시간순) 또는 `"chamber"`(챔버별 시간순).
+            정상셋이 챔버별로 시간축에서 잘려 있을 때만 chamber 를 쓴다 (`chamber_split`).
     """
+    # 인자 검증은 **torch 로드보다 먼저** — 오타 하나로 학습 환경이 없는 곳에서
+    # ValueError 대신 ModuleNotFoundError 가 나면 원인이 가려진다 (지연 import 취지 정합).
+    if split_mode not in ("time", "chamber"):
+        raise ValueError(f"split_mode 는 'time' 또는 'chamber' — 받은 값: {split_mode!r}")
+
     import torch  # 지연 import
     from .model import ADOPTED_CFG, train_ae, build_scorer   # torch 의존 — 지연 import
 
@@ -272,8 +340,11 @@ def run_ct2(data_path, out_dir, regime=None, normal_col=None, normal_value=None,
     normal_ordered = select_normal_wafers(df, regime, normal_col, normal_value, wafers)
     if len(normal_ordered) < MIN_NORMAL_WAFERS:
         raise ValueError(f"정상셋이 너무 작음(n={len(normal_ordered)} < {MIN_NORMAL_WAFERS}). 재학습 불가.")
-    train_w, val_w = time_split(normal_ordered, val_frac)
-    val_w, gate_w = _carve_gate_holdout(val_w, gate_holdout_frac)
+    if split_mode == "chamber":
+        train_w, val_w, gate_w = chamber_split(df, normal_ordered, val_frac, gate_holdout_frac)
+    else:                                        # "time" — 상단에서 검증됨
+        train_w, val_w = time_split(normal_ordered, val_frac)
+        val_w, gate_w = _carve_gate_holdout(val_w, gate_holdout_frac)
 
     # ③ 피처 추출 (TRAIN 컬럼을 스펙 기준으로)
     feats_tr = extract_features(df[df["C64"].isin(set(train_w))]).reindex(train_w).fillna(0.0)
@@ -349,7 +420,8 @@ def run_ct2(data_path, out_dir, regime=None, normal_col=None, normal_value=None,
         "selection": {"regime": regime, "normal_col": normal_col,
                       "normal_value": normal_value, "explicit_wafers": bool(wafers),
                       "val_frac": float(val_frac),
-                      "gate_holdout_frac": float(gate_holdout_frac)},
+                      "gate_holdout_frac": float(gate_holdout_frac),
+                      "split_mode": str(split_mode)},   # 사이드카 유실 시 재유도 가능여부 판정 (validate_bundle)
         "input_adaptation": adaptation,          # WP-1 — 조용한 변환 금지(감사 추적)
         "data_path": str(data_path),
         "metrics": {"val_loss": round(float(val_loss), 6), "n_epoch": int(n_ep),
@@ -414,6 +486,9 @@ def build_argparser():
     ap.add_argument("--val-frac", type=float, default=0.2, help="VAL 비율 (뒤쪽 시간)")
     ap.add_argument("--gate-holdout-frac", type=float, default=GATE_HOLDOUT_FRAC,
                     help="VAL 중 게이트 홀드아웃 비율 (calib 미적합. 0=홀드아웃 없음)")
+    ap.add_argument("--split-mode", choices=["time", "chamber"], default="time",
+                    help="time=전역 시간순(기본) · chamber=챔버별 시간순 "
+                         "(정상셋이 챔버별로 시간축에서 잘렸을 때)")
     ap.add_argument("--seed", type=int, default=SEED)
     ap.add_argument("--model-version", default="z16_rev3_seg2")
     ap.add_argument("--calib-version", default="calib_v2")
@@ -438,6 +513,7 @@ def main(argv=None):
         cfg_overrides={"max_ep": args.max_ep, "patience": args.patience},
         device=args.device, input_schema=args.input_schema,
         gate_holdout_frac=args.gate_holdout_frac,
+        split_mode=args.split_mode,
     )
 
 
