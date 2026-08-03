@@ -1,0 +1,184 @@
+{
+  "gate_pass": false,
+  "failed_checks": [
+    "B1_L5_오경보율",
+    "B3_calib①_VAL평균"
+  ],
+  "checks": [
+    {
+      "check": "A1_번들_7파일_완결",
+      "pass": true,
+      "detail": "7/7",
+      "critical": true
+    },
+    {
+      "check": "A2_manifest_sha256",
+      "pass": true,
+      "detail": "6/6건 일치",
+      "critical": true
+    },
+    {
+      "check": "A3_VAL_세트_해시",
+      "pass": true,
+      "detail": "got=7b31ce45 exp=7b31ce45",
+      "critical": true
+    },
+    {
+      "check": "A5_게이트_세트_해시",
+      "pass": true,
+      "detail": "got=ab2bea30 exp=ab2bea30",
+      "critical": true
+    },
+    {
+      "check": "D3_게이트_홀드아웃",
+      "pass": true,
+      "detail": "314장 (calib 미적합)",
+      "critical": false
+    },
+    {
+      "check": "D4_적합_표본_하한",
+      "pass": true,
+      "detail": "640 ≥ 100.0 (calib·scorer 적합)",
+      "critical": false
+    },
+    {
+      "check": "A6_세트_행_실존",
+      "pass": true,
+      "detail": "VAL 640장 + 홀드아웃 314장",
+      "critical": true
+    },
+    {
+      "check": "B1_L5_오경보율",
+      "pass": false,
+      "detail": "0.0350 ≤ 0.02",
+      "critical": false
+    },
+    {
+      "check": "B2_recon_RMSE",
+      "pass": true,
+      "detail": "0.3209 ≤ 1.0",
+      "critical": false
+    },
+    {
+      "check": "B3_calib①_VAL평균",
+      "pass": false,
+      "detail": "0.0708 = 0.05±0.02",
+      "critical": false
+    },
+    {
+      "check": "B4_calib②_VAL_P95",
+      "pass": true,
+      "detail": "0.1639 < 0.2",
+      "critical": false
+    },
+    {
+      "check": "D1_B군_표본_하한",
+      "pass": true,
+      "detail": "314 ≥ 100.0 (min_gate_wafers, 홀드아웃)",
+      "critical": false
+    },
+    {
+      "check": "D2_앵커_간격_비율",
+      "pass": true,
+      "detail": "min_gap/span=0.1539 ≥ 0.01",
+      "critical": false
+    },
+    {
+      "check": "C1_프로브_검출률",
+      "pass": true,
+      "detail": "0.9786 @ 4σ ≥ 0.9",
+      "critical": false
+    },
+    {
+      "check": "C2_프로브_단조성",
+      "pass": true,
+      "detail": "6σ 0.9988 ≥ 1σ 0.3245",
+      "critical": false
+    },
+    {
+      "check": "A4_채널가중_정합",
+      "pass": true,
+      "detail": "scorer.w_vec == feat_weight_vector(부록 A)",
+      "critical": true
+    }
+  ],
+  "metrics": {
+    "l5": 0.035,
+    "recon_rmse": 0.3209,
+    "val_mean": 0.0708,
+    "val_p95": 0.1639,
+    "qual_threshold": 0.2,
+    "n_val": 314,
+    "scored": true,
+    "b_group_sample": "holdout"
+  },
+  "probe": {
+    "targets": [
+      "C11_s_mean",
+      "C17_s_mean",
+      "C9_s_mean",
+      "C52_s_mean",
+      "C15_s_mean",
+      "C16_s_mean",
+      "C31_s_mean",
+      "C63_s_mean",
+      "C58_s_mean",
+      "C57_s_mean"
+    ],
+    "by_sigma": {
+      "1sigma": 0.3245,
+      "2sigma": 0.5952,
+      "3sigma": 0.943,
+      "4sigma": 0.9786,
+      "6sigma": 0.9988
+    },
+    "by_channel_at_gate": {
+      "C11_s_mean": 0.9992,
+      "C17_s_mean": 0.9984,
+      "C9_s_mean": 1.0,
+      "C52_s_mean": 0.7961,
+      "C15_s_mean": 1.0,
+      "C16_s_mean": 0.9945,
+      "C31_s_mean": 1.0,
+      "C63_s_mean": 1.0,
+      "C58_s_mean": 0.9984,
+      "C57_s_mean": 0.9992
+    },
+    "note": "평가 전용 주입(불가침 2) — 학습셋 미유입·주입본 미영속"
+  },
+  "bundle": "..\\..\\..\\models\\anomaly_ae\\ae_cand_retrain_20260802_postreset_robust",
+  "bundle_name": "ae_cand_retrain_20260802_postreset_robust",
+  "data_path": ".\\재보정용 데이터\\ae_input_sim_v2.csv",
+  "val_source": "sidecar",
+  "set_sizes": {
+    "val": 640,
+    "gate_holdout": 314
+  },
+  "input_adaptation": {
+    "schema": "merged",
+    "mapped": [],
+    "synthesized": [],
+    "notes": []
+  },
+  "gate_params": {
+    "l5_max": 0.02,
+    "recon_rmse_max": 1.0,
+    "calib_mean": 0.05,
+    "calib_mean_tol": 0.02,
+    "val_p95_max": 0.2,
+    "min_val_wafers": 100.0,
+    "min_gate_wafers": 100.0,
+    "anchor_gap_min_ratio": 0.01,
+    "probe_sigma": 4.0,
+    "probe_min_detect": 0.9,
+    "probe_sigma_grid": [
+      1.0,
+      2.0,
+      3.0,
+      4.0,
+      6.0
+    ]
+  },
+  "validated_utc": "2026-08-01T17:49:47+00:00",
+  "gate_source": "ae_pipeline/validate_bundle.py (헌법 3-3 ③ ⓑ 위임 — 항목·임계 단일 소스)"
+}
