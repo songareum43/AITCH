@@ -23,9 +23,41 @@ from typing import TYPE_CHECKING, Any, Optional
 from .db import connect
 
 if TYPE_CHECKING:
-    from .schemas.report import SupervisorBrief
+    from .schemas.report import OptionReport, SupervisorBrief
 
 logger = logging.getLogger(__name__)
+
+# --- 옵션 jsonb 에 함께 싣는 정량 필드 (2026-08-03, PM 제보 — 승인 payload 전량 null) -----
+#
+# 왜 필요한가: Brief 의 `parallel_options` 는 **요약**(OptionSummary — report_id·action·
+# feasibility·confidence·rejected_because)이라 수치가 없다. 그런데 승인 게이트는
+# `supervisor_adapter.merge_reports` 가 이 jsonb 에서 꺼낸 값으로 `fdc.correction` 을 만든다.
+# 요약만 적재하면 승인해도 payload 가 전부 null 로 나간다 (limit·recipe 공통).
+#
+# 이름은 **C 정본(라이브러리 §1·§2)** 을 그대로 쓴다 — 게이트 쪽 이름 변환은 이미
+# `merge_reports._pick(sensor_id→sensor, center_after→center_proposed,
+# limit_version→limit_version_current)` 가 흡수하고 있다(2026-07-22 반영분). 여기서 미리
+# 바꿔 실으면 같은 사실이 두 이름으로 돌아다닌다 (헌법 §7 — 이중 유지보수).
+#
+# 값을 **가공하지 않는다**: 수치는 B 엔진 산출이고 correction ID 는 B 채번 승계다(헌법 6-4).
+_QUANT_FIELDS: dict[str, tuple[str, ...]] = {
+    "limit_option": (
+        "correction_id",      # B recalc_writer 채번 승계 — 재채번 금지
+        "sensor_id",          # 게이트: sensor
+        "limit_version",      # 게이트: limit_version_current (낙관적 잠금 — §2-1)
+        "method",
+        "center_before", "center_after",   # 게이트: center_proposed ← center_after
+        "ucl_after", "lcl_after",
+        "delta_sigma", "delta_pct",        # 이동량 정본은 σ (%는 center≈0 에서 왜곡)
+    ),
+    "recipe_option": (
+        "recipe_id", "step",
+        "parameter_id",       # setpoint C코드 (측정 C코드 아님 — 2단계 판정)
+        "parameter_name",
+        "value_current", "value_proposed", "delta_pct",
+    ),
+    # manual_option 은 `fdc.correction` 을 만들지 않는다(WaferDispositioned 경로) — 정량 없음.
+}
 
 # fetch_bundle(supervisor_adapter) 이 읽는 순서와 정합해야 한다 — 컬럼을 * 로 긁지 않고 명시.
 # agent_reports(db/init.sql): report_id UNIQUE · incident_id · chamber_id NOT NULL.
@@ -52,20 +84,50 @@ def _jsonb(value: Any) -> Optional[str]:
     return None if value is None else json.dumps(value, ensure_ascii=False)
 
 
-def brief_to_row(brief: "SupervisorBrief") -> dict[str, Any]:
+def _quant_of(reports: "list[OptionReport] | None", option_type: str) -> dict[str, Any]:
+    """상세 리포트에서 그 옵션의 정량 필드만 뽑는다. 없으면 빈 dict.
+
+    None 인 필드는 **싣지 않는다** — 키가 있는데 null 인 것과 키가 없는 것을 구분해야
+    `merge_reports._pick` 의 "None 이면 legacy 로 폴백" 이 의도대로 동작한다.
+    """
+    if not reports:
+        return {}
+    names = _QUANT_FIELDS.get(option_type)
+    if not names:
+        return {}
+    for r in reports:
+        if getattr(r, "option_type", None) != option_type:
+            continue
+        return {k: v for k in names if (v := getattr(r, k, None)) is not None}
+    return {}
+
+
+def brief_to_row(
+    brief: "SupervisorBrief", reports: "list[OptionReport] | None" = None
+) -> dict[str, Any]:
     """SupervisorBrief → agent_reports 행 (계약 §5 컬럼 매핑).
 
     fetch_bundle 이 되읽어 조립하는 형태와 정합한다:
       · parallel_options[recipe/limit/manual] → 각 *_option JSONB 컬럼
       · supervisor_recommendation.selected/reason/confidence → 개별 컬럼
       · wafer_disposition → disposition_recommendation JSONB
+
+    Args:
+        reports: 같은 alert 의 **상세 리포트 3종**(`handle_alert_with_brief` 반환 첫 값).
+            Brief 의 옵션 블록은 요약이라 수치가 없으므로, 여기서 정량 필드를 **병합**한다
+            (2026-08-03 — 승인 payload 전량 null 수정). 요약 필드는 그대로 둔다:
+            `fetch_bundle` 이 이 jsonb 로 Brief 의 `parallel_options` 를 되조립하기 때문이다.
+            미전달(None)이면 종전과 동일하게 요약만 적재한다 — 하위 호환.
     """
     opts = brief.parallel_options or {}
     rec = brief.supervisor_recommendation
 
     def opt(name: str) -> Optional[str]:
         o = opts.get(name)
-        return _jsonb(o.model_dump(mode="json")) if o is not None else None
+        if o is None:
+            return None
+        merged = {**o.model_dump(mode="json"), **_quant_of(reports, name)}
+        return _jsonb(merged)
 
     return {
         "report_id": brief.report_id,
@@ -90,13 +152,19 @@ def brief_to_row(brief: "SupervisorBrief") -> dict[str, Any]:
     }
 
 
-def save_brief(brief: "SupervisorBrief") -> bool:
+def save_brief(
+    brief: "SupervisorBrief", reports: "list[OptionReport] | None" = None
+) -> bool:
     """Brief 1건을 agent_reports 에 적재. 성공/이미존재=True, 적재 실패=False (무중단).
 
     report_id 가 `SUP-` 로 시작해야 PM 그래프(fetch_bundle의 `report_id LIKE 'SUP-%'`)가
     집어간다 — Brief.report_id 는 SUP 접두 규칙(6-4)이라 자연히 충족된다.
+
+    Args:
+        reports: 상세 리포트 3종. 옵션 jsonb 에 정량 필드를 함께 실어야 승인 payload
+            (`fdc.correction`)가 null 로 나가지 않는다 — `brief_to_row` 참조.
     """
-    row = brief_to_row(brief)
+    row = brief_to_row(brief, reports)
     try:
         with connect() as conn:
             with conn.cursor() as cur:

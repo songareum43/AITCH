@@ -203,7 +203,9 @@ def _run_kafka_with(monkeypatch, recs, *, grouper_ret="INC-1", pipeline=None):
 
     monkeypatch.setattr(R, "_build_grouper", lambda: (_FakeGrouper(), _FakeConn()))
     monkeypatch.setattr(R, "handle_alert_with_brief", pipeline or _ok)
-    monkeypatch.setattr(R, "save_brief", lambda _b: True)
+    # 시그니처가 (brief, reports=None) 로 늘었다 (2026-08-03 정량 필드 적재).
+    # 시임이 인자 수를 고정하면 본체 변경이 여기서 TypeError 로 터진다 — 넉넉히 받는다.
+    monkeypatch.setattr(R, "save_brief", lambda _b, _r=None: True)
     monkeypatch.setattr("agent_service.app.source.make_kafka_consumer", lambda: consumer)
     # fake consumer 는 소진되면 빈 dict 를 돌려주므로 should_stop 없이는 무한 루프가 된다
     # → 소진 시 멈추도록 감싼다(실 consumer 는 시그널로 멈춘다).
