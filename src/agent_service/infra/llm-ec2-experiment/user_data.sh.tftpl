@@ -110,7 +110,8 @@ if [ "$SERVING_ENGINE" != "ollama" ]; then
 set -euo pipefail
 systemctl stop ollama 2>/dev/null || true
 docker rm -f vllm 2>/dev/null || true
-docker run -d --name vllm --gpus all --ipc=host \
+# --restart unless-stopped: 인스턴스 stop/start 재개 시 자동 기동 (2026-08-02, scripts/llm_power.ps1 소등 운용)
+docker run -d --name vllm --restart unless-stopped --gpus all --ipc=host \
   -p ${vllm_port}:8000 -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 \
   -v /opt/hf-cache:/root/.cache/huggingface $HF_ENV \
   vllm/vllm-openai:latest \

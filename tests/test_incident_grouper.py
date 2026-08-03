@@ -188,8 +188,15 @@ def test_low_context_still_grouped():
 # P6-1 — B9 crazy 라우팅 · verifying 재발 전이 (2026-07-28)
 # ===========================================================================
 def _b9_alert(aid, chamber, ts, wafer_id, ctx=20):
-    """B9 crazy 마커 alert — 계약 §3 합성 Violation (sensor='C65'는 종류 마커)."""
-    return {"alert_id": aid, "chamber_id": chamber, "timestamp": ts, "wafer_id": wafer_id,
+    """B9 crazy 마커 alert — 계약 §3 합성 Violation (sensor='C65'는 종류 마커).
+
+    wafer_id 는 **계약 위치인 `prediction_context` 안**에만 싣는다 — 실 B 페이로드와 동일
+    (`src/common/context_score/publisher.py:312`). 구 픽스처는 최상위에 실어서, 조회 위치를
+    계약대로 교정한 #89 이후 "탐지는 되는데 HOLD 가 안 생기는" 실사고를 테스트가 재현하지
+    못했다 (되레 버그 형태를 정답으로 강제). 최상위 형태는 아래 계약 가드 테스트가 지킨다.
+    """
+    return {"alert_id": aid, "chamber_id": chamber, "timestamp": ts,
+            "prediction_context": {"wafer_id": wafer_id},
             "context_score": ctx,
             "violations": [{"rule_id": "B9", "severity": "CRITICAL", "sensor": "C65",
                             "window": "settled", "current_value": 1650.0,
@@ -232,6 +239,22 @@ def test_b9_merge_keeps_existing_type_but_holds():
     inc = conn.db["incidents"][0]
     assert inc["incident_type"] is None                # 기존 type 유지
     assert len(conn.db["dispositions"]) == 1           # 격리는 수행
+
+
+def test_b9_top_level_wafer_id_ignored_no_hold():
+    """계약 가드 (#89) — 최상위 wafer_id(계약 위반 형태)만 있으면 HOLD 를 만들지 않는다.
+
+    실 B 페이로드는 wafer_id 를 prediction_context 에만 싣는다. 최상위 폴백을 허용하면
+    잘못된 페이로드가 조용히 통과해 계약 위반이 은폐된다 — 무시가 정답이고, 이 테스트가
+    그 결정을 고정한다 (§7-1 ⑤ 재발 방지의 반대편 절반).
+    """
+    conn, g = _grouper()
+    bad = _b9_alert("B9-X", "SIM_CH_2", "2026-07-13T10:05:00.000Z", "C64_999")
+    bad.pop("prediction_context")
+    bad["wafer_id"] = "C64_999"                        # 옛(버그 시절) 최상위 형태
+    g.handle_alert(bad)
+    assert len(conn.db["incidents"]) == 1              # 사건화 자체는 정상
+    assert len(conn.db["dispositions"]) == 0           # HOLD 없음 — 계약 위치만 읽는다
 
 
 def test_verifying_realert_reopens():
