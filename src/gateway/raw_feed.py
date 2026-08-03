@@ -74,6 +74,12 @@ class _LimitsCache:
     def _ensure_conn(self):
         """지연 접속 — 실패로 버린 커넥션은 다음 호출에서 재수립 (autocommit, 조회 전용)."""
         if self._dsn is None:
+            # 지연 재해석 (2026-07-31): 생성 시점(모듈 import)에 DATABASE_URL 이 아직 없던
+            # 경우(.env 가 나중에 로드) None 으로 고착되지 않게 매 호출 재확인한다.
+            # main._load_env 를 import 시점으로 당겨 근본 해소했지만, 임베드·리로드 등
+            # 다른 진입로에서도 σ 환산이 조용히 죽지 않도록 이중 방어로 남긴다.
+            self._dsn = os.getenv("DATABASE_URL")
+        if self._dsn is None:
             return None
         if self._conn is not None:
             return self._conn

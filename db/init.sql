@@ -253,6 +253,7 @@ CREATE TABLE IF NOT EXISTS approval_records (
     decision_reason TEXT,
     approver        VARCHAR(64),
     approver_role   VARCHAR(32),
+    evidence_snapshot JSONB,                              -- 결정 시점 증거층 스냅샷 (2026-07-31, mig 0003)
     requested_at    TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
     decided_at      TIMESTAMPTZ
 );
@@ -273,6 +274,12 @@ CREATE TABLE IF NOT EXISTS agent_reports (
     supervisor_recommendation VARCHAR(32),
     supervisor_reason TEXT,
     supervisor_confidence FLOAT,
+    supervisor_verdict  VARCHAR(32),                      -- 4지선다 판정 (2026-07-31 신설 — 적재 유실 갭, mig 0002)
+    supervisor_evidence JSONB,                            -- 근거 list[str] (인용 가드 통과분, mig 0002)
+    supervisor_counter  TEXT,                             -- 반증 1건 (§5 필수 생성값, mig 0002)
+    brief_version       INT,                              -- 재생성마다 +1 (서사층 — 새 행 아님, mig 0003)
+    covered_signatures  JSONB,                            -- 설명 완료한 (sensor,rule_id) 배열 — B9 제외 (mig 0003)
+    needs_reanalysis    BOOLEAN NOT NULL DEFAULT FALSE,   -- 미설명 시그니처 유입 표지 (mig 0003)
     disposition_recommendation JSONB,
     created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
 );

@@ -108,7 +108,7 @@ spc:
                                         # M1-3 계측 덤프(축 단위 JSONL append). Step 6 상관분석 입력 자산.
                                         #   축별 기여(s_spc·s_tttm·s_ae·s_pred)+raw/final을 wafer 1건=1행으로 남긴다.
                                         #   경로는 리포 루트 기준 상대경로 — 디렉토리는 계측 훅이 생성(D-6).
-  publish_enabled: false                 # Step5 발행 스위치(D-11). false=Kafka send만 skip —
+  publish_enabled: true                  # Step5 발행 스위치(D-11). [컷오버 2026-07-30 PM] false=Kafka send만 skip —
                                         #   AlertModel 조립·spc_violations 적재는 정상 수행(dry-run).
                                         #   ※ Phase 0 억제(D-8)와 직교: 억제=적재·발행 둘 다 skip / 스위치=발행만 skip.
                                         #   [컷오버] mock_alert_publisher 가동 중 true 금지(이중 발행) — PM 합의 후 전환(E2)
@@ -136,6 +136,10 @@ incident:                               # PM 권한
   # --- P6-1 lifecycle 운영 키 (2026-07-28 · PM 결정 2건) ---
   pending_timeout_sec: 86400            # PENDING 에이징 표시 기준(초) — 초과 시 /approvals/pending 응답 is_aged=true. 표시만·자동 조치 없음 (1-1 HITL — 결정은 사람). 잠정 24h
   verify_close_sec: 600                 # verifying 자동 종결 sweep — 진입(updated_at) 후 이 시간 무재발이면 closed (그루퍼 sweep). 재발은 병합 시 reopened 전이가 담당. 잠정 10분=데모 배속 — 실물 환산 ≈ reopen_window_wafers(30)일치×86400/231 ≈ 11,220s (튜닝 대상)
+  approval_autostart_poll_sec: 10       # P5-1 완성(2026-07-31) — Brief 적재→승인 그래프 자동 시작 폴러
+                                        #   주기(초). 게이트웨이가 'SUP Brief 있음 + approval_records 0행'
+                                        #   Incident 를 스캔해 그래프 invoke(=PENDING 오픈). 미설정 시 폴러
+                                        #   비활성(경고만) — start_approval CLI 수동 대역으로 회귀
 
 # --- C. Qual / CT (A 김민지) ---------------------------------------------------
 qual:
@@ -319,3 +323,33 @@ simulator:
 operations:
   pending_timeout_h: 24                 # E4 (데모 모드에서는 비활성)
   dashboard_poll_sec: 5                 # E5 (푸시 + 폴링)
+
+# --- P6-4. 원클릭 리허설 스택 (gateway StackRunner — S11 스택 패널) 2026-07-30 ---
+#   run_stack.ps1 5창 수동 기동 대체: docker + GATEWAY + FRONTEND만 사람이 띄우고
+#   나머지 서비스는 브라우저 [서비스 모두 시작] 버튼으로. 커맨드는 run_stack.ps1 정본과 동일.
+stack:
+  services:
+    - name: b-spc
+      cmd: "python -m src.agent_b_spc.spc_consumer"
+    - name: a-pred
+      cmd: "python -m src.agent_a_mlops.consumer"
+      env: { LEAN85_AE_MODE: live }
+      new_console: true                # TSR-0001 — AE(torch)가 파이프 자식에서 WDAC에 막히면 예측 0건.
+                                       #   StackRunner 경로는 실기동 미검증(7/30 리허설은 run_stack.ps1 실콘솔)
+                                       #   이라 켠 채로 둔다. 로그는 S11 패널이 아니라 별도 창에 뜬다.
+    - name: grouper
+      cmd: "python -m src.orchestrator.incident_grouper"
+    - name: c-agent
+      cmd: "python -m src.agent_service.app.run"
+      new_console: true                # TSR-0001 — KB 검색(vectordb.py:125 FlagEmbedding→torch)이
+                                       #   파이프 자식에서 막히면 근거 0장 Brief 가 조용히 생성된다
+                                       #   (지연 import + 6-2 무중단이라 기동·응답 모두 정상으로 보인다).
+      # kafka = fdc.alert 실구독(그루퍼→Brief→agent_reports). 미설정 기본 replay 는
+      # 픽스처 30건 재생 후 종료라 대시보드에 아무것도 안 남는다 (2026-07-30 리허설 실측).
+      # OFFSET_RESET=latest — 새 그룹이 earliest 로 붙으면 토픽 맨 앞 백로그(수만 건 × ~16s)
+      # 부터 갈아 실시간 도달 불가. 데모 스택은 현재부터.
+      # CONSUMER_GROUP 을 -demo 로 분리 — 구 그룹(consumer-group-agent-service)에 백로그
+      # 커밋이 남아 있어 OFFSET_RESET=latest 가 무시된다(리셋 정책은 신규 그룹에만 적용).
+      # 실운영 복귀 시 이 키만 지우면 원 그룹 + earliest(at-least-once)로 돌아간다.
+      env: { AGENT_SOURCE_MODE: kafka, AGENT_KAFKA_OFFSET_RESET: latest,
+             KAFKA_CONSUMER_GROUP: consumer-group-agent-service-demo }

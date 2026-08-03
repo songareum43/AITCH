@@ -300,6 +300,8 @@ def test_brief_row_has_all_agent_reports_columns():
         "report_id", "incident_id", "chamber_id", "severity_score", "suspected_root_causes",
         "recipe_option", "limit_option", "manual_option",
         "supervisor_recommendation", "supervisor_reason", "supervisor_confidence",
+        # 2026-07-31 신설 — verdict·근거·반증이 적재에서 유실돼 S4 가 "—" 로 비던 갭 (mig 0002)
+        "supervisor_verdict", "supervisor_evidence", "supervisor_counter",
         "disposition_recommendation",
     }
     assert set(row) == expected

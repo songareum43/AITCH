@@ -17,6 +17,7 @@
 > - 2026-07-22 — 멘토 7/21 피드백 반영 (PM): **CT① 재학습 재확정**(일간 슬라이딩·창 365일+완결 요란 레짐 조항 — 구 pm_cycle_end·3 cycle 대체), **업무 용어 정합**(6-4 신설 — 현업 "실력치=센서값/스펙=정상범주", 코드·DB 유지·표시층만 정합, 망대/망소·가변=망목). 학습창 최종값은 A 구현 조율 대기.
 > - 2026-07-29 — CT²(AE) 재학습 자동화 절충 반영 (A 제안·PM 확정): 3-3 ② **2단 분리**(생성 자동 — ChamberRequalified 트리거·R9 Brief 동의·firm 소급 필터·게이트 / **배포 승인 존치**), 1-4에 **모델 게이트 파생 thread** 신설. `ct.ct2_auto_generate` 기본 false — 챔버 스코프 선결 전 dry-run 한정. 설계 = `docs/CT2_배선_설계_v1.md`. **전환 조항**(게이트 3종+감시·롤백 실증 시 배포 승인 자동 대체 / 미탐 1건 시 회귀) 포함 — A 통합 도표 채택.
 > - 2026-07-30 — CT² 배포 자동화 확정 (PM 확정 — 구 7/29 "배포 승인 존치" 대체): **3-3 ③ 신설**(배포는 자동 검증 게이트 전 항목 PASS 선행, 게이트 항목·임계는 헌법 미기재 — 단일 소스 `ae_pipeline/validate_bundle.py`+`ct.ct2_gate_*` 위임 서술), **1-1 예외 3 신설**(모델 게이트 자동 promote — 4조건 충족 시 Pending 미경유 APPROVED 직행, 물리 조치 확대 금지), **1-4 각주 보강**(파생 thread = FAIL 후 수동 재요청·차단기 회귀 전용). 사람 승인 = R9 1곳 한정. 설계 정본 = `docs/CT2_배선_설계_v2.md`. `ct.ct2_auto_promote` 기본 false.
+> - 2026-07-31 — 소유권·스키마 운영 정비 (PR #70·#73 리뷰 지적 반영, PM 확정): 3-1에 **`src/gateway/`·`frontend/`·인프라 루트 파일**(docker-compose·Dockerfile·.dockerignore·.github) 등재 — 그동안 미등재라 소유가 불명했다. 3-2에 **마이그레이션 동반 의무** 신설 (`db/migrations/NNNN_*.sql` — init.sql은 신규 설치 전용이라 기존 DB에 컬럼이 안 붙던 문제를 세 파트가 각자 겪음). 규약 정본 = `db/migrations/README.md`.
 
 ---
 
@@ -85,13 +86,17 @@
 | `src/agent_b_spc/` | 팀원 B | B 리뷰 필수 |
 | `src/agent_service/` | 팀원 C (신은비) | C 리뷰 필수 — *구 `agent_c_r2r`+`agent_d_manual` 통합 (2026-07-03, PM 승인). 통합 Agent Service: Recipe·실력치·정비 Agent(tool 3종 병렬 — v4.5) + Supervisor 판단 로직* |
 | `src/orchestrator/` | PM/PO | PM 승인 필수 — *신규 (2026-07-13, P4-3): Incident 그루퍼 + LangGraph 승인 게이트(P4-1). 계약 §4 "[PM 백엔드]"* |
-| `db/init.sql` | PM/PO | PM 승인 필수 |
+| `src/gateway/` | PM/PO | PM 승인 필수 — *표 등재 (2026-07-31, PR #70·#73 지적): REST/SSE 게이트웨이·피드·스택 러너. 그동안 미등재라 소유가 불명했다* |
+| `frontend/` | PM/PO | PM 승인 필수 — *표 등재 (2026-07-31): 화면 정의서 S1~S11 구현. 화면은 전 파트의 산출물이 모이는 자리라 소유를 명시한다* |
+| `db/init.sql` · `db/migrations/` | PM/PO | PM 승인 필수 — *마이그레이션 규약은 `db/migrations/README.md` (2026-07-31 신설)* |
+| 인프라 루트 파일 (`docker-compose.yml` · `Dockerfile*` · `.dockerignore` · `.github/`) | PM/PO | PM 승인 필수 — *표 등재 (2026-07-31, PR #70 리뷰 제안): 서비스 블록 **추가**는 각 파트가 하되 PM 확인, 기존 서비스 정의 변경은 승인 필수* |
 | `docs/` | PM/PO | PM 승인 필수 |
 
 ### 3-2. DB 테이블 규칙
 - `db/init.sql`에 정의된 **전체 테이블**(v4.6 기준 17개 — 개수는 init.sql이 단일 소스)의 **컬럼명 및 타입 변경은 PM 승인 필수**이다. *(2026-07-07 정정: "6개"는 v4.2 잔재 / 2026-07-10: +control_limits / 2026-07-13: +incident_alerts — P4-3)*
 - 새 테이블 추가는 가능하되, PR에 사유를 명시한다.
 - 컬럼 추가(ALTER)는 가능하되, 기존 컬럼 삭제/이름 변경은 금지한다.
+- **스키마 변경은 반드시 `db/migrations/NNNN_*.sql`을 동반한다** *(2026-07-31 신설 — PR #70·#73 공통 지적)*. `init.sql`은 전 테이블이 `CREATE TABLE IF NOT EXISTS`이고 compose 마운트도 데이터 디렉토리가 빌 때만 실행되므로, **이미 떠 있는 DB에는 아무 일도 일어나지 않는다** — 같은 벽에 세 파트가 각자 부딪혀 규약을 통일했다. init.sql(신규 설치 경로)과 마이그레이션(기존 DB 경로)을 **같은 PR에서** 갱신하며, 상세 규약·실행법은 `db/migrations/README.md`가 정본이다. `docker compose down -v`로 푸는 것은 금지한다 (재시딩 필요 + Qdrant KB 소실).
 
 ### 3-3. 모델 로딩 및 재학습 규칙
 - 팀원 A는 `models/` 디렉토리의 모델 파일을 로드하여 추론한다 — **예측(XGBoost) = 프레임워크 네이티브 포맷(`.json`/`.ubj`, `xgb.Booster().load_model()`) / AE = `.pth`(torch.load) / v1 레거시 = `.joblib`(joblib.load, 보존용)**. **단일 부스터 모델은 네이티브 포맷을 우선**한다 — pickle(joblib)은 xgboost·python 버전에 결박되어 장기 보존(4-1)에 부적합 (실증: 원 제작 py3.12.10 → 인수 py3.14.3 무사고 로드). *(2026-07-21 A 개정 + 2026-07-22 XGBoost 확정 현행화 — 병합 2026-07-23)*

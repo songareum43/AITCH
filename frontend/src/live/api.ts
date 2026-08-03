@@ -59,6 +59,74 @@ export async function fetchPending(): Promise<unknown[] | null> {
   }
 }
 
+// ---- S3 Incidents 실배선 (2026-07-30) — GET /incidents/recent ----------------
+// 리허설 실측에서 백엔드는 관통(알람→Incident)했는데 S3 만 목업이라 아무것도 안 보였다.
+export interface LiveIncident {
+  incident_id: string;
+  chamber_id: string;
+  lifecycle: string;              // open|analyzing|pending|verifying|reopened|closed
+  incident_type: string | null;   // null=일반 / crazy_spot / regime_transition
+  severity_max: string | null;
+  priority_score: number | null;
+  reopen_count: number;
+  is_escalated: boolean;
+  claimed_by: string | null;
+  created_at: string;
+  updated_at: string;
+  alarms: number;
+  context_score: number;          // max — 분류용(가장 심각한 알람)
+  context_score_avg: number | null;  // avg — 전반 수준
+  title: string | null;           // agent_reports 최신 supervisor_reason (Agent 미가동이면 null)
+  verdict: string | null;
+  age_sec: number | null;
+}
+
+export async function fetchIncidents(n = 60): Promise<LiveIncident[] | null> {
+  try {
+    const r = await fetch(`/api/incidents/recent?n=${n}`, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (!r.ok) return null;
+    const b = await r.json();
+    return Array.isArray(b?.incidents) ? b.incidents : null;
+  } catch { return null; }
+}
+
+/** 증거층 (2026-07-31 — PR #70 서사층/증거층 분리). 화면이 조회 시점에 읽는 현재 데이터. */
+export interface EvidenceViolation {
+  alert_id: string; alert_ts: string | null;
+  sensor: string | null; rule_id: string | null; severity: string | null;
+  description: string | null; current_value: number | null; limit_version: string | null;
+  is_new: boolean;                 // Brief 생성 이후 편입분
+}
+export interface IncidentEvidence {
+  incident_id: string;
+  alarms: number;
+  violations: EvidenceViolation[];
+  violations_truncated: boolean;   // 목록만 상한 — 집계(alarms)는 전체다
+  sensors: string[];
+  since_brief: { alarms: number; new_sensors: string[]; stale: boolean };
+  brief_version: number | null;
+  needs_reanalysis: boolean;
+  brief_created_at: string | null;
+}
+
+export async function fetchEvidence(incidentId: string): Promise<IncidentEvidence | null> {
+  try {
+    const r = await fetch(`/api/incidents/${encodeURIComponent(incidentId)}/evidence`,
+                          { signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (!r.ok) return null;
+    return await r.json();
+  } catch { return null; }        // 게이트 오프라인 — 서사층만 표시 (실값 위장 금지)
+}
+
+/** [재분석] — 재생성을 사람이 당긴다 (자동 갱신 금지 — pending 이 몰래 바뀌면 감사가 깨진다) */
+export async function requestReanalysis(incidentId: string): Promise<boolean> {
+  try {
+    const r = await fetch(`/api/incidents/${encodeURIComponent(incidentId)}/reanalyze`,
+                          { method: "POST", signal: AbortSignal.timeout(TIMEOUT_MS) });
+    return r.ok;
+  } catch { return false; }
+}
+
 // ---------------------------------------------------------------------------
 // P6-3 — S11 시뮬레이터 실배선 (RUN = CLI와 동일 효과, 실패 시 목업 연출 폴백)
 // ---------------------------------------------------------------------------
@@ -134,4 +202,39 @@ export function modifyGuard(v: string): string | null {
   if (unit === "%" && n > 3) return `D6 상한(±3%) 초과 — 엔진 검증에서 반려될 수 있음`;
   if (unit === "σ" && n > 0.5) return `A2 상한(0.5σ) 초과 — 자동 적용 불가, 승인 재심 대상`;
   return null;
+}
+
+// ---- P6-4 백엔드 스택 관리 (S11 스택 패널) — GET /stack/status · POST /stack/start|stop ----
+export interface StackService {
+  name: string; enabled: boolean; running: boolean;
+  pid: number | null; returncode: number | null;
+  uptime_sec: number | null; last_line: string | null; new_console: boolean;
+}
+
+export async function stackStatus(): Promise<StackService[] | null> {
+  try {
+    const r = await fetch("/api/stack/status", { signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (!r.ok) return null;
+    return (await r.json())?.services ?? null;
+  } catch { return null; }
+}
+
+export async function stackStart(name?: string): Promise<boolean> {
+  try {
+    const r = await fetch("/api/stack/start", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(name ? { name } : {}), signal: AbortSignal.timeout(20000),
+    });
+    return r.ok;
+  } catch { return false; }
+}
+
+export async function stackStop(name?: string): Promise<boolean> {
+  try {
+    const r = await fetch("/api/stack/stop", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(name ? { name } : {}), signal: AbortSignal.timeout(15000),
+    });
+    return r.ok;
+  } catch { return false; }
 }

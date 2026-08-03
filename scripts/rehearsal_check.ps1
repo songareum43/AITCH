@@ -1,4 +1,4 @@
-# rehearsal_check.ps1 - M3 rehearsal auto-check (2026-07-28)
+# rehearsal_check.ps1 - M3 rehearsal auto-check (2026-07-28, upd 2026-08-01)
 # Usage:  .\scripts\rehearsal_check.ps1
 # Precondition: .\scripts\run_stack.ps1 already ran (infra + gateway + frontend up).
 # Output: rehearsal_report_<stamp>.txt in repo root  -> paste path to PM/Claude for judgement.
@@ -110,11 +110,22 @@ Log ""
 
 # --- 8. M3 demo preconditions ----------------------------------------------
 Log "[8] M3 demo preconditions"
+# NOTE (2026-08-01): /limits/active filters sensor_window='settled' ON PURPOSE (gateway/main.py:716).
+#   DB active total = 180 = settled 164 + transient 16 (C18/C27/C54/C56 x 4 chambers, step 4, C6_0).
+#   So 164 here is CORRECT, not a seeding accident. Do NOT "fix" the gateway filter - the F3 version
+#   chip must not mix transient-window limits into the settled control limits.
+#   The window breakdown below is printed so this never gets misread as data loss again.
 $lim = Get-Json "/limits/active"
 if ($lim) {
     $prov = @($lim.limits | Where-Object { $_.trigger_type -eq "provisional" })
-    Log ("  control_limits rows={0}  provisional rows={1}" -f (@($lim.limits).Count), $prov.Count)
+    Log ("  control_limits rows={0} (settled only - expect 164)  provisional rows={1}" -f (@($lim.limits).Count), $prov.Count)
 }
+$qw = "SELECT sensor_window||'='||COUNT(*) FROM control_limits WHERE is_active GROUP BY 1 ORDER BY 1;"
+try {
+    docker exec fdc-postgres psql -U fdc_admin -d fdc_platform -t -A -c $qw 2>&1 |
+        Where-Object { $_ -ne "" } | ForEach-Object { Log ("    DB active by window: " + $_) }
+    Log "    (expect settled=164 transient=16 -> total 180)"
+} catch { Log ("  ! window breakdown failed: " + $_.Exception.Message) }
 $dis = Get-Json "/dispositions/pending?n=50"
 if ($dis) { Log ("  dispositions pending={0}" -f (@($dis.dispositions).Count)) }
 $qu = Get-Json "/quals/recent?n=1"
@@ -138,7 +149,7 @@ Log ""
 
 # --- 8b. DB-side pipeline counts (full-stack only meaningful) ----------------
 Log "[8b] DB-side counts (docker psql) - alert->incident->approval landed?"
-$q = "SELECT 'incidents='||COUNT(*) FROM incidents UNION ALL SELECT 'incident_alerts='||COUNT(*) FROM incident_alerts UNION ALL SELECT 'wafer_dispositions='||COUNT(*) FROM wafer_dispositions UNION ALL SELECT 'approval_records='||COUNT(*) FROM approval_records;"
+$q = "SELECT 'incidents='||COUNT(*) FROM incidents UNION ALL SELECT 'incident_alerts='||COUNT(*) FROM incident_alerts UNION ALL SELECT 'wafer_dispositions='||COUNT(*) FROM wafer_dispositions UNION ALL SELECT 'approval_records='||COUNT(*) FROM approval_records UNION ALL SELECT 'agent_reports='||COUNT(*) FROM agent_reports;"
 try {
     docker exec fdc-postgres psql -U fdc_admin -d fdc_platform -t -A -c $q 2>&1 |
         Where-Object { $_ -ne "" } | ForEach-Object { Log ("  " + $_) }

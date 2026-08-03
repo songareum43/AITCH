@@ -75,6 +75,14 @@ def fetch_pending(conn, pending_timeout_sec: float | None = None) -> list:
     `age_sec`(요청 후 경과 초)와, pending_timeout_sec 주입 시 `is_aged`(초과 여부)를 동봉.
     UI(S3)가 배지로 노출 — 상태 전이·자동 escalate는 하지 않는다.
     incident_type(P6-1)도 동봉 — S3/S6 분기 소스(crazy_spot=처분 건).
+
+    2026-07-31 추가 — 표시 정합 2종 (리허설 실측: S4 가 score 2100/1072 를 보여줌):
+    · `context_score` = incident_alerts max — 화면의 score 는 이걸 쓴다. 구 폴백이던
+      priority_score 는 정렬용 합성값(100 초과)이라 점수 자리에 노출되면 오독된다.
+    · `brief_*` = agent_reports 최신 SUP 행 LATERAL — 경로③이 죽어 있던 구간(2026-07-31
+      이전 게이트웨이 pool 빌드)의 PENDING 은 original_value 가 {} 라, 카드 제목뿐 아니라
+      상세 패널(02 판정·03 옵션)도 이 동봉분으로 S4 가 Brief 를 재조립한다.
+      brief_selected = supervisor_recommendation 컬럼(선택 옵션명 — verdict 아님).
     """
     with conn.cursor() as cur:
         cur.execute(
@@ -82,9 +90,29 @@ def fetch_pending(conn, pending_timeout_sec: float | None = None) -> list:
             SELECT ar.incident_id, i.chamber_id, i.incident_type, ar.request_type,
                    ar.selected_option, ar.requested_at, i.priority_score, i.severity_max,
                    ar.original_value,
-                   EXTRACT(EPOCH FROM (NOW() - ar.requested_at)) AS age_sec
+                   EXTRACT(EPOCH FROM (NOW() - ar.requested_at)) AS age_sec,
+                   COALESCE((SELECT max(ia.context_score) FROM incident_alerts ia
+                              WHERE ia.incident_id = ar.incident_id), 0) AS context_score,
+                   sup.supervisor_reason         AS brief_reason,
+                   sup.supervisor_recommendation AS brief_selected,
+                   sup.supervisor_confidence     AS brief_confidence,
+                   sup.recipe_option             AS brief_recipe_option,
+                   sup.limit_option              AS brief_limit_option,
+                   sup.manual_option             AS brief_manual_option,
+                   sup.supervisor_verdict        AS brief_verdict,
+                   sup.supervisor_evidence      AS brief_evidence,
+                   sup.supervisor_counter        AS brief_counter
               FROM approval_records ar
               JOIN incidents i ON i.incident_id = ar.incident_id
+              LEFT JOIN LATERAL (SELECT ar2.supervisor_reason, ar2.supervisor_recommendation,
+                                        ar2.supervisor_confidence, ar2.recipe_option,
+                                        ar2.limit_option, ar2.manual_option,
+                                        ar2.supervisor_verdict, ar2.supervisor_evidence,
+                                        ar2.supervisor_counter
+                                   FROM agent_reports ar2
+                                  WHERE ar2.incident_id = ar.incident_id
+                                    AND ar2.report_id LIKE 'SUP-%'
+                                  ORDER BY ar2.id DESC LIMIT 1) sup ON TRUE
              WHERE ar.status = 'PENDING'
              ORDER BY i.priority_score DESC NULLS LAST, ar.requested_at
             """

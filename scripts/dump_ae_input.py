@@ -41,6 +41,10 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="AE 포화 재현 입력 덤프")
     ap.add_argument("--csv", type=Path, default=DEFAULT_CSV_PATH)
     ap.add_argument("--per-chamber", type=int, default=10, help="챔버당 wafer 수")
+    ap.add_argument("--out-suffix", default="", help="출력 파일명 접미 (세트 구분용)")
+    ap.add_argument("--scenario", action="append", default=[],
+                    help="주입 시나리오 yaml (반복 가능). 주면 sim 세트에 **주입까지** 반영한다 "
+                         "— 새 주입 σ 자에서 AE 가 얼마나 반응하는지 보려면 필요 (2026-07-31)")
     a = ap.parse_args()
 
     params = load_params()
@@ -60,6 +64,18 @@ def main() -> None:
                             noise_sigma=sim["chamber_noise_sigma"], stats_df=df_full)
     print(f"[2/4] replicator: 챔버 {n_ch} · offset_sigma {sim['chamber_offset_sigma']} "
           f"· noise {sim['chamber_noise_sigma']} · seed 42")
+
+    # 주입(옵션) — 기본은 미적용이다. 원 목적(포화 진단)에서는 주입이 무관 변수였고,
+    # CH1·CH4(무주입)도 포화였으므로 빼는 게 맞았다. 다만 2026-07-31 주입 σ 자 교정
+    # 이후에는 "새 스케일에서 AE 가 얼마나 반응하나"가 별도 질문이 되어 옵션으로 연다.
+    # std_lookup 을 넘겨 kafka_producer 와 **같은 자**(replay wafer-mean)를 쓰게 한다.
+    injector = None
+    if a.scenario:
+        from simulator.scenario_injector import ScenarioInjector, load_scenario
+        scenarios = [load_scenario(Path(p)) for p in a.scenario]
+        injector = ScenarioInjector(scenarios, rep._std, std_lookup=rep.local_std,
+                                    events_path=OUT_DIR / "dump_events.jsonl")
+        print(f"       💉 주입: {', '.join(s['scenario_id'] for s in scenarios)}")
 
     # perturb 대상 = build_message의 sensors 산정과 동일 (상위필드·드롭·C33 제외)
     excluded = TOP_LEVEL_COLUMNS | DROP_COLUMNS | {"C33"}
@@ -82,9 +98,28 @@ def main() -> None:
         ctl_rows.append(ctl)
 
         pert = ctl.copy()
-        for col in sensor_cols:                     # build_message와 동일 경로
-            pert[col] = [rep.perturb(chamber_id, col, float(v)) if pd.notna(v) else v
-                         for v in wafer[col]]
+        # build_message와 동일 경로 — recipe/step/C42 를 **행별로** 넘긴다 (2026-07-30).
+        #   perturb 의 노이즈 스케일이 (recipe, step, C42)별 std 로 바뀌었고, 키를 안 넘기면
+        #   노이즈가 **생략**된다(잘못된 스케일로 흔드느니 생략이 안전 — perturb docstring).
+        #   구 호출은 오프셋만 반영된 덤프를 만들어 실 발행값과 어긋난다.
+        _rec = wafer["C6"].tolist() if "C6" in wafer else [None] * len(wafer)
+        _st = wafer["C7"].tolist() if "C7" in wafer else [None] * len(wafer)
+        _w = wafer["C42"].tolist() if "C42" in wafer else [None] * len(wafer)
+        keys = [(str(r) if pd.notna(r) else None,
+                 int(t) if pd.notna(t) else None,
+                 int(x) if pd.notna(x) else None) for r, t, x in zip(_rec, _st, _w)]
+        for col in sensor_cols:
+            pert[col] = [rep.perturb(chamber_id, col, float(v),
+                                     recipe=k[0], step=k[1], c42=k[2]) if pd.notna(v) else v
+                         for v, k in zip(wafer[col], keys)]
+        if injector is not None:                    # build_message 와 같은 순서: perturb → delta
+            for col in sensor_cols:
+                pert[col] = [
+                    (v + injector.delta(chamber_id, col, ch_idx,
+                                        transient=(k[2] == 1),
+                                        recipe=k[0], step=k[1], c42=k[2]))
+                    if pd.notna(v) else v
+                    for v, k in zip(pert[col], keys)]
         sim_rows.append(pert)
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -92,8 +127,9 @@ def main() -> None:
     ctl_df = pd.concat(ctl_rows, ignore_index=True)
     if "C65" in sim_df.columns:                     # 타겟 제외 (헌법 1-3 — 서빙 입력 정합)
         sim_df = sim_df.drop(columns=["C65"]); ctl_df = ctl_df.drop(columns=["C65"])
-    sim_df.to_csv(OUT_DIR / "ae_input_sim.csv", index=False)
-    ctl_df.to_csv(OUT_DIR / "ae_input_control.csv", index=False)
+    sfx = a.out_suffix
+    sim_df.to_csv(OUT_DIR / f"ae_input_sim{sfx}.csv", index=False)
+    ctl_df.to_csv(OUT_DIR / f"ae_input_control{sfx}.csv", index=False)
     print(f"[3/4] 저장: {OUT_DIR}")
     print(f"       ae_input_sim.csv     {len(sim_df):,}행 / wafer {sim_df['C64'].nunique()}장")
     print(f"       ae_input_control.csv {len(ctl_df):,}행 / wafer {ctl_df['C64'].nunique()}장")

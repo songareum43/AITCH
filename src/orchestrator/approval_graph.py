@@ -146,6 +146,19 @@ def emit_event(event_type: str, payload: dict, producer: Optional[Callable] = No
         log.info(f"[event·stub] {event_type} — {payload.get('incident_id')}")
 
 
+def _is_unique_violation(exc: BaseException) -> bool:
+    """예외가 Postgres UniqueViolation(SQLSTATE 23505)인가 — 라이브러리 무의존 판별.
+
+    psycopg2 예외는 `pgcode` 속성을 갖는다. 클래스로 isinstance 검사하면 psycopg2 를
+    import 해야 하고, 그러면 langgraph 지연 import 로 지켜온 단위 테스트 격리가 깨진다.
+    래핑된 예외도 있으므로 원인 체인(__cause__)까지 한 겹 본다.
+    """
+    for e in (exc, getattr(exc, "__cause__", None)):
+        if e is not None and getattr(e, "pgcode", None) == "23505":
+            return True
+    return False
+
+
 # ===========================================================================
 # DB 저장소 — approval_records(기록) + incidents(lifecycle). psycopg2 (grouper와 동일).
 # 판정 기록+lifecycle 전이는 단일 트랜잭션(commit_decision).
@@ -178,6 +191,26 @@ class ApprovalStore:
             with conn, conn.cursor() as cur:
                 yield cur
         finally:
+            self._release(conn)
+
+    @contextmanager
+    def read_conn(self):
+        """읽기 전용 커넥션 대여 — merge_reports 경로③(agent_reports 수합)용.
+
+        2026-07-31: 게이트웨이는 pool 로 이 store 를 빌드하는데, 경로③은 `store.conn`
+        시임만 봐서 **pool 모드에서 죽어 있었다** — 자동시작 폴러가 연 PENDING 의
+        original_value 가 전부 {} 로 적재된 원인 (start_approval CLI 만 몽키패치
+        `store.conn = conn` 으로 살아 있었음). pool/단일 공통으로 대여한다.
+        반납 전 rollback — SELECT 도 암묵 트랜잭션을 열므로 pool 반납 위생.
+        """
+        conn = self._acquire()
+        try:
+            yield conn
+        finally:
+            try:
+                conn.rollback()
+            except Exception:                        # noqa: BLE001 — 죽은 커넥션은 pool 재접속 몫
+                pass
             self._release(conn)
 
     def set_lifecycle(self, incident_id: str, lifecycle: str) -> None:
@@ -231,24 +264,39 @@ class ApprovalStore:
         """PENDING 없으면 [INSERT PENDING + lifecycle=pending] 원자 실행(True), 있으면 skip(False).
 
         interrupt 노드 재실행/동시 승인 요청에 멱등 (헌법 1-4 '동시 1건').
+
+        멱등 방어는 2층이다 (2026-07-31 — `db/migrations/0001` 부분 유니크 인덱스 도입 선행 조건):
+          ① SELECT 선검사 — 단일 프로세스·순차 재실행을 걸러내는 통상 경로
+          ② UniqueViolation(23505) 흡수 — ①과 INSERT 사이의 **경합 창**은 SELECT 로는
+             못 막는다(두 스레드가 동시에 "없음"을 보고 둘 다 INSERT). 인덱스가 걸린 뒤에는
+             진 쪽이 예외를 받는데, 그건 실패가 아니라 "다른 요청이 이미 열었다" = False 다.
+             인덱스가 아직 없는 DB 에서도 무해하다(예외 자체가 안 난다).
+        23505 판별은 pgcode 속성으로 한다 — psycopg2 를 import 하지 않아 테스트 대역(FakeStore)
+        격리가 유지된다. 다른 무결성 위반(FK 등)은 삼키지 않고 그대로 올린다.
         """
-        with self._txn() as cur:
-            cur.execute("SELECT 1 FROM approval_records "
-                        "WHERE incident_id = %s AND status = 'PENDING'", (incident_id,))
-            if cur.fetchone():
+        try:
+            with self._txn() as cur:
+                cur.execute("SELECT 1 FROM approval_records "
+                            "WHERE incident_id = %s AND status = 'PENDING'", (incident_id,))
+                if cur.fetchone():
+                    return False
+                cur.execute(
+                    """
+                    INSERT INTO approval_records
+                        (incident_id, request_type, status, selected_option, original_value)
+                    VALUES (%s, %s, 'PENDING', %s, %s::jsonb)
+                    """,
+                    (incident_id, request_type, selected_option,
+                     json.dumps(original_value, ensure_ascii=False)),
+                )
+                cur.execute("UPDATE incidents SET lifecycle = 'pending', updated_at = NOW() "
+                            "WHERE incident_id = %s", (incident_id,))
+                return True
+        except Exception as exc:                      # noqa: BLE001 — 23505 만 흡수, 나머지는 재전파
+            if _is_unique_violation(exc):
+                log.info("PENDING 경합 — 다른 요청이 선점 (incident=%s, 23505 흡수)", incident_id)
                 return False
-            cur.execute(
-                """
-                INSERT INTO approval_records
-                    (incident_id, request_type, status, selected_option, original_value)
-                VALUES (%s, %s, 'PENDING', %s, %s::jsonb)
-                """,
-                (incident_id, request_type, selected_option,
-                 json.dumps(original_value, ensure_ascii=False)),
-            )
-            cur.execute("UPDATE incidents SET lifecycle = 'pending', updated_at = NOW() "
-                        "WHERE incident_id = %s", (incident_id,))
-            return True
+            raise
 
     def commit_decision(self, incident_id: str, action: str, modified_value: Any,
                         reason: Optional[str], approver: Optional[str], approver_role: Optional[str],
@@ -306,7 +354,8 @@ def merge_reports(state: ApprovalState, store) -> dict:
 
     경로 ①: state.report가 이미 게이트 형(또는 빈 값)이면 통과 — 기존 stub 동작 보존.
     경로 ②: state.report가 Brief 원문(supervisor_recommendation 보유)이면 검증→변환.
-    경로 ③: report 부재 + DB 연결 시 agent_reports에서 SUP 행 수합 (C5-3 적재 후 자동 활성).
+    경로 ③: report 부재 시 agent_reports에서 SUP 행 수합 — store.read_conn(pool/단일 공통,
+              2026-07-31) 또는 구 store.conn 시임. FakeStore(둘 다 없음)는 stub 통과.
     검증 실패(필수 위반)는 드랍하지 않고 validation_problems로 게이트에 표기 —
     반려/에스컬 결정은 엔지니어 몫 (헌법 1-1, ADR-31 드랍 정책).
     """
@@ -324,9 +373,16 @@ def merge_reports(state: ApprovalState, store) -> dict:
             gate["validation_problems"] = problems
         return {"report": gate}
 
-    if not report and getattr(store, "conn", None) is not None:   # 경로 ③ — DB 수합
+    if not report:                                                # 경로 ③ — DB 수합
+        bundle = None
+        borrow = getattr(store, "read_conn", None)                # ApprovalStore — pool/단일 공통
+        legacy = getattr(store, "conn", None)                     # 구 시임 (CLI 몽키패치) 호환
         try:
-            bundle = sup.fetch_bundle(store.conn, state["incident_id"])
+            if callable(borrow):
+                with borrow() as rconn:
+                    bundle = sup.fetch_bundle(rconn, state["incident_id"])
+            elif legacy is not None:
+                bundle = sup.fetch_bundle(legacy, state["incident_id"])
         except Exception as e:                                    # 수합 실패 = stub 통과 (M2 알파 보호)
             log.warning(f"agent_reports 수합 실패 — stub 경로 유지: {e}")
             bundle = None

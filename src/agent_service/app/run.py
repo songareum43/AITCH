@@ -79,6 +79,48 @@ def _build_grouper():
     return IncidentGrouper(conn, float(merge_gap), initial_lifecycle, int(agent_min)), conn
 
 
+def _resolve_incident(gconn, alert_id: str):
+    """중복 스킵된 alert 의 incident_id 역조회 (2026-07-30 — PM 대행, C 리뷰 필수).
+
+    standalone 그루퍼 서비스와 **공존**할 때, 새 알람은 걔(LLM 없음·ms 단위)가 항상 먼저
+    편입해 우리 내장 그루퍼는 alert_id 중복 → None 을 받는다. 그대로 skip 하면 실시간
+    알람의 Brief 가 영영 만들어지지 않는다(리허설 실측). 멤버십 정본(incident_alerts)에서
+    소속 Incident 를 되찾아 파이프라인을 잇는다.
+
+    조회 실패는 삼킨다 — 이 SELECT 는 **보조 경로**인데 예외가 나가면 호출부의 except 가
+    alert 처리 전체를 failed 로 잡는다(2026-07-31 CI 실측). DB 가 잠깐 흔들렸다고 Brief
+    생성이 통째로 죽는 것은 6-2 무중단과 어긋난다.
+    """
+    try:
+        with gconn.cursor() as cur:
+            cur.execute("SELECT incident_id FROM incident_alerts WHERE alert_id=%s", (alert_id,))
+            row = cur.fetchone()
+        return row[0] if row else None
+    except Exception as exc:                     # noqa: BLE001 — 조회 실패가 alert 을 죽이면 안 된다
+        logger.warning("incident 역조회 실패 — 이 alert 은 skip: %s: %s", alert_id, exc)
+        return None
+
+
+def _incident_has_brief(gconn, incident_id: str) -> bool:
+    """Incident 당 Brief 1회 게이트 (헌법 1-4 취지 — 알람 직렬 405s 대응 v1).
+
+    같은 Incident 의 후속 알람마다 LLM 을 다시 돌리면 N−1 건이 버려지는 작업이 된다
+    (fetch_bundle 은 최신 1행만 소비 — C 실측 #70). 이미 Brief 가 있으면 skip 하고
+    알람은 그루퍼 멤버십으로만 누적한다. 재분석은 수동 경로(analyze)가 담당.
+    """
+    try:
+        with gconn.cursor() as cur:
+            cur.execute("SELECT 1 FROM agent_reports WHERE incident_id=%s AND report_id LIKE 'SUP-%%' LIMIT 1", (incident_id,))
+            return cur.fetchone() is not None
+    except Exception as exc:                     # noqa: BLE001
+        # 조회 실패는 **False(없음)** 로 본다 — 보수적 방향이 어느 쪽인지의 문제다.
+        #   True 로 보면 Brief 를 안 만들고 그 Incident 는 근거 없이 승인 큐에 올라간다(정보 유실).
+        #   False 로 보면 최악이 중복 생성인데, save_brief 의 ON CONFLICT(report_id) DO NOTHING 이
+        #   중복 적재를 막는다. 유실보다 중복이 싸다.
+        logger.warning("Brief 존재 확인 실패 — 없음으로 간주하고 진행: %s: %s", incident_id, exc)
+        return False
+
+
 async def run_kafka(settings: Settings) -> dict[str, int]:
     """fdc.alert 실구독 → 그루퍼 → 파이프라인 → agent_reports. graceful shutdown 지원."""
     from kafka import TopicPartition
@@ -106,7 +148,7 @@ async def run_kafka(settings: Settings) -> dict[str, int]:
     # 손상 3건 포함인지 구분되지 않아 지표로 못 쓴다.
     #   consumed : 파싱 성공(정상 alert)   · skipped : 손상·계약위반(스킵)
     #   grouped  : 그루퍼가 Incident 로 받음 · failed : 처리 중 예외
-    consumed = skipped = grouped = briefs = failed = 0
+    consumed = skipped = grouped = briefs = failed = dedup = 0
     try:
         # poll 대기는 params D25 — 짧으면 CPU 회전, 길면 SIGTERM 반응이 그만큼 늦다(6-2).
         poll_ms = int(settings.require("agent.kafka_poll_timeout_ms"))
@@ -120,12 +162,18 @@ async def run_kafka(settings: Settings) -> dict[str, int]:
                 try:
                     # 그루퍼로 Incident 묶기 — 중복이면 None (idempotent). 사건 단위 처리(1-4).
                     incident_id = grouper.handle_alert(alert.model_dump(mode="json"))
+                    if incident_id is None:
+                        # standalone 그루퍼가 먼저 편입한 경우 — 정본에서 역조회 (경합 해소)
+                        incident_id = _resolve_incident(gconn, alert.alert_id)
                     if incident_id is not None:
                         grouped += 1
-                        _, brief = await handle_alert_with_brief(
-                            alert, settings, incident_id=incident_id)
-                        if brief is not None and save_brief(brief):
-                            briefs += 1
+                        if _incident_has_brief(gconn, incident_id):
+                            dedup += 1            # Incident 당 1회 — 알람은 멤버십으로만 누적
+                        else:
+                            _, brief = await handle_alert_with_brief(
+                                alert, settings, incident_id=incident_id)
+                            if brief is not None and save_brief(brief):
+                                briefs += 1
                 except Exception as exc:  # noqa: BLE001 — 파이프라인 생존 우선(6-2)
                     failed += 1
                     # ⚠️ 아래에서 오프셋은 전진한다 — 즉 이 alert 은 **재시도되지 않는다.**
@@ -139,6 +187,13 @@ async def run_kafka(settings: Settings) -> dict[str, int]:
                         "incident 행은 남으므로 수동 재분석으로 복구: alert=%s: %s",
                         alert.alert_id, exc,
                     )
+                finally:
+                    # 세 갈래(정상 / 역조회 None / 예외) 전부 tx 를 닫는다 (R6 동형).
+                    #   SELECT 만 하고 열어둔 tx 가 남으면 idle-in-transaction 으로 잠금이 쌓인다.
+                    try:
+                        gconn.commit()
+                    except Exception as exc:  # noqa: BLE001 - Brief 는 이미 저장됐다
+                        logger.warning("그루퍼 커넥션 commit 실패(무시): %s", exc)
             # 처리 완료(성공/스킵/실패) 후 오프셋 전진 (6-2·1-2).
             # kafka-python: 다음에 읽을 오프셋 = 현재+1 을 커밋한다.
             # 커밋 실패(그룹 리밸런스로 쫓겨남 등)는 삼킨다 — 다음 poll 에서 재조인하고,
@@ -152,11 +207,11 @@ async def run_kafka(settings: Settings) -> dict[str, int]:
         consumer.close()
         gconn.close()
     summary = {"consumed": consumed, "skipped": skipped, "grouped": grouped,
-               "briefs": briefs, "failed": failed}
+               "briefs": briefs, "failed": failed, "dedup": dedup}
     # failed>0 은 Brief 없는 incident 가 남았다는 뜻 — INFO 에 묻히지 않게 따로 경고한다.
     log = logger.warning if failed else logger.info
-    log("kafka done: consumed=%d, skipped=%d, grouped=%d, briefs=%d, failed=%d",
-        consumed, skipped, grouped, briefs, failed)
+    log("kafka done: consumed=%d, skipped=%d, grouped=%d, briefs=%d, dedup=%d, failed=%d",
+        consumed, skipped, grouped, briefs, dedup, failed)
     if failed:
         logger.warning(
             "⚠️ 처리 실패 %d 건 — 해당 incident 는 Brief 가 없다. "
