@@ -170,9 +170,12 @@ async def run_kafka(settings: Settings) -> dict[str, int]:
                         if _incident_has_brief(gconn, incident_id):
                             dedup += 1            # Incident 당 1회 — 알람은 멤버십으로만 누적
                         else:
-                            _, brief = await handle_alert_with_brief(
+                            # reports(상세 3종)를 버리지 않고 함께 넘긴다 — Brief 의 옵션 블록은
+                            # 요약이라 수치가 없어서, 이것 없이는 승인 payload 가 전량 null 로
+                            # 나간다 (2026-08-03 PM 제보 · report_writer._QUANT_FIELDS).
+                            reports, brief = await handle_alert_with_brief(
                                 alert, settings, incident_id=incident_id)
-                            if brief is not None and save_brief(brief):
+                            if brief is not None and save_brief(brief, reports):
                                 briefs += 1
                 except Exception as exc:  # noqa: BLE001 — 파이프라인 생존 우선(6-2)
                     failed += 1
