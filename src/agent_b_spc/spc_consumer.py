@@ -1037,6 +1037,21 @@ def _bootstrap() -> str:
     return value
 
 
+def _require_whitelist(whitelist) -> None:
+    """감시 화이트리스트 공집합이면 루프 진입 전 명시적 실패 (B6-2 G5 — 무음 정지 차단).
+
+    시딩 부재/조용한 실패 시 whitelist가 비면 nelson.feed가 0회 돌아 WARNING도 없이 **무음
+    정지**한다(§1-④). 이는 6-2의 "역직렬화 실패 시 개별 메시지 스킵"과 다른 층위 — 루프 진입
+    **전** 부트스트랩 전제조건 검증이며, `_bootstrap`의 KAFKA 미설정 실패와 동일 관례다.
+    (assert 금지 — `python -O`로 방어선 소실, 헌법 7장.)
+    """
+    if not whitelist:
+        raise RuntimeError(
+            "control_limits 감시 화이트리스트가 비어 있습니다 — 감시가 무음 정지합니다. "
+            "seed_control_limits 를 먼저 실행하세요(compose: spc-seed)."
+        )
+
+
 def make_consumer(bootstrap: str, group: str = CONSUMER_GROUP,
                   auto_offset_reset: str = "latest"):
     """실제 confluent_kafka Consumer 생성 (lazy import — 순수 테스트 무의존).
@@ -1116,6 +1131,7 @@ def main() -> None:
     load_dotenv()
     engine = make_engine()                          # M2 — load()·SpcConsumer 양쪽에 공유
     limits, whitelist = control_limits_loader.load(engine)
+    _require_whitelist(whitelist)                    # G5 — 무음 정지 차단(시딩 전제 검증)
     # ChamberRequalified 발행 활성화 토글(데모/오케스트레이터 발행 시 true) — 결정6 모드
     requalified_live = os.environ.get("SPC_REQUALIFIED_LIVE", "false").lower() == "true"
     consumer = SpcConsumer(consumer=make_consumer(_bootstrap()), engine=engine,

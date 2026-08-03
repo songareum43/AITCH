@@ -219,6 +219,62 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # ---------------------------------------------------------------------------
+  # 7. Smart SPC (팀원 B — fdc.raw → Nelson·TTTM → fdc.alert)  [2026-07-31 추가·B6-2]
+  # ---------------------------------------------------------------------------
+  # ⚠ docker-compose 는 PM/인프라 소유(헌법 3-1) — 본 서비스 등재는 **PM 리뷰 대상**.
+  #   agent-service(6번)·prediction-sink(5번) 등재 선례와 같은 방식.
+  #
+  # 이미지 구성 (src/agent_b_spc/Dockerfile): 파이썬·의존성·entrypoint 만 굽고 **소스는
+  #   리포 루트 볼륨(`./:/app`)** 으로 붙인다 — pm_log 의 os.replace 가 부모 디렉토리 마운트를
+  #   요구하기 때문(§1-③). CMD 는 exec form 이라 SIGTERM 이 python 에 전달돼 graceful shutdown 이
+  #   실제로 돈다(§1-②). USER=root — 리포 루트 bind mount 에 쓰는 유일 서비스(D5, C 와 상이).
+  #
+  # ⚠️ run_stack.ps1 의 B-SPC 호스트 프로세스와 **이중 기동 금지**(같은 consumer group) — G8 로 제거함.
+
+  # 7-1. 원샷 시더 — control_limits 초기 적재 후 종료. 컨슈머가 완료를 기다린다.
+  spc-seed:
+    build:
+      context: .                                  # ⚠ repo 루트 — config/params.yaml 을 루트 기준으로 찾는다
+      dockerfile: src/agent_b_spc/Dockerfile
+    image: aitch-spc:b6-2                          # 태그 — 7-2 가 재사용(의존성 동일)
+    container_name: fdc-spc-seed
+    working_dir: /app
+    volumes:
+      - ./:/app
+    environment:
+      # DATABASE_URL 명시 필수 — .env 값은 localhost 라 없으면 컨테이너가 자기 자신을 가리킨다
+      DATABASE_URL: postgresql://fdc_admin:fdc_pass_2026@postgres:5432/fdc_platform
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # --skip-if-seeded: 승인 적용분이 있으면 재시딩 가드에 걸리므로 이미 있으면 건너뛴다(exit 0, §1-⑤)
+    command: ["python", "-m", "src.agent_b_spc.seed_control_limits", "--skip-if-seeded"]
+    restart: "no"
+
+  # 7-2. 컨슈머 — 시드 완료 후 기동.
+  spc-consumer:
+    image: aitch-spc:b6-2                          # 7-1 이 빌드·태그한 이미지 재사용
+    container_name: fdc-spc-consumer
+    working_dir: /app
+    volumes:
+      - ./:/app                                    # rw — pm_log·contribution_log 를 호스트 리포 루트에 쓴다(§1-③)
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9093          # 내부 리스너 (호스트 실행 시 localhost:9092)
+      DATABASE_URL: postgresql://fdc_admin:fdc_pass_2026@postgres:5432/fdc_platform
+      SPC_REQUALIFIED_LIVE: "false"                # ChamberRequalified 발행 토글(.env.example 기본값과 일치)
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      spc-seed:
+        condition: service_completed_successfully  # 시드 exit 0 을 기다린다(무시딩 = 무음 정지)
+    stop_grace_period: 30s                         # POLL_TIMEOUT_SEC=1.0 + _flush_all() 잔여 버퍼 flush 여유
+    # on-failure:3 (unless-stopped 아님): ⓐ G5 가드가 죽으면 무한 크래시 루프 방지
+    #   ⓑ 멱등(B7-1) 부재 상태의 자동 재시작은 미커밋 구간을 반복 재소비한다
+    restart: on-failure:3
+
 volumes:
   # kafka_data:
   pg_data:

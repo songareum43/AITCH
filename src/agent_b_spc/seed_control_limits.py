@@ -22,11 +22,15 @@ from collections import Counter
 from pathlib import Path
 
 import pandas as pd
+import yaml
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Connection, Engine
 
 from src.agent_b_spc import initial_limits
+from src.common.config_util import _key, _section
+
+_PARAMS_PATH = Path(__file__).resolve().parents[2] / "config" / "params.yaml"
 
 logger = logging.getLogger(__name__)
 
@@ -141,13 +145,27 @@ def build_seed_rows(limits_df: pd.DataFrame, whitelist_df: pd.DataFrame, offsets
     return rows
 
 
-def make_engine(database_url: str | None = None) -> Engine:
-    """SQLAlchemy 엔진을 생성한다.
+def _pg_connect_timeout() -> int:
+    """Postgres 연결 타임아웃(초) — params `agent.pg_connect_timeout_sec` 단일 소스 재사용(D24).
+
+    인라인 상수 금지(6-1): 미기동 DB에 OS 기본(수십초~분) 대기하면 컨테이너 무중단이 깨진다.
+    시스템 공통 인프라 값이라 기존 등재 키를 재사용한다(중복 등재 시 drift).
+    """
+    with open(_PARAMS_PATH, encoding="utf-8") as f:
+        cfg = yaml.safe_load(f) or {}
+    return int(_key(_section(cfg, "agent", _PARAMS_PATH), "pg_connect_timeout_sec", "agent", _PARAMS_PATH))
+
+
+def make_engine(database_url: str | None = None, *, connect_timeout: int | None = None) -> Engine:
+    """SQLAlchemy 엔진을 생성한다 (B6-2 G6 — DB 복원력).
 
     URL은 인자 우선, 없으면 환경변수 `DATABASE_URL`을 사용한다(부재 시 명시적
     `RuntimeError` — 헌법 6-1, 매직 폴백 금지). 설치된 SQLAlchemy가 1.4.54이므로
     `future=True`로 만들어 2.0-스타일 `engine.begin()`/`conn.execute(text(...), rows)`가
     1.4·2.0 양쪽에서 동작하게 한다.
+
+    `pool_pre_ping`(죽은 커넥션 재확립)·`connect_timeout`(미기동 DB 무한대기 차단)으로
+    컨테이너 재기동·네트워크 흔들림에 견디게 한다. timeout은 params 경유(6-1).
     """
     if database_url is None:
         load_dotenv()
@@ -156,7 +174,13 @@ def make_engine(database_url: str | None = None) -> Engine:
         raise RuntimeError(
             "DATABASE_URL이 없습니다 — --database-url 인자 또는 .env의 DATABASE_URL을 설정하세요."
         )
-    return create_engine(database_url, future=True)
+    if connect_timeout is None:
+        connect_timeout = _pg_connect_timeout()
+    return create_engine(
+        database_url, future=True,
+        pool_pre_ping=True,                                   # 정책 불리언 — 코드 상수 적정
+        connect_args={"connect_timeout": connect_timeout},   # 수치 — params 경유(6-1)
+    )
 
 
 def assert_no_conflicting_active(conn: Connection) -> None:
@@ -216,6 +240,18 @@ def seed(engine: Engine, rows: list[dict]) -> int:
     return len(rows)
 
 
+def _seeded_count(conn: Connection) -> int:
+    """control_limits **활성** 행수 — 재기동 시 재시딩 여부 판정(G4, §1-⑤).
+
+    `is_active` 한정이 핵심: 전체 행수로 판정하면 **비활성 이력만 남은 DB**(승인으로 구버전이
+    전부 은퇴한 경우)에서 count>0 → 시딩 skip → 활성 관리선 0 → G5(`_require_whitelist`)가
+    fail-fast로 컨슈머를 죽이는 조합이 생긴다(PM #88 리뷰 ③). 활성만 세면 이 함정이 닫힌다.
+    """
+    return int(
+        conn.execute(text("SELECT count(*) FROM control_limits WHERE is_active")).scalar() or 0
+    )
+
+
 def _log_summary(rows: list[dict]) -> None:
     """dry-run·실적재 공통 요약(총 행수·챔버 수·method 분포)을 logging으로 출력한다(헌법 6-1 — print 금지)."""
     chambers = {row["chamber_id"] for row in rows}
@@ -235,6 +271,9 @@ def main() -> None:
     parser.add_argument("--csv-dir", type=Path, default=_DEFAULT_CSV_DIR, help="initial_limits_v1.csv·monitoring_whitelist_v1.csv가 있는 디렉토리")
     parser.add_argument("--offsets", type=Path, default=_DEFAULT_OFFSETS_PATH, help="chamber_offsets.json 경로")
     parser.add_argument("--database-url", type=str, default=None, help="미지정 시 .env의 DATABASE_URL 사용")
+    parser.add_argument("--skip-if-seeded", action="store_true",
+                        help="control_limits에 행이 이미 있으면 시딩을 건너뛰고 exit 0 "
+                             "(compose 재기동 멱등 — 승인 적용분이 있으면 가드 전에 끊는다, §1-⑤)")
     args = parser.parse_args()
 
     limits_df = pd.read_csv(args.csv_dir / "initial_limits_v1.csv")
@@ -249,6 +288,12 @@ def main() -> None:
         return
 
     engine = make_engine(args.database_url)
+    if args.skip_if_seeded:                              # G4 — 재시딩은 멱등 아님(가드가 승인분에 실패)
+        with engine.connect() as conn:
+            existing = _seeded_count(conn)
+        if existing > 0:
+            logger.info("--skip-if-seeded: control_limits 이미 %d행 — 시딩 건너뜀(exit 0).", existing)
+            return
     inserted = seed(engine, rows)
     logger.info("적재 완료: %d행", inserted)
 

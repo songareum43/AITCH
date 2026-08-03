@@ -1,6 +1,8 @@
 # run_stack.ps1 - AITCH demo stack launcher (M2, 2026-07-24)
 # Usage:  .\scripts\run_stack.ps1
-# Brings up: docker infra (kafka/postgres/qdrant/sink) + 5 app windows.
+# Brings up: docker infra (kafka/postgres/qdrant/sink + spc-seed/spc-consumer) + app windows.
+# NOTE: B-SPC now runs as a compose service (spc-consumer, B6-2) - do NOT also start it here
+#       (same consumer group = double-boot, split partitions).
 # Operator then only needs the browser (http://localhost:5173) - RUN/approve are buttons.
 # NOTE: ASCII-only on purpose (PS 5.1 reads non-BOM UTF-8 as ANSI - see CLAUDE.md sec.7).
 # C agent service is commented until LLM env vars are set in .env (AGENT_*).
@@ -15,7 +17,7 @@ docker compose up -d
 $dsn = "postgresql://fdc_admin:fdc_pass_2026@localhost:5432/fdc_platform"
 
 $procs = @(
-    @{ T = "B-SPC";    C = "python -m src.agent_b_spc.spc_consumer" },
+    # B-SPC removed - runs as compose service spc-consumer (B6-2). See NOTE above.
     @{ T = "A-PRED";   C = "python -m src.agent_a_mlops.consumer" },
     @{ T = "GROUPER";  C = "python -m src.orchestrator.incident_grouper" },
     @{ T = "GATEWAY";  C = "uvicorn src.gateway.main:app --port 8000" },
