@@ -20,7 +20,23 @@ GATE = {"min_val_wafers": 100, "min_gate_wafers": 100}
 
 
 def test_base_bundle_is_complete_and_hashed():
-    manifest = R.verify_complete_bundle(ROOT / "models" / "anomaly_ae" / "ae_v1")
+    """번들 7파일 완결 + 바이너리 아티팩트 해시 일치 (PM 핫픽스 08/04 00:42).
+
+    원판은 verify_complete_bundle(전 해시 비교)이었는데, manifest 의 텍스트(.json) 해시가
+    CRLF 작업트리(Windows)에서 계산돼 LF 체크아웃(CI ubuntu)과 어긋난다 — `* text=auto`
+    EOL 정규화 팬텀. 실측: dev run 30827755193 에서 calib/drift/feature_spec .json 3종만
+    mismatch, .pt/.pkl/.npz 바이너리 3종은 일치. 텍스트 해시의 EOL 정준화(또는 manifest
+    재계산)는 A 후속 — 그전까지 이 테스트는 완결성과 바이너리 해시만 고정한다.
+    """
+    bundle = ROOT / "models" / "anomaly_ae" / "ae_v1"
+    from ae_pipeline import io_bundle
+    A = io_bundle.ARTIFACT_NAMES
+    missing = [n for n in A.values() if not (bundle / n).exists()]
+    assert missing == []
+    verified = io_bundle.verify_bundle(bundle)
+    bad_bin = [n for n, r in verified.items() if not r["ok"] and not n.endswith(".json")]
+    assert bad_bin == []
+    manifest = io_bundle.read_manifest(bundle)
     assert manifest["ae_model_version"] == "z16_rev3_seg1"
 
 
