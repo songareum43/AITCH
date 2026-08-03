@@ -149,6 +149,13 @@ def resolve_val_wafers(bundle_dir: Path, df, val_frac=None) -> tuple[list, list,
         raise RuntimeError(
             f"{VAL_WAFERS_SIDECAR} 없음 + 학습이 --wafers-file 경로였음 → VAL 재현 불가. "
             "사이드카를 복구하거나 재학습하세요 (근사 검증 금지).")
+    if sel.get("split_mode") == "chamber":
+        # 아래 폴백은 전역 `time_split` 이다 — chamber 분할 번들에 쓰면 **다른 세트**를
+        # VAL 이라 부르며 통과/실패시킨다. A3 세트 해시가 잡아주지만, manifest 에 해시가
+        # 없는 번들에서는 조용히 새어나간다. 재현 불가는 명시적 오류로 환원한다.
+        raise RuntimeError(
+            f"{VAL_WAFERS_SIDECAR} 없음 + split_mode='chamber' → VAL 재현 불가 "
+            "(폴백은 전역 시간순 분할이라 다른 세트가 된다). 사이드카를 복구하거나 재학습하세요.")
     ordered = select_normal_wafers(df, sel.get("regime"), sel.get("normal_col"),
                                    sel.get("normal_value"), None)
     _, val_w = time_split(ordered, val_frac if val_frac is not None
