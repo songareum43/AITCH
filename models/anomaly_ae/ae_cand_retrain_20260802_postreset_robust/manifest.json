@@ -1,0 +1,77 @@
+{
+ "package_version": "1.0.0",
+ "ae_model_version": "z16_rev4_sim",
+ "ae_calib_version": "calib_v2_sim",
+ "arch": "MLP-AE D→64→32→z16→32→64→D (GELU·LayerNorm·dropout 0.05)",
+ "score_contract": "conditioned residual Mahalanobis (단일 ae_raw, 불가침 12)",
+ "train_config": {
+  "z": 16,
+  "p": 0.05,
+  "lr": 0.001,
+  "denoise": 0.1,
+  "max_ep": 400,
+  "patience": 30
+ },
+ "seed": 42,
+ "device": "cpu",
+ "n_features": 83,
+ "set_sizes": {
+  "train": 953,
+  "val": 640,
+  "gate": 314,
+  "dedup_removed": 21
+ },
+ "set_hashes": {
+  "train": "063dc979",
+  "val": "7b31ce45",
+  "gate": "ab2bea30"
+ },
+ "selection": {
+  "regime": null,
+  "normal_col": "C6",
+  "normal_value": "C6_0",
+  "explicit_wafers": false,
+  "val_frac": 0.5,
+  "gate_holdout_frac": 0.33
+ },
+ "input_adaptation": {
+  "schema": "merged",
+  "mapped": [],
+  "synthesized": [],
+  "notes": []
+ },
+ "data_path": ".\\재보정용 데이터\\ae_input_sim_v2.csv",
+ "metrics": {
+  "val_loss": 0.102683,
+  "n_epoch": 400,
+  "recon_rmse_val": 0.3204,
+  "L5_false_alarm": 0.0156,
+  "val_score_mean": 0.0454,
+  "val_score_p95": 0.1221,
+  "scorer_eff_rank": 30.597,
+  "scorer_cond_used": 84.201,
+  "drift_baseline_B0": 0.0919
+ },
+ "retrain_seconds": 9.7,
+ "runtime": {
+  "python": "3.14.3"
+ },
+ "note": "재학습 = 세트 교체. model/scaler/scorer/calib/drift 버전 동기(불가침 12).",
+ "artifacts": {
+  "model": "model_seed42.pt",
+  "scaler": "scaler.pkl",
+  "scorer": "scorer.npz",
+  "calib": "calib.json",
+  "drift": "drift.json",
+  "feature_spec": "feature_spec.json",
+  "manifest": "manifest.json"
+ },
+ "sha256": {
+  "model_seed42.pt": "19ac2e1b7c3c486b00a8c66706762529dbb516b342d10aa7864d3e9b917c45c8",
+  "scaler.pkl": "841938d1240f346a7fc80c5d10e19f710f24fe23be03f9c1d3a9d7294060adfa",
+  "scorer.npz": "3b3ebb421046faec7acb0258f626fb94dba1b8a4ed6134f210a366805c0d1f7c",
+  "calib.json": "afde7b0057d36c636ecb10bbd3c55bc6ee6a1e78f08eea41bf1cf99ab068163a",
+  "drift.json": "20f3593c34e28238bd5112fd582327787cc54cc43838771962b47642607f00ca",
+  "feature_spec.json": "03b584ae96fba1b08ad6fbaa941b5da777568bb95b0ab050448bdf53debb3fe6"
+ }
+}

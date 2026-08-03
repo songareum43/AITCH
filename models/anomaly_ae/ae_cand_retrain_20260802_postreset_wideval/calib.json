@@ -1,0 +1,26 @@
+{
+ "method": "ecdf_anchor",
+ "raw_score": "conditioned_residual_maha(rev3_z16)",
+ "anchors_percentile": [
+  50,
+  90,
+  98.5,
+  99.5,
+  99.9
+ ],
+ "anchors_x": [
+  58.86286486960254,
+  115.46703946903067,
+  202.97565458351625,
+  247.73131103301162,
+  329.1289652511957
+ ],
+ "anchors_y": [
+  0.05,
+  0.1,
+  0.2,
+  0.5,
+  1.0
+ ],
+ "qual_threshold": 0.2
+}
