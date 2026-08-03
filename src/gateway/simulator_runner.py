@@ -124,9 +124,16 @@ class SimulatorRunner:
 
     # ---- 수명주기 (M3 ② 상주화: 최초 RUN=baseline 기동+주입, 이후 RUN=주입만) ----
     def _cmd_baseline(self, delay: float, limit: int) -> list[str]:
-        """상시 baseline 커맨드 (--scenario 없음·주입 대기) — 테스트 오버라이드 시임."""
+        """상시 baseline 커맨드 (--scenario 없음·주입 대기) — 테스트 오버라이드 시임.
+
+        --loop 필수 (2026-08-03): replay 소스가 8,247장뿐이라 loop 없이는 --limit 과
+        무관하게 소진 후 정상종료한다. --delay 는 wafer 가 아니라 row 마다 걸리므로
+        실측 6.6 wafer/s · 68 row/s, 8,247장(약 85,000행) = 약 25분이면 끝난다.
+        "상주 세계" 라는 이름과 달리 발표 도중 조용히 죽는다 — 8/1~8/3 데이터 정지의 실제 원인.
+        """
         return [sys.executable, "-m", "src.simulator.kafka_producer",
-                "--delay", str(delay), "--limit", str(limit), "--inject-control"]
+                "--delay", str(delay), "--limit", str(limit),
+                "--loop", "--inject-control"]
 
     def _inject(self, path: Path, sid: str) -> str:
         """시나리오 yaml을 control 디렉토리에 드롭 — 실행 중 세계 주입 (파일드롭 채널)."""
