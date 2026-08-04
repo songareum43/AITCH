@@ -28,6 +28,16 @@
 > 설계·계획: `specs/B4-2_TTTM엔진_설계.md` · `plans/B4-2_TTTM엔진_플랜.md` · ③ writer `specs/B4-2_TTTM_writer_스펙플랜.md`.
 > config 2키(`tttm_window_wafers`/`tttm_window_min_fill`) = `spc:`절 B 권한, **합의안 공식 등재는 PM sync 대기**.
 
+## Recipe Tuning 엔진 (B5-4)
+
+| 파일 | 내용 | 상태 |
+|---|---|---|
+| `recipe_engine.py` | **B5-4 코어**: SHAP+위반 → 튜닝안(`compute_tuning`, 순수·total). 스코프 축소(D11 — 게인 식별 불가): **C4 축 "방향만" + 고정 정책 스텝(±`recipe_step_pct`)**, 나머지 축 `escalate_only`. `direction_sign` 상쇄·D6 누적 예산·`applied_setpoints` 역주행 방지(D10)·`applied_value` 필드(C ⓐ)·**온도 반복 정책**(명목 앵커 부재 → Incident당 1스텝, 반복이면 에스컬·새 Incident면 리셋 — `temp_tuned_this_incident`, C ⓑ) | ✅ 단위 48 |
+| `recipe_writer.py` | **B5-4 적재**: `resolve_alert_context`(spc_violations 조인 → recipe_id·step, D13) + `resolve_applied_setpoints`(D10 역주행) + `resolve_temp_tuned_this_incident`(온도 A — C가 `compute_tuning`에 주입, C ⓑ) + `record_recipe_proposed`(RCP 무패딩 채번·SEQ 재시도·NOT NULL 선검사·Incident당 PROPOSED 1행·`shap_basis`=원본). commit은 호출자 | ✅ 단위 14 + 실 DB 1 |
+| `config/recipe_knob_map.yaml` | 손잡이 맵(B 소유·데이터 사전 §0 파생) — `status:active/escalate_only`·`direction_sign`·`nominal_setpoints` 이관 | ✅ |
+
+> 설계: `specs/B5-4_Recipe정량엔진_스펙플랜.md`(v2.2). config 2키(`recipe_step_pct`·`recipe_knob_map_path`) = `spc:`절 B 권한, **합의안 등재·`docs/`·계약 doc-sync는 PM/C 크로스파트 대기**(스펙 X1·X4·X6). C 스텁(`app/tools/recipe.py`) 교체·`sensitivity` 재정의 사인오프는 **C 수행·B 리뷰**(S4).
+
 ## 초기 실력치 산출 방법 (B2-1)
 
 ```
