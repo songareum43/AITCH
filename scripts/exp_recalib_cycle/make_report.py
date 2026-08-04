@@ -43,6 +43,11 @@ def build(m: dict, prep: dict, leak: dict) -> str:
     A("> 설계 정본: `예측모델_재보정주기_실험설계_v1.md` v1.2 — **A 로컬 보관, 리포 미포함**. "
       "사전 등록 내용은 **부록 A** 에 옮겨 실었다 · 하네스: `scripts/exp_recalib_cycle/`")
     dec = getattr(C, "DECISION", None)
+    # ✱ = "사전 등록 제안값, PM·멘토 미확정". 단일 소스는 DECISION["threshold_confirmed"] 이며
+    # 확정 대상은 R1 임계뿐이다 — R3 임계는 R3 미발동으로 종결돼 제안값 그대로 보존하므로
+    # 확정 후에도 ✱ 를 유지한다 (CONFIG.DECISION["applied"] 와 정합).
+    thr_confirmed = bool(dec and dec.get("threshold_confirmed"))
+    star = "" if thr_confirmed else "✱"
     if dec:
         A(f"> 상태: **확정 ({dec['date']} {dec['by']})** — {dec['verdict']} · 실행 담당: 팀원 A\n")
     else:
@@ -227,7 +232,7 @@ def build(m: dict, prep: dict, leak: dict) -> str:
     A(_tbl([
         ["적용 규칙", f"**{vd['rule']}**"],
         ["pooled 상대 개선 (D1/D7)", f"{vd['pooled_rel_gain_pct_D1_over_D7']:+.2f}% "
-                                   f"(R1 임계 {vd['thresholds']['R1_min_rel_gain_pct✱']}%✱)"],
+                                   f"(R1 임계 {vd['thresholds']['R1_min_rel_gain_pct✱']}%{star})"],
         ["온셋 구간 상대 개선",
          ("-" if vd["onset_major_rel_gain_pct"] is None
           else f"{vd['onset_major_rel_gain_pct']:+.2f}%") +
@@ -241,8 +246,14 @@ def build(m: dict, prep: dict, leak: dict) -> str:
     ts = m.get("threshold_sensitivity")
     if ts:
         A("### 임계 민감도 — 판정선을 옮기면 어떻게 되는가\n")
-        A(f"R1 임계 {ts['current_threshold_pct✱']}%✱ 는 사전 등록 **제안값**(부록 A-4)이며 PM·멘토 "
-          "확정 대상이다. 확정 전이므로, 선을 옮겼을 때 판정이 어디서 갈리는지 먼저 밝힌다.\n")
+        if thr_confirmed:
+            A(f"R1 임계 {ts['current_threshold_pct✱']}% 는 {dec['date']} {dec['by']}에서 "
+              "**확정**됐다(부록 A-4). 아래 표는 확정 **전에** 사전 등록해 둔 것으로, 선을 "
+              "옮겼다면 판정이 어디서 갈렸는지를 그대로 남긴다 — 이후 임계 변경은 PM·멘토 "
+              "재확정 사항이다.\n")
+        else:
+            A(f"R1 임계 {ts['current_threshold_pct✱']}%✱ 는 사전 등록 **제안값**(부록 A-4)이며 PM·멘토 "
+              "확정 대상이다. 확정 전이므로, 선을 옮겼을 때 판정이 어디서 갈리는지 먼저 밝힌다.\n")
         A(_tbl([[f"{r['threshold_pct']:.0f}%", r["rule_incl_warmup"], r["rule_excl_warmup"]]
                 for r in ts["grid"]],
                ["가정 임계", "판정 (워밍업 포함)", "판정 (워밍업 제외)"]))
@@ -265,7 +276,8 @@ def build(m: dict, prep: dict, leak: dict) -> str:
         A(f"\n- **{ss['call']}**")
         if rng_:
             A(f"- 워밍업 제외 개선폭 {rng_[0]:.2f}% ~ {rng_[1]:.2f}% "
-              f"(R1 임계 {C.R1_MIN_REL_GAIN_PCT}%✱ 대비 여유 {rng_[0] - C.R1_MIN_REL_GAIN_PCT:.2f}%p)")
+              f"(R1 임계 {C.R1_MIN_REL_GAIN_PCT}%{star} 대비 여유 "
+              f"{rng_[0] - C.R1_MIN_REL_GAIN_PCT:.2f}%p)")
         A(f"- 동결 seed {C.SEED}(tag `main`)가 정본. 나머지는 부속 런이다.")
         A("- ⚠ `buf1` 의 M3adj 는 main 과 **같은 축이 아니다**. `model_age` 는 "
           "(예측일 − 컷오프) 로 계산하는데 완충은 컷오프가 아니라 학습 상한만 당기므로, "
@@ -403,11 +415,11 @@ def build(m: dict, prep: dict, leak: dict) -> str:
         ["**R4**", "ARM-STATIC 이 D7 과 유의차 없음",
          "**주기 판정 보류** — 합성 데이터가 재학습 필요성을 재현하지 못했다는 신호로 읽고 "
          "데이터 타당성 재검토로 회귀"],
-        ["**R1**", f"D1 이 D7 대비 pooled RMSE 상대 **≥{C.R1_MIN_REL_GAIN_PCT}%✱** 개선 "
+        ["**R1**", f"D1 이 D7 대비 pooled RMSE 상대 **≥{C.R1_MIN_REL_GAIN_PCT}%{star}** 개선 "
                   f"+ 유의(α={C.ALPHA})", "**일간 유지 확정** — 실증 종결, 멘토 보고"],
         ["**R3**", f"R2 이면서 온셋 구간에서만 D1 우위 **≥{C.R3_ONSET_MIN_REL_GAIN_PCT}%✱**",
          "**하이브리드 제안** — 평시 7일 + 요란 PM 직후 즉시 재학습"],
-        ["**R2**", f"개선 <{C.R1_MIN_REL_GAIN_PCT}%✱ 또는 비유의",
+        ["**R2**", f"개선 <{C.R1_MIN_REL_GAIN_PCT}%{star} 또는 비유의",
          "**7일 완화안 작성** — 멘토 확정 사항 이탈이므로 근거 패키지 + 사후 공유 절차"],
     ], ["규칙", "조건", "판정"]))
     A("")
@@ -416,10 +428,17 @@ def build(m: dict, prep: dict, leak: dict) -> str:
       "실측 68일에서 무재학습은 pooled 254.9 로 발산함이 확인돼 있으므로(lean-85 REPORT), "
       "STATIC 이 멀쩡하다면 그것은 '무재학습이 좋다'가 아니라 '합성 구간이 드리프트를 "
       "재현하지 못했다'는 신호로 읽는다.\n")
-    A(f"**✱ 표시 임계는 제안값이며 PM·멘토 확정 대상이다.** 코드상 위치는 "
-      f"`CONFIG.R1_MIN_REL_GAIN_PCT` / `CONFIG.R3_ONSET_MIN_REL_GAIN_PCT` 한 곳뿐이라, "
-      f"값이 바뀌면 git 이력에 남는다. 임계 변경 시 판정이 어떻게 달라지는지는 "
-      f"§6 임계 민감도 표 참조.\n")
+    if thr_confirmed:
+        A(f"**R1 임계는 {dec['date']} {dec['by']}에서 {C.R1_MIN_REL_GAIN_PCT}% 로 확정됐다(✱ 해제). "
+          f"✱ 가 남은 R3 임계는 R3 미발동으로 종결돼 사전 등록 제안값 그대로 보존한다.** "
+          f"코드상 위치는 `CONFIG.R1_MIN_REL_GAIN_PCT` / `CONFIG.R3_ONSET_MIN_REL_GAIN_PCT` "
+          f"한 곳뿐이라, 값이 바뀌면 git 이력에 남는다. 임계 변경 시 판정이 어떻게 달라지는지는 "
+          f"§6 임계 민감도 표 참조.\n")
+    else:
+        A(f"**✱ 표시 임계는 제안값이며 PM·멘토 확정 대상이다.** 코드상 위치는 "
+          f"`CONFIG.R1_MIN_REL_GAIN_PCT` / `CONFIG.R3_ONSET_MIN_REL_GAIN_PCT` 한 곳뿐이라, "
+          f"값이 바뀌면 git 이력에 남는다. 임계 변경 시 판정이 어떻게 달라지는지는 "
+          f"§6 임계 민감도 표 참조.\n")
 
     A("### A-5. 구간·지표 정의\n")
     A(_tbl([
