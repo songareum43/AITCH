@@ -35,7 +35,8 @@ if ($Local) {
         Pop-Location
     }
     if (-not $endpoint -or $endpoint -like "(*") {
-        Write-Error "vllm_endpoint 를 못 읽었다. terraform apply 가 됐는지, serving_engine 이 vllm|both 인지 확인. (현재값: '$endpoint')"
+        Write-Error "vllm_endpoint 를 못 읽었다. terraform apply 가 됐는지, serving_engine 이 vllm|both 인지 확인. (현재값: '$endpoint')" -ErrorAction Continue
+        exit 1   # ↓ 아래 가드와 같은 이유 — 종료를 $ErrorActionPreference 에 맡기지 않는다
     }
     # 🔴 호스트 자리가 빈 주소를 잡는다 — "http://:8000" (2026-08-03 신설)
     #
@@ -56,7 +57,17 @@ vllm_endpoint 의 호스트가 비어 있다 (현재값: '$endpoint').
   · 새로 만들려면     : terraform apply  후 이 스크립트
 
 stop/start 뒤에는 이 스크립트를 쓰지 않는다 — terraform output 이 낡은 IP 를 준다.
-"@
+"@ -ErrorAction Continue
+        # 🔴 가드는 스스로 끝낸다 — 종료를 $ErrorActionPreference 에 맡기지 않는다 (PM 지적, 2026-08-04)
+        #
+        #   19행의 `$ErrorActionPreference = "Stop"` 덕에 지금은 Write-Error 만으로도 실제로
+        #   멈춘다(PS 5.1 실측: 뒤 문장 미실행·exit code 1). 그래서 .env 가 덮여 쓰이지는 않았다.
+        #   그럼에도 exit 를 붙이는 이유는 **가드의 생사가 파일 맨 위의 전역 변수 한 줄에
+        #   달려 있으면 안 되기 때문**이다 — 누가 EAP 를 지우거나 try/catch 로 감싸는 순간
+        #   Write-Error 는 조용한 로그 한 줄로 강등되고, 가드가 걸린 채로 아래 .env 쓰기까지
+        #   그대로 흘러간다. 에러가 안 나서 모르는 종류의 사고다.
+        #   `-ErrorAction Continue` + `exit 1` 조합이면 EAP 값과 무관하게 동작·종료코드가 같다.
+        exit 1
     }
     $mode = "api"
     Write-Output "vLLM 엔드포인트: $endpoint"
