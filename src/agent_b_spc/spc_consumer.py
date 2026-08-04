@@ -503,17 +503,24 @@ class SpcConsumer:
         `chamber_rollup(ch)`로 별도 산출한다. 계약상 두 산출물이 별개다.
         """
         chamber_id = rows[-1]["chamber_id"]
+        wafer_id = rows[-1]["wafer_id"]          # D15(B7-1): dedup 가드·하류 공용 (단일 read)
         points = _aggregate_to_points(rows, self.limits)
         violations: list = []                    # B4-1 Step3a — Nelson 원형 위반 누적(축약 spc_flags 아님)
-        for p in points:
-            try:
-                violations += self.nelson.feed(p)   # score_spc가 current_value·관리선·rule_id 요구
-            except Exception:                    # noqa: BLE001 — 엔진 격리
-                logger.exception("nelson feed 실패: %s", p.group_key)
-            try:
-                self.tttm.feed(p)                # 반환=텔레메트리, 수집 안 함 (H1)
-            except Exception:                    # noqa: BLE001
-                logger.exception("tttm feed 실패: %s", p.group_key)
+        # D15 (B7-1 §3-2-1): 재전달 중복(같은 chamber·wafer)이면 엔진 feed를 스킵한다. 엔진 시간
+        #   가드는 동일 timestamp를 수용(nelson_engine:142~144 · tttm_engine 동일)해, 재전달 Point가
+        #   판정 버퍼에 중복 적재되면 N3/N4 미탐·N5/N6 위조 발화를 낸다. 여기서는 순수 read만 하고
+        #   (쓰기 X), 마커 갱신·카운터·표본 버퍼(①②③)는 _drive_provisional(:598) 현 위치 그대로
+        #   둔다("읽기만 전진 배치" — 통째 이동은 :598 비교를 항상 False로 만들어 _post_pm를 조용히 정지).
+        if self._last_wafer.get(chamber_id) != wafer_id:
+            for p in points:
+                try:
+                    violations += self.nelson.feed(p)   # score_spc가 current_value·관리선·rule_id 요구
+                except Exception:                    # noqa: BLE001 — 엔진 격리
+                    logger.exception("nelson feed 실패: %s", p.group_key)
+                try:
+                    self.tttm.feed(p)                # 반환=텔레메트리, 수집 안 함 (H1)
+                except Exception:                    # noqa: BLE001
+                    logger.exception("tttm feed 실패: %s", p.group_key)
         try:
             tttm_obj = self.tttm.chamber_rollup(chamber_id)
         except Exception:                        # noqa: BLE001
@@ -525,7 +532,6 @@ class SpcConsumer:
                                 ts=rows[-1].get("timestamp"))   # B6-3-f — PM 개방 시각 소스
         if chamber_id in self._verify:               # firm 후 forward 오탐 tally(결정3)
             self._tally_verify(chamber_id, bool(violations))
-        wafer_id = rows[-1]["wafer_id"]
         recipe_id = rows[-1]["recipe_id"]        # B4-1 Step5b(리뷰②) — seam이 raw row recipe 승계(P99 정타·crazy-only도 확보)
         # B4-1 Step5b(리뷰2): 위반·tttm 0이어도 예측 있으면 crazy 판정 도달 위해 collector로 태운다.
         #   진성 crazy(위반·tttm 0)가 여기서 드롭되면 하류 B9 판정이 아예 못 본다.
