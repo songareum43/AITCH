@@ -283,6 +283,22 @@ def test_citation_guard_still_skips_when_all_sources_none() -> None:
     assert "미확인" not in out.supervisor_recommendation.evidence[2]
 
 
+def test_citation_guard_flags_case_id_when_only_cases_slot_missing() -> None:
+    """`cases` 슬롯만 미조회(None)여도 **다른 재료가 있으면 CASE- 는 검증한다** — 의도된 동작.
+
+    `check_cases` 는 슬롯별이 아니라 **재료 전체에 대한 단일 토글**이다. cases 를 조회하지
+    않았다면 LLM 입력에 사례가 없었다는 뜻이라, 그 상태의 `CASE-` 인용은 근거 자체가 없다.
+    (설계 의도를 코드로 고정 — 자동 리뷰 확인 요청분 2026-08-04)
+    """
+    brief = _brief(evidence=["근거1 [SPC]", "근거2 [MODEL]", "유사 사례 [CASE-9999]"])
+    out = sup.enforce_citation_guard(
+        brief, _reports(), _alert(),
+        # cases 미조회(None) · kb_hits 는 실재 → 토글 ON, CASE- 도 검증 대상이 된다
+        evidence_sources=[None, [{"doc_id": "PK-TUNE-GAS"}], None],
+    )
+    assert "[미확인 인용: CASE-9999]" in out.supervisor_recommendation.evidence[2]
+
+
 def test_citation_guard_keeps_real_ids_when_search_returned_zero() -> None:
     """0장이어도 alert·리포트 ID 는 실존한다 — 싸잡아 강등하지 않는다."""
     alert = _alert()
