@@ -238,3 +238,24 @@ export async function stackStop(name?: string): Promise<boolean> {
     return r.ok;
   } catch { return false; }
 }
+
+// ── RTD 3단: 장비 정지 「제안」 상태 (TopBar 칩 + S1 배너 — 2026-08-04) ─────
+// 경로① = reference_suspect 연속 K 롤업 (K 는 서버 params rtd_consecutive_k, 8/3 실측 기반 가안 18).
+export interface RtdChamberRun { chamber_id: string; open_run: number; fired: boolean }
+export interface RtdStatus {
+  proposed: boolean;
+  lane1: { k: number; chambers: RtdChamberRun[]; max_open_run: number; fired_chambers: string[] };
+  lane2: { status: string; isolated_min: number; note: string };
+  basis: string;
+  scan_rollups: number;
+  ts: string;
+}
+export async function fetchRtdStatus(): Promise<RtdStatus | null> {
+  try {
+    const r = await fetch("/api/rtd/status", { signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (!r.ok) return null;
+    return (await r.json()) as RtdStatus;
+  } catch {
+    return null;
+  }
+}

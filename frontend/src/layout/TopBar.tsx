@@ -2,9 +2,11 @@
 import { Search, Sun, Moon } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useGlobal } from "../state/GlobalContext";
+import { useRtd } from "../live/useRtd";
 
 export default function TopBar() {
   const { pendingCount, mockMode, heartbeatOk, theme, toggleTheme } = useGlobal();
+  const rtd = useRtd();
 
   return (
     <header className="flex items-center gap-4 px-6 pb-2 pt-5">
@@ -29,6 +31,14 @@ export default function TopBar() {
         <Link to="/incidents" className={`chip ${pendingCount ? "chip-warn" : "chip-neutral"}`}>
           결정 대기 {pendingCount}
         </Link>
+
+        {/* RTD 3단 — 장비 정지 「제안」 (경로① suspect 연속 K · 발동 시에만 표시 · 2026-08-04) */}
+        {rtd?.proposed && (
+          <Link to="/" className="chip chip-crit">
+            <span className="dot" style={{ background: "var(--crit)" }} />
+            RTD 정지 제안 {rtd.lane1.max_open_run}/{rtd.lane1.k}
+          </Link>
+        )}
 
         {/* 테마 */}
         <button type="button" onClick={toggleTheme} aria-label="테마 전환"
