@@ -508,12 +508,16 @@ class SpcConsumer:
         wafer_id = rows[-1]["wafer_id"]          # D15(B7-1): dedup 가드·하류 공용 (단일 read)
         points = _aggregate_to_points(rows, self.limits)
         violations: list = []                    # B4-1 Step3a — Nelson 원형 위반 누적(축약 spc_flags 아님)
-        # D15 (B7-1 §3-2-1): 재전달 중복(같은 chamber·wafer)이면 엔진 feed를 스킵한다. 엔진 시간
-        #   가드는 동일 timestamp를 수용(nelson_engine:142~144 · tttm_engine 동일)해, 재전달 Point가
-        #   판정 버퍼에 중복 적재되면 N3/N4 미탐·N5/N6 위조 발화를 낸다. 여기서는 순수 read만 하고
-        #   (쓰기 X), 마커 갱신·카운터·표본 버퍼(①②③)는 _drive_provisional(:598) 현 위치 그대로
-        #   둔다("읽기만 전진 배치" — 통째 이동은 :598 비교를 항상 False로 만들어 _post_pm를 조용히 정지).
-        if self._last_wafer.get(chamber_id) != wafer_id:
+        # D15 (B7-1 §3-2-1): 재전달 중복(같은 chamber·wafer)이면 **판정 파이프라인 전체를 no-op**한다.
+        #   엔진 시간 가드가 동일 timestamp를 수용(nelson_engine:142~144·tttm 동일)해 재전달 Point가
+        #   판정 버퍼에 이중 적재되면 N3/N4 미탐·N5/N6 위조 발화(⑥⑦). 게다가 하류 collector(fdc.alert
+        #   seam)·_tally_verify(오탐율 tally)까지 재전달마다 실행되면 중복 알람·Scorecard 통계 왜곡이
+        #   샌다(리뷰 지적). dup은 진입부에서 판정(_drive_provisional이 _last_wafer를 갱신하기 前)하고,
+        #   ⓐ 엔진 feed는 여기서 스킵, ⓑ 카운터·마커·표본 버퍼(①②③)는 _drive_provisional(:598)이 자체
+        #   :604 가드로 처리(현행 유지), ⓒ 그 뒤 하류 판정(tally·collector·persist)은 `if dup: return`.
+        #   (통째 write 이동은 :598 비교를 항상 False로 만들어 _post_pm를 조용히 정지시키므로 기각.)
+        dup = self._last_wafer.get(chamber_id) == wafer_id
+        if not dup:
             for p in points:
                 try:
                     violations += self.nelson.feed(p)   # score_spc가 current_value·관리선·rule_id 요구
@@ -532,6 +536,8 @@ class SpcConsumer:
         self._drive_provisional(chamber_id, rows[-1]["wafer_id"],
                                 rows[-1].get("pm_count"), points,
                                 ts=rows[-1].get("timestamp"))   # B6-3-f — PM 개방 시각 소스
+        if dup:                                      # D15 — 재전달 중복: 하류 판정 no-op. 원본 1회로
+            return                                   #   alert·tally 완료(카운터는 _drive_provisional이 처리)
         if chamber_id in self._verify:               # firm 후 forward 오탐 tally(결정3)
             self._tally_verify(chamber_id, bool(violations))
         recipe_id = rows[-1]["recipe_id"]        # B4-1 Step5b(리뷰②) — seam이 raw row recipe 승계(P99 정타·crazy-only도 확보)
@@ -1108,7 +1114,14 @@ def _build_provisional(consumer, engine, limits):
     try:
         pm_log_path = resolve_pm_log_path()         # params `pm_log.path`(정본=루트)
         warn_if_shadow_copy(pm_log_path)            #   사본 split-brain 기동 가드(§3-5)
-        pm_log_writer = PmLogWriter(pm_log_path, pending_cap=resolve_pm_log_pending_cap())  # B7-1 D4
+        # B7-1 D4 — cap은 **비필수 튜닝값**이라 키 부재로 pm_log 기입 전체를 끄지 않는다(리뷰 3b).
+        #   path/사본 가드 실패(위)만 아래 except로 pm_logger=None. cap 실패는 여기서 기본값 폴백.
+        try:
+            cap_kw = {"pending_cap": resolve_pm_log_pending_cap()}
+        except Exception:                           # noqa: BLE001
+            cap_kw = {}                             # PmLogWriter 기본값(PENDING_CAP) 사용
+            logger.warning("pm_log_pending_cap 해석 실패 — PmLogWriter 기본값 사용(pm_log 유지)")
+        pm_log_writer = PmLogWriter(pm_log_path, **cap_kw)
         consumer.pm_log_writer = pm_log_writer      # poll 루프 flush_pending용 인스턴스(M1)
         pm_logger = pm_log_writer.append
         logger.info("pm_log 기입 경로(요란 확정 시 append, 단일 작성자=B): %s", pm_log_path)

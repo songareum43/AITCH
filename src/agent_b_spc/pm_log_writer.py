@@ -142,6 +142,9 @@ class PmLogWriter:
         self.sleep = sleep
         self.pending: list = []                  # 실패분 — 다음 기회에 재시도(H1·H2)
         self._last_error: str | None = None      # 동일 실패 반복 시 로그 도배 억제
+        self._pending_cap_warned = False         # B7-1 D4 — cap 초과 ERROR 래치(`_last_error`와 독립.
+                                                 #   write/load 실패의 _log_once와 슬롯 공유 시 핑퐁으로
+                                                 #   래치가 무력화되므로 전용 플래그, 리뷰 3a)
         self._cooldown_until: float = 0.0        # 이 시각 전에는 백그라운드 flush no-op
 
     # ── seam 진입점 ────────────────────────────────────────────────
@@ -184,6 +187,8 @@ class PmLogWriter:
                 ok += 1
         if ok:
             logger.info("pm_log 보류분 재기입 성공 %d건 (잔여 %d)", ok, len(self.pending))
+        if len(self.pending) <= self.pending_cap:
+            self._pending_cap_warned = False         # B7-1 D4 — cap 이하 회복 → 다음 초과에 ERROR 재무장
         return ok
 
     # ── 내부 ──────────────────────────────────────────────────────
@@ -200,13 +205,17 @@ class PmLogWriter:
         log("%s — 재시도 대기(pending=%d): chamber=%s pm_count=%s date=%s",
             why, len(self.pending), entry.get("chamber_id"), entry.get("pm_count"),
             entry.get("date"))
-        # B7-1 D4 — pending 관리선 초과 = "파일 쓰기 지속 실패" 이상 신호. drop 하지 않고
-        #   ERROR 1회만(래치 — flush 성공으로 _last_error 리셋되면 재무장). 정상이면 0 근처라
-        #   여기 도달 자체가 조사 대상이다(§4-2). background 여부 무관 — 이상은 항상 알린다.
+        # B7-1 D4 — pending 관리선 초과 = "파일 쓰기 지속 실패" 이상 신호. drop 하지 않고 ERROR
+        #   **1회만**(전용 플래그 래치 — flush로 cap 이하 회복 시 재무장, §4-2). 정상이면 0 근처라
+        #   여기 도달 자체가 조사 대상. ⚠️ `_log_once`(_last_error 슬롯)를 쓰지 않는다 — write/load
+        #   실패의 `_log_once`와 슬롯을 핑퐁하면 매 poll ERROR가 반복돼 래치가 깨진다(리뷰 3a).
         if len(self.pending) > self.pending_cap:
-            self._log_once("pending_cap",
-                           "pm_log pending %d > cap %d — 파일 쓰기 지속 실패 의심(drop 없음, 조사 요망)",
-                           len(self.pending), self.pending_cap)
+            if not self._pending_cap_warned:
+                self._pending_cap_warned = True
+                logger.error("pm_log pending %d > cap %d — 파일 쓰기 지속 실패 의심(drop 없음, 조사 요망)",
+                             len(self.pending), self.pending_cap)
+            else:
+                logger.debug("pm_log pending %d > cap %d (지속)", len(self.pending), self.pending_cap)
 
     def _log_once(self, key: str, msg: str, *args, exc_info: bool = False) -> None:
         """같은 실패가 반복되면 최초 1회만 상세 로그 (poll 루프 재시도 도배 억제).
@@ -364,8 +373,10 @@ def resolve_pm_log_path(config_path=None) -> Path:
 def resolve_pm_log_pending_cap(config_path=None) -> int:
     """params.yaml `spc.pm_log_pending_cap` → int (B7-1 D4·§4-3, 매직값 금지 6-1).
 
-    키 부재 시 대체값 없이 실패한다(config_util 관례) — 호출자(`_build_provisional`)가
-    예외를 잡아 `PmLogWriter` 기본값(PENDING_CAP)으로 폴백한다.
+    키 부재 시 대체값 없이 raise한다(config_util 관례). 호출자(`_build_provisional`)는
+    **cap 해석만 별도 try로 감싸** 실패 시 `PmLogWriter` 기본값(`PENDING_CAP`)으로 폴백하고
+    pm_log 기입은 유지한다 — cap은 비필수 튜닝값이라 path 해석 실패(pm_logger=None)와 달리
+    pm_log 전체를 끄지 않는다(리뷰 3b).
     """
     import yaml
 

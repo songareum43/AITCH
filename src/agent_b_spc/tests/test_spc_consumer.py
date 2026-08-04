@@ -584,15 +584,17 @@ def test_d15_duplicate_wafer_skips_feed_and_keeps_counter():
     버퍼에 이중 적재된다(⑥⑦). 여기서 fed 길이 불변으로 스킵을 검증한다.
     """
     nelson, tttm = FakeNelson([_VIOL]), FakeTTTM(rollup=_TTTM_OBJ)
-    c, _ = _fan(nelson=nelson, tttm=tttm, provisional=_prov())
+    c, collected = _fan(nelson=nelson, tttm=tttm, provisional=_prov())
     rows = _d15_wafer("W1", pm=3)
-    c._process_wafer(rows)                               # 1차 — feed + _last_wafer 설정
+    c._process_wafer(rows)                               # 1차 — feed + _last_wafer 설정 + collector
     n1, t1 = len(nelson.fed), len(tttm.fed)
     assert n1 > 0 and c._post_pm["SIM_CH_1"] == 1        # 1차엔 실제로 fed·카운트됨
+    assert len(collected) == 1                           # 1차엔 하류(collector) 1회
     c._process_wafer(rows)                               # 2차 — 같은 wafer(재전달)
     assert len(nelson.fed) == n1                         # Nelson 판정 버퍼 불변 (⑥ 차단)
     assert len(tttm.fed) == t1                           # TTTM 롤링 윈도우 불변 (⑦ 차단)
     assert c._post_pm["SIM_CH_1"] == 1                   # _post_pm 이중 증가 없음 (읽기만 전진)
+    assert len(collected) == 1                           # 🆕 하류 collector 재호출 없음 (dup no-op, 리뷰 지적1)
 
 
 def test_d15_distinct_wafers_both_fed():

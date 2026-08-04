@@ -226,6 +226,26 @@ def test_pending_cap_errors_once_and_does_not_drop(tmp_path, caplog):
     assert len(cap_err) == 1                         # cap 초과 ERROR 정확히 1회(래치)
 
 
+def test_pending_cap_latch_independent_of_last_error(tmp_path, caplog):
+    """리뷰3a — cap 래치가 `_last_error`(write/load 실패 `_log_once`)와 **독립**.
+
+    구현이 cap을 `_log_once("pending_cap")`로 했으면, write 실패 로그와 `_last_error` 슬롯을
+    핑퐁해 cap ERROR가 매번 반복(래치 무력화)된다. 전용 bool 플래그면 write 로그가 슬롯을
+    덮어써도 cap ERROR는 1회. (이 테스트는 구 구현에선 2회로 실패한다.)
+    """
+    import logging
+
+    p = tmp_path / "pm_log.json"
+    w = PmLogWriter(p, pending_cap=2)
+    with caplog.at_level(logging.ERROR, logger="src.agent_b_spc.pm_log_writer"):
+        for i in range(4):
+            w._queue({"chamber_id": "SIM_CH_1", "pm_count": i, "date": "x"}, background=True, why="t")
+            w._log_once("write:OSError", "pm_log 쓰기 실패")   # _last_error를 덮어씀(핑퐁 모사)
+    cap_err = [r for r in caplog.records
+               if r.levelno == logging.ERROR and "> cap" in r.getMessage()]
+    assert len(cap_err) == 1
+
+
 def test_pending_is_retried_on_next_append(tmp_path, monkeypatch):
     """★리뷰 H2 — 실패분이 다음 기입 때 재시도돼 살아난다(코어는 phase 가드로 재호출 없음)."""
     import src.agent_b_spc.pm_log_writer as mod
