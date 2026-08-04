@@ -113,25 +113,28 @@ SCHEMA_EXAMPLE = """{
 }"""
 
 
-# ⚠️ B4-3 재산정 API **인터페이스 스텁** ---------------------------------------------
-# B4-3 자체는 완료(일정 v5.1 — "선행 완료, 5일 앞섬")지만, **C 가 실제 요청/응답 모양을
-# 대조한 적이 없다**(recipe 의 B5-4 스텁과 같은 상태). 그래서 지금은 스텁으로 선행하고,
-# 모양 확인 후 이 함수 하나만 실 호출로 교체한다 — tool 로직·프롬프트·payload 형은 불변.
+# ⚠️ B4-3 재산정 **스텁 — 운영 경로에서 내려왔다** (S1 배선 완료, 2026-08-04) ----------
+# 운영 수치는 이제 B 가 `limit_corrections` 에 써둔 PROPOSED 행에서 온다
+# (`pipeline._fetch_recalc` → `run(recalc=...)`). 이 스텁은 **주입 없는 단독 호출**
+# (tool 직접 호출 테스트·스모크)용 대역으로만 남는다.
 #
-# ⚠️ 단위 불일치 (B 확인 필요):
-#   · config A2 `limit_engine.reset_delta_max_sigma` = **σ 단위** (B4-4 에서 %→σ 전환, 2026-07-11)
-#   · 리포트 스키마 `LimitOption.delta_pct` = **% 단위** (라이브러리 §2, 2026-07-15 락)
-#   → 상한 판정은 σ 로 해야 하므로 스텁은 delta_sigma 를 함께 낸다. 실 API 가 delta_sigma 를
-#     안 주면 상한 가드가 판정 불가로 통과된다(오탐 방지) — B 대조 시 최우선 확인 항목.
-_STUB_DELTA_SIGMA = 0.3  # A2 상한(0.5σ) 이내 대역. B4-3 확정 시 실 재산정값으로 대체.
+# ⚠️ **이 함수의 수치는 지어낸 것이다.** 관리선 폭에서 +0.3σ 를 역산할 뿐 실제 표본을 보지
+#   않는다. `_provisional` 도장이 그 표지다 — 운영 payload 에 이 도장이 보이면 배선이
+#   빠진 것이다. 7/23 라운드에서 recipe/limit few-shot 이 39% 로 떨어진 원인이 이것이다.
+#
+# 단위 불일치(과거 "B 확인 필요" 항목) — **실물로 해소됨**:
+#   · config A2 `limit_engine.reset_delta_max_sigma` = σ 단위 (B4-4, 2026-07-11)
+#   · 리포트 스키마 `LimitOption.delta_pct` = % 단위 (라이브러리 §2, 2026-07-15 락)
+#   → B 행에 `delta_sigma`·`delta_pct` 가 **둘 다 있다**(2026-08-04 실측:
+#     delta_sigma=0.688 / delta_pct=2.90). 상한 가드는 σ 로 판정하며 판정 불가로 새지 않는다.
+_STUB_DELTA_SIGMA = 0.3  # A2 상한(0.5σ) 이내 대역 — 단독 호출 대역값(실물 아님)
 
 
 def _stub_recalc_api(alert: AlertModel, settings: Settings) -> dict[str, Any] | None:
-    """[잠정] B4-3 재산정 API 대역 — 대표 위반 센서의 rolling mean ± kσ 재산정안을 만든다.
+    """[단독 호출 대역] 대표 위반 센서의 관리선에서 재산정안 **모양**을 만든다.
 
-    ⚠️ **계약 상태: C 단독 초안 — B 미대조.** 반환 dict 의 필드는 프롬프트 §2 [입력] recalc
-    명세(method·center/ucl/lcl before·after·delta_pct·shadow_eval)를 따른 것이나, B4-3 의
-    실제 응답과 맞춰본 적이 없다. B 확정 시 필드 매핑 차이는 이 함수에서 흡수한다.
+    ⚠️ **운영 경로가 아니다** — 위 블록 참조. 필드 이름은 프롬프트 §2 [입력] recalc 명세를
+    따르고, 실물 행과의 대조는 2026-08-04 에 끝났다(`pipeline._to_recalc_dict` 가 정본 매핑).
 
     위반이 없으면 None → 프롬프트 규칙6(recalc null → 창작 금지)이 발동한다.
     **B9 crazy 마커만 있는 alert 도 여기서 None 이다** — 마커의 control_limit 은 관리선이 아니라
@@ -170,15 +173,18 @@ def _stub_recalc_api(alert: AlertModel, settings: Settings) -> dict[str, Any] | 
 
 
 def fetch_recalc(alert: AlertModel, settings: Settings) -> dict[str, Any] | None:
-    """재산정 수치 조회 — API_MODE 스위치로 스텁/실호출을 가른다 (config.py 스위치 2).
+    """재산정 수치 조달 — **tool 단독 호출용 스텁 경로**다 (S1 배선, 2026-08-04).
 
-    real 모드는 B4-3 응답 모양 대조 후 연결한다. 지금 real 로 켜면 명시적으로 실패하는 대신
-    스텁으로 폴백하고 경고를 남긴다 — 파이프라인 무중단(헌법 6-2)이 우선이고, 스텁 도장
-    (`_provisional`)이 리포트 재료에 남아 "실물 아님"이 드러나기 때문.
+    운영 경로에서는 `pipeline._fetch_recalc()` 가 B 가 써둔 `limit_corrections` 행을 읽어
+    `run(recalc=...)` 로 주입한다. 여기까지 내려오는 건 주입이 없는 경우 —
+    tool 을 직접 부르는 테스트·스모크가 배선 때문에 깨지지 않게 기존 동작을 보존한다.
+
+    real 모드인데 주입이 없다면 배선이 빠진 것이므로 경고를 남긴다.
     """
     if settings.api_mode is ApiMode.REAL:
         logger.warning(
-            "API_MODE=real 이지만 B4-3 재산정 API 미연결(응답 모양 미대조) — 스텁으로 진행"
+            "API_MODE=real 인데 recalc 주입이 없다 — 스텁으로 진행"
+            "(운영 경로는 pipeline._fetch_recalc 가 주입한다)"
         )
     return _stub_recalc_api(alert, settings)
 
@@ -362,6 +368,7 @@ async def run(
     *,
     cases: list[dict[str, Any]] | None = None,
     limit_logs: list[dict[str, Any]] | None = None,
+    recalc: dict[str, Any] | None = None,
 ) -> LimitOption:
     """실력치 재설정안 리포트 1건 생성 — LLM 실호출 (재시도·fallback 은 generate_structured 소관).
 
@@ -373,8 +380,12 @@ async def run(
             None/[] 이면 D5 정책대로 "사례 없음"을 명시한다.
         limit_logs: cases 의 incident_id 로 페어링한 Postgres 조치로그(정밀 수치).
             벡터 KB 는 서사만 준다 — "얼마나 바꿨고 섀도가 어땠나"는 여기서 온다(app/db.py).
+        recalc: **B 가 써둔 재산정 제안**(S1 배선). pipeline 이 `limit_corrections` 에서
+            읽어 주입한다. 미주입이면 스텁으로 자체 조달한다(단독 호출 경로 보존).
+            ⚠️ 여기 실리는 수치가 리포트의 **유일한 소스**다 — 계약 §5.
     """
-    recalc = fetch_recalc(alert, settings)
+    if recalc is None:
+        recalc = fetch_recalc(alert, settings)
     payload = build_payload(alert, recalc=recalc, cases=cases, limit_logs=limit_logs)
 
     report = await generate_structured(

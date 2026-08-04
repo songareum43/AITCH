@@ -175,6 +175,88 @@ def _stub_tuning(alert: AlertModel) -> dict | None:
     return _stub_tuning_api(alert)
 
 
+def _fetch_recalc(alert: AlertModel) -> dict | None:
+    """실력치 재설정 수치를 **B 가 써둔 행**에서 조달한다 (S1 배선, 2026-08-04).
+
+    **왜 계산하지 않고 읽나.** 계약 §5 가 "옵션②는 B 실력치 재산정 API 산출값을 그대로 사용
+    — C 가 수치를 재계산·수정하는 것 금지"라고 못박았다. 게다가 B 엔진(`recompute_group`)을
+    부르려면 최근 N 장 표본이 필요한데 그건 B consumer 인메모리에만 있고 DB 에 없다
+    (원값 저장 테이블 자체가 없다 — 2026-08-04 확인). 읽는 것이 유일한 정당한 경로다.
+
+    **왜 tool 이 아니라 여기인가.** recipe(S3)와 같은 이유다 — 여기서 만들어야 Supervisor
+    인용 가드의 `evidence_sources` 에 실려, B 가 채번한 `correction_id`(LIM-…)를 Brief 가
+    인용해도 유령으로 오탐되지 않는다(2026-07-20 실측 11건 사고).
+
+    **None 이 흔하다.** B 의 정기 재산정은 챔버가 조용할 때만 돌고(G1·G3) 우리 리포트는
+    알람 때 만들어져 시점이 어긋난다. None 이면 규칙6(창작 금지)이 발동해 "재산정안 없음"으로
+    나간다 — 지어내는 것보다 정직하다.
+
+    Returns: recalc dict 또는 None(제안 없음·비-real 모드·조달 실패).
+    """
+    from .config import ApiMode, load_settings
+
+    settings = load_settings()
+    if settings.api_mode is not ApiMode.REAL:
+        return None                                     # tool 이 스텁으로 자체 조달한다
+    try:
+        from src.agent_b_spc.recipe_writer import resolve_alert_context
+
+        from .db import fetch_recalc_proposal, sa_connect
+        from .tools.base import primary_violation
+
+        v = primary_violation(alert)                    # B9 crazy 마커 배제한 대표 위반
+        if v is None:
+            return None                                 # 위반 0건·crazy-only → 재산정 대상 없음
+        with sa_connect() as conn:                      # recipe_id·step 은 알람에 없다(B 리졸버)
+            recipe_id, step = resolve_alert_context(conn, alert.alert_id)
+        if recipe_id is None or step is None:
+            logger.warning("재산정 조회 skip — alert_id=%s 의 recipe_id/step 미해결",
+                           alert.alert_id)
+            return None
+        row = fetch_recalc_proposal(alert.chamber_id, recipe_id, step, v.window, v.sensor)
+        return _to_recalc_dict(row)
+    except Exception as exc:  # noqa: BLE001 — 조달 실패로 파이프라인을 죽이지 않는다(6-2)
+        logger.warning("B 재산정 제안 조달 실패 — 수치 없이 진행 (%s: %s)",
+                       type(exc).__name__, exc)
+        return None
+
+
+def _to_recalc_dict(row: dict | None) -> dict | None:
+    """`limit_corrections` 행 → limit tool 이 쓰는 recalc dict (프롬프트 §2 [입력] 명세).
+
+    B 는 `to_tuning_dict` 같은 어댑터를 limit 쪽엔 주지 않았다. 우리가 **DB 행**을 읽는
+    구조라 컬럼이 곧 dict 이고, 이름만 프롬프트 명세에 맞춘다 — 값은 손대지 않는다(계약 §5).
+
+    · `method`(sigma|quantile) — 제안 행엔 없어 활성 `control_limits` 에서 join 해 온다.
+      1-1 예외 2(KEEP\\* 분위수 그룹)를 리포트가 구분해야 한다.
+    · `missed_detection` — **B 가 채점하지 않는 것이 확정**(2026-07-22, shadow_eval.py §4)
+      이라 항상 null 이 정상이다. "미채점"과 "0건"은 다르다.
+    · `_provisional` 도장은 **붙이지 않는다** — 실물이기 때문.
+    """
+    if not row:
+        return None
+    return {
+        "correction_id": row.get("correction_id"),      # B 채번(6-4) — C 는 승계만
+        "method": row.get("method") or "sigma",
+        "sensor_id": row.get("sensor_id"),
+        "sensor_window": row.get("sensor_window"),
+        "center_before": row.get("center_before"),
+        "center_after": row.get("center_after"),
+        "ucl_after": row.get("ucl_after"),
+        "lcl_after": row.get("lcl_after"),
+        "delta_pct": row.get("delta_pct"),
+        "delta_sigma": row.get("delta_sigma"),           # 상한 가드의 정답지(σ 단위)
+        "trigger_type": row.get("trigger_type"),         # 가한계 강등 가드가 읽는다
+        "calc_window_n": row.get("calc_window_n"),
+        "limit_version_before": row.get("limit_version_before"),
+        "shadow_eval": {
+            "basis": "b5-1b",                            # 스텁의 "stub" 을 대체
+            "false_alarm_reduction_pct": row.get("shadow_false_alarm_reduction_pct"),
+            "missed_detection": row.get("shadow_missed_detection"),
+        },
+    }
+
+
 def _search_recipe_evidence(alert: AlertModel) -> dict:
     """레시피 근거 재료(kb_hits·cases)를 컬렉션별 검색어로 Qdrant 에서 조회한다 (1-3).
 
@@ -291,6 +373,10 @@ def _fetch_predictions(alert: AlertModel) -> dict[str, dict]:
     return out
 
 
+# `recipe_inputs` 에 담기지만 **recipe tool 에는 넘기면 안 되는** 키 (아래 ⚠️ 참조)
+_LIMIT_ONLY = ("limit_logs", "recalc")
+
+
 def _tool_kwargs(tool: AgentTool, recipe_inputs: dict | None, manual_inputs: dict | None) -> dict:
     """tool 별 추가 재료 선택 — 각 tool 이 자기 재료만 받는다.
 
@@ -298,17 +384,22 @@ def _tool_kwargs(tool: AgentTool, recipe_inputs: dict | None, manual_inputs: dic
     각 run 은 재료를 keyword-only 로 받으므로 안 넘기는 tool 은 영향 없다.
 
     · recipe      : knob_map · kb_hits · cases · recipe_logs  (§1)
-    · limit       : cases · limit_logs                        (§2 — recalc 는 tool 자체 조회)
+    · limit       : cases · limit_logs · recalc                (§2 — recalc = S1 배선, B 행 조달)
     · maintenance : manual_hits · cases                        (§3 — 정비는 조치로그 테이블 없음)
 
     cases·*_logs 는 recipe_inputs 에 함께 담겨 온다(같은 검색·조회분 재사용 — 중복 조회 방지).
+
+    ⚠️ **recipe 는 `recipe_inputs` 를 통째로 받는다** — limit 전용 키가 섞이면 `recipe.run` 이
+       모르는 kwarg 를 받아 `TypeError` 로 죽는다. 새 키를 recipe_inputs 에 넣을 때는
+       `_LIMIT_ONLY` 에 등재할 것.
     """
     recipe_inputs = recipe_inputs or {}
     cases = recipe_inputs.get("cases")
     if tool.name == "recipe":
-        return {k: v for k, v in recipe_inputs.items() if k != "limit_logs"}
+        return {k: v for k, v in recipe_inputs.items() if k not in _LIMIT_ONLY}
     if tool.name == "limit":
-        return {"cases": cases, "limit_logs": recipe_inputs.get("limit_logs")}
+        return {"cases": cases, "limit_logs": recipe_inputs.get("limit_logs"),
+                "recalc": recipe_inputs.get("recalc")}
     if tool.name == "maintenance":
         return {**(manual_inputs or {}), "cases": cases}
     return {}
@@ -436,6 +527,10 @@ async def handle_alert_with_brief(
                 #    튜닝했나"를 물으면 **매번 새 Incident 처럼 보여 반복 가드가 무력화**된다.
                 #    미주입이면 False(=첫 스텝)로 두는 편이 낫다 — 누적은 승인(HITL)이 게이트한다.
                 "tuning": _compute_tuning(alert, incident_id),
+                # S1 배선 — limit 수치도 B 가 써둔 행에서 조달한다(계약 §5, 재계산 금지).
+                #   None 이 흔한 게 정상이다(정기 재산정은 조용할 때만 돈다) — 그때는
+                #   규칙6 이 발동해 "재산정안 없음"으로 나간다.
+                "recalc": _fetch_recalc(alert),
             }
         if manual_inputs is None:
             manual_inputs = _search_manual_evidence(alert)
@@ -496,6 +591,9 @@ async def handle_alert_with_brief(
             #    비어 있는 게 정상이고, 승인·적용 단계에서 ID 가 실리면 그때부터 Brief 가 그
             #    ID 를 인용해도 유령이 아니게 된다. C 가 임의로 채워 넣지 않는다.
             [t] if (t := (recipe_inputs or {}).get("tuning")) else None,
+            # S1 배선 — B 가 채번한 `correction_id`(LIM-…)를 Brief 가 인용해도 유령이 아니게.
+            #   튜닝안과 같은 이유다(위) — 정답지에 안 실으면 실존 ID 가 오탐된다.
+            [r] if (r := (recipe_inputs or {}).get("recalc")) else None,
         ],
         # wafer 처분 입력 — **여기서 조회한다.** 조회 실패·미적재면 빈 dict 가 넘어가고
         # 판정은 "예측 조회 불가 → HOLD"(원위치·가역)로 간다. 파이프라인은 멈추지 않는다.
