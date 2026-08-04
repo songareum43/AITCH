@@ -533,6 +533,7 @@ S7 판정(조용/요란)이 엔지니어 승인으로 확정되는 순간, 승�
 | POST `/stack/start` | 서비스 기동 — `body.name` 1개 / 생략 시 enabled 전체 (등록 순서·400ms 간격) | 화이트리스트 밖 name 404 · 자식은 **게이트웨이 셸 env 상속**(DSN·KAFKA_BOOTSTRAP 를 게이트웨이 창에서 주입 필수) |
 | POST `/stack/stop` | 서비스 정지 — name 1개 / 생략 시 전체 | terminate→5s→kill · 게이트웨이 종료 훅이 전체 정리(고아 방지) |
 | GET `/stack/logs/{name}` | 서비스 로그 꼬리 (링버퍼 ≤400행) | ⚠️ `new_console: true` 서비스(a-pred·c-agent — TSR-0001 회피)는 **빈 목록** — 로그는 자동 스폰된 콘솔 창에 |
+| GET `/rtd/status` | RTD 3단 장비 정지 「제안」 판정 (S1 배너·TopBar 칩 — 8/5 GO/NO-GO) | 경로①만 판정 — `reference_suspect` 연속 K(=`rtd_consecutive_k`) 챔버별 꼬리 열린 런 **순수 조회·쓰기 0건** · 경로②(lane2)는 `not_wired` 정직 표기 · 응답 `proposed`·`lane1{k,chambers,max_open_run,fired_chambers}`·`basis` · ⚠️ 판정 SQL은 tttm 중복 행에 취약 — B7-1 durable dedup(#106)으로 커버 예정 (B 참고1) |
 
 ---
 
