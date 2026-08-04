@@ -380,12 +380,21 @@ def enforce_citation_guard(
     하나를 지우면 스키마가 깨진다. 대신 유령 ID 를 `[미확인 인용: X]` 로 바꿔 **거짓 권위를
     제거**하고 counter_evidence 에 사유를 병기한다.
 
-    ⚠️ cases 가 없으면 KB 사례 ID 를 검증할 수 없다 → 그 경우 사례 ID(CASE-)는 검사하지 않는다
-    (판정 근거 없이 강등하지 않는 원칙 — tool 가드와 동일).
+    ⚠️ **재료를 넘기지 않았을 때만** 사례 ID(CASE-) 검사를 건너뛴다 — 판정 근거 없이
+    강등하지 않는 원칙(tool 가드와 동일). **검색은 했는데 0장인 경우는 건너뛰지 않는다.**
+
+    `None`(재료 미전달 — 검증 불가) 과 `[]`(검색 성공/실패로 0장 — 인용했다면 유령) 을
+    가르는 것이 C7-1 의 핵심이다. 구 판정식 `any(bool(s) for s in sources)` 는 둘 다 falsy 라
+    한 덩어리로 묶었고, 그 결과 **재료가 전부 0장일 때 CASE- 검증이 통째로 꺼졌다** —
+    LLM 이 사례를 가장 지어내기 쉬운 상황에서 하필 가드가 사라지는 자리였다.
+    지금은 슬롯이 하나라도 넘어왔으면(빈 리스트여도) 검증한다.
+
+    검색 **실패**로 0장인 경우도 강등 대상이다 — Qdrant 가 죽었든 히트가 없었든
+    **LLM 입력에 그 사례가 없었다는 사실은 같기** 때문이다. 없는 것을 인용했으면 창작이다.
     """
     sources = evidence_sources if evidence_sources is not None else [cases]
     refs = known_refs(reports, alert, sources)
-    check_cases = any(bool(s) for s in sources)
+    check_cases = any(s is not None for s in sources)
     ghosts: list[str] = []
 
     def _mask(line: str) -> str:
@@ -394,7 +403,7 @@ def enforce_citation_guard(
             if token in refs:
                 return token
             if token.startswith("CASE-") and not check_cases:
-                return token  # 검증 근거 없음 — 통과
+                return token  # 재료 미전달(None) — 검증 근거가 없어 통과. 0장([])은 여기 안 온다
             ghosts.append(token)
             return f"[미확인 인용: {token}]"
 
