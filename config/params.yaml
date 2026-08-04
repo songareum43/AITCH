@@ -175,7 +175,13 @@ qual:
   pass_c65_max: 1404                    # C2 train P95 — ⚠ 운영 C65는 proxy 예측값(Qual은 WT 미경유): 과도기 기여 없음 명시 (7/11)
 
 ct:
-  ct1_trigger: daily                    # C3 ✅재확정 (2026-07-22, 멘토 7/21) 일간 슬라이딩 재학습 (구 pm_cycle_end — 실시간 스트리밍 정합). 생성만, 배포는 게이트 통과 시만
+  ct1_trigger: daily                    # C3 ✅**실증 확정** (2026-08-04 멘토) 일간 슬라이딩 재학습. 값 불변, 근거가 추가됐다.
+                                        #   구 이력: 재확정 (2026-07-22, 멘토 7/21) — 당시엔 실측 근거가 주간(B2′) 수치뿐이었다.
+                                        #   실증: 합성 1년 3군 백테스트 → 판정 R1. pooled RMSE D1 54.80 / D7 70.85 / 무재학습 334.24.
+                                        #   ⚠ 이음새 7일 제외 시 개선폭 22.66% → 3.87% (부속 런 4개 3.62~4.07%, 판정 안정).
+                                        #   이득은 PM 온셋에 집중(minor 10.7% / major 5.2% / 평시 2.9%) — 기전은 '레짐 전환 적응'이다.
+                                        #   보고서: src/agent_a_mlops/lean85/예측모델_재보정주기_실험결과_v1.md · 하네스: scripts/exp_recalib_cycle/
+                                        #   (생성만, 배포는 게이트 통과 시만 — 아래 ct1_promote_min_rmse_gain_pct)
   ct1_window_days: 365                  # C4 ✅재확정 (2026-07-22) 학습 창 1년 (현업 대PM 3~4개월 × 최악 3사이클). 구 ct1_window_cycles:3 대체
   ct1_require_complete_loud_regime: true  # C4 창 내 완결 요란 레짐(loud PM~다음 PM) <1이면 직전 완결 요란 레짐까지 임시 확장 (희소 전환 표본 보장), 충족 시 365 복귀
   ct1_promote_min_rmse_gain_pct: 3.0    # C5 champion–challenger 승격 기준
