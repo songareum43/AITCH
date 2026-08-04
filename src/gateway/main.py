@@ -1035,6 +1035,67 @@ def incidents_recent(n: int = 60, chamber: str | None = None) -> dict:
     return {"incidents": rows}
 
 
+@app.get("/rtd/status")
+def rtd_status() -> dict:
+    """RTD 3단(장비 정지 「제안」) 판정 — 순수 조회·쓰기 0건 (2026-08-04 PM · 8/5 GO/NO-GO 대상).
+
+    경로① 자동 감지: 어느 챔버든 `reference_suspect` 가 **연속 rtd_consecutive_k 롤업**(웨이퍼당
+    챔버당 1롤업 ≈ K장) 지속되면 정지 제안. 근거 = 2026-08-03 실측(tttm_comparisons 124,846행):
+    노이즈 런 최장 15 / 이벤트 런 최단 20 / **16~19 빈 골짜기**. K 는 params — B 검증(8/5 오전)으로
+    값만 교체(코드 무변경). 판정 = 챔버별 **꼬리 열린 런**(마지막 false 이후 연속 true 개수).
+    경로② 격리 승격(동시 격리 챔버 >= rtd_isolated_min_chambers): **2단 챔버 격리 미구현 —
+    not_wired 로 정직 표기**(실값 위장 금지, 배선 전 판정 불참).
+    카드는 상태 파생이다 — 런이 끊기면 제안도 스스로 내려간다(발화 이벤트 저장 없음·새 테이블 0건,
+    8/3 §2-12-다). **자동 정지 아님** — 결정은 사람(헌법 1-1 HITL·멘토: RTD 는 한두 달에 한 번짜리 결정).
+    """
+    if _gate["conn"] is None:
+        raise HTTPException(status_code=503, detail="DB not wired (DATABASE_URL 필요)")
+    p = load_params().get("incident", {})
+    k = int(p.get("rtd_consecutive_k", 18))
+    scan = int(p.get("rtd_scan_rollups", 4000))
+    iso_min = int(p.get("rtd_isolated_min_chambers", 2))
+    sql = """
+        WITH tail AS (
+            SELECT chamber_id, id, is_reference_suspect
+              FROM tttm_comparisons
+             WHERE id > (SELECT COALESCE(MAX(id), 0) FROM tttm_comparisons) - %s
+        ), last_false AS (
+            SELECT chamber_id, MAX(id) AS f_id
+              FROM tail WHERE NOT is_reference_suspect GROUP BY chamber_id
+        ), runs AS (
+            SELECT t.chamber_id, COUNT(*) AS open_run
+              FROM tail t
+              LEFT JOIN last_false f ON f.chamber_id = t.chamber_id
+             WHERE t.is_reference_suspect AND t.id > COALESCE(f.f_id, 0)
+             GROUP BY t.chamber_id
+        )
+        SELECT c.chamber_id, COALESCE(r.open_run, 0) AS open_run
+          FROM (SELECT DISTINCT chamber_id FROM tail) c
+          LEFT JOIN runs r ON r.chamber_id = c.chamber_id
+         ORDER BY c.chamber_id
+    """
+    cur = _gate["conn"].cursor()
+    try:
+        cur.execute(sql, (scan,))
+        rows = [{"chamber_id": r[0], "open_run": int(r[1]), "fired": int(r[1]) >= k}
+                for r in cur.fetchall()]
+    finally:
+        cur.close()
+        _gate["conn"].commit()
+    fired = [r["chamber_id"] for r in rows if r["fired"]]
+    return {
+        "proposed": bool(fired),
+        "lane1": {"k": k, "chambers": rows,
+                  "max_open_run": max((r["open_run"] for r in rows), default=0),
+                  "fired_chambers": fired},
+        "lane2": {"status": "not_wired", "isolated_min": iso_min,
+                  "note": "2단 챔버 격리 미구현 — 배선 전 판정 불참(실값 위장 금지)"},
+        "basis": "2026-08-03 실측: 노이즈 런 <=15 / 이벤트 런 >=20 / 빈 골짜기 16~19 — K 는 B 검증 대기",
+        "scan_rollups": scan,
+        "ts": now_iso(),
+    }
+
+
 @app.get("/requalify/{incident_id}/package")
 def requalify_package(incident_id: str) -> dict:
     """R9 승인 패키지 (§8-D 정본) — 대상 챔버 limit_corrections PROPOSED 수합 + settle_converged 경고.
