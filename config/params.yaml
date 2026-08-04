@@ -350,8 +350,9 @@ operations:
 #   나머지 서비스는 브라우저 [서비스 모두 시작] 버튼으로. 커맨드는 run_stack.ps1 정본과 동일.
 stack:
   services:
-    - name: b-spc
-      cmd: "python -m src.agent_b_spc.spc_consumer"
+    # b-spc 제거: docker-compose `spc-consumer` 컨테이너로 이관(B6-2 #88). 버튼 스택이
+    #   호스트 프로세스로도 띄우면 같은 consumer group에 컨슈머 2개 → 이중 기동/파티션 꼬임.
+    #   #80(버튼 스택)이 #88(컨테이너) 뒤가 아니라 앞서 머지되며 이 항목이 남았다(#88 리뷰 ①).
     - name: a-pred
       cmd: "python -m src.agent_a_mlops.consumer"
       env: { LEAN85_AE_MODE: live }
