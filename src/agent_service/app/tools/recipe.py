@@ -478,6 +478,7 @@ async def run(
     kb_hits: list[dict[str, Any]] | None = None,
     cases: list[dict[str, Any]] | None = None,
     recipe_logs: list[dict[str, Any]] | None = None,
+    tuning: dict[str, Any] | None = None,
 ) -> RecipeOption:
     """레시피 튜닝안 리포트 1건 생성 — LLM 실호출 (재시도·fallback 은 generate_structured 소관).
 
@@ -491,11 +492,17 @@ async def run(
         cases: historical_case 검색 결과(1-3, 근거 ③). None/[] 이면 규칙 "유사 사례 없음".
         recipe_logs: cases 의 incident_id 로 페어링한 Postgres 튜닝 조치로그(정밀 수치).
             벡터 KB 는 서사만 준다 — "얼마나 바꿔서 통했나"는 여기서 온다(app/db.py).
+        tuning: B5-4 엔진 산출 튜닝안 (S3 배선, 2026-08-04). pipeline 이 `_compute_tuning` 으로
+            조달해 주입한다 — 온도 반복 정책이 `incident_id` 를 요구하는데 이 함수는 그것을
+            받지 않기 때문(그리고 DB 접촉은 pipeline 몫이다).
+            **미주입(None)이면 스텁으로 자체 조달**한다 — 이 tool 을 단독 호출하는 테스트·스모크가
+            깨지지 않게. 그 경우 `_provisional` 도장이 남아 실물이 아님이 재료에 드러난다.
     """
-    # 1-1: B5-4 튜닝 API 대역 스텁으로 tuning 수치를 채운다(⚠️합의 전 잠정).
+    # 1-1: 튜닝 수치 — 주입분(B 실 엔진) 우선, 없으면 스텁 대역.
     # 1-2: knob_map(손잡이 번역표)을 실어 규칙4(손잡이 검증)를 LLM 이 판정하게 한다.
     # 1-3: kb_hits(근거②)·cases(근거③) — pipeline 이 컬렉션별 검색어로 조회해 주입한다.
-    tuning = _stub_tuning_api(alert)
+    if tuning is None:
+        tuning = _stub_tuning_api(alert)
     payload = build_payload(
         alert, tuning=tuning, knob_map=knob_map, kb_hits=kb_hits, cases=cases,
         recipe_logs=recipe_logs,

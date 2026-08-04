@@ -112,6 +112,69 @@ def _evidence_top_k() -> int:
     return int(load_settings().require("agent.rag_top_k"))
 
 
+def _compute_tuning(alert: AlertModel, incident_id: str | None) -> dict | None:
+    """튜닝 정량을 **B5-4 실 엔진**에서 조달한다 (S3 배선, 2026-08-04 · PR #83 하류).
+
+    **왜 tool 이 아니라 여기인가.** `recipe.run` 은 `incident_id` 를 받지 않는데 온도 반복 정책
+    (`resolve_temp_tuned_this_incident`)이 그 값을 요구한다. 그리고 DB 접촉은 이미 pipeline 몫이다
+    (`_fetch_pairing_logs` 선례). 재료를 여기서 만들면 Supervisor 인용 가드의 `evidence_sources`
+    에도 자연히 실린다 — 그 반대로 했다가 정답지가 비었던 사고가 있다(2026-07-20, 아래 주석).
+
+    조달 경로 (전부 B 소유 — 우리는 부르기만 한다):
+      · `resolve_alert_context(conn, alert_id)`        → recipe_id · step   (spc_violations 조인, D13)
+      · `resolve_applied_setpoints(conn, ch, rc, st)`  → 직전 적용값        (D10 역주행 방지)
+      · `resolve_temp_tuned_this_incident(conn, inc)`  → 온도 1스텝 소진 여부 (온도 A 정책)
+      · `compute_tuning(...)` → `to_tuning_dict(...)`  → C 가 쓰는 dict     (어댑터도 B 제공)
+
+    **실패는 스텁으로 폴백한다**(헌법 6-2 무중단). 폴백분에는 `_provisional` 도장이 남아
+    "실물 아님"이 리포트 재료에 드러난다 — 조용히 진짜인 척하지 않는다.
+
+    Returns: tuning dict(10필드) 또는 None(튜닝 대상 없음 — 위반 0건 등).
+    """
+    from .config import ApiMode, load_settings
+
+    settings = load_settings()
+    if settings.api_mode is not ApiMode.REAL:
+        return _stub_tuning(alert)                      # 스텁 모드 — 실 DB 를 보지 않는다
+    try:
+        from src.agent_b_spc.recipe_engine import RecipeTuningConfig, compute_tuning, to_tuning_dict
+        from src.agent_b_spc.recipe_writer import (
+            resolve_alert_context, resolve_applied_setpoints, resolve_temp_tuned_this_incident,
+        )
+
+        from .db import sa_connect
+
+        cfg = RecipeTuningConfig.load()                 # params.yaml + recipe_knob_map.yaml (B)
+        with sa_connect() as conn:
+            recipe_id, step = resolve_alert_context(conn, alert.alert_id)
+            applied = resolve_applied_setpoints(conn, alert.chamber_id, recipe_id, step)
+            temp_used = (resolve_temp_tuned_this_incident(conn, incident_id)
+                         if incident_id else False)
+        proposal = compute_tuning(
+            violations=[v.model_dump() for v in alert.violations],
+            shap_top3=list(alert.prediction_context.shap_top3),
+            chamber_id=alert.chamber_id,
+            recipe_id=recipe_id,
+            applied_setpoints=applied,
+            temp_tuned_this_incident=temp_used,
+            cfg=cfg,
+        )
+        return to_tuning_dict(proposal)
+    except Exception as exc:  # noqa: BLE001 — 조달 실패로 파이프라인을 죽이지 않는다(6-2)
+        logger.warning(
+            "B5-4 튜닝 엔진 조달 실패 — 스텁으로 진행(`_provisional` 도장 유지) (%s: %s)",
+            type(exc).__name__, exc,
+        )
+        return _stub_tuning(alert)
+
+
+def _stub_tuning(alert: AlertModel) -> dict | None:
+    """스텁 경유 (tool 쪽 구현 재사용) — 실 엔진 미연결·조달 실패 시의 대역."""
+    from .tools.recipe import _stub_tuning_api
+
+    return _stub_tuning_api(alert)
+
+
 def _search_recipe_evidence(alert: AlertModel) -> dict:
     """레시피 근거 재료(kb_hits·cases)를 컬렉션별 검색어로 Qdrant 에서 조회한다 (1-3).
 
@@ -367,6 +430,12 @@ async def handle_alert_with_brief(
                 "knob_map": _load_knob_map(),
                 **evidence,
                 **_fetch_pairing_logs(evidence.get("cases")),
+                # S3 배선 — B5-4 실 엔진 산출(온도 반복 정책에 incident_id 가 필요하다).
+                # ⚠️ 여기서는 **인자로 받은 incident_id 만** 쓴다. 아래에서 하는 임시 채번은
+                #    alert 1건=Incident 1건 가정이라, 그 값으로 "이 Incident 에서 이미 온도를
+                #    튜닝했나"를 물으면 **매번 새 Incident 처럼 보여 반복 가드가 무력화**된다.
+                #    미주입이면 False(=첫 스텝)로 두는 편이 낫다 — 누적은 승인(HITL)이 게이트한다.
+                "tuning": _compute_tuning(alert, incident_id),
             }
         if manual_inputs is None:
             manual_inputs = _search_manual_evidence(alert)
@@ -419,6 +488,10 @@ async def handle_alert_with_brief(
             (recipe_inputs or {}).get("limit_logs"),
             (recipe_inputs or {}).get("recipe_logs"),
             (manual_inputs or {}).get("manual_hits"),
+            # S3 배선 — 튜닝안도 근거 재료다. dict 1건이라 리스트로 감싼다(known_refs 가
+            # `list[dict]` 를 순회하며 _REF_KEYS 를 훑는다). 실 엔진 연결 뒤 B 가 채번한
+            # `recipe_correction_id` 가 여기 실리면 Brief 가 그 ID 를 인용해도 유령이 아니게 된다.
+            [t] if (t := (recipe_inputs or {}).get("tuning")) else None,
         ],
         # wafer 처분 입력 — **여기서 조회한다.** 조회 실패·미적재면 빈 dict 가 넘어가고
         # 판정은 "예측 조회 불가 → HOLD"(원위치·가역)로 간다. 파이프라인은 멈추지 않는다.
