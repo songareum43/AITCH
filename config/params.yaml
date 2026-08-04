@@ -62,6 +62,10 @@ spc:
   cv_warn: 0.5                          # 변동계수(σ/|center|) 경고 기준 (넓은 한계 감지)
   activity_min: 0.05                    # 준-꺼짐 판정 — 센서 최대 range 대비 활성도 임계
   mag_min: 0.10                         # 준-꺼짐 판정 — 센서 최대 |center| 대비 크기 임계
+  pm_log_pending_cap: 5                 # [잠정] B7-1 D4 — pm_log 기입 실패 누적 관리선. 초과 시
+                                        #   ERROR 1회(래치). **drop 아님**(유실 유발 — §4-1). 정상이면
+                                        #   0 근처라 도달 자체가 파일쓰기 지속 실패 신호. 최종값은 24h 실측 후(§5).
+                                        #   ※ 합의안 doc sync PM 대기(4-3, non-blocking, D0-2 §2 절차)
   # --- B5-4 Recipe Tuning 엔진 (2026-07-30 · 스펙 §3-4 v2.2. ※ 합의안 doc sync PM 대기 4-3) ---
   #   게인 식별 불가로 스코프 축소(D11): C4 축 "방향만" + 고정 정책 스텝. 감도 아티팩트 폐기(D5).
   #   기존 재사용: agent.recipe_delta_max_pct(D6=3.0 — 명목 대비 누적 예산, 소유 C·B는 읽기만).

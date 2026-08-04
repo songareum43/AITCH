@@ -569,6 +569,46 @@ def test_flush_drives_fanout_end_to_end():
     assert len(collected) == 1 and collected[0][0] == "W1"
 
 
+# ── D15 (B7-1 §3-2-1) — 엔진 feed 앞 dedup 가드 (재전달 판정버퍼 오염 방지) ──────
+def _d15_wafer(wid, pm=3):
+    """distinct wafer_id·pm_count 지정 웨이퍼 rows(raw 3건). _drive_provisional이 _last_wafer를
+    설정하려면 provisional 주입 + pm_count가 필요하다."""
+    return [_row(wafer_id=wid, timestamp=f"2026-07-20T01:00:0{i}.000Z",
+                 sensors={"C11": 100.0 + i, "C12": 1.0}, pm_count=pm) for i in range(3)]
+
+
+def test_d15_duplicate_wafer_skips_feed_and_keeps_counter():
+    """같은 wafer 재전달 → 엔진 feed 스킵(판정 버퍼 불변) + _post_pm 카운터도 불변(:604 유지).
+
+    엔진 시간 가드가 동일 timestamp를 수용하므로, D15가 없으면 재전달 Point가 Nelson·TTTM
+    버퍼에 이중 적재된다(⑥⑦). 여기서 fed 길이 불변으로 스킵을 검증한다.
+    """
+    nelson, tttm = FakeNelson([_VIOL]), FakeTTTM(rollup=_TTTM_OBJ)
+    c, collected = _fan(nelson=nelson, tttm=tttm, provisional=_prov())
+    rows = _d15_wafer("W1", pm=3)
+    c._process_wafer(rows)                               # 1차 — feed + _last_wafer 설정 + collector
+    n1, t1 = len(nelson.fed), len(tttm.fed)
+    assert n1 > 0 and c._post_pm["SIM_CH_1"] == 1        # 1차엔 실제로 fed·카운트됨
+    assert len(collected) == 1                           # 1차엔 하류(collector) 1회
+    c._process_wafer(rows)                               # 2차 — 같은 wafer(재전달)
+    assert len(nelson.fed) == n1                         # Nelson 판정 버퍼 불변 (⑥ 차단)
+    assert len(tttm.fed) == t1                           # TTTM 롤링 윈도우 불변 (⑦ 차단)
+    assert c._post_pm["SIM_CH_1"] == 1                   # _post_pm 이중 증가 없음 (읽기만 전진)
+    assert len(collected) == 1                           # 🆕 하류 collector 재호출 없음 (dup no-op, 리뷰 지적1)
+
+
+def test_d15_distinct_wafers_both_fed():
+    """다른 wafer는 안 막는다 — 정상 처리 무영향(가드 과다 스킵 방지)."""
+    nelson, tttm = FakeNelson(), FakeTTTM()
+    c, _ = _fan(nelson=nelson, tttm=tttm, provisional=_prov())
+    c._process_wafer(_d15_wafer("W1", pm=3))
+    n1 = len(nelson.fed)
+    assert n1 > 0
+    c._process_wafer(_d15_wafer("W2", pm=3))             # 다른 wafer
+    assert len(nelson.fed) == 2 * n1                     # 둘 다 fed
+    assert c._post_pm["SIM_CH_1"] == 2                   # 카운터 2회 증가
+
+
 # ── B4-1 Step3b — 예측 캐시 배선 (구독→upsert · purge · 정규화 collector) ──────
 class FakePredictionCache:
     """예측 캐시 fake — upsert/purge/get 호출 관측 (3b 배선 검증용)."""

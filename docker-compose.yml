@@ -272,7 +272,9 @@ services:
         condition: service_completed_successfully  # 시드 exit 0 을 기다린다(무시딩 = 무음 정지)
     stop_grace_period: 30s                         # POLL_TIMEOUT_SEC=1.0 + _flush_all() 잔여 버퍼 flush 여유
     # on-failure:3 (unless-stopped 아님): ⓐ G5 가드가 죽으면 무한 크래시 루프 방지
-    #   ⓑ 멱등(B7-1) 부재 상태의 자동 재시작은 미커밋 구간을 반복 재소비한다
+    #   ⓑ (해소·B7-1 D13/D8) 구 사유 "멱등 부재 → 자동 재시작이 미커밋 구간 재소비"는
+    #      소멸 — 재전달 중복은 결함이 아니라 명시 수용(at-least-once)이고 판정은 D15가 보호.
+    #      단 ⓐ가 잔존하므로 unless-stopped 전환은 하지 않고 on-failure 존치.
     restart: on-failure:3
 
 volumes:

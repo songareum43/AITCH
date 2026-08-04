@@ -482,11 +482,17 @@ class SpcConsumer:
     def _commit(self, buf: dict) -> None:
         """flush된 웨이퍼의 마지막 offset까지 커밋 (at-least-once).
 
-        `fdc.raw`는 **chamber_id 키 파티셔닝**(B 요청·PM 반영 2026-07-22)이라 한 챔버의 모든
-        웨이퍼가 **한 파티션에 시간순으로** 모인다. 컨슈머가 챔버 웨이퍼를 순서대로 처리하므로
-        이 커밋(마지막 flush 웨이퍼 offset까지)은 정합적이다 — 과거 `wafer_id` 키에서 걱정하던
-        "같은 파티션 저-offset 웨이퍼 건너뜀"은 **chamber 키로 해소**(챔버=파티션=순서 보장).
-        재전달 중복 feed 멱등만 B7-1 범위로 남는다.
+        `fdc.raw`는 **chamber_id 키 파티셔닝**(B 요청·PM 반영)이다. ⚠️ 단 **파티션 수 = 1**
+        (docker-compose `--partitions 1`)이라 chamber 키가 분배를 못 해 4챔버가 한 파티션에
+        interleaved된다 → "타 챔버 미flush 저-offset을 consumed 마킹"이 여전히 성립(크래시 loss).
+        (구 docstring의 "챔버=파티션 해소"는 파티션 ≥ 챔버 전제였고, 1 파티션에선 거짓 — B7-1 D1.)
+        **loss 방지 = 전 버퍼 min un-flushed offset 커밋(offset 정밀, B7-1 §6-2 예정)**, 그 부작용
+        재전달 중복은 **D13으로 명시 수용**(at-least-once)한다. 전용 dedup 테이블은 만들지 않는다(D13).
+        ⚠️ **판정 보호 범위(D15)**: D15 dedup 가드는 `_last_wafer`(인메모리)에 의존하므로 **동일
+        프로세스 내 재전달(ⓑ — 리밸런스·`_commit` 실패, §1-⑧)만** 막는다. **크래시 재시작(ⓐ)은 범위
+        밖** — `derive_restore_state`가 `last_wafer_id=None`으로 리셋해 가드가 비므로 재전달 웨이퍼가
+        다시 처리된다. 단 ⓐ는 판정 버퍼도 비어 오염이 성립 안 하고(§1-⑧), 남는 N2/N7 미탐 창은
+        warm-up replay(§3-3, 후속 백로그) 소관이다.
         """
         if buf["last_msg"] is None:
             return
@@ -503,17 +509,30 @@ class SpcConsumer:
         `chamber_rollup(ch)`로 별도 산출한다. 계약상 두 산출물이 별개다.
         """
         chamber_id = rows[-1]["chamber_id"]
+        wafer_id = rows[-1]["wafer_id"]          # D15(B7-1): dedup 가드·하류 공용 (단일 read)
         points = _aggregate_to_points(rows, self.limits)
         violations: list = []                    # B4-1 Step3a — Nelson 원형 위반 누적(축약 spc_flags 아님)
-        for p in points:
-            try:
-                violations += self.nelson.feed(p)   # score_spc가 current_value·관리선·rule_id 요구
-            except Exception:                    # noqa: BLE001 — 엔진 격리
-                logger.exception("nelson feed 실패: %s", p.group_key)
-            try:
-                self.tttm.feed(p)                # 반환=텔레메트리, 수집 안 함 (H1)
-            except Exception:                    # noqa: BLE001
-                logger.exception("tttm feed 실패: %s", p.group_key)
+        # D15 (B7-1 §3-2-1): 재전달 중복(같은 chamber·wafer)이면 **판정 파이프라인 전체를 no-op**한다.
+        #   ⚠️ 범위 = **동일 프로세스 재전달(ⓑ)만** — `_last_wafer`가 인메모리라 크래시 재시작(ⓐ)엔
+        #   가드가 비어 못 막는다(그땐 버퍼도 비어 오염 없음·N2/N7 창은 warm-up replay §3-3 후속).
+        #   엔진 시간 가드가 동일 timestamp를 수용(nelson_engine:142~144·tttm 동일)해 재전달 Point가
+        #   판정 버퍼에 이중 적재되면 N3/N4 미탐·N5/N6 위조 발화(⑥⑦). 게다가 하류 collector(fdc.alert
+        #   seam)·_tally_verify(오탐율 tally)까지 재전달마다 실행되면 중복 알람·Scorecard 통계 왜곡이
+        #   샌다(리뷰 지적). dup은 진입부에서 판정(_drive_provisional이 _last_wafer를 갱신하기 前)하고,
+        #   ⓐ 엔진 feed는 여기서 스킵, ⓑ 카운터·마커·표본 버퍼(①②③)는 _drive_provisional(:598)이 자체
+        #   :604 가드로 처리(현행 유지), ⓒ 그 뒤 하류 판정(tally·collector·persist)은 `if dup: return`.
+        #   (통째 write 이동은 :598 비교를 항상 False로 만들어 _post_pm를 조용히 정지시키므로 기각.)
+        dup = self._last_wafer.get(chamber_id) == wafer_id
+        if not dup:
+            for p in points:
+                try:
+                    violations += self.nelson.feed(p)   # score_spc가 current_value·관리선·rule_id 요구
+                except Exception:                    # noqa: BLE001 — 엔진 격리
+                    logger.exception("nelson feed 실패: %s", p.group_key)
+                try:
+                    self.tttm.feed(p)                # 반환=텔레메트리, 수집 안 함 (H1)
+                except Exception:                    # noqa: BLE001
+                    logger.exception("tttm feed 실패: %s", p.group_key)
         try:
             tttm_obj = self.tttm.chamber_rollup(chamber_id)
         except Exception:                        # noqa: BLE001
@@ -523,9 +542,10 @@ class SpcConsumer:
         self._drive_provisional(chamber_id, rows[-1]["wafer_id"],
                                 rows[-1].get("pm_count"), points,
                                 ts=rows[-1].get("timestamp"))   # B6-3-f — PM 개방 시각 소스
+        if dup:                                      # D15 — 재전달 중복: 하류 판정 no-op. 원본 1회로
+            return                                   #   alert·tally 완료(카운터는 _drive_provisional이 처리)
         if chamber_id in self._verify:               # firm 후 forward 오탐 tally(결정3)
             self._tally_verify(chamber_id, bool(violations))
-        wafer_id = rows[-1]["wafer_id"]
         recipe_id = rows[-1]["recipe_id"]        # B4-1 Step5b(리뷰②) — seam이 raw row recipe 승계(P99 정타·crazy-only도 확보)
         # B4-1 Step5b(리뷰2): 위반·tttm 0이어도 예측 있으면 crazy 판정 도달 위해 collector로 태운다.
         #   진성 crazy(위반·tttm 0)가 여기서 드롭되면 하류 B9 판정이 아예 못 본다.
@@ -893,8 +913,15 @@ class SpcConsumer:
         건드리므로(feed와 별개 트랙), 적재 실패·중복 행이 판정을 오염시키지 않는다.
 
         L1 best-effort — write 실패는 자체 삼킴(로그만), 오프셋·collector·feed 무영향.
-        L2 — engine 미주입(순수 테스트)이면 skip(운영 `main`선 항상 주입). L5 append-only,
-        dedup은 B7-1 이월.
+        L2 — engine 미주입(순수 테스트)이면 skip(운영 `main`선 항상 주입). L5 append-only.
+        **재전달 중복 행 dedup (B7-1 D13 재검토 — RTD #103 의존)**: 구 D13은 *"tttm_comparisons는
+        프로덕션 SELECT 0건이라 중복 무해"* 였으나 **RTD(#103)가 `reference_suspect` 연속 K 런을
+        조회**하므로 중복 행이 그 run-length를 부풀려 정지 「제안」 오탐을 낼 수 있다 → 무해 전제 폐기.
+        - **동일 프로세스 재전달(ⓑ)**: `_process_wafer`의 D15 no-op(`if dup: return`)이 여기(persist)
+          **호출 자체를 스킵**해 중복 행이 안 생긴다. ✅
+        - **크래시 재시작(ⓐ)**: `_last_wafer`가 인메모리라 D15가 못 막는다 → **§6-2 durable dedup
+          (offset 정밀 + 영속 high-water mark) 필수**로 격상. ⚠️ tttm_comparisons엔 `wafer_id`가
+          없어(챔버 롤업) 행 단위 dedup 불가 → **웨이퍼 처리 단위**로 막아야 한다.
         """
         if not tttm_obj:                          # 평가불가(None/{}) → 적재할 것 없음
             return
@@ -1088,7 +1115,7 @@ def _build_provisional(consumer, engine, limits):
     control_limits(provisional 활성)에서 phase 복구.
     """
     from src.agent_b_spc.pm_log_writer import (
-        PmLogWriter, resolve_pm_log_path, warn_if_shadow_copy)
+        PmLogWriter, resolve_pm_log_path, resolve_pm_log_pending_cap, warn_if_shadow_copy)
     from src.agent_b_spc.provisional_mode import ProvisionalConfig, ProvisionalMode
     from src.agent_b_spc.provisional_seams import (
         ProvisionalWriter, derive_restore_state, derive_settle_sigma_ref)
@@ -1099,7 +1126,14 @@ def _build_provisional(consumer, engine, limits):
     try:
         pm_log_path = resolve_pm_log_path()         # params `pm_log.path`(정본=루트)
         warn_if_shadow_copy(pm_log_path)            #   사본 split-brain 기동 가드(§3-5)
-        pm_log_writer = PmLogWriter(pm_log_path)
+        # B7-1 D4 — cap은 **비필수 튜닝값**이라 키 부재로 pm_log 기입 전체를 끄지 않는다(리뷰 3b).
+        #   path/사본 가드 실패(위)만 아래 except로 pm_logger=None. cap 실패는 여기서 기본값 폴백.
+        try:
+            cap_kw = {"pending_cap": resolve_pm_log_pending_cap()}
+        except Exception:                           # noqa: BLE001
+            cap_kw = {}                             # PmLogWriter 기본값(PENDING_CAP) 사용
+            logger.warning("pm_log_pending_cap 해석 실패 — PmLogWriter 기본값 사용(pm_log 유지)")
+        pm_log_writer = PmLogWriter(pm_log_path, **cap_kw)
         consumer.pm_log_writer = pm_log_writer      # poll 루프 flush_pending용 인스턴스(M1)
         pm_logger = pm_log_writer.append
         logger.info("pm_log 기입 경로(요란 확정 시 append, 단일 작성자=B): %s", pm_log_path)
