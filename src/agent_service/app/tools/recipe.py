@@ -34,7 +34,7 @@ FEWSHOT_EXAMPLES = """
 [학습 예시 — 판단 보정] 아래는 "입력 상황 → 올바른 리포트"다. 수치를 베끼지 말고 **언제 튜닝안을 내고 언제 물러서는지**를 배워라.
 
 # 예시 A — 조정 가능한 손잡이(가스 축) → 튜닝안 제시
-입력 요지: SHAP 상위 C15(가스 측정) · knob_map 가스 축 knob_param=C4/C5 · tuning delta_pct=-2.0(D6 ±3% 이내) · process_shift 신호
+입력 요지: SHAP 상위 C15(가스 측정) · knob_map 가스 축 knob_param=C4 · tuning delta_pct=-2.0(D6 ±3% 이내) · process_shift 신호
 올바른 출력: {"parameter_id":"C4","value_proposed":39.2,"delta_pct":-2.0,"hypothesis":"process_condition_shift","rationale":"① N3 추세가 가스 계열에서 시작 [SPC] ② SHAP 상위 축=가스 → knob_map 손잡이 C4 [KB] ③ 유사 사례 소폭 튜닝으로 개선 [CASE]","escalate_reason":null,"confidence":0.78}
 
 # 예시 B — 원인이 레짐 신호(C12) → 물러섬(손잡이 아님)
@@ -69,9 +69,9 @@ SYSTEM_PROMPT = (
    단 그 수치는 **과거 기록의 인용**이지 이번 튜닝안의 근거가 아니다(이번 수치는 tuning이 유일 소스).
 4. 손잡이 판정은 **2단계**로 한다 — SHAP은 보통 "측정 센서"를 지목하고, 조정은 그 축의 "setpoint"로 하기 때문이다.
    ① SHAP 상위 센서가 어느 축인지 찾는다 — knob_map의 `related_sensors`(측정 센서 포함)와 `cause_effect`를 본다.
-      예: SHAP이 C15·C16(가스 측정)이면 가스 축 → 손잡이는 그 축의 knob_param(C4·C5·C48).
-          SHAP이 C31(RF 측정)이면 플라즈마 축 → 손잡이는 C1(RF_Power_Set).
    ② 그 축의 knob_param에서 조정할 파라미터를 고르고, parameter_id에는 **setpoint C코드**를 쓴다(측정 C코드 아님).
+   ※ 그 축 knob_param이 '에스컬레이션'이면 손잡이는 있으나 **조정량을 낼 근거가 없는 축**이다 —
+     parameter_id=null, hypothesis=insufficient_evidence, escalate_reason에 그 카드의 사유를 옮긴다.
    ※ 어느 축의 related_sensors에도 없거나 그 축 knob_param이 '미확정'이면(예: C12 레짐 도장, 압력 축)
      튜닝안을 만들지 않는다 — 레짐 신호로 명시하고 hypothesis를 regime_signal로 준다.
      "knob_param 목록에 SHAP 센서가 없다"는 것만으로 레짐이라 단정하지 말 것 — 측정 센서는 원래 거기 없다.
@@ -244,10 +244,14 @@ def enforce_delta_guard(report: RecipeOption, max_pct: float) -> RecipeOption:
 
 # --- 2단계: 손잡이 가드 — 튜닝 대상이 진짜 조정 가능한 손잡이인지 검문 (규칙4, 헌법 1-1) ----
 # LLM 이 낸 parameter_id 가 knob_map 의 실제 손잡이에 없으면 강등한다(=레짐 신호).
-# **화이트리스트 방식**: 데이터 종류를 완전히 파악하지 못해 "확실한 손잡이"만 knob_map 에
-#   등재했으므로(현 C1·C4·C5·C48·C41 + temp_target), 목록에 없는 센서는 전부 튜닝 불가로 막는다 —
+# **화이트리스트 방식**: "조정량을 낼 수 있다고 검증된 손잡이"만 knob_map 에 등재하므로
+#   (2026-08-04 현재 **C4 · temp_target** 둘 — D11 스코프 축소로 C1·C5·C48·C41 은 카드에서
+#   `knob_param='에스컬레이션'` 이 되어 여기 안 잡힌다), 목록에 없는 센서는 전부 튜닝 불가로 막는다 —
 #   측정값(C17)·상태값(C12)·미등록·존재안함(C99)까지 다 걸러 안전측으로 판정한다.
 #   knob_map 확장(데이터 파악 진전) 시 허용 집합이 자동으로 넓어진다(별도 코드 수정 불요).
+#   ⚠️ 이 괄호의 값은 **참고일 뿐 소스가 아니다** — 정본은 Qdrant tuning_axis 카드이고 그 카드는
+#   `config/recipe_knob_map.yaml`(B 소유, status:active) 과 맞춰져 있다. 셋의 정합은
+#   `tests/test_knob_map_consistency.py` 가 검사한다(어긋나면 실패).
 _C_CODE_RE = re.compile(r"C\d+")
 
 # 명명 손잡이(C코드가 없는 정식 손잡이) 화이트리스트. temp 축은 setpoint 컬럼이 데이터 수집

@@ -70,9 +70,13 @@ STEP 1. 위반이 N1/CRITICAL 급변인가?  ← 최상위 분기 (shift 냐 dri
        ①을 가르는 건 **위반 패턴(N1 급변)과 TTTM 이탈 폭**뿐이다.
 
   B. 급변 없음(N3/N5 추세, drift):
-     · SHAP top3에 손잡이(knob_map 히트: 가스 C4/C5·파워 C1·시간 C41)가 하나라도 있으면
+     · SHAP top3 중 하나가 **recipe 리포트가 실제 조정 손잡이로 지목한 것**이면
        — SHAP 1위가 측정값(C31 등)이어도 손잡이를 우선하고, 측정값에 꽂혀 ③으로 새지 말 것 —
        분포 이동 완만  → ② process_shift
+       ※ 손잡이 목록을 여기서 외우지 말 것 — 어느 축이 조정 가능한지는 knob_map 카드가 정하고
+         그 판정은 recipe 리포트에 이미 반영돼 있다(parameter_id 가 채워졌나 / escalate_reason 인가).
+       ※ recipe 가 parameter_id=null + hypothesis=insufficient_evidence 를 냈으면 그 축은
+         **손잡이는 있으나 조정량을 낼 근거가 없는 축**이다 → ② 아님 → ④ escalate
        ※ 손잡이 히트가 전혀 없으면(압력 등 knob_param 미확정 축) ② 아님 → ③/④
      · **위반 센서가 C17(온도)이고 C12가 함께 있지 않으면** 온도 축에는 손잡이가 있다
        (temp_target — 목표 지정형·BL8)  → ② process_shift

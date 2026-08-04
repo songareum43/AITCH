@@ -4,6 +4,10 @@
 > 근거 문서: API Contract §5·§6 (리포트 3종·Brief 스키마), 헌법 6-3 (JSON 강제·재시도 2회·fallback), config D3·D5·D10·D13 (재시도·사례없음 정책·temperature 0.15·vLLM guided_json), 사이클_정의 F16 (손잡이 원칙), 7/10 확정 (C4·C5 손잡이 등재 / C12 매핑 금지 / KEEP\* 분위수 / predicted_c65 심각도 가중), 7/11 확정 (파워 손잡이 = C1(C31 아님 — 실측) / ~~temp~~·pressure setpoint 수집 밖 → 에스컬), **7/26 멘토 확정 (온도는 레짐이 아니라 가변 축 — 손잡이 temp_target(BL8) 개통. 급변·C12 동반만 물러섬)**.
 > 사용 방식: 각 프롬프트는 vLLM guided decoding(D13)과 병용 — 스키마는 토큰 레벨로 강제하되, 프롬프트에도 JSON 지시+예시를 중복 탑재한다 (이중 방어 — 헌법 6-3).
 > **개정 (2026-07-22, 섀도 재정의 — config A5 11차와 정합)**: 섀도 평가 = **drift 재설정 전용·소급 채점** (Phase 2 신규 수립 미적용 — 비교 프레임 부재). §2 shadow_eval 주석·counter_evidence 예시의 사후 감시 표현을 reopen(B6)으로 교체.
+> **개정 (2026-08-04, W17·W18 — 손잡이 목록을 프롬프트에서 제거)**: 프롬프트가 **폐기된 손잡이를 계속 가르치고 있었다.** `D11 스코프 축소`(PM 승인 2026-07-30)로 `config/recipe_knob_map.yaml`이 파워(C1)·가스B(C5)·시간(C41)·가스메인(C48) 축을 `escalate_only`로 내렸는데, 프롬프트 4곳(§0 공통·§1 규칙4 예시·§1 예시 A·§4 판정 트리 B 가지)은 7/11 목록 그대로였다.
+> · **값을 빼고 절차만 남겼다** — 손잡이가 무엇인지는 `knob_map` 카드가 정하고 그 카드는 런타임에 프롬프트로 실려 간다. 목록을 문서·프롬프트에 박으면 **정본이 바뀌어도 안 따라온다**(이번이 그 사례).
+> · **`'에스컬레이션'` 마커 신설** — `'미확정'`(손잡이가 뭔지 모름)과 다른 상태다: **손잡이는 아는데 조정량을 낼 근거가 없음**. `hypothesis=insufficient_evidence` + 카드의 사유를 옮긴다.
+> · 정합은 코드가 검사한다 — `src/agent_service/tests/test_knob_map_consistency.py` (카드 ↔ yaml ↔ 프롬프트 3자. 어긋나면 실패).
 
 ---
 
@@ -28,7 +32,7 @@
 - **C17(온도)은 레짐이 아니다** (2026-07-26 멘토 확정 — "온도는 레짐 말고 가변 축으로"). 온도 축에는
   조정 손잡이 temp_target(목표 지정형·BL8)이 있고, C17 은 그 축의 측정 센서다. C17 이 상위라는
   이유만으로 물러서지 않는다 — 여기서도 가르는 것은 센서 신원이 아니라 패턴(급변이냐 추세냐)이다.
-- 레시피 손잡이는 입력의 손잡이 매핑 테이블(knob_map)에 있는 파라미터만 지목할 수 있다 (온도 temp_target·가스 C4/C5·파워 C1·시간 C41).
+- 레시피 손잡이는 입력의 손잡이 매핑 테이블(knob_map)에 있는 파라미터만 지목할 수 있다. 목록을 외우지 말고 매번 knob_map을 읽어라.
 
 [불확실성 원칙]
 - 유사 사례가 0건이면 "유사 사례 없음"이라고 명시한다. 사례를 지어내지 않는다.
@@ -64,9 +68,9 @@
 3. 근거(rationale)는 3층으로 쓴다: ① 어떤 위반 패턴이(SPC) ② 어떤 물리 축을 가리키고(SHAP+KB) ③ 과거에 무엇이 통했나(CASE).
 4. 손잡이 판정은 **2단계**로 한다 — SHAP은 보통 "측정 센서"를 지목하고, 조정은 그 축의 "setpoint"로 하기 때문이다.
    ① SHAP 상위 센서가 어느 축인지 찾는다 — knob_map의 `related_sensors`(측정 센서 포함)와 `cause_effect`를 본다.
-      예: SHAP이 C15·C16(가스 측정)이면 가스 축 → 손잡이는 그 축의 knob_param(C4·C5·C48).
-          SHAP이 C31(RF 측정)이면 플라즈마 축 → 손잡이는 C1(RF_Power_Set).
    ② 그 축의 knob_param에서 조정할 파라미터를 고르고, parameter_id에는 **setpoint C코드**를 쓴다(측정 C코드 아님).
+   ※ 그 축 knob_param이 '에스컬레이션'이면 손잡이는 있으나 **조정량을 낼 근거가 없는 축**이다 —
+     parameter_id=null, hypothesis=insufficient_evidence, escalate_reason에 그 카드의 사유를 옮긴다.
    ※ 어느 축의 related_sensors에도 없거나 그 축 knob_param이 '미확정'이면(예: C12 레짐 도장, 압력 축)
      튜닝안을 만들지 않는다 — 레짐 신호로 명시하고 hypothesis를 regime_signal로 준다.
      "knob_param 목록에 SHAP 센서가 없다"는 것만으로 레짐이라 단정하지 말 것 — 측정 센서는 원래 거기 없다.
@@ -85,7 +89,7 @@
 [학습 예시 — 판단 보정] "입력 → 올바른 리포트". 수치를 베끼지 말고 **언제 튜닝안을 내고 언제 물러서는지**를 배워라.
 
 # 예시 A — 조정 가능한 손잡이(가스 축) → 튜닝안 제시
-입력 요지: SHAP 상위 C15(가스 측정) · knob_map 가스 축 knob_param=C4/C5 · tuning delta_pct=-2.0 · process_shift
+입력 요지: SHAP 상위 C15(가스 측정) · knob_map 가스 축 knob_param=C4 · tuning delta_pct=-2.0 · process_shift
 올바른 출력: {"parameter_id":"C4","value_proposed":39.2,"delta_pct":-2.0,"hypothesis":"process_condition_shift","rationale":"① N3 추세가 가스 계열 [SPC] ② SHAP 축=가스 → 손잡이 C4 [KB] ③ 유사 사례 소폭 튜닝 개선 [CASE]","escalate_reason":null,"confidence":0.78}
 
 # 예시 B — 원인이 레짐 신호(C12) → 물러섬(손잡이 아님)
@@ -313,9 +317,13 @@ STEP 1. 위반이 N1/CRITICAL 급변인가?  ← 최상위 분기 (shift 냐 dri
        ①을 가르는 건 **위반 패턴(N1 급변)과 TTTM 이탈 폭**뿐이다.
 
   B. 급변 없음(N3/N5 추세, drift):
-     · SHAP top3에 손잡이(knob_map 히트: 가스 C4/C5·파워 C1·시간 C41)가 하나라도 있으면
+     · SHAP top3 중 하나가 **recipe 리포트가 실제 조정 손잡이로 지목한 것**이면
        — SHAP 1위가 측정값(C31 등)이어도 손잡이를 우선하고, 측정값에 꽂혀 ③으로 새지 말 것 —
        분포 이동 완만  → ② process_shift
+       ※ 손잡이 목록을 여기서 외우지 말 것 — 어느 축이 조정 가능한지는 knob_map 카드가 정하고
+         그 판정은 recipe 리포트에 이미 반영돼 있다(parameter_id가 채워졌나 / escalate_reason인가).
+       ※ recipe가 parameter_id=null + hypothesis=insufficient_evidence를 냈으면 그 축은
+         **손잡이는 있으나 조정량을 낼 근거가 없는 축**이다 → ② 아님 → ④ escalate
        ※ 손잡이 히트가 전혀 없으면(압력 등 knob_param 미확정 축) ② 아님 → ③/④
      · **위반 센서가 C17(온도)이고 C12가 함께 있지 않으면** 온도 축에는 손잡이가 있다
        (temp_target — 목표 지정형·BL8)  → ② process_shift
