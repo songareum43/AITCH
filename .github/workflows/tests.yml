@@ -54,7 +54,11 @@ jobs:
           python-version: "3.12"
 
       - name: 의존성 설치 (유닛 테스트 최소분)
-        run: pip install pytest pyyaml pandas pydantic httpx fastapi langgraph langgraph-checkpoint psycopg2-binary
+        # sqlalchemy 추가 (2026-08-04, C·PR #109): B5-4 리졸버가 SQLAlchemy 커넥션을 받아
+        #   `app/db.py` 의 sa_engine/sa_connect 가 import 한다. 없으면 조달이 ModuleNotFoundError
+        #   로 죽고 **스텁 폴백이 조용히 성공**해, DB 장애 대응 테스트가 엉뚱한 이유로 통과한다.
+        #   requirements.txt:30 에는 이미 있다 — 이 목록만 뒤처져 있었다.
+        run: pip install pytest pyyaml pandas pydantic httpx fastapi langgraph langgraph-checkpoint psycopg2-binary sqlalchemy
 
       - name: pytest (유닛 — 인프라 의존 테스트 제외)
         run: >

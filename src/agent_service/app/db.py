@@ -62,6 +62,45 @@ def connect() -> Iterator[Any]:
         conn.close()
 
 
+# --- B 리졸버용 SQLAlchemy 커넥션 (S3 배선, 2026-08-04) --------------------------
+# ⚠️ **왜 스택이 둘인가.** 위 `connect()` 는 psycopg 인데, B 가 제공한 리졸버 3종
+#   (`recipe_writer.resolve_alert_context` · `resolve_applied_setpoints` ·
+#    `resolve_temp_tuned_this_incident`)은 **SQLAlchemy 커넥션**을 받는다(`conn.execute(...).mappings()`).
+#
+#   대안은 그 쿼리 3개를 psycopg 로 재구현하는 것이었으나 **하지 않는다** — `recipe_corrections`·
+#   `spc_violations` 는 B 소유 도메인이고, 베껴 쓰면 정본이 둘이 되어 갈라진다(2026-08-04 W17·W18
+#   이 정확히 그 사고였다). B 도 *"C 가 `compute_tuning(...)`에 주입할 값을 B 가 대신 조회한다"* 로
+#   대행을 명시했다. 스택 공존 선례는 이미 있다 — psycopg2/psycopg3(requirements.txt:59 체크포인터).
+#
+#   엔진은 **호출 시마다 만들지 않고 캐시**한다(pool 재사용). 연결 타임아웃은 위와 같은 정신 —
+#   Postgres 미기동 시 빨리 포기해야 "빈 결과로 진행"이 의미를 갖는다.
+_sa_engine = None
+
+
+def sa_engine():
+    """B 리졸버용 SQLAlchemy 엔진 (지연 생성·캐시). 실패는 호출자가 처리한다."""
+    global _sa_engine
+    if _sa_engine is None:
+        from sqlalchemy import create_engine  # 지연 임포트 — 없어도 모듈 임포트는 되게
+
+        _sa_engine = create_engine(
+            dsn(),
+            pool_pre_ping=True,               # 끊긴 커넥션을 조용히 물려주지 않는다
+            connect_args={"connect_timeout": CONNECT_TIMEOUT_SEC},
+        )
+    return _sa_engine
+
+
+@contextmanager
+def sa_connect() -> Iterator[Any]:
+    """B 리졸버에 넘길 SQLAlchemy 커넥션. **읽기 전용 용도** — commit 하지 않는다."""
+    conn = sa_engine().connect()
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
 # --- 페어링 조회 (읽기 전용·무중단) ---------------------------------------------
 # historical_case 히트의 incident_id 로 조치로그를 꺼낸다.
 # 컬럼을 * 로 긁지 않고 명시한다 — 리포트 근거에 실제로 쓰는 값만 가져오고,
