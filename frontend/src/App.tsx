@@ -21,6 +21,7 @@ import QualScreen from "./ui/screens/QualScreen";
 import KpiScreen from "./ui/screens/KpiScreen";
 import SimulatorScreen from "./ui/screens/SimulatorScreen";
 import SettingsScreen from "./ui/screens/SettingsScreen";
+import RtdBanner from "./components/RtdBanner";
 
 export default function App() {
   const [screen, setScreen] = useState("monitoring");
@@ -70,6 +71,8 @@ export default function App() {
         <main className="content">
           {screen === "monitoring" && (
             <>
+              {/* RTD 3단 장비 정지 「제안」 — 발동 시에만 전폭 배너 (2026-08-04) */}
+              <RtdBanner />
               <div className="grid">
                 <div className="col">
                   <ChamberSheet v={view} onQual={() => setScreen("qual")} />

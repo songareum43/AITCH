@@ -8,7 +8,6 @@ import TrendWidget from "../components/TrendWidget";
 import QueueWidget from "../components/QueueWidget";
 import CopilotWidget from "../components/CopilotWidget";
 import PulseWidget from "../components/PulseWidget";
-import RtdBanner from "../components/RtdBanner";
 import { CHAMBER_SUMMARIES, INITIAL_STREAM, nextWaferRow, WaferRow } from "../mock/monitoring";
 import { useGlobal } from "../state/GlobalContext";
 
@@ -29,9 +28,6 @@ export default function MonitoringPage() {
 
   return (
     <div className="grid grid-cols-12 gap-4">
-      {/* RTD 3단 정지 제안 — 발동 시에만 전폭 배너 (2026-08-04) */}
-      <RtdBanner />
-
       {/* 히어로 8 + 우측 스택 4 */}
       <div className="col-span-12 xl:col-span-8">
         <HeroChamber ch={focus} />

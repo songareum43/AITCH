@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Severity, NotifItem } from "../mock/fdc";
 import type { LiveChamberView } from "../live/useLiveFdc";
 import { site, incidentsAll, dispositions, notifications } from "../mock/fdc";
+import { useRtd } from "../live/useRtd";
 
 const NOTIF_DOT: Record<NotifItem["kind"], string> = {
   incident: "var(--pink)", reopen: "var(--pink-deep)", sla: "var(--pink-deep)",
@@ -37,6 +38,7 @@ export default function Header({
   const [nOpen, setNOpen] = useState(false);
   const [nSeen, setNSeen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const rtd = useRtd();
   const isMac = typeof navigator !== "undefined" && navigator.userAgent.toUpperCase().includes("MAC");
 
   // Ctrl/⌘+K → 검색 포커스 (실제 단축키)
@@ -120,6 +122,22 @@ export default function Header({
       <div style={{ flex: 1 }} />
 
       <div className="h-right">
+        {/* RTD 3단 — 장비 정지 「제안」 (경로① suspect 연속 K · 발동 시에만 표시 · 2026-08-04) */}
+        {rtd?.proposed && (
+          <button
+            className="chch"
+            title="RTD 3단 장비 정지 제안 — 참조 오염 연속 K 도달. 자동 정지 아님, 엔지니어 판단 대상."
+            style={{ background: "var(--pink-soft)", color: "var(--pink-deep)" }}
+            onClick={() => onNav("monitoring")}
+          >
+            <span className="dot" style={{ width: 6, height: 6, background: "var(--pink)" }} />
+            RTD 정지 제안{" "}
+            <span className="sig num" style={{ color: "var(--pink-deep)" }}>
+              {rtd.lane1.max_open_run}/{rtd.lane1.k}
+            </span>
+          </button>
+        )}
+
         <div className="searchwrap">
           <div className="search">
             <svg className="ic" viewBox="0 0 24 24" style={{ width: 14, height: 14 }}>
