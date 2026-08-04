@@ -101,8 +101,15 @@ def main():
     #   'temp_target'  : 목표 지정형 손잡이(BL8, 2026-07-26 개통). 온도 setpoint 컬럼이 수집 밖이라
     #                    대응 C코드가 없다 — 코드측 화이트리스트 `recipe._NAMED_KNOBS` 와 같은 값.
     #   '미확정'        : 압력 축(레시피 정의서 미입수) 정직 표기.
+    #   '에스컬레이션'   : 손잡이 C코드는 아는데 **얼마나 돌릴지를 못 재는** 축(2026-08-04 W18).
+    #                    D11 스코프 축소(PM 승인 2026-07-30) — 앵커 1개에서 손잡이 4개가 동시
+    #                    이동해 축별 귀속이 원리적으로 불가. '미확정'(손잡이가 뭔지 모름)과는
+    #                    다른 상태라 마커를 나눈다. 정본 = config/recipe_knob_map.yaml
+    #                    status:escalate_only (power·gas_b·time·gas_main).
+    #                    ⚠️ 이 마커는 C코드를 포함하지 않아야 한다 — recipe.allowed_knobs 가
+    #                    C코드 패턴을 뽑으므로, 코드가 섞이면 화이트리스트에 되살아난다.
     #   ⚠️ 옛 이름 'temp_setpoint' 는 폐기(2026-07-24 e40bebe) — 되살아나면 아래 else 가 잡는다.
-    ALLOW_MARKERS = {"미확정", "temp_target"}
+    ALLOW_MARKERS = {"미확정", "temp_target", "에스컬레이션"}
     card_bad, pressure_ok = [], False
     for c in cards:
         kp = c["knob_param"]

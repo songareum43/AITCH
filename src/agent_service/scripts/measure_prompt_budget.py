@@ -47,9 +47,17 @@ from agent_service.app.tools import recipe as recipe_tool  # noqa: E402
 logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
 log = logging.getLogger("prompt_budget")
 
-# vLLM --max-model-len 기본값 (infra/llm-ec2-experiment/variables.tf).
 # ⚠️ max_model_len 은 **프롬프트 + 생성** 합계다. 출력 여유를 빼야 실제 프롬프트 예산이 나온다.
-DEFAULT_MAX_MODEL_LEN = 8192
+#
+# 🔴 **기본 상수를 두지 않는다** (2026-08-04). 구 코드는 `DEFAULT_MAX_MODEL_LEN = 8192` 였는데
+#    서버는 2026-07-28 에 12288 로 올라갔고(variables.tf) 이 상수만 8192 에 멈춰 있었다 —
+#    그 결과 recipe 46건 중 38건을 **"예산 초과"로 오탐**했다. 오탐이 위험한 이유는 방향 때문이다:
+#      · 과소 추정(8192←12288) → 오탐 → 사람이 **재료를 줄이는** 잘못된 조치(근거가 얇아진다)
+#      · 과대 추정(12288←8192) → 미탐 → **400 사고 재발**. 이 스크립트가 막으려던 바로 그것
+#    상수를 12288 로 갱신해도 언젠가 같은 자리에서 또 낡는다. 그래서 값을 박지 않고
+#    **서버 실제값(.env `AGENT_LLM_MAX_MODEL_LEN`)을 읽고, 없으면 측정하지 않는다.**
+#    같은 판단을 `app/llm/client._max_model_len` 이 2026-07-29 에 먼저 내렸다("폴백을 두지 않는다") —
+#    여기서도 그 함수를 그대로 재사용해 두 곳이 갈라지지 않게 한다.
 DEFAULT_RESERVE = 2048          # 생성(출력) 여유 — 리포트 JSON 이 그만큼 나온다고 보고 잡는다
 
 # vLLM 이 쓰는 모델 (infra/llm-ec2-experiment/variables.tf vllm_model 기본값).
@@ -159,7 +167,9 @@ def main() -> int:
         길이 검문을 로컬·CI 로 앞당긴다).
     """
     ap = argparse.ArgumentParser()
-    ap.add_argument("--max-model-len", type=int, default=DEFAULT_MAX_MODEL_LEN)
+    ap.add_argument("--max-model-len", type=int, default=None,
+                    help="서버 max_model_len. 생략하면 .env AGENT_LLM_MAX_MODEL_LEN 을 읽는다 "
+                         "(기본 상수 없음 — 위 주석 참조)")
     ap.add_argument("--reserve", type=int, default=DEFAULT_RESERVE,
                     help="생성(출력) 예약 토큰 — 프롬프트 예산 = max_model_len − reserve")
     ap.add_argument("--tool", choices=sorted(TOOLS), help="한 tool 만 측정")
@@ -170,7 +180,22 @@ def main() -> int:
     ap.add_argument("--verbose", action="store_true", help="fixture 별 상세")
     args = ap.parse_args()
 
-    budget = args.max_model_len - args.reserve
+    # 값의 출처: --max-model-len > .env(AGENT_LLM_MAX_MODEL_LEN). 폴백 상수는 없다(위 주석).
+    max_model_len = args.max_model_len
+    src = "--max-model-len"
+    if max_model_len is None:
+        from agent_service.app.llm.client import _max_model_len as _env_mml
+        max_model_len, src = _env_mml(), ".env AGENT_LLM_MAX_MODEL_LEN"
+    if not max_model_len:
+        print("=" * 78)
+        print("⛔ max_model_len 을 모른다 — 측정하지 않는다.")
+        print("   기준을 모르는 채 통과/실패를 말하면 그 판정이 더 위험하다(오탐→재료 축소 · 미탐→400 재발).")
+        print("   해결: .env 에 AGENT_LLM_MAX_MODEL_LEN 설정 (infra variables.tf vllm_max_model_len 과 동일값)")
+        print("        확인: curl -s $AGENT_LLM_BASE_URL/v1/models | jq '.data[0].max_model_len'")
+        print("        또는: --max-model-len 12288 로 직접 지정")
+        print("=" * 78)
+        return 2
+    budget = max_model_len - args.reserve
     tok = None if args.no_tokenizer else _load_tokenizer(args.tokenizer)
     mode = (f"실측({args.tokenizer})" if tok
             else f"추정(1토큰≈{CHARS_PER_TOKEN_FALLBACK}자 — 실측보다 부정확)")
@@ -181,7 +206,7 @@ def main() -> int:
 
     print("=" * 78)
     print(f"프롬프트 예산 측정 — {mode}")
-    print(f"max_model_len {args.max_model_len} − 출력예약 {args.reserve} = "
+    print(f"max_model_len {max_model_len} (출처: {src}) − 출력예약 {args.reserve} = "
           f"**프롬프트 예산 {budget} 토큰**")
     print(f"fixture {len(fixtures)}건 × tool {len(targets)}종")
     print("=" * 78)
