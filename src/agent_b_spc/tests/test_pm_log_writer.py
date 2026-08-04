@@ -211,6 +211,21 @@ def test_write_failure_returns_false_and_queues(tmp_path, monkeypatch):
     assert len(w.pending) == 1                      # 유실 방지 큐(리뷰 H2)
 
 
+def test_pending_cap_errors_once_and_does_not_drop(tmp_path, caplog):
+    """B7-1 D4 — pending이 cap 초과 시 ERROR 1회(래치), **drop 하지 않는다**(유실 유발 §4-1)."""
+    import logging
+
+    p = tmp_path / "pm_log.json"
+    w = PmLogWriter(p, pending_cap=2)
+    with caplog.at_level(logging.ERROR, logger="src.agent_b_spc.pm_log_writer"):
+        for i in range(4):                          # cap=2 넘게 누적 (background=True → 재시도 로그는 DEBUG)
+            w._queue({"chamber_id": "SIM_CH_1", "pm_count": i, "date": "x"}, background=True, why="t")
+    assert len(w.pending) == 4                       # drop 없음 — 전부 보관
+    cap_err = [r for r in caplog.records
+               if r.levelno == logging.ERROR and "> cap" in r.getMessage()]
+    assert len(cap_err) == 1                         # cap 초과 ERROR 정확히 1회(래치)
+
+
 def test_pending_is_retried_on_next_append(tmp_path, monkeypatch):
     """★리뷰 H2 — 실패분이 다음 기입 때 재시도돼 살아난다(코어는 phase 가드로 재호출 없음)."""
     import src.agent_b_spc.pm_log_writer as mod

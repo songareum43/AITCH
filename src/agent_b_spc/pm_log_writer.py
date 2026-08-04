@@ -44,6 +44,10 @@ FLUSH_ATTEMPTS = 1
 # 실패 후 쿨다운 — 지속 잠금에서 매 poll 파일시스템을 두드릴 이유가 없다(대상 이벤트가 분기 단위).
 #   `append`(진짜 새 PM)는 쿨다운을 무시하고 전력 재시도한다.
 FLUSH_COOLDOWN_SEC = 30.0
+# pending 관리선(B7-1 D4) — 이 이상 쌓이면 "파일 쓰기 지속 실패" 이상 신호로 ERROR 1회(래치).
+#   drop 하지 않는다(유실 유발). 이 상수는 __init__ 기본값(테스트·직접 생성용) 폴백이고,
+#   운영 정본은 params `spc.pm_log_pending_cap`(resolve_pm_log_pending_cap, §4-3).
+PENDING_CAP = 5
 # ISO 파싱 실패 시 시도할 보조 포맷 (naive 문자열·offset 축약형 등 방어)
 _FALLBACK_FMTS = ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d",
                   "%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S.%f%z", "%Y/%m/%d %H:%M:%S")
@@ -121,8 +125,8 @@ class PmLogWriter:
 
     def __init__(self, path, *, retries: int = REPLACE_RETRIES,
                  backoff_sec: float = REPLACE_BACKOFF_SEC, written_by: str = WRITTEN_BY,
-                 cooldown_sec: float = FLUSH_COOLDOWN_SEC, clock=time.monotonic,
-                 sleep=time.sleep) -> None:
+                 cooldown_sec: float = FLUSH_COOLDOWN_SEC, pending_cap: int = PENDING_CAP,
+                 clock=time.monotonic, sleep=time.sleep) -> None:
         """`path`=pm_log.json 경로(정본 = 리포 루트 — params `pm_log.path`, §3-5).
 
         `clock`·`sleep`은 쿨다운·backoff 테스트용 주입점(컨슈머 `clock=time.monotonic` 패턴).
@@ -133,6 +137,7 @@ class PmLogWriter:
         self.backoff_sec = backoff_sec
         self.written_by = written_by
         self.cooldown_sec = cooldown_sec
+        self.pending_cap = max(1, int(pending_cap))   # B7-1 D4 관리선 (0·음수 방지)
         self.clock = clock
         self.sleep = sleep
         self.pending: list = []                  # 실패분 — 다음 기회에 재시도(H1·H2)
@@ -195,6 +200,13 @@ class PmLogWriter:
         log("%s — 재시도 대기(pending=%d): chamber=%s pm_count=%s date=%s",
             why, len(self.pending), entry.get("chamber_id"), entry.get("pm_count"),
             entry.get("date"))
+        # B7-1 D4 — pending 관리선 초과 = "파일 쓰기 지속 실패" 이상 신호. drop 하지 않고
+        #   ERROR 1회만(래치 — flush 성공으로 _last_error 리셋되면 재무장). 정상이면 0 근처라
+        #   여기 도달 자체가 조사 대상이다(§4-2). background 여부 무관 — 이상은 항상 알린다.
+        if len(self.pending) > self.pending_cap:
+            self._log_once("pending_cap",
+                           "pm_log pending %d > cap %d — 파일 쓰기 지속 실패 의심(drop 없음, 조사 요망)",
+                           len(self.pending), self.pending_cap)
 
     def _log_once(self, key: str, msg: str, *args, exc_info: bool = False) -> None:
         """같은 실패가 반복되면 최초 1회만 상세 로그 (poll 루프 재시도 도배 억제).
@@ -347,6 +359,23 @@ def resolve_pm_log_path(config_path=None) -> Path:
     rel = _key(_section(cfg, "pm_log", path), "path", "pm_log", path)
     p = Path(rel)
     return p if p.is_absolute() else root / p
+
+
+def resolve_pm_log_pending_cap(config_path=None) -> int:
+    """params.yaml `spc.pm_log_pending_cap` → int (B7-1 D4·§4-3, 매직값 금지 6-1).
+
+    키 부재 시 대체값 없이 실패한다(config_util 관례) — 호출자(`_build_provisional`)가
+    예외를 잡아 `PmLogWriter` 기본값(PENDING_CAP)으로 폴백한다.
+    """
+    import yaml
+
+    from src.common.config_util import _key, _section
+
+    root = Path(__file__).resolve().parents[2]
+    path = Path(config_path) if config_path else root / "config" / "params.yaml"
+    with open(path, encoding="utf-8") as f:
+        cfg = yaml.safe_load(f) or {}
+    return int(_key(_section(cfg, "spc", path), "pm_log_pending_cap", "spc", path))
 
 
 def shadow_copy_dirs() -> list:

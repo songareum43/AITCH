@@ -482,11 +482,13 @@ class SpcConsumer:
     def _commit(self, buf: dict) -> None:
         """flush된 웨이퍼의 마지막 offset까지 커밋 (at-least-once).
 
-        `fdc.raw`는 **chamber_id 키 파티셔닝**(B 요청·PM 반영 2026-07-22)이라 한 챔버의 모든
-        웨이퍼가 **한 파티션에 시간순으로** 모인다. 컨슈머가 챔버 웨이퍼를 순서대로 처리하므로
-        이 커밋(마지막 flush 웨이퍼 offset까지)은 정합적이다 — 과거 `wafer_id` 키에서 걱정하던
-        "같은 파티션 저-offset 웨이퍼 건너뜀"은 **chamber 키로 해소**(챔버=파티션=순서 보장).
-        재전달 중복 feed 멱등만 B7-1 범위로 남는다.
+        `fdc.raw`는 **chamber_id 키 파티셔닝**(B 요청·PM 반영)이다. ⚠️ 단 **파티션 수 = 1**
+        (docker-compose `--partitions 1`)이라 chamber 키가 분배를 못 해 4챔버가 한 파티션에
+        interleaved된다 → "타 챔버 미flush 저-offset을 consumed 마킹"이 여전히 성립(크래시 loss).
+        (구 docstring의 "챔버=파티션 해소"는 파티션 ≥ 챔버 전제였고, 1 파티션에선 거짓 — B7-1 D1.)
+        **loss 방지 = 전 버퍼 min un-flushed offset 커밋(offset 정밀, B7-1 §6-2 예정)**, 그 부작용
+        재전달 중복은 **D13으로 명시 수용**(at-least-once)하고 **판정은 D15**(엔진 앞 dedup 가드)가
+        보호한다. 전용 dedup 테이블은 만들지 않는다(D13).
         """
         if buf["last_msg"] is None:
             return
@@ -900,7 +902,8 @@ class SpcConsumer:
 
         L1 best-effort — write 실패는 자체 삼킴(로그만), 오프셋·collector·feed 무영향.
         L2 — engine 미주입(순수 테스트)이면 skip(운영 `main`선 항상 주입). L5 append-only,
-        dedup은 B7-1 이월.
+        재전달 중복 행 dedup은 **미구현 확정(B7-1 D13)** — tttm_comparisons는 프로덕션 SELECT 0건
+        이라 중복 행이 무해(전용 dedup 불요). 판정 버퍼 오염은 D15가 별도 차단.
         """
         if not tttm_obj:                          # 평가불가(None/{}) → 적재할 것 없음
             return
@@ -1094,7 +1097,7 @@ def _build_provisional(consumer, engine, limits):
     control_limits(provisional 활성)에서 phase 복구.
     """
     from src.agent_b_spc.pm_log_writer import (
-        PmLogWriter, resolve_pm_log_path, warn_if_shadow_copy)
+        PmLogWriter, resolve_pm_log_path, resolve_pm_log_pending_cap, warn_if_shadow_copy)
     from src.agent_b_spc.provisional_mode import ProvisionalConfig, ProvisionalMode
     from src.agent_b_spc.provisional_seams import (
         ProvisionalWriter, derive_restore_state, derive_settle_sigma_ref)
@@ -1105,7 +1108,7 @@ def _build_provisional(consumer, engine, limits):
     try:
         pm_log_path = resolve_pm_log_path()         # params `pm_log.path`(정본=루트)
         warn_if_shadow_copy(pm_log_path)            #   사본 split-brain 기동 가드(§3-5)
-        pm_log_writer = PmLogWriter(pm_log_path)
+        pm_log_writer = PmLogWriter(pm_log_path, pending_cap=resolve_pm_log_pending_cap())  # B7-1 D4
         consumer.pm_log_writer = pm_log_writer      # poll 루프 flush_pending용 인스턴스(M1)
         pm_logger = pm_log_writer.append
         logger.info("pm_log 기입 경로(요란 확정 시 append, 단일 작성자=B): %s", pm_log_path)
