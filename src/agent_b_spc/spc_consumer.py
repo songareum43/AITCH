@@ -913,9 +913,15 @@ class SpcConsumer:
         건드리므로(feed와 별개 트랙), 적재 실패·중복 행이 판정을 오염시키지 않는다.
 
         L1 best-effort — write 실패는 자체 삼킴(로그만), 오프셋·collector·feed 무영향.
-        L2 — engine 미주입(순수 테스트)이면 skip(운영 `main`선 항상 주입). L5 append-only,
-        재전달 중복 행 dedup은 **미구현 확정(B7-1 D13)** — tttm_comparisons는 프로덕션 SELECT 0건
-        이라 중복 행이 무해(전용 dedup 불요). 판정 버퍼 오염은 D15가 별도 차단.
+        L2 — engine 미주입(순수 테스트)이면 skip(운영 `main`선 항상 주입). L5 append-only.
+        **재전달 중복 행 dedup (B7-1 D13 재검토 — RTD #103 의존)**: 구 D13은 *"tttm_comparisons는
+        프로덕션 SELECT 0건이라 중복 무해"* 였으나 **RTD(#103)가 `reference_suspect` 연속 K 런을
+        조회**하므로 중복 행이 그 run-length를 부풀려 정지 「제안」 오탐을 낼 수 있다 → 무해 전제 폐기.
+        - **동일 프로세스 재전달(ⓑ)**: `_process_wafer`의 D15 no-op(`if dup: return`)이 여기(persist)
+          **호출 자체를 스킵**해 중복 행이 안 생긴다. ✅
+        - **크래시 재시작(ⓐ)**: `_last_wafer`가 인메모리라 D15가 못 막는다 → **§6-2 durable dedup
+          (offset 정밀 + 영속 high-water mark) 필수**로 격상. ⚠️ tttm_comparisons엔 `wafer_id`가
+          없어(챔버 롤업) 행 단위 dedup 불가 → **웨이퍼 처리 단위**로 막아야 한다.
         """
         if not tttm_obj:                          # 평가불가(None/{}) → 적재할 것 없음
             return
