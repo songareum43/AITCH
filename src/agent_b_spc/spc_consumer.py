@@ -487,8 +487,12 @@ class SpcConsumer:
         interleaved된다 → "타 챔버 미flush 저-offset을 consumed 마킹"이 여전히 성립(크래시 loss).
         (구 docstring의 "챔버=파티션 해소"는 파티션 ≥ 챔버 전제였고, 1 파티션에선 거짓 — B7-1 D1.)
         **loss 방지 = 전 버퍼 min un-flushed offset 커밋(offset 정밀, B7-1 §6-2 예정)**, 그 부작용
-        재전달 중복은 **D13으로 명시 수용**(at-least-once)하고 **판정은 D15**(엔진 앞 dedup 가드)가
-        보호한다. 전용 dedup 테이블은 만들지 않는다(D13).
+        재전달 중복은 **D13으로 명시 수용**(at-least-once)한다. 전용 dedup 테이블은 만들지 않는다(D13).
+        ⚠️ **판정 보호 범위(D15)**: D15 dedup 가드는 `_last_wafer`(인메모리)에 의존하므로 **동일
+        프로세스 내 재전달(ⓑ — 리밸런스·`_commit` 실패, §1-⑧)만** 막는다. **크래시 재시작(ⓐ)은 범위
+        밖** — `derive_restore_state`가 `last_wafer_id=None`으로 리셋해 가드가 비므로 재전달 웨이퍼가
+        다시 처리된다. 단 ⓐ는 판정 버퍼도 비어 오염이 성립 안 하고(§1-⑧), 남는 N2/N7 미탐 창은
+        warm-up replay(§3-3, 후속 백로그) 소관이다.
         """
         if buf["last_msg"] is None:
             return
@@ -509,6 +513,8 @@ class SpcConsumer:
         points = _aggregate_to_points(rows, self.limits)
         violations: list = []                    # B4-1 Step3a — Nelson 원형 위반 누적(축약 spc_flags 아님)
         # D15 (B7-1 §3-2-1): 재전달 중복(같은 chamber·wafer)이면 **판정 파이프라인 전체를 no-op**한다.
+        #   ⚠️ 범위 = **동일 프로세스 재전달(ⓑ)만** — `_last_wafer`가 인메모리라 크래시 재시작(ⓐ)엔
+        #   가드가 비어 못 막는다(그땐 버퍼도 비어 오염 없음·N2/N7 창은 warm-up replay §3-3 후속).
         #   엔진 시간 가드가 동일 timestamp를 수용(nelson_engine:142~144·tttm 동일)해 재전달 Point가
         #   판정 버퍼에 이중 적재되면 N3/N4 미탐·N5/N6 위조 발화(⑥⑦). 게다가 하류 collector(fdc.alert
         #   seam)·_tally_verify(오탐율 tally)까지 재전달마다 실행되면 중복 알람·Scorecard 통계 왜곡이

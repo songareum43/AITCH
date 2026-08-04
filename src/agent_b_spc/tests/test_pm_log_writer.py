@@ -13,8 +13,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from src.agent_b_spc.pm_log_writer import (
-    DATE_FMT, PmLogWriter, resolve_pm_log_path, shadow_copy_dirs, to_naive_utc,
-    warn_if_shadow_copy)
+    DATE_FMT, PmLogWriter, resolve_pm_log_path, resolve_pm_log_pending_cap,
+    shadow_copy_dirs, to_naive_utc, warn_if_shadow_copy)
 
 _TS = "2026-07-28T05:12:33.000+00:00"
 
@@ -244,6 +244,21 @@ def test_pending_cap_latch_independent_of_last_error(tmp_path, caplog):
     cap_err = [r for r in caplog.records
                if r.levelno == logging.ERROR and "> cap" in r.getMessage()]
     assert len(cap_err) == 1
+
+
+def test_resolve_pm_log_pending_cap_reads_key(tmp_path):
+    """정상 파싱 — params `spc.pm_log_pending_cap` → int (config 경로 직접 검증, 리뷰 minor)."""
+    p = tmp_path / "params.yaml"
+    p.write_text("spc:\n  pm_log_pending_cap: 7\n", encoding="utf-8")
+    assert resolve_pm_log_pending_cap(p) == 7
+
+
+def test_resolve_pm_log_pending_cap_missing_key_raises(tmp_path):
+    """키 부재 → raise(조용한 기본값 금지). 호출자가 잡아 기본값 폴백(3b)하되 함수 자체는 명시 실패."""
+    p = tmp_path / "params.yaml"
+    p.write_text("spc:\n  other: 1\n", encoding="utf-8")
+    with pytest.raises(KeyError):
+        resolve_pm_log_pending_cap(p)
 
 
 def test_pending_is_retried_on_next_append(tmp_path, monkeypatch):
