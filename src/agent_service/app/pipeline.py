@@ -489,8 +489,12 @@ async def handle_alert_with_brief(
             (recipe_inputs or {}).get("recipe_logs"),
             (manual_inputs or {}).get("manual_hits"),
             # S3 배선 — 튜닝안도 근거 재료다. dict 1건이라 리스트로 감싼다(known_refs 가
-            # `list[dict]` 를 순회하며 _REF_KEYS 를 훑는다). 실 엔진 연결 뒤 B 가 채번한
-            # `recipe_correction_id` 가 여기 실리면 Brief 가 그 ID 를 인용해도 유령이 아니게 된다.
+            # `list[dict]` 를 순회하며 _REF_KEYS 를 훑는다).
+            # ⚠️ **제안 단계에는 `recipe_correction_id` 가 없다** — B 의 `TuningProposal`·
+            #    `to_tuning_dict()` 에 그 필드가 아예 없고, 채번은 B 가 `recipe_corrections` 에
+            #    persist 할 때 일어난다(헌법 6-4 — 채번 주체 B, C 는 승계만). 즉 지금 이 슬롯은
+            #    비어 있는 게 정상이고, 승인·적용 단계에서 ID 가 실리면 그때부터 Brief 가 그
+            #    ID 를 인용해도 유령이 아니게 된다. C 가 임의로 채워 넣지 않는다.
             [t] if (t := (recipe_inputs or {}).get("tuning")) else None,
         ],
         # wafer 처분 입력 — **여기서 조회한다.** 조회 실패·미적재면 빈 dict 가 넘어가고

@@ -46,7 +46,6 @@ def test_stub_mode_does_not_touch_db(monkeypatch) -> None:
         called["db"] = True
         raise AssertionError("스텁 모드인데 DB 를 열었다")
 
-    monkeypatch.setattr(P, "_compute_tuning", P._compute_tuning)   # 원본 유지(가독성)
     monkeypatch.setattr("agent_service.app.db.sa_connect", _boom, raising=False)
     out = P._compute_tuning(_alert(), "INC-TEST")
     assert called["db"] is False
@@ -65,7 +64,10 @@ def test_engine_failure_falls_back_to_stub(monkeypatch, caplog) -> None:
     class _RealSettings:
         api_mode = ApiMode.REAL
 
-    monkeypatch.setattr(P, "load_settings", lambda: _RealSettings(), raising=False)
+    # ⚠️ 패치 대상은 **`config` 모듈 쪽**이다. `_compute_tuning` 이 함수 안에서
+    #    `from .config import ... load_settings` 로 매번 다시 가져오기 때문에,
+    #    `pipeline` 모듈 속성(`P.load_settings`)을 갈아끼워도 아무 일도 일어나지 않는다.
+    #    (자동 리뷰 지적 — PR #109. 실제로 죽은 줄이 하나 있었다)
     monkeypatch.setattr("agent_service.app.config.load_settings", lambda: _RealSettings())
     # B 리졸버 조회를 실패시킨다 (Postgres 미기동과 같은 모양)
     monkeypatch.setattr(
