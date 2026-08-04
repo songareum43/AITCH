@@ -156,6 +156,66 @@ def fetch_limit_logs(incident_ids: list[str]) -> list[dict[str, Any]]:
     return _fetch("limit_corrections", _LIMIT_COLS, incident_ids)
 
 
+# --- B 재산정 제안 조회 (S1 배선, 2026-08-04) ------------------------------------
+# limit 리포트의 **수치 소스**다. 계약 §5 가 "옵션②는 B 실력치 재산정 API 산출값을 그대로
+# 사용 — C 가 수치를 재계산·수정하는 것 금지"라고 못박아 두었으므로, 우리는 B 가 이미 써둔
+# 행을 **읽기만** 한다. B 엔진(`recompute_group`)을 직접 부르지 않는다 — 부르려면 최근 N 장
+# 표본이 필요한데 그건 B consumer 인메모리에만 있고 DB 어디에도 없다(2026-08-04 확인).
+#
+# **왜 incident_id 로 안 찾나.** B 의 writer 가 그 컬럼을 채우지 않는다(recalc_writer.py 의
+# INSERT 컬럼 목록에 없음). 대신 재산정의 실제 단위는 **group_key 5종**이고 B 자신도 그걸로
+# 찾는다(`_proposed_groups`). 그래서 같은 키로 맞춘다.
+_RECALC_SQL = """
+SELECT lc.correction_id, lc.chamber_id, lc.recipe_id, lc.step,
+       lc.sensor_window, lc.sensor_id, lc.limit_version_before,
+       lc.center_before, lc.center_after, lc.ucl_after, lc.lcl_after,
+       lc.delta_pct, lc.delta_sigma, lc.trigger_type, lc.calc_window_n,
+       lc.shadow_false_alarm_reduction_pct, lc.shadow_missed_detection,
+       cl.method
+  FROM limit_corrections lc
+  LEFT JOIN control_limits cl
+         ON cl.chamber_id = lc.chamber_id AND cl.recipe_id = lc.recipe_id
+        AND cl.step = lc.step AND cl.sensor_window = lc.sensor_window
+        AND cl.sensor_id = lc.sensor_id AND cl.is_active
+ WHERE lc.chamber_id = %s AND lc.recipe_id = %s AND lc.step = %s
+   AND lc.sensor_window = %s AND lc.sensor_id = %s
+   AND lc.status = 'PROPOSED'
+ ORDER BY lc.created_at DESC, lc.id DESC
+ LIMIT 1
+"""
+
+
+def fetch_recalc_proposal(chamber_id: str, recipe_id: str, step: int,
+                          sensor_window: str, sensor_id: str) -> dict[str, Any] | None:
+    """B 가 써둔 **승인대기(PROPOSED)** 재산정 제안 1건 — 없으면 None.
+
+    `status='PROPOSED'` 만 본다. `AUTO_APPLIED` 는 이미 적용이 끝난 것이라 "제안"이 아니고
+    (헌법 1-1 정기 리캘리 자동 적용 예외), 승인 화면에 올릴 대상이 아니다.
+
+    **None 이 흔한 게 정상이다.** B 의 정기 재산정은 챔버가 조용할 때만 돌고(G1 NORMAL·
+    G3 미종결 incident 없음), 우리 리포트는 알람이 왔을 때 만들어진다 — 두 시점이 구조적으로
+    어긋난다. None 이면 프롬프트 규칙6(창작 금지)이 발동해 "재산정안 없음"으로 나간다.
+
+    `method`(sigma|quantile)는 제안 행에 없어 활성 `control_limits` 에서 join 해 온다 —
+    1-1 예외 2(KEEP\\* 분위수 그룹)를 리포트가 구분해야 하기 때문.
+    """
+    try:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        with psycopg.connect(
+            dsn(), row_factory=dict_row, connect_timeout=CONNECT_TIMEOUT_SEC
+        ) as conn, conn.cursor() as cur:
+            cur.execute(_RECALC_SQL,
+                        (chamber_id, recipe_id, step, sensor_window, sensor_id))
+            row = cur.fetchone()
+            return dict(row) if row else None
+    except Exception as exc:  # 조회 실패 — 수치 없이 진행(창작보다 null 이 정직하다)
+        logger.warning("재산정 제안 조회 실패 — 수치 없이 진행 (%s: %s)",
+                       type(exc).__name__, exc)
+        return None
+
+
 def fetch_recipe_logs(incident_ids: list[str]) -> list[dict[str, Any]]:
     """레시피 튜닝 조치로그 — recipe tool 의 근거 ③."""
     return _fetch("recipe_corrections", _RECIPE_COLS, incident_ids)
