@@ -398,6 +398,36 @@ def test_decouple_clean_no_common_shift():
     assert out["suspect_sensors"] == []
 
 
+def _dup_sensor_engine():
+    """C17이 step4·step5 두 그룹에서 각각 3챔버 공통이동 → 둘 다 역방향 발동.
+
+    gk[-1]='C17'이 cand에 두 번 들어와, dedup 전이면 suspect_sensors=['C17','C17'](중복),
+    set이면 ['C17']. step을 안 싣는 챔버 요약이라 중복은 표현 불가·노이즈(PR #113 C 리뷰).
+    """
+    fk_s4 = ("C6_0", 4, "settled", "C17")
+    fk_s5 = ("C6_0", 5, "settled", "C17")
+    limits = {}
+    for c in CHAMBERS:
+        limits[_gk(c, fk_s4)] = _lim()
+        limits[_gk(c, fk_s5)] = _lim()
+    eng = _engine(limits, set(limits))
+    for c in ("SIM_CH_1", "SIM_CH_2", "SIM_CH_3"):       # 두 그룹 다 +4σ 공통이동 (3/4 발동)
+        _warm_ch(eng, c, 4.0, fk=fk_s4)
+        _warm_ch(eng, c, 4.0, fk=fk_s5)
+    _warm_ch(eng, "SIM_CH_4", 0.0, fk=fk_s4)
+    _warm_ch(eng, "SIM_CH_4", 0.0, fk=fk_s5)
+    return eng, fk_s4, fk_s5
+
+
+def test_decouple_suspect_sensors_deduped():
+    # 같은 센서가 여러 step 그룹에서 발동해도 suspect_sensors엔 한 번만 (dedup — PR #113 C 리뷰)
+    eng, fk_s4, fk_s5 = _dup_sensor_engine()
+    assert fk_s4 in eng._suspect_sensors and fk_s5 in eng._suspect_sensors   # 두 그룹 다 발동
+    out = eng.chamber_rollup("SIM_CH_1")
+    assert out["reference_suspect"] is True
+    assert out["suspect_sensors"] == ["C17"]            # ['C17','C17'] 아님 (set dedup)
+
+
 # ============================================================================
 # Task 4 — config 통합 (2키 로드 · 주입 우선 · Φ⁻¹≈k assert)
 # ============================================================================

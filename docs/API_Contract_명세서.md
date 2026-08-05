@@ -210,6 +210,7 @@ Dashboard(GW): consumer-group-dashboard-actual → fdc.actual  (읽기 전용 �
 
 - `violations[].window`: `"transient"`(C42=1) / `"settled"` — **Window 축** (v4.4)
 - `tttm.reference_suspect=true`: 다수 챔버 동시 이탈 → 참조/공통 원인 의심 (역방향 룰). **(2026-08-05 decouple)** 판정은 `top_gap_sensor`(=경로② worst)가 아니라 **역방향 룰(reverse_rule) 발동 여부**에 묶는다 — 이 챔버의 어느 센서 그룹이든 공통이동이면 true. `top_gap_sensor`(worst)와 실제 공통이동 센서가 다를 수 있어(예: worst=C62, 공통이동=C17) masking을 막는다.
+  - **⚠️ 판정을 바꾸는 소비자 (스키마 무해 통과 아님)**: 이 값은 C Supervisor 판정 절차의 **STEP 0**에서 읽혀, `true`면 4지선다 ①②③을 건너뛰고 **곧바로 ④ escalate로 단락**한다(`agent_service/app/supervisor.py:56-58`). decouple로 `true` 빈도가 오르면 escalate 직행 빈도도 오른다 — **이 필드를 다시 손댈 땐 C 판정 로직 영향을 반드시 함께 볼 것**(단순 `extra="ignore"` 소비자로 분류 금지, PR #113 C 리뷰).
 - `tttm.suspect_sensors`: `list[str]` — 역방향 룰이 실제로 발동한 **공통이동 센서 C코드 목록**(예: `["C17"]`). 공통이동 없으면 `[]`. `top_gap_sensor`(worst·경로② 진단용)와 별개 채널이다. `tttm_comparisons.suspect_sensors`(JSONB)와 동기. *(additive·optional — 미반영 소비자는 그대로 동작, §2-2 하위호환)*
 - Context Score 구간·Agent 가동 조건(< 31 미가동)은 v4.2와 동일
 - **변경 금지 필드**: wafer_id, chamber_id, rule_id, severity, context_score
