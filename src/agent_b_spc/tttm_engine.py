@@ -274,7 +274,8 @@ class TTTMEngine:
             #   worst(C62 독점)에 묶으면 실제 공통이동(C17 등)이 masking됐다. (제안_경로1_..._20260805)
             "reference_suspect": any(gk[1:] in self._suspect_sensors for gk in cand),
             # 실제 역방향 발동 센서 C코드 목록 (worst와 별개 — S7 화면·RTD 진단). 없으면 [].
-            "suspect_sensors": [gk[-1] for gk in cand if gk[1:] in self._suspect_sensors],
+            #   sorted: cand는 삽입순이라 비결정 → C코드 정렬로 S7 표시·diff 테스트 예측성 확보(PR #113 리뷰).
+            "suspect_sensors": sorted(gk[-1] for gk in cand if gk[1:] in self._suspect_sensors),
             "reference_id": self._reference_id(worst),               # #7 DB 전용·σ_ref 출처(D6-a) — alert 유입 금지
             "chamber_id": chamber_id,
         }
