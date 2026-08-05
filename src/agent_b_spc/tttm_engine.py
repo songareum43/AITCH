@@ -32,7 +32,9 @@ CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "params.yaml"
 EPS = 1e-9                       # 0 나눗셈/퇴화 관리선 가드 epsilon (감시 45 센서 center·σ는 O(0.1)+)
 MIN_FLEET_CHAMBERS = 2           # fleet median 최소 표본 (미만이면 판정 보류)
 # fdc.alert.tttm에 실리는 필드 (계약 §3). reference_id/chamber_id는 DB 전용(#7 — 헌법 2-2).
-ALERT_FIELDS = frozenset({"reference", "score", "top_gap_sensor", "gap_pct", "reference_suspect"})
+#   suspect_sensors(2026-08-05 decouple): 역방향 실제 공통이동 센서 C코드 목록 — DB+alert 둘 다.
+ALERT_FIELDS = frozenset(
+    {"reference", "score", "top_gap_sensor", "gap_pct", "reference_suspect", "suspect_sensors"})
 Q_K_TOL = 0.01                   # 분위수↔k 정합 허용오차 (#12 — σ_ref=(ucl−lcl)/2k 역산 가드)
 
 
@@ -265,9 +267,14 @@ class TTTMEngine:
         return {
             "reference": "fleet_median",                             # B2
             "score": abs(gaps[worst]),                               # §3-2 max σ-갭
-            "top_gap_sensor": worst[-1],                             # 최악 센서 (C코드)
+            "top_gap_sensor": worst[-1],                             # 최악 센서 = 경로② 진단용 (C코드)
             "gap_pct": self._gap_pct(self._state[worst].center_live, fm),
-            "reference_suspect": worst[1:] in self._suspect_sensors,  # #1 fleet_key 튜플 비교 (Task 3 채움)
+            # decouple(2026-08-05): reference_suspect를 worst(경로②) 게이팅에서 분리 — 이 챔버의
+            #   어느 센서 그룹이든 역방향 suspect면 True. reverse_rule(경로①)은 offset-불변이라
+            #   worst(C62 독점)에 묶으면 실제 공통이동(C17 등)이 masking됐다. (제안_경로1_..._20260805)
+            "reference_suspect": any(gk[1:] in self._suspect_sensors for gk in cand),
+            # 실제 역방향 발동 센서 C코드 목록 (worst와 별개 — S7 화면·RTD 진단). 없으면 [].
+            "suspect_sensors": [gk[-1] for gk in cand if gk[1:] in self._suspect_sensors],
             "reference_id": self._reference_id(worst),               # #7 DB 전용·σ_ref 출처(D6-a) — alert 유입 금지
             "chamber_id": chamber_id,
         }

@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS tttm_comparisons (
     top_gap_sensor  VARCHAR(16),
     gap_pct         FLOAT,
     is_reference_suspect BOOLEAN  NOT NULL DEFAULT FALSE,
+    suspect_sensors JSONB,                              -- 경로① decouple(2026-08-05): 역방향 실제 공통이동 센서 C코드 목록 (worst≠suspect 분리). NULL=미평가/공통이동 없음
     created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_tttm_comparisons_chamber ON tttm_comparisons (chamber_id, created_at);

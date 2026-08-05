@@ -1197,9 +1197,10 @@ def test_live_kafka_correction_e2e():
 # ── B4-2 라이브 배선: _persist_tttm (tttm_comparisons 적재) ──────────
 
 def _rollup(**over):
-    """엔진 chamber_rollup 산출 dict (7키 — rollups_to_rows가 요구)."""
+    """엔진 chamber_rollup 산출 dict (8키 — rollups_to_rows가 요구, suspect_sensors 포함)."""
     r = {"reference": "fleet_median", "chamber_id": "SIM_CH_1", "reference_id": "v1",
-         "score": 3.4, "top_gap_sensor": "C11", "gap_pct": 12.5, "reference_suspect": False}
+         "score": 3.4, "top_gap_sensor": "C11", "gap_pct": 12.5, "reference_suspect": False,
+         "suspect_sensors": []}
     r.update(over)
     return r
 
@@ -1301,7 +1302,8 @@ def test_persist_tttm_e2e_writes_row():
     engine = make_engine()
     ch = _TTTM_TEST_CH
     rollup = {"reference": "fleet_median", "chamber_id": ch, "reference_id": "v3",
-              "score": 4.1, "top_gap_sensor": "C17", "gap_pct": None, "reference_suspect": True}
+              "score": 4.1, "top_gap_sensor": "C62", "gap_pct": None, "reference_suspect": True,
+              "suspect_sensors": ["C17"]}
     try:
         with engine.begin() as conn:                  # DELETE-before (직전 크래시 잔여 청소)
             conn.execute(text("DELETE FROM tttm_comparisons WHERE chamber_id=:ch"), {"ch": ch})
@@ -1313,14 +1315,16 @@ def test_persist_tttm_e2e_writes_row():
         with engine.connect() as conn:
             rows = conn.execute(text(
                 "SELECT chamber_id, reference_type, reference_id, tttm_score, top_gap_sensor, "
-                "gap_pct, is_reference_suspect FROM tttm_comparisons WHERE chamber_id=:ch"),
+                "gap_pct, is_reference_suspect, suspect_sensors "
+                "FROM tttm_comparisons WHERE chamber_id=:ch"),
                 {"ch": ch}).mappings().all()
             assert len(rows) == 1
             r = rows[0]
             assert r["reference_type"] == "fleet_median" and r["reference_id"] == "v3"
-            assert r["tttm_score"] == 4.1 and r["top_gap_sensor"] == "C17"
+            assert r["tttm_score"] == 4.1 and r["top_gap_sensor"] == "C62"
             assert r["gap_pct"] is None                # None → NULL → None 왕복
             assert r["is_reference_suspect"] is True    # bool 왕복
+            assert r["suspect_sensors"] == ["C17"]      # JSONB list 왕복(decouple)
             cl_after = conn.execute(text("SELECT count(*) FROM control_limits")).scalar()
             assert cl_after == cl_before                # control_limits 무변경
     finally:
@@ -1348,7 +1352,8 @@ def test_persist_tttm_appends_across_calls():
         for score in (3.4, 4.1, 2.9):                 # 웨이퍼 3장 상당 (호출 3회)
             c._persist_tttm({"reference": "fleet_median", "chamber_id": ch,
                              "reference_id": "v1", "score": score, "top_gap_sensor": "C11",
-                             "gap_pct": 10.0, "reference_suspect": False})
+                             "gap_pct": 10.0, "reference_suspect": False,
+                             "suspect_sensors": []})
 
         with engine.connect() as conn:
             scores = [r[0] for r in conn.execute(text(

@@ -174,7 +174,8 @@ def test_module_constants():
     assert MIN_FLEET_CHAMBERS == 2
     assert "reference_id" not in ALERT_FIELDS    # #7: DB 전용
     assert ALERT_FIELDS == frozenset(
-        {"reference", "score", "top_gap_sensor", "gap_pct", "reference_suspect"})
+        {"reference", "score", "top_gap_sensor", "gap_pct", "reference_suspect",
+         "suspect_sensors"})                     # 2026-08-05 decouple: suspect_sensors 추가
 
 
 # ============================================================================
@@ -251,7 +252,8 @@ def test_rollup_field_set():
     assert set(out) == ALERT_FIELDS | {"reference_id", "chamber_id"}
     assert out["reference_id"] == "v1"
     assert out["chamber_id"] == "SIM_CH_1"
-    assert out["reference_suspect"] is False         # Task 3 전 — suspect 비어있음
+    assert out["reference_suspect"] is False         # 공통이동 없음 → suspect 비어있음
+    assert out["suspect_sensors"] == []              # decouple: 발동 센서 없음
 
 
 def test_gap_pct_null_when_median_zero():
@@ -348,6 +350,52 @@ def test_reverse_rule_discard_when_fleet_below_min():
     eng.set_excluded({"SIM_CH_1", "SIM_CH_2", "SIM_CH_3"})
     _warm_ch(eng, "SIM_CH_4", 0.0, base_min=20)       # members={CH4}<2 → discard
     assert FK not in eng._suspect_sensors
+
+
+# ============================================================================
+# Task 3b — reference_suspect decouple (2026-08-05, 경로① worst-게이팅 분리)
+# ============================================================================
+
+def _two_group_engine():
+    """C17(3챔버 공통이동·역방향 발동) + C62(단일챔버 큰 offset=worst·미발동) 2그룹 4챔버 엔진.
+
+    decouple 분간용: CH1의 worst 센서는 C62(fleet gap 최대·단일이라 역방향 미발동)이나
+    실제 공통이동은 C17(3챔버 동반)이다. 구 게이팅(worst∈suspect)이면 CH1 reference_suspect가
+    C62 기준 False로 masking, decouple(any 그룹)이면 C17 기준 True.
+    """
+    fk_c17 = ("C6_0", 4, "settled", "C17")
+    fk_c62 = ("C6_0", 4, "settled", "C62")
+    limits = {}
+    for c in CHAMBERS:
+        limits[_gk(c, fk_c17)] = _lim()
+        limits[_gk(c, fk_c62)] = _lim()
+    eng = _engine(limits, set(limits))
+    for c in ("SIM_CH_1", "SIM_CH_2", "SIM_CH_3"):    # C17 공통이동 +4σ (3/4 → 역방향 발동)
+        _warm_ch(eng, c, 4.0, fk=fk_c17)
+    _warm_ch(eng, "SIM_CH_4", 0.0, fk=fk_c17)
+    _warm_ch(eng, "SIM_CH_1", 5.0, fk=fk_c62)         # C62는 CH1만 +5σ(worst), 나머지 0 → 단일·미발동
+    for c in ("SIM_CH_2", "SIM_CH_3", "SIM_CH_4"):
+        _warm_ch(eng, c, 0.0, fk=fk_c62)
+    return eng, fk_c17, fk_c62
+
+
+def test_decouple_reference_suspect_off_worst_gating():
+    # 핵심: worst=C62(역방향 미발동)여도 실제 공통이동 C17로 reference_suspect=True(masking 해소)
+    eng, fk_c17, fk_c62 = _two_group_engine()
+    assert fk_c17 in eng._suspect_sensors             # C17 공통이동 발동
+    assert fk_c62 not in eng._suspect_sensors          # C62 단일 → 미발동
+    out = eng.chamber_rollup("SIM_CH_1")
+    assert out["top_gap_sensor"] == "C62"              # worst는 여전히 C62(경로② 진단용 — 유지)
+    assert out["reference_suspect"] is True             # 구 게이팅이면 False(masking)였음
+    assert out["suspect_sensors"] == ["C17"]            # 실제 공통이동 센서만
+
+
+def test_decouple_clean_no_common_shift():
+    # 순정상(공통이동 없음) → reference_suspect=False·suspect_sensors=[]
+    eng = _fleet_engine({c: (1.0 if c == "SIM_CH_1" else 0.0) for c in CHAMBERS})
+    out = eng.chamber_rollup("SIM_CH_1")
+    assert out["reference_suspect"] is False
+    assert out["suspect_sensors"] == []
 
 
 # ============================================================================

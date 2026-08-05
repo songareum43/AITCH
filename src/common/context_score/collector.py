@@ -12,8 +12,9 @@
 #       ts,
 #       violations[],   # B — Nelson 위반 dict 전체
 #                       #     (current_value·관리선·sensor_window 포함)
-#       tttm,           # B — chamber_rollup
-#                       #     {score, top_gap_sensor, reference_suspect, ...}
+#       tttm,           # B — chamber_rollup (통째 전달 — 필드 필터 없음)
+#                       #     {score, top_gap_sensor, reference_suspect,
+#                       #      suspect_sensors[], ...}  ← suspect_sensors 자동 유입(decouple)
 #       prediction,     # A — prediction_cache.get(wafer_id) 결과
 #                       #     {predicted_c65, drift_score, anomaly_score,
 #                       #      shap_top3, is_qual}

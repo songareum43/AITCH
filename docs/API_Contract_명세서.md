@@ -199,7 +199,8 @@ Dashboard(GW): consumer-group-dashboard-actual → fdc.actual  (읽기 전용 �
     "score": 2.3,
     "top_gap_sensor": "C11",
     "gap_pct": 4.1,
-    "reference_suspect": false
+    "reference_suspect": false,
+    "suspect_sensors": []
   },
   "context_score": 72,
   "suspect_window": { "start_wafer": "C64_9981", "end_wafer": "C64_1", "basis": "N3 추세 시작점 소급", "member_wafers": ["C64_9981","C64_9983","C64_9990","C64_1"] },
@@ -208,7 +209,8 @@ Dashboard(GW): consumer-group-dashboard-actual → fdc.actual  (읽기 전용 �
 ```
 
 - `violations[].window`: `"transient"`(C42=1) / `"settled"` — **Window 축** (v4.4)
-- `tttm.reference_suspect=true`: 다수 챔버 동시 이탈 → 참조/공통 원인 의심 (역방향 룰)
+- `tttm.reference_suspect=true`: 다수 챔버 동시 이탈 → 참조/공통 원인 의심 (역방향 룰). **(2026-08-05 decouple)** 판정은 `top_gap_sensor`(=경로② worst)가 아니라 **역방향 룰(reverse_rule) 발동 여부**에 묶는다 — 이 챔버의 어느 센서 그룹이든 공통이동이면 true. `top_gap_sensor`(worst)와 실제 공통이동 센서가 다를 수 있어(예: worst=C62, 공통이동=C17) masking을 막는다.
+- `tttm.suspect_sensors`: `list[str]` — 역방향 룰이 실제로 발동한 **공통이동 센서 C코드 목록**(예: `["C17"]`). 공통이동 없으면 `[]`. `top_gap_sensor`(worst·경로② 진단용)와 별개 채널이다. `tttm_comparisons.suspect_sensors`(JSONB)와 동기. *(additive·optional — 미반영 소비자는 그대로 동작, §2-2 하위호환)*
 - Context Score 구간·Agent 가동 조건(< 31 미가동)은 v4.2와 동일
 - **변경 금지 필드**: wafer_id, chamber_id, rule_id, severity, context_score
 
