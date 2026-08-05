@@ -145,9 +145,13 @@ def _rows(engine):
 # ── PublisherConfig (M2-1) ───────────────────────────────────────────────────
 
 def test_config_load_from_real_params():
-    """실 params.yaml 로드 — 발행 스위치 기본 off(D-11), TTL 승격값 600."""
+    """실 params.yaml 로드 — 발행 스위치 on(2026-07-30 PM 컷오버), TTL 승격값 600.
+
+    D-11 초기값은 off였으나 2026-07-30 PM이 `publish_enabled: true`로 컷오버(params.yaml:120
+    주석). config→테스트 방향 표류라 코드는 안 깨지고 CI만 red였음 → 컷오버 현실에 맞춰 갱신.
+    """
     cfg = PublisherConfig.load()
-    assert cfg.publish_enabled is False
+    assert cfg.publish_enabled is True                # 7/30 컷오버(구 False는 D-11 초기값)
     assert cfg.y_threshold_cache_ttl_sec == 600.0
 
 
