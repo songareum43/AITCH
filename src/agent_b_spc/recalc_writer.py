@@ -18,7 +18,8 @@ from datetime import datetime, timezone
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from src.agent_b_spc.recalc_engine import EPS, STATUS_AUTO_APPLIED, STATUS_PROPOSED
+from src.agent_b_spc.recalc_engine import (
+    EPS, STATUS_AUTO_APPLIED, STATUS_PROPOSED, STATUS_SUPERSEDED)
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +89,18 @@ _INSERT_CORRECTION = text(
        :ucl_after, :lcl_after, :delta_pct, :delta_sigma, :trigger_type, :settle_converged,
        :shadow_far, :shadow_missed,
        :calc_window_n, :status, :effective_from)
+    """
+)
+
+# 같은 그룹(chamber·recipe·step·window·sensor)의 기존 live PROPOSED를 SUPERSEDED로 종결.
+#   신규 PROPOSED INSERT 직전에 실행해 "그룹당 live PROPOSED = 1"을 보장한다(cross-path dedup).
+#   정기 리캘리는 G2(_proposed_groups)로 이미 걸러져 여기선 매칭 0(no-op) — 실효는 Phase2 재수립
+#   경로뿐(G2 없음). 옛 행은 삭제 않고 상태만 바꿔 감사 이력 보존(헌법 1-1 ⓑ).
+_SUPERSEDE_LIVE_PROPOSED = text(
+    """
+    UPDATE limit_corrections SET status = :sup
+    WHERE chamber_id = :ch AND recipe_id = :rc AND step = :st
+      AND sensor_window = :win AND sensor_id = :sn AND status = 'PROPOSED'
     """
 )
 
@@ -207,6 +220,15 @@ def record_proposed(conn, proposal, settle_converged=None,
         logger.warning("record_proposed: 현행 행 없음 — 쓰기 생략 %s", proposal.group_key)
         return
     now = datetime.now(timezone.utc)
+    # cross-path dedup: 신규 PROPOSED를 넣기 전에 같은 그룹의 옛 live PROPOSED를 SUPERSEDED로 종결.
+    #   두 가드 통과 후(실제 INSERT가 뒤따를 때)만 실행 — supersede만 하고 insert 안 하면 그룹
+    #   PROPOSED가 0이 되어 AWAITING_PHASE2 파생(_HAS_PROPOSED_ESTABLISH)이 깨진다. 같은 tx라 원자적.
+    superseded = conn.execute(
+        _SUPERSEDE_LIVE_PROPOSED,
+        {**_gk_params(proposal.group_key), "sup": STATUS_SUPERSEDED}).rowcount
+    if superseded:
+        logger.info("record_proposed: 같은 그룹 기존 PROPOSED %d건 SUPERSEDED (신규 제안 우선): %s",
+                    superseded, proposal.group_key)
     # version_after=None — 아직 적용 안 함(control_limits 불변)
     _insert_correction(conn, proposal, cur, STATUS_PROPOSED, None, now, settle_converged,
                        shadow_far_pct, shadow_missed)

@@ -264,6 +264,34 @@ def test_record_proposed_writes_history_only():
 
 
 @pytest.mark.skipif(not _db_available(), reason="DATABASE_URL 미접속 — 통합테스트 skip")
+def test_record_proposed_supersedes_prior_live_proposed():
+    """cross-path dedup (C 리뷰 #110 §8): 같은 그룹에 옛 PROPOSED가 있으면 신규 record_proposed가
+    그것을 SUPERSEDED로 밀어내고 live PROPOSED는 새 것 1건만 남긴다.
+
+    시나리오: 정기(periodic) PROPOSED 잔존 상태에서 Phase2 재수립(incident) 제안이 들어옴.
+    옛 행은 삭제하지 않고 상태만 바꿔 감사 이력을 보존한다(헌법 1-1 ⓑ).
+    """
+    engine = make_engine()
+    with engine.connect() as conn:
+        trans = conn.begin()
+        try:
+            _seed_initial(conn, center=100.0)
+            rw.record_proposed(conn, _proposed(new_center=106.0))                          # 정기 선행
+            rw.record_proposed(conn, _proposed(new_center=150.0, trigger_type="incident"))  # Phase2 재수립
+            corr = _corr(conn)
+            live = [c for c in corr if c["status"] == "PROPOSED"]
+            gone = [c for c in corr if c["status"] == "SUPERSEDED"]
+            assert len(corr) == 2                                       # 두 행 다 보존(감사)
+            assert len(live) == 1 and len(gone) == 1                    # live는 정확히 1건
+            assert live[0]["center_after"] == 150.0                     # 최신(재수립)이 살아남음
+            assert live[0]["trigger_type"] == "incident"
+            assert gone[0]["center_after"] == 106.0                     # 옛 정기가 밀려남
+            assert gone[0]["trigger_type"] == "periodic"
+        finally:
+            trans.rollback()
+
+
+@pytest.mark.skipif(not _db_available(), reason="DATABASE_URL 미접속 — 통합테스트 skip")
 def test_active_unique_constraint_rejects_two_active():
     """쓰기 순서 불변식 근거: 그룹당 active 2행은 idx_control_limits_active_one이 거부.
 
