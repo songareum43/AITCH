@@ -47,6 +47,7 @@ class LimitConfig:
     q_low: float
     q_high: float
     min_trim_n: int
+    resolution_deadband_k: float
 
     @classmethod
     def load(cls, path=CONFIG_PATH) -> "LimitConfig":
@@ -64,6 +65,7 @@ class LimitConfig:
             q_low=float(_key(spc, "q_low", "spc", path)),
             q_high=float(_key(spc, "q_high", "spc", path)),
             min_trim_n=int(_key(spc, "min_trim_n", "spc", path)),
+            resolution_deadband_k=float(_key(le, "resolution_deadband_k", "limit_engine", path)),
         )
 
 
@@ -208,7 +210,7 @@ def build_wafer_summaries(df: pd.DataFrame) -> pd.DataFrame:
     return long
 
 
-def compute_group_limits(values, cfg: LimitConfig) -> dict:
+def compute_group_limits(values, cfg: LimitConfig, spread_values=None) -> dict:
     """단일 그룹 값 배열 → 관리선·QA·분해능 전 필드 (initial·recalc 공유 산식 — B4-3).
 
     현 `compute_limits` 그룹 루프 내부 산식을 순수 함수로 추출한다. initial_limits는
@@ -217,19 +219,54 @@ def compute_group_limits(values, cfg: LimitConfig) -> dict:
 
     값 배열은 이미 (최근 N장 클립·NaN 필터가) 정리된 상태를 전제한다 — 클립·필터는 호출자
     책임(initial=루프에서 rolling_n 클립 / recalc=주입·NaN 필터). 트림은 여기서 항상 적용.
+
+    **center/spread 표본 분리 (2026-08-06, σ 재보정 방식 B — PM 승인)**: `values`는
+    center(μ = 트림 평균) 표본, `spread_values`는 σ·분위수·형태 진단 표본이다.
+    `spread_values=None`이면 values를 재사용해 **기존 거동과 완전히 동일**(recalc 경로·
+    회귀 0). 초기 시딩만 방식 B로 분리 호출한다 — center=최근 rolling_n창(현재 운영점,
+    멘토 "rolling mean") / σ·분위수=전체 복귀블록(대표 산포). 조용한 최근 500창이 σ를
+    과소추정해 라이브 오탐 밀도를 키우던 뿌리를 고친다(±3σ 배수는 불변, σ 추정 표본만 교체).
     """
     values = np.asarray(values, dtype=float)
-    n_raw = len(values)
-    lo, hi = np.quantile(values, [cfg.trim_quantile, 1 - cfg.trim_quantile])
-    trimmed = values[(values >= lo) & (values <= hi)]      # 트림은 σ-track 전용
-    # 분위수 관리선 (조합②) — 반드시 트림 전 values에서 (트림된 표본이면 경계 붕괴)
-    q_lcl = float(np.quantile(values, cfg.q_low))
-    q_ucl = float(np.quantile(values, cfg.q_high))
-    mu = float(np.mean(trimmed))
+    spread = np.asarray(spread_values, dtype=float) if spread_values is not None else values
+    n_raw = len(spread)
+    # center(μ) — center 표본(values)의 트림 평균 (방식 B: 최근 창 = 현재 운영점)
+    lo_c, hi_c = np.quantile(values, [cfg.trim_quantile, 1 - cfg.trim_quantile])
+    trimmed_c = values[(values >= lo_c) & (values <= hi_c)]
+    mu = float(np.mean(trimmed_c))
+    # σ·분위수·형태 진단 — spread 표본 (방식 B: 전체 복귀블록 = 대표 산포)
+    lo, hi = np.quantile(spread, [cfg.trim_quantile, 1 - cfg.trim_quantile])
+    trimmed = spread[(spread >= lo) & (spread <= hi)]      # 트림은 σ-track 전용
+    # 분위수 관리선 (조합②) — 반드시 트림 전 spread에서 (트림된 표본이면 경계 붕괴)
+    q_lcl = float(np.quantile(spread, cfg.q_low))
+    q_ucl = float(np.quantile(spread, cfg.q_high))
     sigma = float(np.std(trimmed, ddof=1)) if len(trimmed) > 1 else 0.0
     ucl = mu + cfg.k_sigma * sigma
     lcl = mu - cfg.k_sigma * sigma
-    false_alarm_pct = float(((values > ucl) | (values < lcl)).mean() * 100)
+
+    # 분해능 (M-B) — 정렬 unique의 최소 인접 간격. uniq≤1(상수·극소표본)이면 0.0
+    #   (np.diff가 빈 배열 → np.min 예외로 파이프라인 정지하는 것 방지).
+    uniq = np.unique(spread)
+    resolution = float(np.min(np.diff(uniq))) if len(uniq) > 1 else 0.0
+
+    # 분해능 dead-band (2026-08-06, PM 승인 — gage R&R: 관리선 최소폭 ≥ 계측 분해능).
+    #   이산 센서의 밴드가 분해능보다 좁으면 계측 노이즈만 잡는다(오탐). 각 밴드의 center 기준
+    #   최소 반폭 = k_res×resolution 을 보장한다. σ·분위수 밴드 둘 다 floor한다 — 어느 method가
+    #   쓰일지는 seed 단계에서 결정되고, quantile 밴드는 σ-floor로 못 막기 때문(median 인접 여유가
+    #   분해능보다 좁은 게 뿌리). σ 통계량 자체는 불변 — ucl/lcl·q 밴드 폭만 넓힐 수 있다.
+    min_margin = cfg.resolution_deadband_k * resolution
+    deadband_floored = False
+    if min_margin > 0:
+        q_med = float(np.median(spread))
+        new_ucl, new_lcl = max(ucl, mu + min_margin), min(lcl, mu - min_margin)
+        new_q_ucl, new_q_lcl = max(q_ucl, q_med + min_margin), min(q_lcl, q_med - min_margin)
+        # 실제 floor 발동 여부(밴드가 넓어졌나) — QA 가시성용(리뷰 §4 ②: σ=0인데 밴드 벌어지는
+        #   케이스를 명시해 zero_sigma와의 겉보기 모순을 리포트에서 드러낸다).
+        deadband_floored = (new_ucl != ucl or new_lcl != lcl
+                            or new_q_ucl != q_ucl or new_q_lcl != q_lcl)
+        ucl, lcl, q_ucl, q_lcl = new_ucl, new_lcl, new_q_ucl, new_q_lcl
+
+    false_alarm_pct = float(((spread > ucl) | (spread < lcl)).mean() * 100)
 
     # 분포 형태 진단 — bimodal/비정규 센서는 ±3σ가 깨져 한계가 무의미하게 넓어진다.
     # (예: 상호배타 다채널 재구성값 — false_alarm이 0이라 high_false_alarm으로는 안 잡힘)
@@ -238,15 +275,12 @@ def compute_group_limits(values, cfg: LimitConfig) -> dict:
     crosses_zero = s_min < 0 < s_max
     cv = abs(sigma / mu) if mu != 0 else float("inf")
 
-    # 분해능 (M-B) — 정렬 unique의 최소 인접 간격. uniq≤1(상수·극소표본)이면 0.0
-    #   (np.diff가 빈 배열 → np.min 예외로 파이프라인 정지하는 것 방지). σ 단위 자의 하한.
-    uniq = np.unique(values)
-    resolution = float(np.min(np.diff(uniq))) if len(uniq) > 1 else 0.0
-
     flags = []
     # low_n 제거 (MIN_GROUP_N 죽은 코드) — 소표본 가드는 B4-3
     if sigma == 0.0 or not np.isfinite(sigma):
         flags.append("zero_sigma")
+    if deadband_floored:                    # 분해능 dead-band이 밴드를 넓힘(zero_sigma여도 밴드有 사유)
+        flags.append("deadband_floored")
     if false_alarm_pct > cfg.false_alarm_warn_pct:
         flags.append("high_false_alarm")
     # 한쪽 부호 센서인데 ±3σ 밴드가 0(물리적 바닥/천장)을 넘어감 = 정규 가정 붕괴
@@ -266,7 +300,7 @@ def compute_group_limits(values, cfg: LimitConfig) -> dict:
         "cv": round(cv, 4) if np.isfinite(cv) else None,
         "sample_min": s_min,
         "sample_max": s_max,
-        "n_distinct": int(pd.Series(values).round(6).nunique()),
+        "n_distinct": int(pd.Series(spread).round(6).nunique()),
         "false_alarm_pct": round(false_alarm_pct, 3),
         "qa_flags": ";".join(flags),
         "q_lcl": q_lcl,
@@ -295,8 +329,11 @@ def load_resolutions(meta_path) -> dict[tuple, float]:
 def compute_limits(summaries: pd.DataFrame, cfg: LimitConfig) -> pd.DataFrame:
     """그룹(Chamber x Recipe x Step x Window x 센서)별 μ, σ, UCL/LCL을 계산한다.
 
-    표본은 그룹별 시간순 최근 min(cfg.rolling_n, n)장 — 멘토 산식("최근 N 표본
-    rolling mean ± 3σ", A4)을 t=0에 적용한 결과가 초기값이 되도록 한다. 그룹별 산식은
+    **표본 분리 (σ 재보정 방식 B, 2026-08-06 — PM 승인)**: center(μ)는 그룹별 시간순
+    **최근 min(cfg.rolling_n, n)장**(멘토 "rolling mean" = 현재 운영점), σ·분위수는
+    **전체 복귀블록**(대표 산포)에서 계산한다. 최근 500창이 조용해 σ를 과소추정하던
+    라이브 오탐 밀도의 뿌리를 고친다(±3σ 배수는 불변, σ 추정 표본만 최근→전체로 교체).
+    그룹 크기 ≤ rolling_n이면 최근=전체라 기존 거동과 동일. 그룹별 산식은
     `compute_group_limits`로 공유(recalc와 동일). 반환 DataFrame은 CSV 컬럼 + resolution
     (main이 meta로 분리 저장하고 CSV에선 드롭 — DB 스키마 무변경, 결정 4-a).
     """
@@ -306,6 +343,8 @@ def compute_limits(summaries: pd.DataFrame, cfg: LimitConfig) -> pd.DataFrame:
     # 선검증 게이트 ① (설계 §5): 실제 트림 표본 n≥cfg.min_trim_n — 미달 시 하드 실패 중단.
     #   소표본을 조용히 트림해 왜곡하지 않는다. 현 데이터는 전 그룹 ≥500이라 무발동(미래 안전망).
     #   실제 표본 = min(그룹크기, rolling_n)로 검사 → rolling_n<min_trim_n여도 정확(config 결합 방지).
+    #   방식 B(2026-08-06): 게이트는 **center(최근 창) 트림 표본**을 지킨다. σ는 전체
+    #   블록(≥ 최근 창)이라 게이트를 자동 충족 → 최근 창만 검사하면 둘 다 안전(보수적).
     #   임계는 config min_trim_n 재사용(헌법 6-1). 게이트 ② t0 연속성은 R1 필터로 구조 보장 → 미구현(§5 ② redundant).
     sizes = summaries.groupby(group_cols).size().clip(upper=cfg.rolling_n)
     small = sizes[sizes < cfg.min_trim_n]
@@ -315,8 +354,9 @@ def compute_limits(summaries: pd.DataFrame, cfg: LimitConfig) -> pd.DataFrame:
 
     rows = []
     for keys, g in summaries.groupby(group_cols):
-        values = g.sort_values("t0")["value"].to_numpy()[-cfg.rolling_n:]
-        r = compute_group_limits(values, cfg)
+        ordered = g.sort_values("t0")["value"].to_numpy()
+        recent = ordered[-cfg.rolling_n:]        # center 표본 — 최근 N창(현재 운영점)
+        r = compute_group_limits(recent, cfg, spread_values=ordered)   # σ·분위수 = 전체 복귀블록
         rows.append(
             dict(zip(key_names, keys))
             | {
@@ -416,6 +456,9 @@ def main() -> None:
 
     meta_path = out_dir / "initial_limits_v1_meta.json"
     meta |= {
+        # 재현성(리뷰 §4 ①) — 이 산출물(CSV·meta·QA)을 만든 명령. 기본 인자 기준.
+        "regenerate_cmd": f"python -m src.agent_b_spc.initial_limits --data '{args.data}' --out-dir '{args.out_dir}'",
+        "resolution_deadband_k": cfg.resolution_deadband_k,
         "k_sigma": cfg.k_sigma,
         "rolling_n": cfg.rolling_n,
         "trim_quantile": cfg.trim_quantile,

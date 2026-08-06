@@ -18,7 +18,7 @@ def _write_cfg(tmp_path: Path, qual: dict | None = None) -> Path:
     """hermetic params.yaml (limit_engine + spc + qual 절)."""
     cfg = {
         "limit_engine": {"control_limit_k_sigma": 3.0, "rolling_window_n": 500,
-                         "seasoning_exclude_wafers": 10},
+                         "seasoning_exclude_wafers": 10, "resolution_deadband_k": 0.0},
         "spc": {"trim_quantile": 0.01, "false_alarm_warn_pct": 2.0, "cv_warn": 0.5,
                 "q_low": 0.00135, "q_high": 0.99865, "min_trim_n": 100},
         "qual": {"pass_sigma_gap_max": 3.0, "pass_nelson_violations_max": 0,
