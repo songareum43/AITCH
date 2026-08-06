@@ -48,6 +48,8 @@ SELECT 하는 서비스가 전부 죽는다 — 팀 전체 로컬에서 동시�
 | `0001_approval_pending_unique.sql` | `approval_records` PENDING 부분 유니크 인덱스 (헌법 1-4 DB 강제) | A · PR #73 |
 | `0002_agent_reports_supervisor_cols.sql` | `supervisor_verdict`·`supervisor_evidence`·`supervisor_counter` (S4 근거·반증 유실 갭) | PM · 2026-07-31 |
 | `0003_brief_versioning_and_snapshot.sql` | `brief_version`·`covered_signatures`·`evidence_snapshot` (서사층/증거층 분리 — PR #70 결정) | PM · 2026-07-31 |
+| `0004_add_settle_converged.sql` | `limit_corrections.settle_converged` (B6-3-e ② 미수렴 폴백 플래그 영속) | B · 2026-07-26 |
+| `0006_tttm_suspect_sensors.sql` | `tttm_comparisons.suspect_sensors` JSONB (경로① reference_suspect decouple — 실제 공통이동 센서 목록) | B · 2026-08-05 |
 
 `0001` 은 적용 전 **중복 PENDING 0건**을 확인하는 가드를 포함한다. 적용 선행 조건인
 `open_pending` 의 23505 흡수는 `src/orchestrator/approval_graph.py` 에 반영되어 있다.
@@ -58,4 +60,6 @@ SELECT 하는 서비스가 전부 죽는다 — 팀 전체 로컬에서 동시�
 |---|---|
 | `0001` | **미적용 — PM 판단 대기** (#73 초안 절차 승계: ① 위반 조회 0건 확인 → ② 본문 → ③ 앱 가드 정합) |
 | `0002`·`0003` | 로컬 DB 적용됨 (07-31 — `agent_reports` supervisor/brief 컬럼 실재 확인 08-02) |
+| `0004` | 로컬 DB 적용됨 (07-26 — `limit_corrections.settle_converged`) |
+| `0006` | **미적용 — 소비 코드보다 먼저 적용 필요** (`tttm_writer` 라이브 적재가 이 컬럼에 씀) |
 

@@ -929,7 +929,7 @@ class SpcConsumer:
             logger.debug("engine 미주입 — tttm 적재 skip")
             return
         try:                                      # L1 best-effort
-            rows = rollups_to_rows([tttm_obj])    # None 드롭(이중 안전) + 7컬럼 row화
+            rows = rollups_to_rows([tttm_obj])    # None 드롭(이중 안전) + 8컬럼 row화(suspect_sensors 포함)
             with self.engine.begin() as conn:     # 호출자=commit (writer는 no-commit)
                 write_comparisons(conn, rows)     # append-only INSERT
         except Exception:                         # noqa: BLE001 — 삼킴 → 파이프라인·alert 무영향

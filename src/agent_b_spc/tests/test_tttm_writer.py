@@ -7,6 +7,7 @@ Task3: 왕복·롤백 통합 — 실 DB(`skipif` 무DB skip).
 
 from __future__ import annotations
 
+import json
 import os
 
 import pytest
@@ -49,9 +50,10 @@ def _db_available() -> bool:
 SAMPLE_ROLLUP = {
     "reference": "fleet_median",
     "score": 3.2,
-    "top_gap_sensor": "C17",
+    "top_gap_sensor": "C62",              # worst(경로②) — suspect 센서와 다를 수 있음(decouple)
     "gap_pct": 12.5,
     "reference_suspect": True,
+    "suspect_sensors": ["C17"],           # 실제 공통이동 센서(경로①) — worst와 별개
     "reference_id": "v1",
     "chamber_id": "SIM_CH_1",
 }
@@ -70,17 +72,18 @@ def test_sample_rollup_matches_engine_contract():
     assert set(SAMPLE_ROLLUP.keys()) == EXPECTED_ROLLUP_KEYS
 
 
-def test_rollup_to_row_maps_seven_keys():
-    """7개 rollup 키 → 7개 DDL 컬럼으로 값·이름 매핑."""
+def test_rollup_to_row_maps_eight_keys():
+    """8개 rollup 키 → 8개 DDL 컬럼으로 값·이름 매핑. suspect_sensors는 JSONB 문자열로 직렬화."""
     row = rollup_to_row(SAMPLE_ROLLUP)
     assert row == {
         "chamber_id": "SIM_CH_1",
         "reference_type": "fleet_median",
         "reference_id": "v1",
         "tttm_score": 3.2,
-        "top_gap_sensor": "C17",
+        "top_gap_sensor": "C62",
         "gap_pct": 12.5,
         "is_reference_suspect": True,
+        "suspect_sensors": json.dumps(["C17"]),      # list → JSONB 바인드 문자열
     }
 
 
@@ -162,13 +165,17 @@ def test_write_comparisons_does_not_commit():
 # is_reference_suspect True·False + gap_pct=None 을 모두 포함하는 정적 rollup(왕복 타입 검증).
 # 챔버는 TEST_CH_*(실 SIM_CH_* 와 격리) — 라이브 데이터가 tttm_comparisons 에 있어도
 # WHERE 로 이 테스트 행만 세도록(아래 롤백 테스트). SIM_CH_* 로 두면 실 행과 섞여 count 가 터진다.
+# suspect_sensors: True→비어있지 않은 목록(단일·복수 왕복), False→[] (empty list JSONB 왕복).
 _ROUNDTRIP_ROLLUPS = [
-    {"reference": "fleet_median", "score": 3.2, "top_gap_sensor": "C17",
-     "gap_pct": 12.5, "reference_suspect": True, "reference_id": "v1", "chamber_id": "TEST_CH_1"},
+    {"reference": "fleet_median", "score": 3.2, "top_gap_sensor": "C62",
+     "gap_pct": 12.5, "reference_suspect": True, "suspect_sensors": ["C17"],
+     "reference_id": "v1", "chamber_id": "TEST_CH_1"},
     {"reference": "fleet_median", "score": 1.1, "top_gap_sensor": "C11",
-     "gap_pct": None, "reference_suspect": False, "reference_id": "v1", "chamber_id": "TEST_CH_2"},
-    {"reference": "fleet_median", "score": 4.7, "top_gap_sensor": "C22",
-     "gap_pct": -8.0, "reference_suspect": True, "reference_id": "v1", "chamber_id": "TEST_CH_3"},
+     "gap_pct": None, "reference_suspect": False, "suspect_sensors": [],
+     "reference_id": "v1", "chamber_id": "TEST_CH_2"},
+    {"reference": "fleet_median", "score": 4.7, "top_gap_sensor": "C62",
+     "gap_pct": -8.0, "reference_suspect": True, "suspect_sensors": ["C22", "C31"],
+     "reference_id": "v1", "chamber_id": "TEST_CH_3"},
 ]
 
 
@@ -200,7 +207,7 @@ def test_roundtrip_and_rollback_leaves_db_untouched():
             fetched = conn.execute(
                 text(
                     "SELECT chamber_id, reference_type, reference_id, tttm_score, "
-                    "top_gap_sensor, gap_pct, is_reference_suspect "
+                    "top_gap_sensor, gap_pct, is_reference_suspect, suspect_sensors "
                     "FROM tttm_comparisons WHERE chamber_id = ANY(:chambers) "
                     "ORDER BY chamber_id"
                 ),
@@ -218,6 +225,9 @@ def test_roundtrip_and_rollback_leaves_db_untouched():
                 # BOOLEAN 왕복: Python bool로 되읽히고 값 일치(True/False 둘 다 포함).
                 assert isinstance(got["is_reference_suspect"], bool)
                 assert got["is_reference_suspect"] == exp["is_reference_suspect"]
+                # JSONB 왕복: list 저장(json.dumps) → JSONB → Python list 되읽기(빈 목록 포함).
+                assert isinstance(got["suspect_sensors"], list)
+                assert got["suspect_sensors"] == json.loads(exp["suspect_sensors"])
         finally:
             trans.rollback()
 
