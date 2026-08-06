@@ -347,6 +347,7 @@ class SpcConsumer:
         self._qual_wafer_count = int(_key(_qual, "wafer_count", "qual", CONFIG_PATH))
         self._qual_ae_max = float(_key(_qual, "pass_ae_max", "qual", CONFIG_PATH))
         self._qual_c65_max = float(_key(_qual, "pass_c65_max", "qual", CONFIG_PATH))
+        self._qual_use_ae = bool(_key(_qual, "use_ae_axis", "qual", CONFIG_PATH))   # PM 회신 — AE 포화 시 잠정 제외
         self._qual_buf: dict[str, dict] = {}
         self._qual_cfg = None                   # lazy QualConfig.load() (첫 판정 시)
         self.idle_flush_sec = (idle_flush_sec if idle_flush_sec is not None
@@ -693,7 +694,8 @@ class SpcConsumer:
             ind = evaluate_qual(qi, snapshot, cfg, chamber_id=ch, qual_id=qid, snapshot_id=snap_id)
             preds = conn.execute(_QUAL_PREDS, {"wids": buf["wafer_ids"]}).mappings().all()
             ae_mean, c65_ok = _combine_a_indicators(preds, self._qual_c65_max)
-            proposed = None if partial else _propose_verdict(ind, ae_mean, self._qual_ae_max)
+            proposed = None if partial else _propose_verdict(
+                ind, ae_mean, self._qual_ae_max, self._qual_use_ae)
             sg, nel = ind.sigma_gap, ind.nelson
             # R5 center-only 리베이스용 per-group center(full 5장만·결정9) — 조용 confirm 때 사용
             rebase_centers = {} if partial else {

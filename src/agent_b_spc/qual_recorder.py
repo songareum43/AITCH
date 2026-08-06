@@ -43,23 +43,29 @@ def _combine_a_indicators(preds, pass_c65_max):
     return ae_mean, c65_ok
 
 
-def _propose_verdict(ind, ae_mean, pass_ae_max):
-    """proposed_verdict 제안 — σ-갭 + AE 두 축만 트리거(결정6·§11 #1). 순수.
+def _propose_verdict(ind, ae_mean, pass_ae_max, use_ae=True):
+    """proposed_verdict 제안 — σ-갭 (+ AE) 트리거(결정6·§11 #1). 순수.
 
-    FAIL = σ-갭 FAIL **or** (ae_mean 존재 시 > pass_ae_max) / PASS = σ-갭 PASS **and**
+    FAIL = σ-갭 FAIL **or** (AE 사용 시 ae_mean > pass_ae_max) / PASS = σ-갭 PASS **and**
     (AE 통과 or None) / 그 외(σ-갭 UNKNOWN 등)는 None(판정 유보). **Nelson은 무영향**
     (트리거에서 제외·quals에 기록만). 명시적 FAIL 조건이 유보(None)보다 우선한다 —
     AE가 명백히 이상하면(sigma UNKNOWN이라도) 안전측 FAIL 제안(미탐 회피). 반환은 제안
     어휘(PASS/FAIL/None)이며 확정 어휘(loud/quiet)와 다르다.
+
+    `use_ae`(config `qual.use_ae_axis`, PM 회신 2026-08-06): False면 **AE 축 제외** —
+    AE가 PM 직후 100% 포화(1.0>max)라 전건 FAIL로 수렴하는 문제. AE는 "레짐 바뀜"을
+    말하고 Qual은 "새 레짐 건전성"을 묻는 절차라 질문이 다르다(같은 사유로 RTD도 AE arm 제외).
+    False면 σ-갭만 트리거(AE는 호출자가 ae_anomaly_mean에 기록만). 재학습 후 True 복원.
+    함수 기본값은 True(기존 진리표 보존) — 런타임 제어는 config가 한다.
     """
     sigma_verdict = ind.sigma_gap.get("verdict")
-    ae_fail = ae_mean is not None and ae_mean > pass_ae_max
+    ae_fail = use_ae and ae_mean is not None and ae_mean > pass_ae_max
     if sigma_verdict == FAIL or ae_fail:
         return FAIL
-    ae_ok = ae_mean is None or ae_mean <= pass_ae_max
+    ae_ok = (not use_ae) or ae_mean is None or ae_mean <= pass_ae_max
     if sigma_verdict == PASS and ae_ok:
         return PASS
-    return None                                          # σ-갭 UNKNOWN(+AE 무이상) → 유보
+    return None                                          # σ-갭 UNKNOWN(AE 무이상/제외) → 유보
 
 
 # ── DB writer (commit=호출자) ────────────────────────────────────────

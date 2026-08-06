@@ -132,6 +132,28 @@ def test_propose_sigma_unknown_ae_fail_is_fail():
     assert qr._propose_verdict(_ind("UNKNOWN"), 0.9, _AE_MAX) == "FAIL"
 
 
+# ── T2b: use_ae=False (AE 축 제외 — PM 회신 2026-08-06, AE 포화 전건 FAIL 방지) ──
+
+def test_propose_ae_excluded_ignores_ae_over_max():
+    """use_ae=False면 AE>max여도 무시 — σ-갭 PASS면 PASS(전건 FAIL 방지가 핵심)."""
+    assert qr._propose_verdict(_ind("PASS"), 0.9, _AE_MAX, use_ae=False) == "PASS"
+
+
+def test_propose_ae_excluded_unknown_is_none_not_fail():
+    """use_ae=False면 σ-갭 UNKNOWN + AE 이상이어도 안전측 FAIL 안 함 → 유보(None)."""
+    assert qr._propose_verdict(_ind("UNKNOWN"), 0.9, _AE_MAX, use_ae=False) is None
+
+
+def test_propose_ae_excluded_sigma_fail_still_fail():
+    """use_ae=False여도 σ-갭 FAIL은 FAIL (AE 제외는 σ-갭 판정에 무영향)."""
+    assert qr._propose_verdict(_ind("FAIL"), 0.9, _AE_MAX, use_ae=False) == "FAIL"
+
+
+def test_propose_default_use_ae_true_preserves_truth_table():
+    """함수 기본값(use_ae 미지정=True)은 기존 진리표 보존 — AE>max면 FAIL (런타임 제어는 config)."""
+    assert qr._propose_verdict(_ind("PASS"), 0.9, _AE_MAX) == "FAIL"
+
+
 def test_propose_nelson_fail_does_not_affect_verdict():
     """Nelson FAIL이어도 verdict 무영향(트리거 제외·기록만 — 결정6)."""
     assert qr._propose_verdict(_ind("PASS", nelson_verdict="FAIL"), 0.1, _AE_MAX) == "PASS"

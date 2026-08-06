@@ -173,6 +173,9 @@ qual:
                                         #    σ-갭 판정식: 기준 산포 = 직전 사이클 전체·C12 제외·과도 제외 (사이클_정의 F12·R1)
   pass_nelson_violations_max: 0         # C2
   pass_c65_max: 1404                    # C2 train P95 — ⚠ 운영 C65는 proxy 예측값(Qual은 WT 미경유): 과도기 기여 없음 명시 (7/11)
+  use_ae_axis: false                    # PM 회신(2026-08-06) — AE 실서빙이 PM 직후 100% 포화(anomaly=1.0>0.2)라 Qual 전건 FAIL 수렴.
+                                        #   AE는 "레짐 바뀜" 신호이고 Qual은 "새 레짐 건전성"을 묻는 절차라 질문이 다름 → 잠정 제외.
+                                        #   false=σ-갭만 트리거(AE는 ae_anomaly_mean에 기록만) / AE 재학습(post-PM) 후 true 복원. (RTD도 동일 사유로 AE arm 제외)
 
 ct:
   ct1_trigger: daily                    # C3 ✅**실증 확정** (2026-08-04 멘토) 일간 슬라이딩 재학습. 값 불변, 근거가 추가됐다.

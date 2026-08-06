@@ -54,6 +54,8 @@
 > ~~⏸ C3·C4·C7·C8 보류~~ **선진행 확정 (2026-07-10 PM)**: ~~C3=pm_cycle_end / C4=3 cycle~~ **→ C3·C4 재확정 (2026-07-22, 멘토 7/21 피드백): C3=일간 슬라이딩 / C4=365일 창 + 완결 요란 레짐 조항** (위 표 참조) / C7=±1.0×RMSE clamp / C8=요란 후 rolling N=500·`reset_on: loud_pm_verdict`(키 교체 — 全PM 리셋은 신규 결정 5와 모순) + `min_labels_for_auto: 50`(값은 A 확인 잔여) — params.yaml 기입 완료. 멘토 확정 도착 시 값만 교체 (비블로킹).
 >
 > **B 신규 파라미터 9종 등재 (2026-07-10 PM 승인, 출처: B 목록)**: trim_quantile 0.01 / min_trim_n 100 / min_group_n 30 / false_alarm_warn_pct 2.0(2파일 공용 — 단일 등재) / cv_warn 0.5 / activity_min 0.05 / mag_min 0.10 / time_gap_threshold_hours 72 / **context_score_pred_weight null**(B7 후속 — B4-1 착수 시 B 확정, 단독 발동 불가·가한계 Phase 0~1 가중 0) — params.yaml `spc:` 섹션. **결정 A(분위수) q_low/q_high 등재 완료 (2026-07-12 B): 0.00135 / 0.99865 (±3σ 등가).**
+>
+> **Qual AE 축 잠정 제외 (2026-08-06, PM 회신 — B 반영, PR #115)**: `qual.use_ae_axis: false`. **C2의 AE < 0.2 축을 `proposed_verdict` 트리거에서 잠정 제외**(σ-갭만 트리거, AE는 `ae_anomaly_mean`에 기록만). **사유**: AE 실서빙이 PM 직후 100% 포화(`anomaly_score`=1.0 > 0.2)라 Qual 5장(PM 직후 발행)이 **전건 FAIL 수렴** — AE 학습셋이 PM 이전이라 새 레짐을 이상으로 보는 정탐이나, **AE는 "레짐이 바뀌었다"를 말하고 Qual은 "새 레짐이 건전한가"를 묻는 절차라 질문이 다름**(같은 사유로 PM이 RTD 자동정지에서도 AE arm 제외). **AE 재학습(post-PM) 후 `true` 복원.** ⚠️ C2(A 조정권한)의 AE 축에 관여 → **A·PM 확인**. params.yaml `qual:` 섹션.
 
 ### C-2. lean-85 C65 예측 모델 파라미터 (2026-07-20, PR① — handoff v1.0 이관)
 
