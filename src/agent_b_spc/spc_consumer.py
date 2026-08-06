@@ -45,7 +45,12 @@ from src.agent_b_spc.periodic_recalc import (
 from src.agent_b_spc.provisional_mode import Phase
 from src.agent_b_spc.recalc_engine import RecalcConfig, recompute_group
 from src.agent_b_spc.recalc_writer import apply_auto, record_proposed
-from src.agent_b_spc.seed_qual_snapshots import write_sensor_stats
+from src.agent_b_spc.qual_engine import UNKNOWN as QUAL_UNKNOWN, QualConfig, _aggregate, evaluate_qual
+from src.agent_b_spc.qual_snapshot_loader import load_active_snapshot
+from src.agent_b_spc.qual_recorder import (
+    _combine_a_indicators, _propose_verdict, insert_qual, rebase_snapshot_center,
+    update_qual_confirmed)
+from src.agent_b_spc.seed_qual_snapshots import gk_str, write_sensor_stats
 from src.agent_b_spc.shadow_eval import ShadowConfig, VerifyConfig, evaluate_shadow
 from src.agent_b_spc.tttm_engine import TTTMEngine
 from src.agent_b_spc.tttm_writer import rollups_to_rows, write_comparisons
@@ -134,25 +139,23 @@ def _to_spc_flags(violations: list) -> list:
     return [{"sensor": v["sensor_id"], "rule": v["rule_id"]} for v in violations]
 
 
-def _aggregate_to_points(rows: list, limits: dict) -> list:
-    """웨이퍼 raw rows → 배치와 동일 산식의 요약 Point 목록 (§5 브리지).
+def _summarize_rows(rows: list):
+    """웨이퍼 raw rows → 배치와 동일 산식의 요약 DataFrame (§5 브리지 — 공유 헬퍼, B5-2b T1).
 
     `build_wafer_summaries`는 배치 산식이라 C코드 컬럼을 하드 요구한다. 라이브 `fdc.raw`는
     필드명이 다르고 파생 컬럼이 없으므로 여기서 배치와 동일한 형태로 재구성한다:
-    역리네이밍+C10 주입 → `add_derived_features`(D_VDC_RES) → `build_wafer_summaries` → Point화.
+    역리네이밍+C10 주입 → `add_derived_features`(D_VDC_RES) → `build_wafer_summaries`.
 
     산식을 재구현하지 않고 배치 함수를 그대로 재사용하는 것이 핵심이다 — 어긋나면 관리선과
-    사과-오렌지 비교가 되어 판정이 붕괴한다(결정 3).
+    사과-오렌지 비교가 되어 판정이 붕괴한다(결정 3). SPC(Point화)·Qual(σ-갭) 두 경로가 이
+    **단일 산식**을 공유한다. rows는 비어있지 않다고 가정(호출자가 가드).
     """
-    if not rows:
-        return []
     import pandas as pd
 
     from src.agent_b_spc.initial_limits import (
         SENSORS_SETTLED, SENSORS_TRANSIENT_ONLY,
         add_derived_features, build_wafer_summaries,
     )
-    from src.agent_b_spc.qual_snapshot_loader import normalize_group_key
 
     # ① 역리네이밍 + C10 주입 + 센서 펼치기 (계약 원본 불변 — 로컬 df 사본에서만, 헌법 2-1)
     recs = [{**{c: r[k] for k, c in _TOPLEVEL_TO_C.items()}, **r["sensors"]} for r in rows]
@@ -169,7 +172,20 @@ def _aggregate_to_points(rows: list, limits: dict) -> list:
     df = add_derived_features(df)
 
     # ③ 배치와 동일한 step×window×sensor 평균
-    summaries = build_wafer_summaries(df)
+    return build_wafer_summaries(df)
+
+
+def _aggregate_to_points(rows: list, limits: dict) -> list:
+    """웨이퍼 raw rows → 배치와 동일 산식의 요약 Point 목록 (§5 브리지·정상 SPC 핫패스).
+
+    집계 ①②③은 `_summarize_rows`(공유 헬퍼)로 위임하고, 여기선 요약 행을 Point로 변환하며
+    감시 대상(limits) 그룹만 채택한다. Qual 경로(`_group_values`)와 산식을 공유한다.
+    """
+    if not rows:
+        return []
+    from src.agent_b_spc.qual_snapshot_loader import normalize_group_key
+
+    summaries = _summarize_rows(rows)
 
     # ④ 요약 행 → Point
     pm_count = rows[-1]["pm_count"]              # M2 — 웨이퍼 상수, 요약이 안 실어나름
@@ -189,6 +205,22 @@ def _aggregate_to_points(rows: list, limits: dict) -> list:
             limit_version=lim["limit_version"],
         ))
     return points
+
+
+def _group_values(rows: list) -> list:
+    """Qual 경로: 웨이퍼 rows → [(gk, value)] (B5-2b §3). limits 필터 없음 — 스냅샷 교집합은 판정에서.
+
+    `_aggregate_to_points`와 **동일 산식**(`_summarize_rows`)을 쓰되, 감시 화이트리스트로
+    거르지 않고 전 그룹의 요약값을 그대로 낸다(스냅샷 그룹만 채택하는 필터는 `_judge_qual`).
+    """
+    from src.agent_b_spc.qual_snapshot_loader import normalize_group_key
+
+    out = []
+    for rec in _summarize_rows(rows).to_dict("records"):
+        gk = normalize_group_key(rec["C24"], rec["C6"], rec["C7"],
+                                 rec["sensor_window"], rec["sensor_id"])
+        out.append((gk, float(rec["value"])))
+    return out
 
 
 # ── Step7 S6a: 무이상 게이팅 쿼리 (D2) — 순수 SQL, 표준 SQL이라 sqlite로도 검증 가능 ──────
@@ -219,6 +251,15 @@ _RELOAD_RETRY_MIN_SEC = 30.0    # Step7 D5 — 리로드 재시도 최소 간격
 _PERIODIC_ENABLED_ENV = "SPC_PERIODIC_RECALC_ENABLED"   # Step7 §4 kill switch (기본 on)
 _GATE_STALE_WARN_SEC = 3 * 86400.0   # Step7 D2 — G2/G3 장기 봉쇄 경고 임계(관측 전용·판정 미개입·튜닝 대상)
 _SHADOW_MIN_POINTS = 10   # Step7b D1 — shadow 채점 최소 표본(미만=None/미채점, 경계선상·실측 후 params 이관 검토)
+
+# B5-2b — 활성 스냅샷 id(loader는 stats만 반환·id 미노출) + Qual A 지표 read(결정5, best-effort)
+_ACTIVE_SNAP_ID = text(
+    "SELECT snapshot_id FROM qual_snapshots WHERE chamber_id = :ch AND is_active "
+    "ORDER BY created_at DESC LIMIT 1")
+_QUAL_PREDS = text(
+    "SELECT wafer_id, anomaly_score, predicted_c65 FROM wafer_predictions "
+    "WHERE wafer_id = ANY(:wids)")
+_QUAL_THRESHOLDS = text("SELECT thresholds FROM quals WHERE qual_id = :qid")
 
 
 class SpcConsumer:
@@ -300,6 +341,14 @@ class SpcConsumer:
         self._recalc_cfg = None                      # main 주입 — RecalcConfig(재산정 산식)
         self._gate_blocked_since: dict[str, float] = {}  # Step7 D2 — G2/G3 최초 봉쇄 시각(장기 방치 경고)
         self._gate_warned: set = set()               # Step7 D2 — 챔버당 WARNING 1회 throttle
+        # B5-2b — Qual 판정·적재 라이브 배선. 인메모리 수집 버퍼(chamber→{pm_count,date,wafer_ids,values})·
+        #   config(신규 키 0 — 기존 qual 절 소비, 헌법 6-1). `_qual_cfg`(QualConfig)는 lazy 1회 로드.
+        _qual = _section(_params, "qual", CONFIG_PATH)
+        self._qual_wafer_count = int(_key(_qual, "wafer_count", "qual", CONFIG_PATH))
+        self._qual_ae_max = float(_key(_qual, "pass_ae_max", "qual", CONFIG_PATH))
+        self._qual_c65_max = float(_key(_qual, "pass_c65_max", "qual", CONFIG_PATH))
+        self._qual_buf: dict[str, dict] = {}
+        self._qual_cfg = None                   # lazy QualConfig.load() (첫 판정 시)
         self.idle_flush_sec = (idle_flush_sec if idle_flush_sec is not None
                                else load_idle_flush_sec())
         self.clock = clock
@@ -507,7 +556,13 @@ class SpcConsumer:
         **엔진 비대칭(H1)**: Nelson `feed` 반환은 위반이라 `spc_flags`로 모으고, TTTM
         `feed` 반환은 텔레메트리(state 축적)라 **버린다** — TTTM 판정은 웨이퍼 처리 후
         `chamber_rollup(ch)`로 별도 산출한다. 계약상 두 산출물이 별개다.
+
+        **B5-2b**: `is_qual` 웨이퍼는 Qual 전용 경로로 분기하고 일반 SPC 경로(nelson/tttm
+        feed·collector·provisional·persist)를 **전부 우회**한다(결정1).
         """
+        if rows[-1].get("is_qual"):              # wafer 단위 필드(발행부가 전 row 동일 세팅)
+            self._handle_qual_wafer(rows)
+            return
         chamber_id = rows[-1]["chamber_id"]
         wafer_id = rows[-1]["wafer_id"]          # D15(B7-1): dedup 가드·하류 공용 (단일 read)
         points = _aggregate_to_points(rows, self.limits)
@@ -576,6 +631,136 @@ class SpcConsumer:
         except Exception:                        # noqa: BLE001 — 캐시 조회 실패 격리
             logger.exception("prediction 조회 실패 — crazy 우회 skip: %s", wafer_id)
             return False
+
+    # ── B5-2b Qual 판정·적재 라이브 배선 ────────────────────────────────
+    def _handle_qual_wafer(self, rows: list) -> None:
+        """Qual 웨이퍼 1건 수집 → 5장(config) 도달 시 판정·적재 (B5-2b §3, 결정1·2).
+
+        인메모리 `_qual_buf[chamber]`에 그룹별 요약값을 누적한다. pm_count가 바뀐 Qual 도착은
+        새 Qual 시작이라 직전 미완 버퍼를 partial 판정(#2 — proposed=None)한 뒤 교체한다.
+        동일 프로세스 재전달(같은 wafer_id)은 dedup. Qual 경로는 nelson/tttm feed·collector·
+        provisional·persist를 **부르지 않는다**(결정1 우회).
+        """
+        last = rows[-1]
+        ch, wid, pm = last["chamber_id"], last["wafer_id"], last.get("pm_count")
+        buf = self._qual_buf.get(ch)
+        if buf is None or buf["pm_count"] != pm:              # 새 Qual 시작(pm_count = Qual 키)
+            if buf is not None and buf["wafer_ids"]:          # 직전 미완 버퍼 → partial 판정(#2)
+                self._judge_qual(ch, buf, partial=True)
+            buf = self._qual_buf[ch] = {
+                "pm_count": pm, "date": self._qual_date(last.get("timestamp")),
+                "wafer_ids": [], "values": {}}
+        if wid in buf["wafer_ids"]:                           # 동일 프로세스 재전달 dedup
+            return
+        for gk, val in _group_values(rows):
+            buf["values"].setdefault(gk, []).append(val)
+        buf["wafer_ids"].append(wid)
+        if len(buf["wafer_ids"]) >= self._qual_wafer_count:   # 5장 완료 → 판정·적재
+            self._judge_qual(ch, self._qual_buf.pop(ch))
+
+    @staticmethod
+    def _qual_date(ts) -> str:
+        """첫 Qual wafer timestamp → YYYYMMDD (UTC, qual_id SEQ 채번용, §5). 파싱 실패 시 now(UTC)."""
+        try:
+            dt = datetime.fromisoformat(_normalize_ts(ts))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.astimezone(timezone.utc).strftime("%Y%m%d")
+        except (ValueError, TypeError):
+            return datetime.now(timezone.utc).strftime("%Y%m%d")
+
+    def _get_qual_cfg(self) -> QualConfig:
+        """QualConfig lazy 1회 로드 (§4 ④)."""
+        if self._qual_cfg is None:
+            self._qual_cfg = QualConfig.load()
+        return self._qual_cfg
+
+    def _judge_qual(self, ch: str, buf: dict, partial: bool = False) -> None:
+        """수집 버퍼 → σ-갭·Nelson(evaluate_qual) + A 지표(AE·C65) 취합 → `quals` 적재 (§3·§5).
+
+        스냅샷 read + A read + INSERT를 한 트랜잭션(`engine.begin()`)으로 처리한다. 빈 스냅샷은
+        evaluate_qual이 UNKNOWN을 내며(거짓 PASS 금지 내장) NULL 매핑 적재 + WARNING(graceful,
+        6-2). partial(5장 미만)은 proposed_verdict=None·rebase_centers 미저장(#2). 예외는 전파해
+        `_flush`가 오프셋 미커밋(재시작 재수집·ON CONFLICT 중복 차단, 결정7).
+        """
+        qid = f"QUAL-{buf['date']}-{ch}-{buf['pm_count']}"    # full chamber_id·pm_count=SEQ(결정7)
+        cfg = self._get_qual_cfg()
+        vals = buf["values"]
+        with self.engine.begin() as conn:
+            snapshot = load_active_snapshot(conn, ch)
+            snap_id = conn.execute(_ACTIVE_SNAP_ID, {"ch": ch}).scalar()
+            qi = {gk: vals[gk] for gk in snapshot if gk in vals}   # 스냅샷 그룹 교집합
+            ind = evaluate_qual(qi, snapshot, cfg, chamber_id=ch, qual_id=qid, snapshot_id=snap_id)
+            preds = conn.execute(_QUAL_PREDS, {"wids": buf["wafer_ids"]}).mappings().all()
+            ae_mean, c65_ok = _combine_a_indicators(preds, self._qual_c65_max)
+            proposed = None if partial else _propose_verdict(ind, ae_mean, self._qual_ae_max)
+            sg, nel = ind.sigma_gap, ind.nelson
+            # R5 center-only 리베이스용 per-group center(full 5장만·결정9) — 조용 confirm 때 사용
+            rebase_centers = {} if partial else {
+                gk_str(*gk): _aggregate(vals[gk], snapshot[gk]["method"])
+                for gk in snapshot if gk in vals}
+            thresholds = {
+                "pass_ae_max": self._qual_ae_max, "pass_sigma_gap_max": cfg.threshold,
+                "pass_nelson_violations_max": cfg.nelson_max, "pass_c65_max": self._qual_c65_max,
+                "wafer_count": self._qual_wafer_count, "sigma_gap_unit": "sigma",
+                "snapshot_id": snap_id, "top_gap_sensor": sg.get("top_gap_sensor"),
+                "sigma_gap_verdict": sg.get("verdict"), "nelson_verdict": nel.get("verdict"),
+                "partial": partial, "rebase_centers": rebase_centers,
+            }
+            insert_qual(conn, {
+                "qual_id": qid, "chamber_id": ch, "wafer_ids": buf["wafer_ids"],
+                "ae_anomaly_mean": ae_mean,
+                "tttm_gap_pct": sg.get("max_gap_sigma"),          # σ 단위(legacy 컬럼명·§5 #5a)
+                "nelson_violations": (None if nel.get("verdict") == QUAL_UNKNOWN
+                                      else nel.get("violation_count")),
+                "c65_within_normal": c65_ok, "thresholds": thresholds,
+                "proposed_verdict": proposed,
+            })
+        if not snapshot:
+            logger.warning("Qual 판정: 활성 스냅샷 부재 — UNKNOWN/NULL 적재: %s (%s)", ch, qid)
+        logger.info("Qual 판정 적재: %s partial=%s proposed=%s σ-gap=%s(%s) nelson=%s",
+                    qid, partial, proposed, sg.get("verdict"), sg.get("max_gap_sigma"),
+                    nel.get("verdict"))
+
+    def _confirm_qual(self, row: dict, chamber: str, verdict: str) -> None:
+        """확정 이벤트(QualVerdictConfirmed) → quals 확정 UPDATE(#4) + 조용 시 center 리베이스(결정9).
+
+        gateway `/qual/verdict`는 이벤트 emit만 하고 quals를 안 닫으므로 B가 닫는다(§11 #4).
+        engine·qual_id 부재면 skip. 예외는 삼킨다(6-2 — agent 경로는 항상 커밋). 리베이스는
+        조용(quiet) + 저장된 rebase_centers(full 5장) 존재 시에만.
+        """
+        if self.engine is None:
+            return
+        qual_id = row.get("qual_id")
+        if qual_id is None:
+            logger.warning("QualVerdictConfirmed qual_id 부재 — quals 확정 skip: %r", row)
+            return
+        try:                                                  # ① 확정 UPDATE — 감사 정본(#4)
+            with self.engine.begin() as conn:
+                update_qual_confirmed(conn, qual_id, verdict,
+                                      row.get("approved_by"), row.get("confirmed_at"))
+        except Exception:                                     # noqa: BLE001 — 루프 보호(6-2)
+            logger.exception("Qual 확정 UPDATE 실패 — skip: %s", qual_id)
+            return
+        if verdict != "quiet":                                # 결정9 — 조용 확정만 center 리베이스
+            return
+        if f"-{chamber}-" not in qual_id:                     # 하드닝 — 이벤트 chamber ≠ qual_id 챔버면 리베이스 skip
+            logger.warning("Qual 리베이스 skip — chamber/qual_id 불일치: ch=%s qid=%s", chamber, qual_id)
+            return                                            #   (확정 UPDATE는 qual_id 기준이라 이미 안전 처리됨)
+        try:                                                  # ② center 리베이스 — 파생 참조(별도 txn)
+            with self.engine.begin() as conn:                 #   실패해도 ①(확정) 무영향
+                centers = self._read_rebase_centers(conn, qual_id)
+                if centers:
+                    rebase_snapshot_center(conn, chamber, centers)
+        except Exception:                                     # noqa: BLE001 — 파생이라 삼킴(6-2)
+            logger.exception("Qual 조용 리베이스 실패 — 확정은 완료됨: %s", qual_id)
+
+    def _read_rebase_centers(self, conn, qual_id: str) -> dict:
+        """judge 때 thresholds.rebase_centers에 저장한 per-group center를 읽는다(결정9)."""
+        row = conn.execute(_QUAL_THRESHOLDS, {"qid": qual_id}).mappings().first()
+        if row is None or not row["thresholds"]:
+            return {}
+        return row["thresholds"].get("rebase_centers") or {}
 
     # ── B6-3-c 가한계 라이브 배선 ──────────────────────────────────────
     def _settled_cutoff(self, chamber: str) -> int:
@@ -849,7 +1034,8 @@ class SpcConsumer:
             if chamber is None or verdict not in ("loud", "quiet"):   # 계약 enum 정제
                 logger.warning("QualVerdictConfirmed 스키마 오류 — skip: %r", row)
                 return
-            self.provisional.on_qual_verdict(chamber, verdict)
+            self._confirm_qual(row, chamber, verdict)         # B5-2b #4·결정9 — quals 확정(감사 정본)+리베이스 먼저
+            self.provisional.on_qual_verdict(chamber, verdict)  # 인메모리 가한계 전환 — 예외 나도 감사 정본은 이미 남음
         elif event_type == "ChamberRequalified":
             if chamber is None:
                 logger.warning("ChamberRequalified chamber_id 부재 — skip")
