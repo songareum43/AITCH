@@ -368,7 +368,6 @@ class SpcConsumer:
         # B7-1 §3-1 ③ (D16) — flush 예외 웨이퍼의 first offset 보관. 버퍼는 리셋되나 커밋 상한은
         #   이 offset을 넘지 못하게 홀드 → 재시작 시 Kafka 재전달로 회수(유실 방지). {chamber: (t,p,off)}
         self._pending_failed: dict[str, tuple] = {}
-        self._flush_fail_count = 0               # §5 GREEN 게이트 loss=0 지표(정상 런 0이어야)
         self._commit_stall_warned: set = set()   # 장기 정체 WARNING throttle(챔버당 1회)
         self._last_committed_off = -1            # fdc.raw 커밋 단조 가드(되감기=재소비 방지)
         # B7-1 §6-2-9 (D14) durable dedup — 챔버별 마지막 처리(flush) offset을 commit metadata로
@@ -380,7 +379,7 @@ class SpcConsumer:
                       # B7-1 §5 dedup 효과 3종 — "동작함"과 "안 남"을 구분(24h GREEN 게이트 지표).
                       "durable_dedup_skips": 0,    # D14 — 크래시 재시작 시 high-water≤ 재전달 skip 히트(dedup이 일한 증거)
                       "redelivery_dup_wafers": 0,  # D15 — 동일프로세스 재전달(중복 wafer) 감지 수(redelivery_events)
-                      "flush_fail": 0}             # D16 — flush 예외 누적(GREEN 0 조건 · _flush_fail_count 미러)
+                      "flush_fail": 0}             # D16 — flush 예외 누적(§5 GREEN 0 조건 · loss=0 지표 단일 소스)
 
     # ── 수명주기 ────────────────────────────────────────────────────
     def request_stop(self, *_args) -> None:
@@ -575,8 +574,7 @@ class SpcConsumer:
             logger.exception("flush 실패 — chamber=%s wafer=%s", ch, buf["wafer_id"])
             if first_msg is not None:            # D16 — 실패 offset 보관(버퍼는 리셋되나 상한 홀드)
                 self._pending_failed[ch] = first_msg
-            self._flush_fail_count += 1
-            self.stats["flush_fail"] += 1        # §5 GREEN 게이트 0 조건
+            self.stats["flush_fail"] += 1        # §5 GREEN 게이트 0 조건(loss=0 지표 단일 소스)
         finally:
             self.buffers[ch] = self._new_buffer()   # P3 — 다음 웨이퍼 오염 방지
         if ok and flushed_msg is not None:
@@ -609,7 +607,7 @@ class SpcConsumer:
                 if fm[2] == min_hold and fch not in self._commit_stall_warned:
                     logger.warning("커밋 정체 — chamber=%s 실패 offset %d 이 상한 홀드 중"
                                    "(재시작 회수 대기·자동해소 없음, flush 실패 누적 %d). 정상 런엔 없어야 함",
-                                   fch, fm[2], self._flush_fail_count)
+                                   fch, fm[2], self.stats["flush_fail"])
                     self._commit_stall_warned.add(fch)
         if commit_off <= self._last_committed_off:   # 단조 가드 — 되감기(재소비) 방지
             return

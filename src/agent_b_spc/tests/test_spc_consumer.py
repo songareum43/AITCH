@@ -322,7 +322,7 @@ def test_flush_exception_holds_offset_via_pending_failed(monkeypatch):
     monkeypatch.setattr(c, "_process_wafer", boom)
     c._handle_raw(_row(chamber_id="CH2", wafer_id="B1"), FakeMsg(_row(), offset=3))
     c._flush("CH2")
-    assert "CH2" in c._pending_failed and c._flush_fail_count == 1
+    assert "CH2" in c._pending_failed and c.stats["flush_fail"] == 1
     assert fake.commits == []                          # 실패분은 커밋 안 함
     c._handle_raw(_row(chamber_id="CH1", wafer_id="A1"), FakeMsg(_row(), offset=5))
     c._flush("CH1")
