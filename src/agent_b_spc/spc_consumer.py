@@ -379,7 +379,10 @@ class SpcConsumer:
                       # B7-1 §5 dedup 효과 3종 — "동작함"과 "안 남"을 구분(24h GREEN 게이트 지표).
                       "durable_dedup_skips": 0,    # D14 — 크래시 재시작 시 high-water≤ 재전달 skip 히트(dedup이 일한 증거)
                       "redelivery_dup_wafers": 0,  # D15 — 동일프로세스 재전달(중복 wafer) 감지 수(redelivery_events)
-                      "flush_fail": 0}             # D16 — flush 예외 누적(§5 GREEN 0 조건 · loss=0 지표 단일 소스)
+                      "flush_fail": 0,             # D16 — flush 예외 누적(§5 GREEN 0 조건 · loss=0 지표 단일 소스)
+                      # D14 — 복원(committed 조회·파싱) 실패 누적. 실패해도 at-least-once로 진행하므로
+                      #   로그만으로는 "크래시 dup 방어가 조용히 꺼진" 상태를 놓친다(§5 GREEN 0 조건).
+                      "dedup_restore_fail": 0}
 
     # ── 수명주기 ────────────────────────────────────────────────────
     def request_stop(self, *_args) -> None:
@@ -635,6 +638,7 @@ class SpcConsumer:
                 if getattr(tp, "metadata", None):
                     self._restored_highwater = {k: int(v) for k, v in json.loads(tp.metadata).items()}
         except Exception:                        # noqa: BLE001 — 복원 실패는 치명 아님(at-least-once)
+            self.stats["dedup_restore_fail"] += 1   # §5 계측 — 방어가 조용히 꺼진 상태 감지(GREEN 0 조건)
             logger.exception("D14 dedup 복원 실패 — 크래시 dup 방어 없이 진행")
         if self._restored_highwater:
             # 복원분을 커밋 metadata 원본(`_last_processed`)에도 시딩한다. 안 하면 재시작 후 **먼저

@@ -415,6 +415,22 @@ def test_restore_dedup_skips_reprocessed_on_restart():
     assert c.stats["durable_dedup_skips"] == 1                   # 신규분은 skip 아님
 
 
+def test_restore_failure_counted_and_run_continues():
+    """D14 계측 — 복원 실패는 진행을 막지 않되 `dedup_restore_fail`로 계측한다(§5 GREEN 0 조건).
+
+    실패해도 at-least-once로 진행하므로 로그만으로는 "크래시 dup 방어가 조용히 꺼진" 상태를 놓친다.
+    """
+    c, _ = _rec()
+
+    def boom(*_a, **_kw):
+        raise RuntimeError("broker timeout")
+
+    c.consumer.committed = boom
+    c._restore_dedup_state()                       # 예외를 삼키고 진행(치명 아님)
+    assert c.stats["dedup_restore_fail"] == 1
+    assert c._restored_highwater == {}             # 방어 없이 진행(복원분 없음)
+
+
 def test_restore_seeds_last_processed_so_metadata_survives_partial_flush():
     """D14 회귀 — 재시작 후 **한 챔버만** flush해도 커밋 metadata가 나머지 챔버 high-water를 승계한다.
 
