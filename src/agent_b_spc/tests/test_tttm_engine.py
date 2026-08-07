@@ -81,6 +81,20 @@ def test_excluded_chamber_skipped():
     assert gk not in eng._state                  # 상태 미생성 (median 오염 방지)
 
 
+def test_ts_reversal_drops_counted():
+    """역전 드롭을 `stats`로 계측한다 (헌법 7장 — 로그 단일 신호는 인코딩·grep에 좌우됨).
+
+    Nelson과 동일 계약(`stats["ts_reversal_drops"]`). 드롭 자체도 함께 확인한다.
+    """
+    gk = _gk("SIM_CH_1")
+    eng = _engine({gk: _lim()}, {gk})
+    assert eng.stats["ts_reversal_drops"] == 0
+    eng.feed(_pt(gk, 1.0, ts="2026-07-15T10:00:00.000Z"))
+    assert eng.stats["ts_reversal_drops"] == 0                       # 정상 진행분은 안 센다
+    assert eng.feed(_pt(gk, 2.0, ts="2026-07-15T09:00:00.000Z")) == []   # 역전 → 드롭
+    assert eng.stats["ts_reversal_drops"] == 1
+
+
 def test_nan_value_skipped_no_crash():
     gk = _gk("SIM_CH_1")
     eng = _engine({gk: _lim()}, {gk})

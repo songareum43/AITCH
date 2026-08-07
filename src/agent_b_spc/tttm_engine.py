@@ -116,6 +116,9 @@ class TTTMEngine:
         self._fleet_median: dict[tuple, float] = {}     # fleet_key → median (Task 2)
         self._suspect_sensors: set[tuple] = set()        # 역방향 발동 fleet_key (Task 3)
         self._skip_logged: set = set()                   # 감시 대상 아닌 그룹 skip 로그 (그룹당 1회)
+        # 관측 계측 — Nelson과 동일 계약. 드롭은 판정에서 빠지는 데이터라 "조용한 정지"로 보이고,
+        #   로그 하나가 유일한 신호면 grep·인코딩에 관측이 좌우된다(헌법 7장 실측: 원인 규명 40분).
+        self.stats: dict[str, int] = {"ts_reversal_drops": 0}
         self._warn_missing_limits(self.whitelist)
 
     def _warn_missing_limits(self, groups: set) -> None:
@@ -210,7 +213,10 @@ class TTTMEngine:
             return []
         st = self._state.setdefault(gk, GroupState(self.window))
         if st.last_dt is not None and dt < st.last_dt:
-            logger.warning("timestamp 역전 — 드롭: wafer=%s", point.wafer_id)
+            self.stats["ts_reversal_drops"] += 1
+            # ASCII 토큰(`ts_reversal`) 의도적 — 한글만이면 인코딩 깨진 파이프에서 grep 이
+            #   조용히 0건을 낸다(헌법 7장). 원인 단정 금지(producer 중복·재전달 등 다갈래).
+            logger.warning("ts_reversal drop — timestamp 역전 드롭: wafer=%s", point.wafer_id)
             return []
         # 3-C 레짐 flush (#2 None-가드 = 첫 wafer 크래시 방지). pm_count 증가는 항상 flush(새 PM=새 레짐).
         #   limit_version 변경은 **리셋 지점(is_reset_point)일 때만** flush — 정기 리캘리(periodic auto)는

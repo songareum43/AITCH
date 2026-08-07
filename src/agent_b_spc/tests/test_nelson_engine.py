@@ -54,6 +54,21 @@ def test_out_of_order_timestamp_dropped():
     assert eng.feed(_pt(3.5, ts="2026-07-13T09:00:00.000Z")) == []
 
 
+def test_ts_reversal_drops_counted():
+    """역전 드롭을 `stats`로 계측한다 — 로그만으로는 관측이 인코딩·grep에 좌우된다(헌법 7장).
+
+    실측 사례: producer 2개 → 파티션 도착 순서 역전 → 전량 드롭인데, 신호가 한글 WARNING
+    하나뿐이라 grep 실패 시 "조용히 멈춘 것"으로 보였다(원인 규명 40분). 숫자로 노출한다.
+    """
+    eng = NelsonEngine(limits=LIMITS, whitelist=WL)
+    assert eng.stats["ts_reversal_drops"] == 0
+    eng.feed(_pt(0.0, ts="2026-07-13T10:00:00.000Z"))
+    assert eng.stats["ts_reversal_drops"] == 0              # 정상 진행분은 안 센다
+    eng.feed(_pt(3.5, ts="2026-07-13T09:00:00.000Z"))       # 역전 → 드롭
+    eng.feed(_pt(3.5, ts="2026-07-13T08:00:00.000Z"))       # 역전 → 드롭
+    assert eng.stats["ts_reversal_drops"] == 2
+
+
 def test_malformed_timestamp_skipped():
     eng = NelsonEngine(limits=LIMITS, whitelist=WL)
     assert eng.feed(_pt(3.5, ts="not-a-timestamp")) == []   # 크래시 없이 스킵
