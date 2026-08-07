@@ -53,6 +53,7 @@ SELECT 하는 서비스가 전부 죽는다 — 팀 전체 로컬에서 동시�
 | `0006_tttm_suspect_sensors.sql` | `tttm_comparisons.suspect_sensors` JSONB (경로① reference_suspect decouple — 실제 공통이동 센서 목록) | B · 2026-08-05 (#113) |
 | `0008_chamber_inhibits.sql` | `chamber_inhibits` 신규 — RTD 자동 정지 이력 (헌법 1-1 예외 4 · S1 배지·uptime 단일 소스 · 부분 유니크 = 챔버당 열린 inhibit 1건) | PM · 2026-08-06 |
 | `0009_chamber_inhibits_scope.sql` | `chamber_inhibits.scope`·`equipment_id` — 정지 스코프 2단화(챔버/장비. 멘토 8/6 "장비 단위로도 정지한다"). 장비 정지도 행은 챔버별 + `scope='equipment'` 로 묶어 신호·해제 로직 무변경 재사용 | PM · 2026-08-06 |
+| `0010_quals_confirmed_verdict.sql` | `quals.confirmed_verdict`·`confirmed_at` — **P6-1(7/28) 소급분**. 컬럼·쓰기(`qual_recorder`)·테스트는 그때 전부 들어갔는데 **3-2 규약(7/31)보다 사흘 앞선 작업이라 마이그레이션만 빠졌다** — C 가 발굴한 `0007`(incident_type)과 **같은 날·같은 계열 구멍**. 구 볼륨 DB 는 Qual 확정 UPDATE 가 실패한다(테스트는 skip 가드로 피하지만 **라이브는 못 피한다**). 소비처 = 재시작 복구(계약 §8-B 갭)·CT⓪ 부트스트랩 경계 조회 | PM · 2026-08-07 |
 
 > **번호 재조정 이력 (2026-08-06)**: chamber_inhibits 계열은 0004 → 0006 → **0008/0009** 로 두 번
 > 밀렸다. 워크트리 6개가 병행 개발되며 같은 번호를 각자 집은 결과다(0004는 guard 브랜치의
