@@ -79,6 +79,65 @@ class ChamberReplicator:
             g2 = stats.groupby(["C7", "C42"], sort=False)[list(self._std)].std()
             self._std_sw = {(int(st), int(w), c): float(v) for (st, w), row in g2.iterrows()
                             for c, v in row.items() if pd.notna(v) and v > 0}
+
+        # ── 가짜 지터 가드 (2026-08-05, 전 컬럼 감사) ──────────────────────────
+        #   그룹 std(_std_rsw)는 wafer "간" 격차만으로도 > 0 이 된다. 그런데 그 자로 행
+        #   노이즈를 얹으면, 원본에서 wafer "내"가 상수인 채널(이산 상태값 C49 {0,-12,-23,-35},
+        #   스텝 상수 C12, C1·C57 settle 등)에 존재하지 않는 요동이 창조된다. AE의
+        #   switch/std류 피처는 학습셋에서 이 요동이 0(std≈0)이라 z 가 발산한다 — 노이즈
+        #   0.001 에서도 20/20 포화 (closure_report M2 · 감사 docs/원본데이터_컬럼감사_v1.md:
+        #   병리 그룹 24컬럼 96개 / step4 settle 상수 = C49·C12·C4·C5·C1).
+        #   규칙: 그룹 내 wafer 셀 std 의 **중앙값이 정확히 0**(= 과반 wafer 가 셀 내 상수)이면
+        #   그 그룹의 노이즈 키를 제거한다. 표본 부족(NaN)은 제거하지 않는다(보수).
+        #   전역 상수(std=0)가 키 부재로 자동 제외되는 원리를 "셀 내 상수"까지 확장한 것 —
+        #   목록 하드코딩이 아니라 매 기동 데이터에서 도출한다. 오프셋(챔버 정체성)은 불변.
+        if {"C6", "C7", "C42", "C64"} <= set(stats.columns):
+            _cs = stats.groupby(["C6", "C7", "C42", "C64"], sort=False)[list(self._std)].std()
+            _dropped = 0
+            _wm = _cs.groupby(level=[0, 1, 2]).median()
+            for (r, st, w), row in _wm.iterrows():
+                for c, v in row.items():
+                    k = (str(r), int(st), int(w), c)
+                    if k in self._std_rsw and pd.notna(v) and v == 0:
+                        del self._std_rsw[k]; _dropped += 1
+            _wm2 = _cs.groupby(level=[1, 2]).median()
+            for (st, w), row in _wm2.iterrows():
+                for c, v in row.items():
+                    k = (int(st), int(w), c)
+                    if k in self._std_sw and pd.notna(v) and v == 0:
+                        del self._std_sw[k]; _dropped += 1
+            log.info(f"가짜 지터 가드: 셀 내 상수 그룹의 노이즈 키 {_dropped}개 제거")
+        # ── 이산 채널 재양자화 (2026-08-06, B dead-band 진단 후속 — "C는 PM 몫") ──
+        #   실제 장비의 이산 판독은 양자화가 노이즈 floor 다 — 연속 가우시안을 더해
+        #   격자 밖 값(예: C57 11.03, 격자 0.5)을 만드는 것은 비현실적이며, 분해능보다
+        #   좁은 요동이 B 관리선 오탐의 한 뿌리였다(B clean run: C57-s4 31.8%·C31-s5 15.8%).
+        #   가짜 지터 가드(위)는 "셀 내 상수" 채널만 막아 이산-요동 채널(C57)이 남았다.
+        #   규칙: 채널 유니크 값들의 최소 간격 res 를 구하고, **모든 인접 간격이 res 의
+        #   정수배**(±1%)면 격자 채널로 판정 → perturb 에서 델타(오프셋+노이즈)를 res 로
+        #   반올림한다. 원본 값이 이미 격자 위라 위상은 자동 보존된다. 연속 채널은 배수
+        #   검정에 실패해 자연 제외, C49 류 불균일 상태코드(간격 12·11·12)도 제외되어
+        #   상태값을 건드리지 않는다. 목록 하드코딩 없음 — 매 기동 데이터에서 도출 (6-4).
+        self._resolution: dict[str, float] = {}
+        _res_src = stats if stats_df is not None else df
+        for _c in self._std:
+            if _c not in _res_src.columns:
+                continue
+            _u = pd.unique(_res_src[_c].dropna().round(9))
+            if len(_u) < 2 or len(_u) > 5000:            # 유니크 과다 = 사실상 연속 → 생략
+                continue
+            _u.sort()
+            _d = pd.Series(_u).diff().dropna()
+            _d = _d[_d > 1e-9]
+            if _d.empty:
+                continue
+            _res = float(_d.min())
+            _ratio = _d / _res
+            if float((_ratio - _ratio.round()).abs().max()) < 0.01:
+                self._resolution[_c] = _res
+        if self._resolution:
+            log.info(f"이산 채널 재양자화: 격자 채널 {len(self._resolution)}개 도출 "
+                     f"(예: {sorted(self._resolution.items())[:3]})")
+
         # ── 주입 σ 자 (2026-07-31 재교정) ─────────────────────────────────────
         # B 의 관리선 σ = **replay 구간(seg1)의 wafer 평균 std** 임이 실측으로 확인됐다:
         #   C11 seg1 wafer-mean 35.96 vs B 35.619 (1.01배) · C17 2.359 vs 2.054 (1.15배)
@@ -122,12 +181,18 @@ class ChamberReplicator:
         s = self._std.get(col)
         if s is None or pd.isna(value):
             return value
-        out = value + self.offsets[chamber_id][col]
+        delta = self.offsets[chamber_id][col]
         ns = (self._std_rsw.get((recipe, step, c42, col))
               or self._std_sw.get((step, c42, col)))
         if ns:
-            out += float(self.rng.normal(0.0, self.noise_sigma * ns))
-        return out
+            delta += float(self.rng.normal(0.0, self.noise_sigma * ns))
+        # 이산 채널: 델타를 분해능 격자로 반올림 (2026-08-06 재양자화 — 위 도출 참조).
+        # 원본 value 가 격자 위이므로 델타만 스냅하면 결과도 격자 위다. 분해능 미만의
+        # 오프셋·노이즈는 0 으로 사라진다 — 판독계가 그보다 잘게 못 보는 게 실물이다.
+        res = self._resolution.get(col)
+        if res:
+            delta = round(delta / res) * res
+        return value + delta
 
     def local_std(self, col: str, recipe=None, step=None, c42=None):
         """주입 σ 해석용 std — **B 관리선과 같은 자** (replay 구간 wafer 평균 std).
