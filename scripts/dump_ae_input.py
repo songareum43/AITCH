@@ -45,6 +45,11 @@ def main() -> None:
     ap.add_argument("--scenario", action="append", default=[],
                     help="주입 시나리오 yaml (반복 가능). 주면 sim 세트에 **주입까지** 반영한다 "
                          "— 새 주입 σ 자에서 AE 가 얼마나 반응하는지 보려면 필요 (2026-07-31)")
+    ap.add_argument("--full-replay", action="store_true",
+                    help="seg1 필터 무시 — 68일 전체(M-m-m-M 사이클 완전체) 리플레이. "
+                         "CT² train/valid/test 분할용 (A 요청 2026-08-05: '최소 한 사이클'). "
+                         "⚠️ seg0(리셋 전 레짐) 포함 — 소급 필터 통과 여부는 A 판단. "
+                         "오프셋 자(stats_df=전체)는 원래부터 전체 기준이라 라이브 세계와 동일.")
     a = ap.parse_args()
 
     params = load_params()
@@ -55,7 +60,10 @@ def main() -> None:
     df_full = pd.read_csv(a.csv)
     try:                                   # 시뮬과 동일한 seg1 필터 (replay_post_reset_only)
         from simulator.message_builder import filter_post_reset
-        df = filter_post_reset(df_full) if sim.get("replay_post_reset_only") else df_full
+        df = (filter_post_reset(df_full)
+              if (sim.get("replay_post_reset_only") and not a.full_replay) else df_full)
+        if a.full_replay:
+            print("       ⚠️ full-replay: seg1 필터 해제 — 68일 전체 (seg0 레짐 포함)")
     except ImportError:
         df = df_full
 
@@ -131,8 +139,9 @@ def main() -> None:
     sim_df.to_csv(OUT_DIR / f"ae_input_sim{sfx}.csv", index=False)
     ctl_df.to_csv(OUT_DIR / f"ae_input_control{sfx}.csv", index=False)
     print(f"[3/4] 저장: {OUT_DIR}")
-    print(f"       ae_input_sim.csv     {len(sim_df):,}행 / wafer {sim_df['C64'].nunique()}장")
-    print(f"       ae_input_control.csv {len(ctl_df):,}행 / wafer {ctl_df['C64'].nunique()}장")
+    # 파일명 표시에 접미 반영 (2026-08-05 — 접미를 줘도 무접미로 표시돼 "적용 안 됨"으로 오인)
+    print(f"       ae_input_sim{sfx}.csv     {len(sim_df):,}행 / wafer {sim_df['C64'].nunique()}장")
+    print(f"       ae_input_control{sfx}.csv {len(ctl_df):,}행 / wafer {ctl_df['C64'].nunique()}장")
 
     # 오프셋 크기 요약 — 어느 센서가 얼마나 밀렸는지 (진단 힌트)
     diff = []
