@@ -388,6 +388,28 @@ def test_restore_dedup_skips_reprocessed_on_restart():
     assert c.stats["durable_dedup_skips"] == 1                   # 신규분은 skip 아님
 
 
+def test_restore_seeds_last_processed_so_metadata_survives_partial_flush():
+    """D14 회귀 — 재시작 후 **한 챔버만** flush해도 커밋 metadata가 나머지 챔버 high-water를 승계한다.
+
+    복원분을 `_last_processed`에 시딩하지 않으면 첫 커밋이 metadata를 자기 챔버 것만으로 덮어써,
+    연쇄 크래시(재시작→일부 flush→재크래시) 시 나머지 챔버의 dedup 보호가 사라진다(PR #128 2차 리뷰 Critical).
+    """
+    from types import SimpleNamespace
+    captured = {}
+    c, _ = _rec()
+    c.offset_factory = lambda t, p, o, m=None: captured.update(meta=m) or [(t, p, o + 1)]
+    c.consumer._committed_result = [
+        SimpleNamespace(metadata='{"CH1": 10, "CH2": 20, "CH3": 30, "CH4": 40}')]
+    c._restore_dedup_state()
+    assert c._last_processed == {"CH1": 10, "CH2": 20, "CH3": 30, "CH4": 40}   # 복원분 시딩
+
+    c._handle_raw(_row(chamber_id="CH1", wafer_id="A1"), FakeMsg(_row(), offset=50))  # CH1만 신규 flush
+    c._flush("CH1")
+    meta = json.loads(captured["meta"])
+    assert meta["CH1"] == 50                                   # 새 값으로 갱신
+    assert meta["CH2"] == 20 and meta["CH3"] == 30 and meta["CH4"] == 40   # 나머지 승계(유실 없음)
+
+
 def test_flush_exception_still_resets_buffer():
     """P3 — 집계 예외에도 finally reset → 다음 웨이퍼에 이전 rows가 안 섞인다."""
     c, fake = _rec()

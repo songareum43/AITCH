@@ -636,6 +636,11 @@ class SpcConsumer:
         except Exception:                        # noqa: BLE001 — 복원 실패는 치명 아님(at-least-once)
             logger.exception("D14 dedup 복원 실패 — 크래시 dup 방어 없이 진행")
         if self._restored_highwater:
+            # 복원분을 커밋 metadata 원본(`_last_processed`)에도 시딩한다. 안 하면 재시작 후 **먼저
+            #   flush한 챔버 하나**의 커밋이 metadata를 자기 것만으로 덮어써 나머지 챔버 high-water가
+            #   소실되고, 연쇄 크래시(재시작→일부 flush→재크래시) 시 그 챔버들의 dedup 보호가
+            #   사라진다(중복 판정 유입 — PR #128 2차 리뷰 Critical). 이후 flush가 챔버별로 덮어씀.
+            self._last_processed.update(self._restored_highwater)
             logger.info("D14 dedup 복원: 챔버 %d개 처리 high-water = %s",
                         len(self._restored_highwater), self._restored_highwater)
 
