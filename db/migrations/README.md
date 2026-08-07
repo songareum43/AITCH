@@ -53,7 +53,18 @@ SELECT 하는 서비스가 전부 죽는다 — 팀 전체 로컬에서 동시�
 | `0006_tttm_suspect_sensors.sql` | `tttm_comparisons.suspect_sensors` JSONB (경로① reference_suspect decouple — 실제 공통이동 센서 목록) | B · 2026-08-05 (#113) |
 | `0008_chamber_inhibits.sql` | `chamber_inhibits` 신규 — RTD 자동 정지 이력 (헌법 1-1 예외 4 · S1 배지·uptime 단일 소스 · 부분 유니크 = 챔버당 열린 inhibit 1건) | PM · 2026-08-06 |
 | `0009_chamber_inhibits_scope.sql` | `chamber_inhibits.scope`·`equipment_id` — 정지 스코프 2단화(챔버/장비. 멘토 8/6 "장비 단위로도 정지한다"). 장비 정지도 행은 챔버별 + `scope='equipment'` 로 묶어 신호·해제 로직 무변경 재사용 | PM · 2026-08-06 |
-| `0010_quals_confirmed_verdict.sql` | `quals.confirmed_verdict`·`confirmed_at` — **P6-1(7/28) 소급분**. 컬럼·쓰기(`qual_recorder`)·테스트는 그때 전부 들어갔는데 **3-2 규약(7/31)보다 사흘 앞선 작업이라 마이그레이션만 빠졌다** — C 가 발굴한 `0007`(incident_type)과 **같은 날·같은 계열 구멍**. 구 볼륨 DB 는 Qual 확정 UPDATE 가 실패한다(테스트는 skip 가드로 피하지만 **라이브는 못 피한다**). 소비처 = 재시작 복구(계약 §8-B 갭)·CT⓪ 부트스트랩 경계 조회 | PM · 2026-08-07 |
+| `0010_quals_confirmed_verdict.sql` | `quals.confirmed_verdict`·`confirmed_at` — **P6-1(7/28) 소급분**. 컬럼·쓰기(`qual_recorder`)·테스트는 그때 전부 들어갔는데 **3-2 규약(7/31)보다 사흘 앞선 작업이라 마이그레이션만 빠졌다**. 구 볼륨 DB 는 Qual 확정 UPDATE 가 실패한다(테스트는 skip 가드로 피하지만 **라이브는 못 피한다**). 소비처 = 재시작 복구(계약 §8-B 갭)·CT⓪ 부트스트랩 경계 조회 | PM · 2026-08-07 |
+| `0011_limit_corrections_modified_cols.sql` | `limit_corrections.center_modified`·`ucl_modified`·`lcl_modified` — B5-1(07-23) 소급. **수정 승인(MODIFIED) 경로 전체**가 이 셋에 걸린다(gateway 쓰기·orchestrator 매핑·B `approval_apply` 읽기). 🔴 셋 중 가장 무겁다 — 읽는 쪽(`_SELECT_PROPOSED`)이 컬럼을 명시 나열하고 try/except 가 없어 **MODIFIED 만이 아니라 평범한 APPROVE 까지 적용이 막힌다** | C · 2026-08-07 |
+
+> **컬럼 표류 3형제 (`0007`·`0010`·`0011`)** — 2026-08-07 C 가 컨테이너화 중 `init.sql` 전수
+> 대조로 발굴한 6건의 나머지 전부다. **셋 다 3-2 규약(7/31) 이전 변경**이라 아무도 규칙을
+> 어기지 않은 채 구멍이 남았다(P6-1 7/28 · B5-1 7/23 · incident_type 7/28).
+> **증상이 공통으로 두 겹 조용하다** — ⓐ 화면·로그는 정상이고 DB 만 안 되며 ⓑ 테스트가
+> 컬럼 존재를 probe 해 skip 하므로 **CI 도 초록불**이다. 발견 조건도 공통이었다: *"컴포넌트
+> 소유자는 안 걸리고(볼륨을 새로 만들어서), 걸리는 사람은 그 컴포넌트를 안 돌린다"* — 인프라를
+> 맡아 **남의 컴포넌트를 띄워본 것**이 발견 경로였다.
+> **재발 방지**: `init.sql` 변경 PR 은 `db/migrations/NNNN_*.sql` 동반 필수(3-2, 이미 규약).
+> 과거분은 이 셋으로 종결됐다 — 전수 대조 근거는 #130·#134 PR 본문.
 
 > **번호 재조정 이력 (2026-08-06)**: chamber_inhibits 계열은 0004 → 0006 → **0008/0009** 로 두 번
 > 밀렸다. 워크트리 6개가 병행 개발되며 같은 번호를 각자 집은 결과다(0004는 guard 브랜치의
@@ -81,6 +92,7 @@ SELECT 하는 서비스가 전부 죽는다 — 팀 전체 로컬에서 동시�
 | `0005` | **미적용** — #100 머지 후 각자 1회 적용. 쓰기 배선이 C 후속이라 선적용 무해(컬럼 NULL 존재만) |
 | `0006` | **머지 직후 각자 1회 적용 필수** (#113 — `tttm_writer` 라이브 적재가 이 컬럼에 쓴다. 미적용 시 UndefinedColumn 으로 tttm 적재 중단) |
 | `0008`·`0009` | PM 로컬 적용됨 (08-06) — RTD 자동 정지 계열 |
+| `0011` | **머지 직후 각자 1회 적용 필수** — 미적용이면 수정 승인(MODIFIED)이 저장되지 않고 원안으로 폴백한다. **예외도 에러 로그도 없다** — 화면은 이미 "조치 나감" 이라 엔지니어는 자기가 고친 값이 걸렸다고 믿는다 |
 
 > ⚠️ **적용 상태는 각자 로컬 DB 기준이다.** 위 표는 PM 로컬에서 확인한 값이고,
 > 팀원 DB 에 자동으로 반영되지 않는다 — `git pull` 후 각자 1회 적용해야 한다.
