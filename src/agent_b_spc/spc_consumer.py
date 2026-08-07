@@ -256,6 +256,7 @@ def _proposed_groups(conn, chamber: str) -> set:
 
 
 _RELOAD_RETRY_MIN_SEC = 30.0    # Step7 D5 — 리로드 재시도 최소 간격(매 wafer 재시도 시 DB 다운→Kafka 리밸런스)
+_DEDUP_RESTORE_TIMEOUT_SEC = 5.0   # D14 — 재시작 시 committed() 메타데이터(high-water) 조회 브로커 타임아웃(초)
 _PERIODIC_ENABLED_ENV = "SPC_PERIODIC_RECALC_ENABLED"   # Step7 §4 kill switch (기본 on)
 _GATE_STALE_WARN_SEC = 3 * 86400.0   # Step7 D2 — G2/G3 장기 봉쇄 경고 임계(관측 전용·판정 미개입·튜닝 대상)
 _SHADOW_MIN_POINTS = 10   # Step7b D1 — shadow 채점 최소 표본(미만=None/미채점, 경계선상·실측 후 params 이관 검토)
@@ -627,7 +628,8 @@ class SpcConsumer:
         """
         try:
             from confluent_kafka import TopicPartition
-            parts = self.consumer.committed([TopicPartition(self.topic_raw, 0)], timeout=5.0)
+            parts = self.consumer.committed([TopicPartition(self.topic_raw, 0)],
+                                            timeout=_DEDUP_RESTORE_TIMEOUT_SEC)
             for tp in parts or []:
                 if getattr(tp, "metadata", None):
                     self._restored_highwater = {k: int(v) for k, v in json.loads(tp.metadata).items()}
