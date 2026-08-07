@@ -12,8 +12,23 @@ const VERDICT_KO: Record<string, string> = {
   equipment_fault: "진짜 장비 이상", process_shift: "공정 조건 이탈",
   baseline_aging: "기준선 노후", escalate: "에스컬레이션",
 };
+/** A-warn 누적 표류 (2026-08-07) — gateway `fetch_pending` 이 동봉한 필드를 읽는다.
+ *
+ *  왜 필요한가: 엔진의 누적 가드(A3)는 reset_ref 기준이라 **승인할 때마다 기준이 갱신**돼
+ *  누적이 리셋된다. 그래서 "매번 상한 안이었는데 총합으로는 크게 밀린" 상태를 아무도 못 본다
+ *  (B 실측: C11 11회 승인 → 3.7σ). 이 배지가 그 총합을 승인 화면에 올린다.
+ *
+ *  **비차단**(헌법 1-1): 승인 버튼을 막지 않고 판단 재료만 준다. 값이 없으면(신규 그룹·σ 퇴화)
+ *  배지도 없다 — 근거 없는 경고는 경고를 무디게 만든다. */
+function cumDrift(row: any): { sigma: number; sensor: string | null; warned: boolean; thr: number | null } | null {
+  const s = row?.cum_from_initial_sigma;
+  if (typeof s !== "number") return null;
+  return { sigma: s, sensor: row?.cum_worst_sensor ?? null,
+           warned: !!row?.is_cum_warned, thr: row?.cum_warn_sigma ?? null };
+}
+
 /** 실 PENDING 행 + Brief 원문(original_value) — 목업 카드 앞에 병합 (P5-2b, 2026-07-24) */
-type LiveInc = Incident & { live?: boolean; ov?: any; row?: any };
+type LiveInc = Incident & { live?: boolean; ov?: any; row?: any; cum?: ReturnType<typeof cumDrift> };
 
 /** 경로③ 죽은 구간(게이트웨이 pool 빌드, ~2026-07-31)의 PENDING 은 original_value 가 {} —
  *  fetch_pending 이 동봉한 agent_reports SUP 행(brief_*)으로 Brief 원문 형태를 재조립한다.
@@ -81,7 +96,7 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
       // score = Context Score 만. priority_score 폴백 금지 — 정렬용 합성값(100 초과)이라
       // 점수 자리에 나오면 "score 2100" 오독이 난다 (2026-07-31 리허설 실측).
       score: Math.round(ov?.context_score ?? ov?.brief?.context_score ?? r.context_score ?? 0),
-      live: true, ov, row: r,
+      live: true, ov, row: r, cum: cumDrift(r),
     } as LiveInc;
   }), [liveRows]);
 
@@ -208,7 +223,8 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
               <span className={"qtick " + (i.sev === "critical" ? "crit" : "warn")} />
               <span className="tt">{i.title}</span>
               <span className="ss num">{i.chamber} · score {i.score}
-                {(i as LiveInc).live ? " · ● LIVE" : ""}{i.regime ? " · REGIME" : ""}</span>
+                {(i as LiveInc).live ? " · ● LIVE" : ""}{i.regime ? " · REGIME" : ""}
+                {(i as LiveInc).cum?.warned ? ` · ⚠ 누적 ${(i as LiveInc).cum!.sigma}σ` : ""}</span>
             </button>
           ))}
           {/* SYSTEM 제안 — 자동 개정 금지, 승인 경유 (원칙 4호). 원장 임계 충족 시 자동 생성 */}
@@ -224,6 +240,18 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
         {/* ② 상황·근거 */}
         <div className="cnode wide">
           <div className="cnh num">02 · 판정 & 근거</div>
+
+          {/* A-warn 누적 표류 (2026-08-07) — Brief 유무와 무관하게 항상 먼저 보인다.
+              엔지니어가 승인 버튼을 누르기 전에 봐야 하는 값이라 판정문 위에 둔다. */}
+          {(inc as LiveInc | undefined)?.cum?.warned && (
+            <div className="ev counter" style={{ borderColor: "var(--alarm)" }}>
+              <i className="num">누적</i>
+              최초 기준선(v1) 대비 <b>{(inc as LiveInc).cum!.sigma}σ</b> 이동
+              {(inc as LiveInc).cum!.sensor ? ` · ${(inc as LiveInc).cum!.sensor}` : ""}
+              {(inc as LiveInc).cum!.thr != null ? ` (경고 임계 ${(inc as LiveInc).cum!.thr}σ)` : ""}
+              {" — 개별 승인은 매번 상한 안이었어도 누적은 이만큼입니다."}
+            </div>
+          )}
           {isProposal ? (
             <>
               <div className="verdict">
