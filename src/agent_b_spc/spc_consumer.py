@@ -90,10 +90,18 @@ def _load_params_dict(path: Path = CONFIG_PATH) -> dict:
         return yaml.safe_load(f) or {}
 
 
-def _default_offset_factory(topic: str, partition: int, offset: int) -> list:
-    """커밋할 오프셋 스펙 — Kafka 규약상 '다음 읽을 위치'라 +1 (lazy import)."""
+def _default_offset_factory(topic: str, partition: int, offset: int, metadata=None) -> list:
+    """커밋할 오프셋 스펙 — Kafka 규약상 '다음 읽을 위치'라 +1 (lazy import).
+
+    B7-1 §6-2-9 D14 — `metadata`(챔버별 **마지막 처리 offset** JSON)를 함께 실어 커밋한다.
+    이건 **커밋 offset(min un-flushed)이 아니라 처리 high-water**(가)라, 크래시 재시작 시
+    커밋 이후 재전달되는 이미-처리분을 `_handle_raw`가 챔버별로 skip한다(나). confluent-kafka
+    ≥2.3의 `TopicPartition.metadata` 사용(§5-3 라이브 왕복 실측 완료).
+    """
     from confluent_kafka import TopicPartition
 
+    if metadata is not None:                     # metadata는 생성자 인자(속성 대입 불가·읽기전용)
+        return [TopicPartition(topic, partition, offset + 1, metadata)]
     return [TopicPartition(topic, partition, offset + 1)]
 
 
@@ -356,6 +364,16 @@ class SpcConsumer:
         self.offset_factory = offset_factory
         self._running = False
         self.buffers: dict[str, dict] = {}      # chamber_id → 진행 중 웨이퍼 버퍼
+        # B7-1 §3-1 ③ (D16) — flush 예외 웨이퍼의 first offset 보관. 버퍼는 리셋되나 커밋 상한은
+        #   이 offset을 넘지 못하게 홀드 → 재시작 시 Kafka 재전달로 회수(유실 방지). {chamber: (t,p,off)}
+        self._pending_failed: dict[str, tuple] = {}
+        self._flush_fail_count = 0               # §5 GREEN 게이트 loss=0 지표(정상 런 0이어야)
+        self._commit_stall_warned: set = set()   # 장기 정체 WARNING throttle(챔버당 1회)
+        self._last_committed_off = -1            # fdc.raw 커밋 단조 가드(되감기=재소비 방지)
+        # B7-1 §6-2-9 (D14) durable dedup — 챔버별 마지막 처리(flush) offset을 commit metadata로
+        #   싣고, 재시작 시 복원해 크래시 재전달(이미 처리분)을 _handle_raw가 챔버별 skip한다.
+        self._last_processed: dict[str, int] = {}     # 커밋에 실을 처리 high-water(챔버별)
+        self._restored_highwater: dict[str, int] = {} # 재시작 복원분(≤이면 크래시 dup → skip)
         self.stats = {"handled": 0, "skipped_deserialize": 0, "skipped_invalid": 0,
                       "flushed": 0, "collector_failed": 0}   # B1 — collector(오케스트레이터) 호출 실패 계측
 
@@ -378,6 +396,7 @@ class SpcConsumer:
         self._running = True
         self.consumer.subscribe(                                            # B4-1 Step3b — 4토픽
             [self.topic_raw, self.topic_correction, self.topic_agent, self.topic_prediction])
+        self._restore_dedup_state()                                         # D14 — 크래시 재시작 dedup 복원
         try:
             while self._running:
                 msg = self.consumer.poll(POLL_TIMEOUT_SEC)
@@ -486,6 +505,9 @@ class SpcConsumer:
         직전 웨이퍼 완성을 알리는 **최소지연 신호**이므로 그때 flush한다.
         """
         ch = row["chamber_id"]
+        hw = self._restored_highwater.get(ch)    # D14 (§6-2-9 나) — 크래시 재시작 dedup
+        if hw is not None and msg.offset() <= hw:  # 이미 처리한 offset의 재전달 → skip(챔버별 키)
+            return
         buf = self.buffers.setdefault(ch, self._new_buffer())
         if buf["wafer_id"] is not None and row["wafer_id"] != buf["wafer_id"]:
             self._flush(ch)
@@ -493,13 +515,18 @@ class SpcConsumer:
         buf["wafer_id"] = row["wafer_id"]
         buf["rows"].append(row)
         buf["last_row_time"] = self.clock()
-        buf["last_msg"] = (msg.topic(), msg.partition(), msg.offset())
+        m = (msg.topic(), msg.partition(), msg.offset())
+        if buf["first_msg"] is None:             # B7-1 §3-1 — 웨이퍼 첫 row offset(min un-flushed 계산용)
+            buf["first_msg"] = m
+        buf["last_msg"] = m
         self.stats["handled"] += 1
 
     # ── 버퍼 · 완성 트리거 ──────────────────────────────────────────
     @staticmethod
     def _new_buffer() -> dict:
-        return {"wafer_id": None, "rows": [], "last_row_time": None, "last_msg": None}
+        # B7-1 §3-1: first_msg = 웨이퍼 첫 row offset (미flush 상한 계산). last_msg = 마지막(진척).
+        return {"wafer_id": None, "rows": [], "last_row_time": None,
+                "first_msg": None, "last_msg": None}
 
     def _sweep_idle(self) -> None:
         """tail — 마지막 웨이퍼는 경계 신호가 안 오므로 무입력 시간으로 완성 판정."""
@@ -516,39 +543,93 @@ class SpcConsumer:
             self._flush(ch)
 
     def _flush(self, ch: str) -> None:
-        """웨이퍼 하나 완성 처리 — 집계·팬아웃 후 커밋. 예외에도 버퍼는 반드시 비운다."""
+        """웨이퍼 하나 완성 처리 — 집계·팬아웃 후 정밀 커밋. 예외에도 버퍼는 반드시 비운다.
+
+        B7-1 §3-1: 커밋은 버퍼 리셋 **後**에 한다(min un-flushed 계산이 깨끗한 버퍼를 보게).
+        실패 웨이퍼는 `_pending_failed`에 first offset 보관(D16 — 상한 홀드로 재시작 회수).
+        qual 웨이퍼는 진행 세션 최초 offset을 홀드해 워터마크가 세션을 앞지르지 못하게 한다(§3-1-3).
+        """
         buf = self.buffers.get(ch)
         if not buf or not buf["rows"]:
             return
+        flushed_msg, first_msg = buf["last_msg"], buf["first_msg"]
+        is_qual = buf["rows"][-1].get("is_qual")
+        ok = False
         try:
             self._process_wafer(buf["rows"])
-            self._commit(buf)                    # M1 — 처리 성공분까지만 커밋
+            if is_qual:                          # §3-1-3 — 진행 중 qual 세션 최초 offset 홀드
+                qb = self._qual_buf.get(ch)      #   (세션 완료 시 #112가 pop → 홀드 자동 해제)
+                if qb is not None and qb.get("session_first_msg") is None:
+                    qb["session_first_msg"] = first_msg
+            if flushed_msg is not None:          # D14 — 챔버별 처리 high-water(metadata용)
+                self._last_processed[ch] = flushed_msg[2]
             self.stats["flushed"] += 1
+            ok = True
         except Exception:                        # noqa: BLE001 — 한 웨이퍼 실패가 루프를 못 죽인다
             logger.exception("flush 실패 — chamber=%s wafer=%s", ch, buf["wafer_id"])
+            if first_msg is not None:            # D16 — 실패 offset 보관(버퍼는 리셋되나 상한 홀드)
+                self._pending_failed[ch] = first_msg
+            self._flush_fail_count += 1
         finally:
             self.buffers[ch] = self._new_buffer()   # P3 — 다음 웨이퍼 오염 방지
+        if ok and flushed_msg is not None:
+            self._commit(flushed_msg)            # 리셋 後 정밀 커밋(§3-1)
 
-    def _commit(self, buf: dict) -> None:
-        """flush된 웨이퍼의 마지막 offset까지 커밋 (at-least-once).
+    def _commit(self, flushed_msg: tuple) -> None:
+        """정밀 커밋 (B7-1 §3-1 D1) — 커밋 상한 = 전 챔버 **min un-flushed offset − 1**.
 
-        `fdc.raw`는 **chamber_id 키 파티셔닝**(B 요청·PM 반영)이다. ⚠️ 단 **파티션 수 = 1**
-        (docker-compose `--partitions 1`)이라 chamber 키가 분배를 못 해 4챔버가 한 파티션에
-        interleaved된다 → "타 챔버 미flush 저-offset을 consumed 마킹"이 여전히 성립(크래시 loss).
-        (구 docstring의 "챔버=파티션 해소"는 파티션 ≥ 챔버 전제였고, 1 파티션에선 거짓 — B7-1 D1.)
-        **loss 방지 = 전 버퍼 min un-flushed offset 커밋(offset 정밀, B7-1 §6-2 예정)**, 그 부작용
-        재전달 중복은 **D13으로 명시 수용**(at-least-once)한다. 전용 dedup 테이블은 만들지 않는다(D13).
-        ⚠️ **판정 보호 범위(D15)**: D15 dedup 가드는 `_last_wafer`(인메모리)에 의존하므로 **동일
-        프로세스 내 재전달(ⓑ — 리밸런스·`_commit` 실패, §1-⑧)만** 막는다. **크래시 재시작(ⓐ)은 범위
-        밖** — `derive_restore_state`가 `last_wafer_id=None`으로 리셋해 가드가 비므로 재전달 웨이퍼가
-        다시 처리된다. 단 ⓐ는 판정 버퍼도 비어 오염이 성립 안 하고(§1-⑧), 남는 N2/N7 미탐 창은
-        warm-up replay(§3-3, 후속 백로그) 소관이다.
+        `fdc.raw`는 chamber 키 파티셔닝이나 **파티션 수 = 1**(docker-compose)이라 4챔버가 한
+        파티션에 interleaved된다. flushed 웨이퍼 offset만 커밋하면 **타 챔버 미flush 저-offset이
+        consumed로 마킹돼 크래시 loss**(D1). min 계산 대상 = ⓐ 진행 중 웨이퍼(`first_msg`)
+        ⓑ `_pending_failed`(D16 실패분) ⓒ 진행 중 qual 세션(`session_first_msg` — §3-1-3).
+        대상 없으면 flushed offset까지. 부작용(재전달 dup)은 at-least-once 수용(D13)·D15가 판정 보호.
+
+        `_commit_msg`(correction 등 타 토픽)와 분리 — 여기는 `fdc.raw` 1 파티션만 다룬다(§3-1 ④).
+        커밋은 단조 증가만(파티션 offset 단조 — 되감기=재소비 방지 가드).
         """
-        if buf["last_msg"] is None:
+        topic, partition, flushed_off = flushed_msg
+        holds = [b["first_msg"][2] for b in self.buffers.values()
+                 if b["rows"] and b["first_msg"] is not None]        # ⓐ 진행 중 웨이퍼
+        holds += [m[2] for m in self._pending_failed.values()]       # ⓑ D16 실패분
+        holds += [qb["session_first_msg"][2] for qb in self._qual_buf.values()
+                  if qb.get("session_first_msg") is not None]        # ⓒ qual 세션(§3-1-3)
+        min_hold = min(holds) if holds else None
+        commit_off = (min_hold - 1) if min_hold is not None else flushed_off
+        # D16 정체 관측 — 실패 offset이 커밋 상한을 홀드하면 WARNING 1회/챔버(_note_gate_block 선례).
+        #   자동 해소 없음(만료=유실 승인이라 취지 위배). 정상 런엔 발생하면 안 되는 사건 = 조사 대상.
+        if min_hold is not None:
+            for fch, fm in self._pending_failed.items():
+                if fm[2] == min_hold and fch not in self._commit_stall_warned:
+                    logger.warning("커밋 정체 — chamber=%s 실패 offset %d 이 상한 홀드 중"
+                                   "(재시작 회수 대기·자동해소 없음, flush 실패 누적 %d). 정상 런엔 없어야 함",
+                                   fch, fm[2], self._flush_fail_count)
+                    self._commit_stall_warned.add(fch)
+        if commit_off <= self._last_committed_off:   # 단조 가드 — 되감기(재소비) 방지
             return
-        topic, partition, offset = buf["last_msg"]
-        self.consumer.commit(offsets=self.offset_factory(topic, partition, offset),
+        self._last_committed_off = commit_off
+        # D14 (§6-2-9 가) — 챔버별 처리 high-water를 metadata로 동봉(커밋 offset과 별개)
+        metadata = json.dumps(self._last_processed, separators=(",", ":")) if self._last_processed else None
+        self.consumer.commit(offsets=self.offset_factory(topic, partition, commit_off, metadata),
                              asynchronous=False)
+
+    def _restore_dedup_state(self) -> None:
+        """D14 (§6-2-9) — 기동 시 `fdc.raw` 커밋 metadata(챔버별 마지막 처리 offset)를 읽어 복원.
+
+        크래시 재시작 시 커밋(min un-flushed) 이후 Kafka가 재전달하는 **이미 처리된** 웨이퍼를
+        `_handle_raw`가 챔버별 high-water로 skip한다(tttm/RTD 중복 롤업 방지 — §3-2③). metadata
+        부재/파싱 실패면 방어 없이 진행(at-least-once로 안전 축소). 정상 최초 기동엔 metadata 없음.
+        """
+        try:
+            from confluent_kafka import TopicPartition
+            parts = self.consumer.committed([TopicPartition(self.topic_raw, 0)], timeout=5.0)
+            for tp in parts or []:
+                if getattr(tp, "metadata", None):
+                    self._restored_highwater = {k: int(v) for k, v in json.loads(tp.metadata).items()}
+        except Exception:                        # noqa: BLE001 — 복원 실패는 치명 아님(at-least-once)
+            logger.exception("D14 dedup 복원 실패 — 크래시 dup 방어 없이 진행")
+        if self._restored_highwater:
+            logger.info("D14 dedup 복원: 챔버 %d개 처리 high-water = %s",
+                        len(self._restored_highwater), self._restored_highwater)
 
     # ── 팬아웃 · seam ──────────────────────────────────────────────
     def _process_wafer(self, rows: list) -> None:
