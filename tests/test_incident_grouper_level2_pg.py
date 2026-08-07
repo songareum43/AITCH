@@ -19,17 +19,28 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+def _bail(msg: str):
+    """전제 미충족 시 중단 — 스크립트면 종료, **pytest 수집 중이면 모듈 스킵**.
+
+    ⚠️ 모듈 레벨 `sys.exit()` 는 수집 단계에서 SystemExit 로 새어나가 **세션 전체를
+    INTERNALERROR 로 죽인다** (자기 파일만 실패하는 게 아니다 — 2026-08-07 실측).
+    """
+    print(msg)
+    if "pytest" in sys.modules:
+        import pytest
+        pytest.skip(msg, allow_module_level=True)
+    sys.exit(1)
+
+
 DSN = os.environ.get("DATABASE_URL")
 if not DSN:
-    print("[중단] DATABASE_URL 미설정 — 위 주석 참조.")
-    sys.exit(1)
+    _bail("[중단] DATABASE_URL 미설정 — 위 주석 참조.")
 
 try:
     import psycopg2
     from orchestrator.incident_grouper import IncidentGrouper
 except ImportError as exc:
-    print("[중단] deps 미설치 —", exc)
-    sys.exit(1)
+    _bail(f"[중단] deps 미설치 — {exc}")
 
 
 def _preflight(conn) -> bool:
