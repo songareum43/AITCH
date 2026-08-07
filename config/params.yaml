@@ -409,6 +409,15 @@ simulator:
     enabled: true
     dir: control/inject         # ROOT 상대 — 드롭된 yaml을 producer 루프가 폴링
     min_interval_sec: 1.0       # 디렉토리 스캔 최소 간격(초)
+  single_instance:              # 2026-08-07 — producer 중복 기동 차단 (OS 레벨 뮤텍스)
+    enabled: true               #   false면 가드 해제 (디버깅 전용 — 켜 두고 쓸 것)
+    port: 47651                 #   127.0.0.1 전용 **락 포트**(서비스 포트 아님).
+                                #   무관한 프로그램이 점유하면 오탐이 나므로 그때만 변경.
+                                #   근거: producer 2개 → 파티션 도착 순서 역전 →
+                                #   SPC 단조성 가드 전량 드롭 → 적재 42분 무기록 정지
+                                #   (2026-08-06 실측). 상세 = src/simulator/single_instance.py
+                                #   ⚠️ 컨테이너 간 중복은 못 잡는다 (loopback 이 컨테이너마다 별도 —
+                                #   B 리뷰 #129). producer 컨테이너화 시 host network 나 다른 뮤텍스 필요.
   persistent_run:               # 상시프로세스 baseline 기본값 (S11 최초 기동 시)
     delay_sec: 0.01
     limit_wafers: 2000000       # 2026-08-03 정정. 구 주석 '사실상 무제한' 은 틀렸다 —

@@ -42,6 +42,7 @@ from .actual_publisher import ActualPublisher
 from .qual_publisher import QualPublisher
 from .recipe_applier import (CONSUMER_GROUP, TOPIC_CORRECTION, RecipeApplier,
                              poll_corrections)
+from . import single_instance
 
 logging.basicConfig(
     level=logging.INFO,
@@ -53,6 +54,8 @@ log = logging.getLogger("fdc-simulator")
 # 경로·메시지 조립·스키마 상수는 message_builder로 이동 (P3-1 — dry_run과 공용)
 DEFAULT_BOOTSTRAP = "localhost:9092"
 TOPIC_RAW = "fdc.raw"
+DEFAULT_LOCK_PORT = 47651   # 단일 기동 락 전용(127.0.0.1) — 정본은 params.yaml
+                            # simulator.single_instance.port. 여기 값은 키 부재 시 폴백
 SIM_EVENTS_PATH = ROOT / "sim_events.jsonl"  # 답안지 (CWD 무관 고정 경로)
 
 
@@ -242,6 +245,22 @@ def main():
     if not args.csv.exists():
         log.error(f"❌ CSV 없음: {args.csv}")
         sys.exit(1)
+
+    # 중복 기동 차단 (2026-08-07) — producer 2개면 파티션 도착 순서가 뒤집혀
+    # SPC 단조성 가드가 전량 드롭하고 적재가 조용히 멎는다. 상세 = single_instance.
+    # 러너(_proc)가 아니라 producer 자신이 잠가야 CLI·게이트웨이 재시작 두 경로가 다 막힌다.
+    si_cfg = (load_params().get("simulator") or {}).get("single_instance") or {}
+    if si_cfg.get("enabled", True):
+        try:
+            single_instance.acquire(
+                port=int(si_cfg.get("port", DEFAULT_LOCK_PORT)),
+                name="시뮬레이터 producer",
+                pid_hint_path=ROOT / "control" / "simulator_producer.pid",
+            )
+        except single_instance.AlreadyRunning as e:
+            log.error(f"❌ {e}")
+            sys.exit(2)
+
     run(args)
 
 
