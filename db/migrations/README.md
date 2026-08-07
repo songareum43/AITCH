@@ -49,7 +49,7 @@ SELECT 하는 서비스가 전부 죽는다 — 팀 전체 로컬에서 동시�
 | `0002_agent_reports_supervisor_cols.sql` | `supervisor_verdict`·`supervisor_evidence`·`supervisor_counter` (S4 근거·반증 유실 갭) | PM · 2026-07-31 |
 | `0003_brief_versioning_and_snapshot.sql` | `brief_version`·`covered_signatures`·`evidence_snapshot` (서사층/증거층 분리 — PR #70 결정) | PM · 2026-07-31 |
 | `0004_add_settle_converged.sql` | `limit_corrections.settle_converged` (B6-3-e ② 미수렴 폴백 플래그 영속 — `a906bb5` 가 init.sql 에만 넣어 기동 중 DB 에는 안 붙던 컬럼) | B · 2026-07-26 |
-| `0005_agent_reports_supervisor_history.sql` | `agent_reports.supervisor_history` JSONB — D10 Supervisor 판단 변경 이력 append-only (#97 리뷰 공약 · 새 테이블 대신 컬럼, 3-2) **(#100 · 미머지 — 파일은 그 브랜치에 있다)** | PM · 2026-08-04 |
+| `0005_agent_reports_supervisor_history.sql` | `agent_reports.supervisor_history` JSONB — D10 Supervisor 판단 변경 이력 append-only (#97 리뷰 공약 · 새 테이블 대신 컬럼, 3-2) **(#100 머지 — 2026-08-08)** | PM · 2026-08-04 |
 | `0006_tttm_suspect_sensors.sql` | `tttm_comparisons.suspect_sensors` JSONB (경로① reference_suspect decouple — 실제 공통이동 센서 목록) | B · 2026-08-05 (#113) |
 | `0008_chamber_inhibits.sql` | `chamber_inhibits` 신규 — RTD 자동 정지 이력 (헌법 1-1 예외 4 · S1 배지·uptime 단일 소스 · 부분 유니크 = 챔버당 열린 inhibit 1건) | PM · 2026-08-06 |
 | `0009_chamber_inhibits_scope.sql` | `chamber_inhibits.scope`·`equipment_id` — 정지 스코프 2단화(챔버/장비. 멘토 8/6 "장비 단위로도 정지한다"). 장비 정지도 행은 챔버별 + `scope='equipment'` 로 묶어 신호·해제 로직 무변경 재사용 | PM · 2026-08-06 |
