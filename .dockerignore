@@ -41,6 +41,9 @@ src/agent_b_spc/
 !src/agent_a_mlops/requirements.txt
 src/simulator/
 src/gateway/
+# 인프라 스텝1 — gateway 이미지도 requirements 만 COPY (소스는 리포 루트 마운트).
+# 위 B6-2 G1·a-pred 선례와 동일 (PM 리뷰)
+!src/gateway/requirements.txt
 frontend/
 models/
 notebooks/

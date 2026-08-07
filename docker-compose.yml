@@ -359,7 +359,56 @@ services:
     restart: on-failure:3
 
   # ---------------------------------------------------------------------------
-  # 10. 프론트 진입 (PM — React 정적 + /api 프록시, nginx)
+  # 10. Gateway (PM — REST/SSE + 승인 게이트 + 시뮬 러너)
+  # ---------------------------------------------------------------------------
+  # ⚠ `src/gateway/` 는 PM 소유(헌법 3-1) — **PM 리뷰 대상**.
+  #
+  # 이미지 구성 (src/gateway/Dockerfile): 의존성만 굽고 **소스는 리포 루트 볼륨**.
+  #   자식 프로세스(시뮬)가 런타임에 리포를 읽고(`src/simulator/scenarios/`·리플레이 CSV)
+  #   `control/inject` 에 **파일을 드롭**하기 때문이다. 구우면 이미지 안 사본에 드롭해
+  #   다른 컨테이너가 그 신호를 못 본다 — 에러 없이 "주입했는데 아무 일도 안 남" 이 된다.
+  #
+  # ⚠️ **B3 — 이 이미지는 gateway + 시뮬 두 몫**이다(설계 v2 §7). S11 RUN 이 시뮬을 자식으로
+  #   띄우므로 pandas·confluent 가 여기 들어 있고, 리소스 리밋도 시뮬 가동분 포함이어야 한다.
+  #
+  # 🔴 **stack_runner 경계 — PM 판단 필요.** S11 의 [서비스 모두 시작] 은
+  #   `params.yaml stack.services`(a-pred·grouper·c-agent)를 자식 프로세스로 띄운다. 그 셋은
+  #   이제 각자 컨테이너라 **두 번 뜬다.** a-pred·c-agent 는 이 이미지에 torch·FlagEmbedding 이
+  #   없어 즉시 실패하지만(안전), **grouper 는 psycopg2·confluent 가 있어 실제로 뜬다** →
+  #   같은 consumer group 에 컨슈머 2개 = 파티션 갈림(§4-④ 이중 소비 재발).
+  #   **컨테이너 배포에서는 스택 패널을 누르지 말 것.** 게이트 방식이 정해지면 반영한다.
+  gateway:
+    build:
+      context: .                                   # ⚠ repo 루트
+      dockerfile: src/gateway/Dockerfile
+    image: aitch-gateway:p1
+    container_name: fdc-gateway
+    working_dir: /app
+    volumes:
+      - ./:/app                                    # rw — control/inject 파일 드롭
+    ports:
+      - "8000:8000"
+    environment:
+      # ⚠️ 이쪽은 `KAFKA_BOOTSTRAP` 이다 (main.py). a-pred(9번)의 `KAFKA_BOOTSTRAP_SERVERS` 와
+      #   이름이 다르다 — 서비스마다 갈려 있으니 블록을 복붙할 때 주의.
+      KAFKA_BOOTSTRAP: kafka:9093
+      DATABASE_URL: postgresql://fdc_admin:fdc_pass_2026@postgres:5432/fdc_platform
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).status==200 else 1)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    stop_grace_period: 30s                         # 자식(시뮬) terminate→kill 규약 여유
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # 11. 프론트 진입 (PM — React 정적 + /api 프록시, nginx)
   # ---------------------------------------------------------------------------
   # ⚠ `frontend/` 는 PM 소유(헌법 3-1) — **PM 리뷰 대상**. `frontend/src/` 는 무접촉이고
   #   신규 파일 3개(Dockerfile·.dockerignore·nginx/default.conf.template)만 추가했다.
@@ -371,9 +420,11 @@ services:
   # 이미지 구성: 2단 빌드 — node 로 `npm ci && npm run build` → nginx 가 dist/ 서빙.
   #   node 는 최종 이미지에 남지 않는다.
   #
-  # ⚠️ nginx 는 기동 시 upstream 호스트명을 **해석하지 못하면 뜨지 않는다.** 게이트웨이가
-  #   아직 컨테이너가 아니므로 지금은 host.docker.internal 로 덮는다 — gateway 컨테이너화가
-  #   끝나면 이 줄을 지우면 이미지 기본값(gateway:8000)이 살아나고 depends_on 을 건다.
+  # ⚠️ nginx 는 기동 시 upstream 호스트명을 **해석하지 못하면 뜨지 않는다** — 그래서
+  #   `depends_on: gateway` 를 건다. 이미지 기본값이 `gateway:8000` 이라 환경변수 덮기가
+  #   더는 필요 없다(10번이 컨테이너가 되면서 해소 — 원래 계획대로).
+  #   ※ gateway 를 호스트에서 띄우고 프론트만 컨테이너로 볼 때는
+  #     `GATEWAY_UPSTREAM=host.docker.internal:8000` 를 주고 depends_on 을 빼면 된다.
   frontend:
     build:
       context: ./frontend                          # ⚠ 루트 아님 (위 설명)
@@ -382,10 +433,9 @@ services:
     container_name: fdc-frontend
     ports:
       - "8080:80"                                  # 데모 진입점. 배포판은 80 으로 직결(SG 팀 IP 제한)
-    environment:
-      GATEWAY_UPSTREAM: host.docker.internal:8000  # 게이트웨이 컨테이너화 후 제거 → gateway:8000
-    extra_hosts:
-      - "host.docker.internal:host-gateway"        # 리눅스에서도 호스트를 가리키게 (Docker Desktop 은 기본 제공)
+    depends_on:
+      gateway:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/healthz || exit 1"]
       interval: 10s
