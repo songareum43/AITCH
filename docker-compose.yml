@@ -315,6 +315,84 @@ services:
     #   (수동 커밋 at-least-once 라 미커밋 구간은 재소비되는 게 정상 동작).
     restart: unless-stopped
 
+  # ---------------------------------------------------------------------------
+  # 9. 예측 컨슈머 a-pred (팀원 A — fdc.raw → lean-85 + AE → fdc.prediction)
+  # ---------------------------------------------------------------------------
+  # ⚠ `src/agent_a_mlops/` 는 A 소유(헌법 3-1) — **A 리뷰 대상**. 5번 prediction-sink 와
+  #   다른 프로세스다(5번 = fdc.prediction → DB 적재 / 여기 = 예측 생성).
+  #
+  # 이미지 구성 (src/agent_a_mlops/Dockerfile): 의존성 + **CPU 전용 torch** 만 굽고
+  #   **소스는 리포 루트 볼륨**으로 붙인다 — b-spc 와 같은 형태이나 이유는 반대편이다.
+  #   b-spc 는 pm_log 를 **쓰는** 쪽(os.replace 가 부모 마운트 요구), a-pred 는 **읽는** 쪽인데
+  #   구우면 빌드 시점 스냅샷으로 얼어붙고 **에러 없이** 낡은 PM 이력을 쓰게 된다.
+  #
+  # ⚠️ **⑩ 공유 볼륨의 본체가 이 서비스다** (인프라 설계 v2 §4-⑩). 쓰는 프로세스와 읽는
+  #   프로세스가 다른 파일 채널 셋을 전부 여기서 소비한다 — 리포 루트 마운트로 한 번에 덮는다:
+  #     control/ct2 (ct2_orchestrator 드롭 → a-pred 가 processed/ 로 이동 · **쓰기 필요**)
+  #     models/     (번들 로드)      pm_log.json (b-spc 가 원자 교체 → mtime 캐시로 재독)
+  #
+  # ⚠️ 호스트 프로세스와 **이중 기동 금지** — `params.yaml` `stack.services` 의 `a-pred` 가
+  #   같은 커맨드를 호스트에서 띄운다(같은 consumer group `consumer-group-prediction`).
+  a-pred:
+    build:
+      context: .                                   # ⚠ repo 루트 — config/params.yaml 을 루트 기준으로 찾는다
+      dockerfile: src/agent_a_mlops/Dockerfile
+    image: aitch-a-pred:p1
+    container_name: fdc-a-pred
+    working_dir: /app
+    volumes:
+      - ./:/app                                    # rw — control/ct2 신호를 processed/ 로 옮긴다
+    environment:
+      # ⚠️ grouper(8번)와 키 이름이 다르다 — 이쪽 코드가 읽는 건 `KAFKA_BOOTSTRAP_SERVERS` 다
+      #   (consumer.py:67). 두 서비스가 서로 다른 이름을 쓰므로 복붙 시 주의.
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9093          # 내부 리스너 (호스트 실행 시는 localhost:9092)
+      LEAN85_AE_MODE: live                         # dummy|live — stack.services 기본값과 일치(A3-3 실연동)
+      # 나머지(LEAN85_MODEL_DIR·LEAN85_PM_LOG·LEAN85_CT2_PROMOTE_DIR)는 비워 둔다 —
+      #   코드가 리포 루트 기준으로 탐색하고(lp.find_file / REPO_ROOT/control), 리포를 통째로
+      #   마운트했으므로 그 탐색이 그대로 맞는다. 값을 적으면 이원화 지점만 늘어난다.
+    depends_on:
+      kafka:
+        condition: service_healthy
+    stop_grace_period: 30s                         # producer flush(PRODUCER_FLUSH_SEC=5.0) + wafer 버퍼 정리 여유
+    # on-failure:3 — 모델 부재·번들 손상 같은 기동 실패에서 무한 크래시 루프를 막는다
+    #   (b-spc 7-2 와 같은 판단. unless-stopped 면 같은 실패를 초당 반복한다).
+    restart: on-failure:3
+
+  # ---------------------------------------------------------------------------
+  # 10. 프론트 진입 (PM — React 정적 + /api 프록시, nginx)
+  # ---------------------------------------------------------------------------
+  # ⚠ `frontend/` 는 PM 소유(헌법 3-1) — **PM 리뷰 대상**. `frontend/src/` 는 무접촉이고
+  #   신규 파일 3개(Dockerfile·.dockerignore·nginx/default.conf.template)만 추가했다.
+  #
+  # ⚠️ **컨텍스트가 다른 서비스와 다르다** — `./frontend` 다. 프론트는 파이썬 코드를 안 보고,
+  #   루트 `.dockerignore` 가 `frontend/` 를 통째로 제외하고 있어 루트 컨텍스트로는 못 넣는다.
+  #   그래서 `frontend/.dockerignore` 가 따로 있다(node_modules·dist·tsbuildinfo).
+  #
+  # 이미지 구성: 2단 빌드 — node 로 `npm ci && npm run build` → nginx 가 dist/ 서빙.
+  #   node 는 최종 이미지에 남지 않는다.
+  #
+  # ⚠️ nginx 는 기동 시 upstream 호스트명을 **해석하지 못하면 뜨지 않는다.** 게이트웨이가
+  #   아직 컨테이너가 아니므로 지금은 host.docker.internal 로 덮는다 — gateway 컨테이너화가
+  #   끝나면 이 줄을 지우면 이미지 기본값(gateway:8000)이 살아나고 depends_on 을 건다.
+  frontend:
+    build:
+      context: ./frontend                          # ⚠ 루트 아님 (위 설명)
+      dockerfile: Dockerfile
+    image: aitch-frontend:p1
+    container_name: fdc-frontend
+    ports:
+      - "8080:80"                                  # 데모 진입점. 배포판은 80 으로 직결(SG 팀 IP 제한)
+    environment:
+      GATEWAY_UPSTREAM: host.docker.internal:8000  # 게이트웨이 컨테이너화 후 제거 → gateway:8000
+    extra_hosts:
+      - "host.docker.internal:host-gateway"        # 리눅스에서도 호스트를 가리키게 (Docker Desktop 은 기본 제공)
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
 volumes:
   # kafka_data:
   pg_data:
