@@ -12,17 +12,29 @@
 #
 # ── 무엇을 굽고 무엇을 밖에 두나 ─────────────────────────────────────────────
 #   🔥 이미지에 굽는 것 : 파이썬 · 의존성 · **소스 · config**
-#   📦 볼륨            : 없음
+#   📦 볼륨            : **`control/`** — RTD inhibit 신호 (아래 ①-b)
 #   🌐 이미지 밖(env)  : DATABASE_URL · KAFKA_BOOTSTRAP
 #
 # ── ⚠️ 세 가지 의도적 결정 (PR 리뷰 포인트) ─────────────────────────────────
-#   ① **소스를 굽는다 (B6-2 와 상이 · C6-2 와 동일).**
-#      b-spc 가 소스를 안 굽고 리포 루트를 `./:/app` 로 붙이는 이유는 편의가 아니라
-#      `pm_log` 의 `os.replace` 제약이었다(같은 디렉토리 tmp → 원자 교체라 부모째 마운트 필요).
-#      **그루퍼는 디스크에 아무것도 쓰지 않는다** — `open()` 은 params.yaml 읽기 한 곳뿐이고
-#      (incident_grouper.py:55) 산출물은 전부 Postgres 다. 제약이 없으므로 굽는 쪽이 맞다:
-#      실행 평면이 이미지 하나로 닫혀 "코드가 밖에 있다"가 사라진다(인프라 설계 v2 §4-②
-#      — 워크트리 갈림 3연타의 구조 해결이 이것이다).
+#   ① **소스는 굽고, `control/` 만 볼륨으로 붙인다** (B6-2 와 부분 상이 · C6-2 와 동일).
+#
+#      ①-a 소스를 굽는 이유: b-spc 가 리포 루트를 `./:/app` 로 붙이는 건 편의가 아니라
+#      `pm_log` 의 `os.replace` 제약이다(같은 디렉토리 tmp → 원자 교체라 부모째 마운트 필요).
+#      그루퍼에는 그 제약이 없으므로 굽는 쪽이 맞다 — 실행 평면이 이미지 하나로 닫혀
+#      "코드가 밖에 있다"가 사라진다(인프라 설계 v2 §4-②).
+#
+#      ①-b ⚠️ **`control/` 은 볼륨이어야 한다 (2026-08-07 정정 — #130 리뷰 차단).**
+#      최초 작성 시 *"그루퍼는 디스크에 아무것도 쓰지 않는다"* 를 근거로 볼륨을 두지 않았다.
+#      확인 시점에는 사실이었으나 **#118 이 쓰기 경로를 추가**했다:
+#          incident_grouper → chamber_inhibit.drop_signal_after_commit
+#          → _drop_signal → INHIBIT_DIR.mkdir + tmp.write_text   (control/inhibit/<chamber>.json)
+#      **읽는 쪽은 시뮬레이터**다(`src/simulator/kafka_producer.py:148` —
+#      `(inhibit_dir / f"{chamber_id}.json").exists()`). 즉 쓰는 프로세스와 읽는 프로세스가
+#      다른 **파일 신호 채널**이라 ⑩ 대상이 됐다.
+#
+#      볼륨이 없으면 **쓰기가 실패하는 게 아니라 컨테이너 안에서 성공한다** — 예외도 로그도
+#      없고 DB 에는 정지 기록이 남아 화면은 "정지됨" 인데 **신호를 아무도 못 봐 라인은 계속 돈다.**
+#      `rtd.auto_inhibit` 이 꺼져 있어 스텝 4~5 에서야 드러날 자리였다.
 #
 #   ② **CMD 는 반드시 exec form** (B6-2 §1-② 실측 답습): `sh -c "…"` 는 dash 가 마지막
 #      명령을 fork 해 SIGTERM 이 python 에 전달되지 않는다. 그루퍼는 `enable.auto.commit=False`
@@ -30,9 +42,13 @@
 #      시그널을 못 받고 SIGKILL 되면 처리 중이던 구간이 커밋도 롤백도 아닌 채로 끊긴다.
 #      exec form 이면 python 이 PID 1 을 차지해 시그널을 직접 받는다(_handle_signal → 루프 탈출).
 #
-#   ③ **USER agent (uid 10001) — 비루트** (C6-2 와 동일 · B6-2 와 상이).
-#      b-spc 가 root 인 이유는 호스트 리포 루트 bind mount 에 써야 해서인데(D5),
-#      그루퍼는 볼륨도 없고 쓰기도 없다. 권한을 줄 이유가 없으므로 낮춰 둔다.
+#   ③ **USER 미지정 = root** (B6-2·a-pred·gateway 와 동일 — 2026-08-07 정정).
+#      최초에는 `USER agent`(uid 10001)로 두었다. 볼륨도 쓰기도 없으니 권한을 줄 이유가
+#      없다는 판단이었고 당시엔 맞았다. ①-b 로 `control/` 을 호스트 bind mount 로 붙이면서
+#      **비루트로는 EC2(Linux)에서 호스트 디렉토리 소유자와 uid 가 안 맞아 같은 자리에서 다시
+#      막힌다.** 호스트 디렉토리에 쓰는 서비스는 넷 다 root 로 통일한다(b-spc D5 와 같은 사유).
+#      ⚠️ 로컬 Docker Desktop 은 권한이 관대해 비루트로도 통과한다 — **로컬에서 되는 것이
+#      근거가 되지 않는 자리**다.
 #
 # ── 넣지 않는 것 ─────────────────────────────────────────────────────────────
 #   langgraph · psycopg(3) — `approval_graph.py`·`ct2_deploy_approval.py` 쪽 의존이고
@@ -64,9 +80,9 @@ COPY config/ /app/config/
 COPY src/__init__.py /app/src/__init__.py
 COPY src/orchestrator/ /app/src/orchestrator/
 
-RUN useradd --create-home --uid 10001 agent \
- && chown -R agent:agent /app
-USER agent
+# USER 는 지정하지 않는다 = root (위 ③). `control/` 호스트 bind mount 에 쓰기 때문이다.
+# 볼륨 마운트 지점 — compose 가 `./control` 을 여기 붙인다(①-b). 비어 있어도 기동은 된다.
+VOLUME ["/app/control"]
 
 # exec form (JSON 배열) — sh 를 거치지 않아 SIGTERM 이 python(PID 1)에 직접 전달된다(②).
 # ⚠️ Dockerfile 은 인스트럭션 줄에 인라인 주석(#)을 지원하지 않는다 → 이 줄엔 JSON 만 둔다.

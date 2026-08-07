@@ -298,6 +298,14 @@ services:
       dockerfile: src/orchestrator/Dockerfile
     image: aitch-orchestrator:p4-3
     container_name: fdc-grouper
+    volumes:
+      # ⚠️ **RTD inhibit 신호 채널** (#118 이후 · #130 리뷰 차단 대응 2026-08-07).
+      #   그루퍼가 `control/inhibit/<chamber>.json` 을 쓰고(chamber_inhibit._drop_signal)
+      #   **시뮬레이터가 읽는다**(kafka_producer.py:148) — 쓰는 쪽과 읽는 쪽이 다른 파일 채널이라
+      #   ⑩ 대상이다. 마운트가 없으면 쓰기가 **실패가 아니라 컨테이너 안에서 성공**해서,
+      #   DB 에는 정지 기록이 남아 화면은 "정지됨" 인데 **신호를 아무도 못 봐 라인이 계속 돈다.**
+      #   ※ 소스는 계속 굽는다(Dockerfile ①-a) — 여기 붙이는 건 `control/` 하나뿐이다.
+      - ./control:/app/control
     environment:
       # ⚠️ 키 이름이 다른 서비스와 다르다 — 코드가 읽는 건 `KAFKA_BOOTSTRAP` 이다
       #   (incident_grouper.py:453). 여기에 `KAFKA_BOOTSTRAP_SERVERS` 를 적으면 조용히
