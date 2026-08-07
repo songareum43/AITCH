@@ -3,6 +3,7 @@ import type { Severity, NotifItem } from "../mock/fdc";
 import type { LiveChamberView } from "../live/useLiveFdc";
 import { site, incidentsAll, dispositions, notifications } from "../mock/fdc";
 import { useRtd } from "../live/useRtd";
+import { useChamberStatus, chamberStatusOf } from "../live/useChamberStatus";
 
 const NOTIF_DOT: Record<NotifItem["kind"], string> = {
   incident: "var(--pink)", reopen: "var(--pink-deep)", sla: "var(--pink-deep)",
@@ -39,6 +40,7 @@ export default function Header({
   const [nSeen, setNSeen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const rtd = useRtd();
+  const chamberStatus = useChamberStatus();   // #75 — 전 챔버 uptime 상시 표시 (멘토 제안)
   const isMac = typeof navigator !== "undefined" && navigator.userAgent.toUpperCase().includes("MAC");
 
   // Ctrl/⌘+K → 검색 포커스 (실제 단축키)
@@ -105,19 +107,34 @@ export default function Header({
         <button className="bpill">
           {site.tool} <i>▾</i>
         </button>
-        {views.map((v) => (
-          <button
-            key={v.ch.id}
-            className={"chch" + (v.ch.id === selectedId ? " sel" : "")}
-            onClick={() => { onSelect(v.ch.id); onNav("monitoring"); }}
-          >
-            <span
-              className={"dot" + (v.ch.sev === "critical" ? " crit" : "")}
-              style={{ width: 6, height: 6, background: sevDot[v.ch.sev] }}
-            />
-            {v.ch.id} <span className="sig num">{v.sigChip}</span>
-          </button>
-        ))}
+        {views.map((v) => {
+          // #75 uptime 상시 표시 + RTD inhibit 마커 (단일 소스 = /chambers/status)
+          const st = chamberStatusOf(chamberStatus, v.ch.id);
+          const inh = st?.inhibited === true;
+          return (
+            <button
+              key={v.ch.id}
+              className={"chch" + (v.ch.id === selectedId ? " sel" : "")}
+              title={st ? `uptime 24h ${st.uptime_pct.toFixed(1)}%${inh ? " · RTD 정지 중 (해제는 Requal 승인 후)" : ""}` : undefined}
+              onClick={() => { onSelect(v.ch.id); onNav("monitoring"); }}
+              style={inh ? { background: "var(--pink-soft)", color: "var(--pink-deep)" } : undefined}
+            >
+              <span
+                className={"dot" + (v.ch.sev === "critical" ? " crit" : "")}
+                style={{ width: 6, height: 6,
+                         background: inh ? "var(--pink-deep)" : sevDot[v.ch.sev],
+                         borderRadius: inh ? 1 : undefined }}
+              />
+              {v.ch.id} <span className="sig num">{v.sigChip}</span>
+              {st && (
+                <span className="sig num" style={{ opacity: 0.75, marginLeft: 4,
+                        color: inh ? "var(--pink-deep)" : st.uptime_pct < 99 ? "var(--alarm)" : undefined }}>
+                  {inh ? "■" : `${st.uptime_pct.toFixed(1)}%`}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </div>
       <div style={{ flex: 1 }} />
 

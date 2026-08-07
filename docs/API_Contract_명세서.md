@@ -537,6 +537,7 @@ S7 판정(조용/요란)이 엔지니어 승인으로 확정되는 순간, 승�
 | POST `/stack/stop` | 서비스 정지 — name 1개 / 생략 시 전체 | terminate→5s→kill · 게이트웨이 종료 훅이 전체 정리(고아 방지) |
 | GET `/stack/logs/{name}` | 서비스 로그 꼬리 (링버퍼 ≤400행) | ⚠️ `new_console: true` 서비스(a-pred·c-agent — TSR-0001 회피)는 **빈 목록** — 로그는 자동 스폰된 콘솔 창에 |
 | GET `/rtd/status` | RTD 3단 장비 정지 「제안」 판정 (S1 배너·TopBar 칩 — 8/5 GO/NO-GO) | 경로①만 판정 — `reference_suspect` 연속 K(=`rtd_consecutive_k`) 챔버별 꼬리 열린 런 **순수 조회·쓰기 0건** · 경로②(lane2)는 `not_wired` 정직 표기 · 응답 `proposed`·`lane1{k,chambers,max_open_run,fired_chambers}`·`basis` · ⚠️ 판정 SQL은 tttm 중복 행에 취약 — B7-1 durable dedup(#106)으로 커버 예정 (B 참고1) |
+| GET `/chambers/status` | RTD **자동 정지 실상태** (S1 챔버 칩 uptime%·정지 배너 — #118 신설) | 단일 소스 = `chamber_inhibits`(열린 inhibit = `released_at IS NULL`) · 응답 `window_hours`·`equipment_inhibited`·`items[]` · `/rtd/status` 와 **공존** — 그쪽은 경로① 「제안」 판정(무상태), 여기는 발동·해제 「실상태」 · **C(Agent) 해제 근거 Brief 트리거로도 사용** (#118 C 리뷰 ② ⓑ 채택) · 해제 부수효과: requalify 가 `ChamberRequalified` emit 후 같은 incident 의 inhibit 일괄 release(실패 시 200 유지 + 로그 — 수동 복구 대상) |
 
 ---
 

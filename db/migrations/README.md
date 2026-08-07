@@ -48,30 +48,43 @@ SELECT 하는 서비스가 전부 죽는다 — 팀 전체 로컬에서 동시�
 | `0001_approval_pending_unique.sql` | `approval_records` PENDING 부분 유니크 인덱스 (헌법 1-4 DB 강제) | A · PR #73 |
 | `0002_agent_reports_supervisor_cols.sql` | `supervisor_verdict`·`supervisor_evidence`·`supervisor_counter` (S4 근거·반증 유실 갭) | PM · 2026-07-31 |
 | `0003_brief_versioning_and_snapshot.sql` | `brief_version`·`covered_signatures`·`evidence_snapshot` (서사층/증거층 분리 — PR #70 결정) | PM · 2026-07-31 |
-| `0004_add_settle_converged.sql` | `limit_corrections.settle_converged` (B6-3-e ② 미수렴 폴백 플래그 영속) | B · 2026-07-26 |
-| `0006_tttm_suspect_sensors.sql` | `tttm_comparisons.suspect_sensors` JSONB (경로① reference_suspect decouple — 실제 공통이동 센서 목록) | B · 2026-08-05 |
-| `0007_incidents_incident_type.sql` | `incidents.incident_type` (P6-1 소급 — `01afdfd` 가 init.sql·그루퍼를 같이 고쳤는데 마이그레이션이 없었다) | C · 2026-08-07 |
+| `0004_add_settle_converged.sql` | `limit_corrections.settle_converged` (B6-3-e ② 미수렴 폴백 플래그 영속 — `a906bb5` 가 init.sql 에만 넣어 기동 중 DB 에는 안 붙던 컬럼) | B · 2026-07-26 |
+| `0005_agent_reports_supervisor_history.sql` | `agent_reports.supervisor_history` JSONB — D10 Supervisor 판단 변경 이력 append-only (#97 리뷰 공약 · 새 테이블 대신 컬럼, 3-2) **(#100 · 미머지 — 파일은 그 브랜치에 있다)** | PM · 2026-08-04 |
+| `0006_tttm_suspect_sensors.sql` | `tttm_comparisons.suspect_sensors` JSONB (경로① reference_suspect decouple — 실제 공통이동 센서 목록) | B · 2026-08-05 (#113) |
+| `0007_incidents_incident_type.sql` | `incidents.incident_type` — 7/28 P6-1 이 init.sql·그루퍼 INSERT 를 같은 커밋에서 고치면서 빠뜨린 소급분 (아래 번호 재조정 이력의 "철회" 참조) | C · 2026-08-07 (#130) |
+| `0008_chamber_inhibits.sql` | `chamber_inhibits` 신규 — RTD 자동 정지 이력 (헌법 1-1 예외 4 · S1 배지·uptime 단일 소스 · 부분 유니크 = 챔버당 열린 inhibit 1건) | PM · 2026-08-06 |
+| `0009_chamber_inhibits_scope.sql` | `chamber_inhibits.scope`·`equipment_id` — 정지 스코프 2단화(챔버/장비. 멘토 8/6 "장비 단위로도 정지한다"). 장비 정지도 행은 챔버별 + `scope='equipment'` 로 묶어 신호·해제 로직 무변경 재사용 | PM · 2026-08-06 |
 
-> **번호 예약 주의** — `0005`(`agent_reports_supervisor_history`)·`0008`·`0009`(`chamber_inhibits*`)는
-> **미머지 브랜치가 이미 선점**하고 있다(`fix/ct2-pending-race`·`feat/rehearsal-0805-guard`·
-> `feat/rtd-auto-inhibit`). 새 번호를 잡기 전에 `git ls-tree -r --name-only <ref> -- db/migrations`
-> 로 **원격 전 브랜치를 훑는다** — dev 만 보면 비어 보이는 번호가 남의 PR 안에 있다.
+> **번호 재조정 이력 (2026-08-06)**: chamber_inhibits 계열은 0004 → 0006 → **0008/0009** 로 두 번
+> 밀렸다. 워크트리 6개가 병행 개발되며 같은 번호를 각자 집은 결과다(0004는 guard 브랜치의
+> settle_converged, 0006은 #113 의 tttm_suspect_sensors 와 충돌). **전부 멱등이라 이미 적용한
+> DB 는 재적용해도 무해**하다. 재발 방지: 새 마이그레이션 번호는 `git branch -r` 의 미머지
+> 브랜치까지 확인하고 딴다. (~~`0007` 은 결번~~ → **철회 (2026-08-07, #118 C 리뷰 조율)**:
+> C 컨테이너화 브랜치의 `0007_incidents_incident_type.sql` 이 그 번호를 실사용한다 — 7/28
+> P6-1 이 init.sql 에만 넣고 마이그레이션을 빠뜨린 `incidents.incident_type` 의 소급분.
+> 3-2 규약(7/31 신설)보다 사흘 앞선 변경이라 생긴 구멍으로, 구 볼륨 환경에서 **Incident
+> 적재가 7/29에 조용히 멈춰 있던** 원인. 다음 번호는 **0010부터**.)
 
 `0001` 은 적용 전 **중복 PENDING 0건**을 확인하는 가드를 포함한다. 적용 선행 조건인
-`open_pending` 의 23505 흡수는 `src/orchestrator/approval_graph.py` 에 반영되어 있다.
-⚠️ 다만 **CT² 경로(`ct2_deploy_approval.open_ct2_pending`)는 아직 check-then-insert 뿐**이고
-23505 흡수는 PR #100(`fix/ct2-pending-race`) 에 있다 — **미머지**. 인덱스가 걸린 뒤 그 경로에서
-경합이 나면 예외가 그대로 올라간다(자동 promote 가 꺼져 있어 실사용 확률은 낮다).
+23505 흡수는 **두 함수 모두** 반영됐다 — `approval_graph.open_pending` (선행) ·
+`ct2_deploy_approval.open_ct2_pending` (**#100 · 미머지** — dev 반영은 그 PR 머지 시점).
+후자는 흡수와 함께 **커넥션 반납 위생**도 같이 넣었다: 예외가 그대로 나가면 aborted
+트랜잭션 상태의 커넥션이 pool 로 돌아가 **다음 대여자**가 InFailedSqlTransaction 을 맞는다.
 
 ## 적용 상태 (2026-08-07 기준)
 
 | 파일 | 상태 |
 |---|---|
-| `0001` | **로컬 DB 적용됨 (08-07)** — PM 지시(08-05)에 따라 적용. 가드가 "위반 0건 확인" 후 인덱스 생성. ⚠️ 공유·데모 DB 적용은 위 CT² 각주(PR #100) 확인 후 |
+| `0001` | **적용 완료 (2026-08-03)** — ① 위반 조회 0건 → ② `uq_approval_pending_per_incident` 생성 → ③ **앱 가드 정합 완료(08-03, #100)** |
 | `0002`·`0003` | 로컬 DB 적용됨 (07-31 — `agent_reports` supervisor/brief 컬럼 실재 확인 08-02) |
 | `0004` | 로컬 DB 적용됨 (07-26 — `limit_corrections.settle_converged`) |
-| `0006` | **로컬 DB 적용됨** — 구 "미적용" 표기는 낡은 것이었다 (08-07 실물 조회로 정정) |
-| `0007` | **로컬 DB 적용됨 (08-07)** — 적용 전 그루퍼가 `UndefinedColumn` 으로 **Incident 를 하나도 못 만들고 있었다** |
+| `0005` | **미적용** — #100 머지 후 각자 1회 적용. 쓰기 배선이 C 후속이라 선적용 무해(컬럼 NULL 존재만) |
+| `0006` | **머지 직후 각자 1회 적용 필수** (#113 — `tttm_writer` 라이브 적재가 이 컬럼에 쓴다. 미적용 시 UndefinedColumn 으로 tttm 적재 중단) |
+| `0007` | **머지 직후 각자 1회 적용 필수** (#130 — 미적용이면 그루퍼가 Incident 를 하나도 못 만든다. 프로세스는 살아 있고 로그만 남아 **밖에서는 정상으로 보인다**) |
+| `0008`·`0009` | PM 로컬 적용됨 (08-06) — RTD 자동 정지 계열 |
+
+> ⚠️ **적용 상태는 각자 로컬 DB 기준이다.** 위 표는 PM 로컬에서 확인한 값이고,
+> 팀원 DB 에 자동으로 반영되지 않는다 — `git pull` 후 각자 1회 적용해야 한다.
 
 ### 내 DB 가 뒤처졌는지 한 줄로 보기
 
@@ -79,7 +92,5 @@ SELECT 하는 서비스가 전부 죽는다 — 팀 전체 로컬에서 동시�
 docker exec fdc-postgres psql -U fdc_admin -d fdc_platform -t -c "SELECT CASE WHEN EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name='incidents' AND column_name='incident_type') THEN 'OK' ELSE 'MISSING' END"
 ```
 
-`MISSING` 이면 **그루퍼가 Incident 를 하나도 못 만드는 상태**다 (`pg_data` 볼륨을 2026-07-28
-이전에 만든 환경 전부 해당). 프로세스는 살아 있고 로그만 남으므로 **밖에서는 정상으로 보인다** —
-`incidents` 건수를 직접 세지 않으면 안 드러난다.
+`MISSING` 이면 `0007` 미적용이다 (`pg_data` 볼륨을 2026-07-28 이전에 만든 환경 전부 해당).
 

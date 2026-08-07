@@ -2,6 +2,11 @@
 -- 능동형 제조 AI 플랫폼 v4.5 — PostgreSQL 초기 테이블 스키마
 -- Docker Compose 기동 시 자동 실행됨 (docker-entrypoint-initdb.d)
 --
+-- [v4.7 개정 — 2026-08-06, PM (헌법 3-2: 신규 테이블 사유 명시)]
+--   · 신규: chamber_inhibits (RTD 자동 정지 승격 — 헌법 1-1 예외 4. 발동·해제 이력 +
+--     S1 챔버 배지·uptime 위젯 단일 소스. 마이그레이션 0008 동반 — 3-2 규약)
+--   · 테이블 수(개정): 17 → 18
+--
 -- [v4.6 개정 — 2026-07-13, PM (헌법 3-2: 신규 테이블 사유 명시)]
 --   · 신규: incident_alerts (P4-3 그루퍼 멤버십 — fdc.alert→incident 편입 기록.
 --     멤버십 정본=이 테이블(그룹핑=PM 소관). spc_violations.incident_id는 B 엔진 후 옵션 스탬프(정본 아님))
@@ -281,6 +286,7 @@ CREATE TABLE IF NOT EXISTS agent_reports (
     brief_version       INT,                              -- 재생성마다 +1 (서사층 — 새 행 아님, mig 0003)
     covered_signatures  JSONB,                            -- 설명 완료한 (sensor,rule_id) 배열 — B9 제외 (mig 0003)
     needs_reanalysis    BOOLEAN NOT NULL DEFAULT FALSE,   -- 미설명 시그니처 유입 표지 (mig 0003)
+    supervisor_history  JSONB,                            -- D10 판단 변경 이력 [{version,selected,ts}] append-only (mig 0005)
     disposition_recommendation JSONB,
     created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
 );
@@ -410,7 +416,32 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_y_thresholds_active_one
     ON y_thresholds (chamber_id, recipe_id) WHERE is_active;
 -- ═════════════════════════════ TEMP 끝 ═══════════════════════════════════
 
+-- 18. 챔버 자동 inhibit 이력 (RTD 자동 승격 — 헌법 1-1 예외 4, 2026-08-06 PM) --------
+--     정지는 자동(CRITICAL+suspect), 해제는 requal 승인 하류만. 마이그레이션 0008 동일 정의.
+--     S1 챔버 상태 배지 + uptime 위젯의 단일 소스 (inhibit 구간 = downtime).
+CREATE TABLE IF NOT EXISTS chamber_inhibits (
+    id                  BIGSERIAL PRIMARY KEY,
+    chamber_id          VARCHAR(32)  NOT NULL,
+    incident_id         VARCHAR(64)  NOT NULL,
+    trigger_alert_id    VARCHAR(64),
+    inhibited_at        TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    released_at         TIMESTAMPTZ,
+    released_by         VARCHAR(64),
+    release_qual_id     VARCHAR(64),
+    release_incident_id VARCHAR(64),
+    -- 스코프 2단 (mig 0009, 2026-08-06 — 멘토: 챔버 디폴트 + 장비 단위도 정지):
+    --   'equipment' 도 행은 챔버별로 만들고 같은 incident_id 로 묶는다(신호·해제 로직 재사용)
+    scope               VARCHAR(16)  NOT NULL DEFAULT 'chamber',
+    equipment_id        VARCHAR(32)
+);
+CREATE INDEX IF NOT EXISTS idx_chamber_inhibits_scope
+    ON chamber_inhibits (scope, inhibited_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chamber_inhibits_open_one
+    ON chamber_inhibits (chamber_id) WHERE released_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_chamber_inhibits_chamber
+    ON chamber_inhibits (chamber_id, inhibited_at);
+
 DO $$
 BEGIN
-    RAISE NOTICE '✅ FDC Platform DB v4.6 초기화 완료: 17개 테이블(+y_thresholds TEMP) + langgraph 스키마';
+    RAISE NOTICE '✅ FDC Platform DB v4.7 초기화 완료: 18개 테이블(+y_thresholds TEMP) + langgraph 스키마';
 END $$;
