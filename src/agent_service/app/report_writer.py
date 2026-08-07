@@ -54,7 +54,17 @@ _QUANT_FIELDS: dict[str, tuple[str, ...]] = {
         "recipe_id", "step",
         "parameter_id",       # setpoint C코드 (측정 C코드 아님 — 2단계 판정)
         "parameter_name",
-        "value_current", "value_proposed", "delta_pct",
+        "value_current",      # 명목값 — 레시피에 적힌 값(누적 계산 기준)
+        "applied_value",      # 지금 장비에 걸린 값 (W21, 2026-08-05). B TuningProposal 승계.
+                              #   첫 스텝·escalate·온도면 null. 명목값만 보여주면 장비 실제와 어긋난다.
+                              # 승인 화면까지의 배선은 2026-08-06 완결 (PR #122 리뷰 지적).
+                              #   여기(agent_reports.recipe_option JSONB) → to_gate_report.recipe_tuning
+                              #   → approval_records.original_value 순으로 간다. 8/5 에 W21 로 이 줄을
+                              #   추가하면서 **하류 화이트리스트를 안 고쳐** 하루 동안 화면에 안 닿았다.
+                              #   왕복 고정 = tests/test_option_quant_roundtrip.py
+                              #   `test_recipe_current_values_reach_the_approval_screen`.
+                              # ⚠️ 계약 §6 `fdc.correction` 에는 싣지 않는다 (B 보유값 · 헌법 2-2).
+        "value_proposed", "delta_pct",
     ),
     # manual_option 은 `fdc.correction` 을 만들지 않는다(WaferDispositioned 경로) — 정량 없음.
 }

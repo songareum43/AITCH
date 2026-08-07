@@ -101,6 +101,28 @@ def test_sensor_name_is_optional() -> None:
     assert a.violations[0].sensor_name is None
 
 
+def test_suspect_sensors_defaults_to_empty_list() -> None:
+    """B #113 신규 필드 — **없어도 파싱된다** (기존 fixtures 47건이 전부 미포함).
+
+    ⚠️ 이 테스트가 이 파일에서 제일 중요한 축이다. `Tttm` 은 나머지 5필드가 required 라
+    누군가 여기에도 `...` 를 붙이면 **fixtures 전량과 `generate_fixtures.py` 가 동시에 깨져
+    평가 라운드가 통째로 멈춘다.** 기본값은 `None` 이 아니라 `[]` 여야 한다 —
+    빈 목록이 "공통이동 없음"이라는 유효값이고, B publisher 도 `[]` 를 None 대체 대상에서
+    뺐다(`_build_tttm` 의 `is not None`).
+    """
+    a = AlertModel.model_validate(_load("01_baseline_aging_below_gate.json"))
+    assert a.tttm.suspect_sensors == []
+
+
+def test_suspect_sensors_preserved_when_present() -> None:
+    """실물이 오면 그대로 보존된다 — worst 와 달라도(decouple 취지) 손대지 않는다."""
+    base = _load("42_edge_reference_suspect.json")
+    base["tttm"]["suspect_sensors"] = ["C17"]
+    a = AlertModel.model_validate(base)
+    assert a.tttm.top_gap_sensor == "C11"      # worst (경로②)
+    assert a.tttm.suspect_sensors == ["C17"]   # 공통이동 (역방향 룰) — 별개 채널
+
+
 def test_chamber_id_rejects_deprecated_e14() -> None:
     """E14(deprecated)는 SIM_CH_ 패턴 위반으로 거부되어야 한다."""
     base = _load("01_baseline_aging_below_gate.json")

@@ -61,16 +61,43 @@ COLUMNS_META = RESULTS.with_name("supervisor_results.columns.json")
 RUNS_LOG = RESULTS.with_name("runs_history.jsonl")
 
 
+def fixtures_dir(args) -> Path:
+    """평가에 쓸 fixture 디렉토리 — `--fixtures` 미지정이면 기본 `fixtures/alerts`.
+
+    W9(fixture 다양성)에서 `alerts_v2/` 를 **병행** 운용하기 위한 것이다. 기본값을 바꾸지 않으므로
+    기존 라운드(round3~12)는 그대로 재현된다 — 같은 모델·같은 코드로 두 세트를 재야 대조가 된다.
+
+    경로가 없거나 `*.json` 이 0건이면 즉시 종료한다. 오타 하나로 "평가 대상 0건"인 채 라운드가
+    '성공'해버리면 측정이 조용히 무효가 되기 때문이다(EC2 요금은 그대로 나간다).
+    """
+    if not getattr(args, "fixtures", None):
+        return FIXTURES
+    d = Path(args.fixtures).expanduser()
+    if not d.is_dir():
+        raise SystemExit(f"--fixtures 가 디렉토리가 아니다: {d}")
+    if not any(d.glob("*.json")):
+        raise SystemExit(f"--fixtures 에 *.json 이 없다: {d}")
+    return d
+
+
 def results_path(tag: Optional[str]) -> Path:
     """--tag 지정 시 라운드별 결과 파일(supervisor_results_<tag>.jsonl) — 덮어쓰기 방지·추이 비교."""
     name = f"supervisor_results_{tag}.jsonl" if tag else "supervisor_results.jsonl"
     return SERVICE_ROOT / "notes" / "eval" / name
 
 
-def append_run_history(tag: Optional[str], summary: dict, *, real: bool) -> None:
-    """이번 실행 요약을 runs_history.jsonl 에 한 줄 누적 — 라운드 간 추이 비교용."""
+def append_run_history(tag: Optional[str], summary: dict, *, real: bool,
+                       provenance: Optional[dict] = None) -> None:
+    """이번 실행 요약을 runs_history.jsonl 에 한 줄 누적 — 라운드 간 추이 비교용.
+
+    `provenance` = **그 라운드가 무엇을 재료로 썼는가** (2026-08-05 신설). `real` 은 LLM 이
+    실물인지만 말하고 정량 엔진·fixture 는 말하지 않는다. 그래서 round11~15 가 전부
+    `AGENT_API_MODE=mock`(정량 = 스텁)으로 돌았는데도 기록만 봐서는 알 수가 없었고,
+    `round12-realengine` 이라는 태그까지 붙어 **다섯 라운드를 실 엔진 측정으로 오해했다.**
+    태그는 사람이 붙이는 이름이라 틀릴 수 있다 — 모드는 코드가 적는다.
+    """
     row = {"ts": datetime.now().strftime("%Y-%m-%d %H:%M"),
-           "tag": tag or "(untagged)", "real": real, **summary}
+           "tag": tag or "(untagged)", "real": real, **(provenance or {}), **summary}
     RUNS_LOG.parent.mkdir(parents=True, exist_ok=True)
     with RUNS_LOG.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -125,7 +152,7 @@ QDRANT_URL_ENV = "QDRANT_URL"
 DEFAULT_QDRANT_URL = "http://localhost:6333"
 
 
-def _preflight_data() -> None:
+def _preflight_data(fixtures: Optional[Path] = None) -> None:
     """실측 전 KB(Qdrant)·로그 DB(Postgres) 생존 확인.
 
     **2026-07-22 실측 — 이 함수가 없어서 하루를 잃었다.** 도커가 꺼진 채 라운드를 두 번
@@ -174,16 +201,121 @@ def _preflight_data() -> None:
             "복구: docker compose up -d postgres",
             type(exc).__name__,
         )
+        return
+
+    _preflight_api_mode()
+    _preflight_violation_seed(fixtures)
 
 
-def build_backend(real: bool):
-    """Mock(기본) 또는 실 LLM. Mock 은 테스트 대본을 재사용해 **배관만** 검증한다."""
+def _preflight_violation_seed(fixtures: Optional[Path]) -> None:
+    """fixture alert_id 가 `spc_violations` 에 있는지 — recipe 축 생존 확인 (W9-0).
+
+    **2026-08-05 실측 — 이 검사가 없어서 라운드 5회를 잃었다.** 운영에서는 B publisher 가
+    알람 발행 **전에** `insert_violations()` 로 적재하고 우리가 그 행에서 `recipe_id` 를
+    조회하는데, 재생(replay) 경로에는 그 적재가 없다. 조회가 0건이면 엔진이
+    *"recipe_id=None · knob=C4 명목값 조회 불가"* 로 에스컬해 **recipe 옵션이 42/42 전부
+    수치 없이 나간다**(round11~15). 로그에는 아무 에러도 없고, `_provisional` 도장도 안 찍힌다
+    — 엔진이 정상적으로 "조회 불가"라고 답한 것이라 폴백이 아니기 때문이다.
+
+    Qdrant 처럼 하드 스톱하지 않는 이유: 시딩 없이 재는 것이 **의도인 경우**(예: recipe 축을
+    끈 대조군)가 있을 수 있다. 대신 **무엇이 죽는지**를 이름으로 말한다.
+    """
+    try:
+        from sqlalchemy import text  # noqa: PLC0415
+
+        from src.agent_service.app.db import sa_connect  # noqa: PLC0415
+        from src.agent_service.fixtures.seed_violations import iter_fixture_alerts  # noqa: PLC0415
+
+        ids = [a["alert_id"] for a in iter_fixture_alerts(fixtures)]
+        if not ids:
+            return
+        with sa_connect() as conn:
+            rows = conn.execute(
+                text("SELECT DISTINCT alert_id FROM spc_violations WHERE alert_id = ANY(:ids)"),
+                {"ids": ids},
+            ).scalars().all()
+    except Exception as exc:  # noqa: BLE001 — 검사 실패로 라운드를 막지 않는다
+        logger.warning("시딩 검사 건너뜀 (%s: %s)", type(exc).__name__, exc)
+        return
+
+    covered, total = len(set(rows)), len(ids)
+    _PROVENANCE["seeded"] = f"{covered}/{total}"
+    if covered == total:
+        logger.info("preflight OK — fixture 시딩 %d/%d (recipe 축 생존)", covered, total)
+        return
+    logger.warning(
+        "⚠️ fixture 시딩 %d/%d — 미시딩분은 recipe_id 조회가 0건이라 **recipe 옵션이 수치 없이 "
+        "에스컬**한다(측정 불가가 '나쁜 성적'으로 기록됨). 복구: "
+        "python -m src.agent_service.fixtures.seed_violations",
+        covered, total,
+    )
+
+
+#: 이번 실행의 재료 출처 — runs_history 에 함께 적힌다(append_run_history docstring 참조).
+_PROVENANCE: dict[str, Any] = {}
+
+
+def _fixture_stamp(fixtures: Path) -> dict[str, Any]:
+    """fixture 세트의 **내용 지문** — 파일명이 아니라 내용을 센다 (2026-08-06, W40).
+
+    `runs_history` 는 이미 `fixtures` 경로명을 남기지만, 경로는 **같은 이름 아래 내용이 바뀐 것**을
+    못 잡는다. W9 에서 `alerts_v2` 를 만들며 여러 번 고칠 예정이라, 지금 지문을 안 박아두면
+    *"round18 과 round21 이 같은 자로 잰 것인가"* 를 나중에 되물을 수 없다 — 8/5 에 태그
+    (`round12-realengine`)를 믿었다가 다섯 라운드를 잘못 읽은 것과 **같은 종류의 사고**다.
+
+    파일명까지 해시에 넣는 이유: 정답지가 **파일명**이라(`01_baseline_aging_*.json`) 이름만
+    바뀌어도 채점이 달라진다.
+    """
+    import hashlib
+
+    h = hashlib.sha256()
+    files = sorted(fixtures.glob("*.json"))
+    for p in files:
+        h.update(p.name.encode("utf-8"))
+        h.update(p.read_bytes())
+    return {"fixtures": fixtures.name,
+            "fixture_n": len(files),
+            "fixture_hash": h.hexdigest()[:12]}
+
+
+def _preflight_api_mode() -> None:
+    """정량 엔진이 실물인지 확인 (`AGENT_API_MODE`) — 2026-08-05 신설.
+
+    **mock 이면 `_compute_tuning` 이 DB 를 아예 보지 않고 `_stub_tuning` 을 쓴다.** 스텁은
+    `parameter_id` 에 **위반 센서를 그대로** 넣는데(C15·C17 = 측정 센서), 그건 손잡이가 아니라서
+    `enforce_knob_guard` 가 정확히 강등한다 → recipe 옵션이 전부 에스컬. 가드는 제 일을 한
+    것이고, 재료가 가짜였을 뿐이다. round11~15 가 이 상태였다.
+
+    하드 스톱하지 않는 이유: 스텁 대조군을 **의도적으로** 재는 경우가 있을 수 있다.
+    대신 모드를 `runs_history` 에 남겨, 나중에 "그 라운드가 실물이었나"를 다시 묻지 않게 한다.
+    """
+    from src.agent_service.app.config import ApiMode, load_settings  # noqa: PLC0415
+
+    mode = load_settings().api_mode
+    _PROVENANCE["api_mode"] = mode.value if hasattr(mode, "value") else str(mode)
+    if mode is ApiMode.REAL:
+        logger.info("preflight OK — 정량 엔진 real (B5-4 실 엔진)")
+        return
+    logger.warning(
+        "⚠️ AGENT_API_MODE=%s — 정량 엔진이 **스텁**이다. tuning.parameter_id 에 위반 센서가 "
+        "그대로 들어가고(손잡이 아님) 손잡이 가드가 전부 강등해 **recipe 옵션이 수치 없이 "
+        "에스컬**한다. 실 엔진으로 재려면 .env 의 AGENT_API_MODE=real (round11~15 가 이 상태였다)",
+        _PROVENANCE["api_mode"],
+    )
+
+
+def build_backend(real: bool, fixtures: Optional[Path] = None):
+    """Mock(기본) 또는 실 LLM. Mock 은 테스트 대본을 재사용해 **배관만** 검증한다.
+
+    `fixtures` 는 시딩 커버리지 검사에만 쓴다(미지정이면 기본 디렉토리) — 이 함수는 `args` 를
+    받지 않으므로 **호출자가 넘긴다.**
+    """
     settings = load_settings()
     if real:
         logger.info("실 LLM 백엔드 (LLM_MODE=%s, url=%s)",
                     settings.llm_mode.value, settings.llm_base_url)
         _preflight(settings.llm_base_url)
-        _preflight_data()  # LLM 이 살아 있어도 재료가 안 흐르면 측정이 무효다 (2026-07-22)
+        _preflight_data(fixtures)  # 재료가 안 흐르면 측정이 무효다 (2026-07-22·08-05)
         return make_backend(settings), settings
 
     from test_pipeline_fanout import MOCK_BY_TYPE, RoutingBackend
@@ -225,7 +357,14 @@ COLUMN_DOCS: dict[str, str] = {
     "tool_cards_n": "[tool] 근거카드 총 개수(3리포트 합). 0이면 카드 다 죽음 (sup_evidence_n 과 다른 것)",
     "tool_card_shapes": "[tool] 각 근거카드(evidence_cards)의 키 목록 (§5 형식 검증용)",
     "tool_fallbacks": "[tool] 3리포트 중 fallback(§6) 수. 0이 정상, >0 = tool LLM 파싱 실패",
-    "tool_reports": "[tool·중첩] 리포트 3종 요약 (option_type·confidence·rationale·uncertainty·escalate_reason·action·evidence_cards)",
+    "tool_reports": (
+        "[tool·중첩] 리포트 3종 요약 — 서술(option_type·confidence·rationale·uncertainty·"
+        "escalate_reason·action·evidence_cards) + **옵션별 정량**: "
+        "recipe=parameter_id·value_current·applied_value·value_proposed·delta_pct·hypothesis / "
+        "limit=sensor_id·method·delta_sigma·shadow_eval·correction_id / "
+        "manual=target_component·estimated_downtime_h. "
+        "⚠️ 2026-08-05 이전 라운드에는 정량이 **없다** — 그때 값을 세면 '항상 None'이 나온다"
+    ),
 }
 
 
@@ -247,19 +386,25 @@ async def evaluate_one(alert, settings, backend, *, real: bool) -> dict[str, Any
     expected = None  # 호출자가 채운다(파일명 기반)
     rec: dict[str, Any] = {"alert_id": alert.alert_id, "chamber_id": alert.chamber_id,
                            "context_score": alert.context_score}
-    try:
-        # Mock 은 매번 새 백엔드가 필요하다(대본 소진) — real 은 재사용
-        be = backend if real else build_backend(False)[0]
-        reports, brief = await handle_alert_with_brief(
-            alert, settings, backend=be,
-            incident_id=f"INC-EVAL-{alert.alert_id.rsplit('-', 1)[-1]}",
-        )
-    except Exception as exc:  # noqa: BLE001 — 한 건 실패로 전체를 멈추지 않는다
-        logger.warning("%s 평가 실패 — 기록만 (%s)", stem, exc)
-        return {**rec, "error": str(exc)}
+    # 계측 수집 (W40) — 검색 doc_id·지연·토큰. **태스크별로 격리**된다(observe.py 참조).
+    # 실패·게이트 경로에도 붙인다: "느려서 게이트에 걸린 것"도 관측 대상이다.
+    from src.agent_service.app.observe import observing, summarize  # noqa: PLC0415
 
-    if brief is None:
-        return {**rec, "is_gated": True}  # 게이트 미통과(B7) — 정상 경로
+    with observing() as obs:
+        try:
+            # Mock 은 매번 새 백엔드가 필요하다(대본 소진) — real 은 재사용
+            be = backend if real else build_backend(False)[0]
+            reports, brief = await handle_alert_with_brief(
+                alert, settings, backend=be,
+                incident_id=f"INC-EVAL-{alert.alert_id.rsplit('-', 1)[-1]}",
+            )
+        except Exception as exc:  # noqa: BLE001 — 한 건 실패로 전체를 멈추지 않는다
+            logger.warning("%s 평가 실패 — 기록만 (%s)", stem, exc)
+            return {**rec, "error": str(exc), **summarize(obs)}
+
+        if brief is None:
+            return {**rec, "is_gated": True, **summarize(obs)}  # 게이트 미통과(B7) — 정상 경로
+        rec = {**rec, **summarize(obs)}
 
     r = brief.supervisor_recommendation
     return {
@@ -298,20 +443,43 @@ async def evaluate_one(alert, settings, backend, *, real: bool) -> dict[str, Any
                 t: o.rejected_because for t, o in brief.parallel_options.items()
             },
         },
-        "tool_reports": [
-            {
-                "option_type": rp.option_type,
-                "confidence": rp.confidence,
-                "rationale": rp.rationale,
-                "uncertainty": rp.uncertainty,
-                "escalate_reason": rp.escalate_reason,
-                # manual 전용 — ③-C(변별 신호 없이 정비 제안) 분모 판정용. 다른 옵션엔 없다.
-                "action": getattr(rp, "action", None),
-                "evidence_cards": rp.model_dump(mode="json").get("evidence_cards"),
-            }
-            for rp in reports
-        ],
+        "tool_reports": [_summarize_tool_report(rp) for rp in reports],
     }
+
+
+#: 옵션별 **정량 필드** — 이게 없으면 "수치 제안이 실제로 나갔나"를 잴 수 없다 (2026-08-05 신설).
+#  하루 종일 recipe 축을 논하다 지표 자체가 없다는 것을 뒤늦게 알았다: 요약이 7개 필드뿐이라
+#  `parameter_id` 를 `.get()` 으로 읽으면 **없는 키라 항상 None** 이고, 그걸 "제안 0건"으로
+#  오독했다. 값이 안 실리는 것보다 **없는 값을 0으로 읽는 것**이 더 위험하다.
+_QUANT_BY_OPTION: dict[str, tuple[str, ...]] = {
+    "recipe_option": ("parameter_id", "value_current", "applied_value",
+                      "value_proposed", "delta_pct", "hypothesis"),
+    "limit_option": ("sensor_id", "method", "delta_sigma", "shadow_eval", "correction_id"),
+    "manual_option": ("target_component", "estimated_downtime_h"),
+}
+
+
+def _summarize_tool_report(rp) -> dict[str, Any]:
+    """리포트 → 결과 jsonl 에 남길 요약. 서술 + **옵션별 정량 필드**.
+
+    전문을 싣지 않는 이유는 기존과 같다(payload 비대). 다만 정량은 **한 줄이라도 남긴다** —
+    `_QUANT_BY_OPTION` 주석 참조. 옵션에 없는 필드는 키 자체를 넣지 않는다(스키마가 다르므로).
+    """
+    dumped = rp.model_dump(mode="json")
+    out: dict[str, Any] = {
+        "option_type": rp.option_type,
+        "confidence": rp.confidence,
+        "rationale": rp.rationale,
+        "uncertainty": rp.uncertainty,
+        "escalate_reason": rp.escalate_reason,
+        # manual 전용 — ③-C(변별 신호 없이 정비 제안) 분모 판정용. 다른 옵션엔 없다.
+        "action": getattr(rp, "action", None),
+        "evidence_cards": dumped.get("evidence_cards"),
+    }
+    for key in _QUANT_BY_OPTION.get(rp.option_type, ()):
+        if key in dumped:
+            out[key] = dumped[key]
+    return out
 
 
 # --- 채점 ------------------------------------------------------------------------
@@ -479,9 +647,10 @@ def _gate_open(path: Path) -> bool:
         return False
 
 
-def select_targets(args) -> list[tuple[Path, Optional[str]]]:
-    """평가 대상 fixture 선별 — 부분 실행 옵션 적용."""
-    pairs = [(p, expected_verdict(p.stem)) for p in sorted(FIXTURES.glob("*.json"))]
+def select_targets(args, fixtures: Optional[Path] = None) -> list[tuple[Path, Optional[str]]]:
+    """평가 대상 fixture 선별 — 부분 실행 옵션 적용. fixtures 미지정 시 `--fixtures`/기본에서 해석."""
+    fixtures = fixtures or fixtures_dir(args)
+    pairs = [(p, expected_verdict(p.stem)) for p in sorted(fixtures.glob("*.json"))]
     if args.only:
         pairs = [(p, e) for p, e in pairs if e == args.only]
     if args.gate_open_only:
@@ -511,8 +680,16 @@ async def main_async(args) -> int:
         dump_readable(recs, only_wrong=args.only_wrong)
         return 0
 
-    backend, settings = build_backend(args.real)
-    targets = select_targets(args)
+    fixtures = fixtures_dir(args)          # 기본 fixtures/alerts · --fixtures 로 교체 (W37)
+    # ablation 은 **백엔드 생성보다 먼저** 잡아야 한다 — tool 프롬프트가 만들어지기 전에 정해져야
+    # "예시를 뺀 프롬프트"가 실제로 나간다. 오타는 여기서 즉시 죽는다(set_ablation 이 raise).
+    from src.agent_service.app.observe import ablation_tag, set_ablation  # noqa: PLC0415
+
+    set_ablation(args.ablate or [])
+    _PROVENANCE.update(_fixture_stamp(fixtures))   # 내용 지문 (경로명만으론 못 잡는다)
+    _PROVENANCE["ablate"] = ablation_tag()
+    backend, settings = build_backend(args.real, fixtures)   # 시딩 검사가 이 경로를 본다
+    targets = select_targets(args, fixtures)
     run_results.parent.mkdir(parents=True, exist_ok=True)
     write_column_docs()  # 뷰어 툴팁 사이드카 (컬럼 설명 단일 소스 → 자동 전달)
 
@@ -521,7 +698,7 @@ async def main_async(args) -> int:
         run_results.unlink()  # 새 실행 — 이전 결과 초기화
 
     alerts_by_file = {}
-    for alert in iter_replay_alerts(FIXTURES):  # 파손 1건은 여기서 스킵됨(6-2)
+    for alert in iter_replay_alerts(fixtures):  # 파손 1건은 여기서 스킵됨(6-2)
         alerts_by_file[alert.alert_id] = alert
 
     # 파일 ↔ alert 매칭 (파일명이 정답지라 파일 순서를 따른다)
@@ -564,8 +741,17 @@ async def main_async(args) -> int:
                 if l.strip()]
         records = prev
     summary = score(records)
+    # ②③④·지연·토큰까지 **요약에 함께** 남긴다 (2026-08-06, W66).
+    # 그전에는 ①(정확도·판정별)만 남아서, 나머지 축의 추이를 볼 때마다 일회용 스크립트로
+    # 다시 계산해야 했다 — 손으로 만든 추이표는 재현되지 않는다.
+    try:
+        from src.agent_service.analyze_quality import round_metrics  # noqa: PLC0415
+
+        summary = {**summary, **round_metrics(records)}
+    except Exception as exc:  # noqa: BLE001 — 요약 실패가 라운드 결과를 버리게 두지 않는다
+        logger.warning("확장 지표 계산 실패 — ①만 기록한다 (%s: %s)", type(exc).__name__, exc)
     if args.real:  # 실측만 추이에 기록(mock 은 판정 품질 아님)
-        append_run_history(args.tag, summary, real=args.real)
+        append_run_history(args.tag, summary, real=args.real, provenance=dict(_PROVENANCE))
     return 0
 
 
@@ -583,10 +769,17 @@ def main() -> int:
                     help="저장된 결과의 **실제 서술**을 읽기 좋게 출력 (LLM 재호출 없음)")
     ap.add_argument("--only-wrong", action="store_true",
                     help="--read 와 함께: 오판정 건만 표시 (프롬프트 튜닝용)")
+    ap.add_argument("--fixtures", type=str, default=None, metavar="DIR",
+                    help="fixture 디렉토리 교체 (기본: fixtures/alerts). W9 대조용 — "
+                         "예: --fixtures src/agent_service/fixtures/alerts_v2")
     ap.add_argument("--resume", action="store_true", help="이전 결과 이어서")
     ap.add_argument("--tag", type=str, default=None,
                     help="라운드 라벨 — 결과를 supervisor_results_<tag>.jsonl 로 저장 + runs_history 추이 기록 (예: round3)")
     ap.add_argument("--concurrency", type=int, default=3, help="동시 실행 수 (기본 3)")
+    ap.add_argument("--ablate", action="append", choices=["kb", "fewshot", "shap"], metavar="재료",
+                    help="이 재료를 **빼고** 돈다 (여러 번 지정 가능). 우리가 만든 것이 실제로 "
+                         "기여하는지 재는 용도 — 기준선 라운드와 같은 fixture 로 대조할 것. "
+                         "예: --ablate kb --ablate fewshot")
     args = ap.parse_args()
     return asyncio.run(main_async(args))
 

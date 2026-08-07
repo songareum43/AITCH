@@ -1148,3 +1148,82 @@ def test_recipe_prompt_explains_measurement_to_setpoint() -> None:
 
     assert "related_sensors" in R.SYSTEM_PROMPT
     assert "측정 센서는 원래 거기 없다" in R.SYSTEM_PROMPT
+
+
+# --- W21: applied_value (승인 화면 '현재값') ------------------------------------
+# value_current(명목값)만 실으면 승인 화면이 장비 실제와 다른 값을 보여준다. B 가 주는
+# applied_value 는 **사실**이지 LLM 의 판단이 아니므로 report_id 처럼 무조건 승계한다.
+# Optional 필드라 안 채워도 에러가 안 나므로 — 값 자체를 검증한다(리포트 Optional/null 함정).
+def test_applied_value_is_carried_into_report_schema() -> None:
+    """[W21] RecipeOption 이 applied_value 를 갖고, 미지정 시 None 이다."""
+    from src.agent_service.app.tools import recipe as R
+
+    r = R.RecipeOption(report_id="RCP-AV", confidence=0.7, rationale="r", uncertainty="u",
+                       parameter_id="C4", value_current=40.0, applied_value=39.6,
+                       value_proposed=39.2, delta_pct=-2.0)
+    assert r.applied_value == 39.6
+    assert r.value_current == 40.0                      # 명목값과 **별개 필드**여야 한다
+    bare = R.RecipeOption(report_id="RCP-AV2", confidence=0.7, rationale="r", uncertainty="u")
+    assert bare.applied_value is None                   # 첫 스텝·escalate·온도 경로
+
+
+def test_applied_value_reaches_supervisor_and_approval_payload() -> None:
+    """[W21] 요약(Supervisor)·승인 jsonb 둘 다 applied_value 를 통과시킨다.
+
+    이 둘 중 하나라도 빠지면 **에러 없이** 승인 화면의 '현재값'이 명목값으로 남는다 —
+    계약 §5 중첩형 삭제 때 정량 필드가 전량 null 로 샜던 것과 같은 유형(헌법 7장).
+    """
+    from src.agent_service.app import report_writer, supervisor
+    from src.agent_service.app.tools import recipe as R
+
+    r = R.RecipeOption(report_id="RCP-AV3", confidence=0.7, rationale="r", uncertainty="u",
+                       parameter_id="C4", value_current=40.0, applied_value=39.6,
+                       value_proposed=39.2, delta_pct=-2.0)
+    assert supervisor.summarize_report(r).get("applied_value") == 39.6
+    assert "applied_value" in report_writer._QUANT_FIELDS["recipe_option"]
+
+
+def test_prompt_teaches_applied_value_and_null_case() -> None:
+    """[W21] 프롬프트가 두 값의 차이와 **null 일 때 지어내지 말 것**을 가르친다.
+
+    입력 설명만 늘리고 규칙을 안 주면 LLM 이 명목값을 그대로 '현재값'이라 쓴다.
+    """
+    from src.agent_service.app.tools import recipe as R
+
+    sp = R.SYSTEM_PROMPT
+    assert "applied_value" in sp
+    assert "명목값" in sp and "실제로 걸린 값" in sp
+    assert "지어내지 마라" in sp or "지어내지" in sp     # null 경로 가드
+
+
+# --- W22: 온도 1스텝 소진 (Incident당 1회) --------------------------------------
+def test_temp_guard_does_not_double_demote_b_escalation() -> None:
+    """[W22-ⓐ] B 가 이미 에스컬로 보낸 건(parameter_id=None)은 온도 가드가 건드리지 않는다.
+
+    B `_escalate` 는 parameter_id=None 을 준다. 우리 가드는 temp_target 한 축만 보므로
+    통과해야 한다 — 여기서 또 강등하면 escalate_reason 이 두 번 겹쳐 붙는다(중복 강등).
+    """
+    from src.agent_service.app.tools import recipe as R
+
+    r = R.RecipeOption(report_id="RCP-T2", confidence=0.4, rationale="r", uncertainty="u",
+                       parameter_id=None, value_proposed=None, delta_pct=None,
+                       escalate_reason="이번 Incident 에서 온도는 이미 1회 조정됨 — 사람 판단",
+                       hypothesis="insufficient_evidence")
+    alert = _alert("47_process_shift_temp_drift.json")   # 급변·C12 없음(기존 헬퍼 재사용)
+    out = R.enforce_temp_pattern_guard(r, alert)
+    assert out.escalate_reason == r.escalate_reason      # 사유가 덧붙지 않았다
+    assert out.hypothesis == "insufficient_evidence"     # 가설도 안 바뀐다
+
+
+def test_prompt_teaches_temp_one_step_and_reason_carryover() -> None:
+    """[W22-ⓑ] 온도 1스텝 정책과 "B 사유를 옮겨라"를 프롬프트가 가르친다.
+
+    규칙 6은 tuning==null 만 다뤘다. tuning 이 **있는데** escalate_reason 만 채워져 오는
+    경로(B `_escalate`)가 비어 있어, LLM 이 "튜닝안 없음"으로만 쓰면 왜 없는지가 사라진다.
+    """
+    from src.agent_service.app.tools import recipe as R
+
+    sp = R.SYSTEM_PROMPT
+    assert "Incident당 1스텝" in sp                       # 규칙 4-2
+    assert "escalate_reason 을 그대로 옮긴" in sp          # 규칙 6-1
+    assert "왜 없는지가 사라진다" in sp                    # 이유까지 가르친다

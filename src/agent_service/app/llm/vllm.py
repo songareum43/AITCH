@@ -120,6 +120,12 @@ class VllmBackend:
         resp = await client.post(_CHAT_COMPLETIONS_PATH, json=payload, timeout=to)
         resp.raise_for_status()
         data = resp.json()
+        # 서버가 센 실측 토큰 (OpenAI 호환 `usage`) — 그동안 통째로 버리고 있었다.
+        # `measure_prompt_budget` 은 **보내기 전 추정치**라, 둘이 갈라지면 예산 계산이 틀린 것이다.
+        # 평가 하네스가 켰을 때만 담긴다(운영은 no-op).
+        from ..observe import record_llm
+
+        record_llm(data.get("usage"), model=self._model)
         return data["choices"][0]["message"]["content"]
 
     async def aclose(self) -> None:

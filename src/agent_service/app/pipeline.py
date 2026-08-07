@@ -112,6 +112,30 @@ def _evidence_top_k() -> int:
     return int(load_settings().require("agent.rag_top_k"))
 
 
+#: 계측용 검색 폭 — **프롬프트에 실리는 수(top_k)와 별개**다 (2026-08-06, W40).
+#  검색만 넓게 뽑아두면 `hit@3` 와 `hit@10` 을 **한 번의 라운드로** 같이 잴 수 있다.
+#  프롬프트에는 여전히 top_k 만 실으므로 예산은 그대로다.
+#  ⚠️ rerank(D16) 판단에 필요한 건 hit@10 자체가 아니라 **hit@10 − hit@3** 이다 —
+#     그 차이가 크면 "정답이 4~10위에 있다"(끌어올릴 여지 있음), 작으면 애초에 못 찾는 것
+#     (recall 문제 → 임베딩·청킹이지 rerank 가 아니다).
+#  값은 `config/params.yaml` `agent.rag_measure_top_k` (6-4 — 매직 넘버는 전부 params).
+def _search_top_k(prompt_top_k: int) -> int:
+    """실제로 Qdrant 에 요청할 개수.
+
+    **계측 라운드에서만** 넓힌다 (hit@3 과 hit@10 을 한 번의 라운드로 같이 재려고).
+    운영에서는 프롬프트에 실리는 `top_k` 그대로다 — 넓혀 봐야 초과분은 버려지고
+    Qdrant 조회만 3컬렉션 × 3배가 된다 (2026-08-06 PR #122 3차 리뷰 지적).
+    top_k 가 이미 계측 폭 이상이면 계측 중이어도 그대로 둔다(더 뽑을 이유가 없다).
+    """
+    from .observe import is_observing
+
+    if not is_observing():
+        return int(prompt_top_k)
+    from .config import load_settings
+
+    return max(int(prompt_top_k), int(load_settings().require("agent.rag_measure_top_k")))
+
+
 def _compute_tuning(alert: AlertModel, incident_id: str | None) -> dict | None:
     """튜닝 정량을 **B5-4 실 엔진**에서 조달한다 (S3 배선, 2026-08-04 · PR #83 하류).
 
@@ -266,15 +290,27 @@ def _search_recipe_evidence(alert: AlertModel) -> dict:
 
     Returns: {"kb_hits": [...], "cases": [...]} — payload 에 그대로 실릴 형.
     """
+    from .observe import ablated, record_retrieval
     from .tools.recipe import build_case_query, build_kb_query
+
+    if ablated("kb"):  # ablation 라운드 — 재료를 빼고 판정이 얼마나 떨어지나 (W40)
+        return {"kb_hits": [], "cases": []}
 
     top_k = _evidence_top_k()
     try:
         from ..vectordb import get_qdrant_client, search_kb
 
         client = get_qdrant_client()
-        kb = [p.payload for p in search_kb(client, "process_knowledge", build_kb_query(alert), limit=top_k)]
-        cases = [p.payload for p in search_kb(client, "historical_case", build_case_query(alert), limit=top_k)]
+        kb_q, case_q = build_kb_query(alert), build_case_query(alert)
+        kb_pts = search_kb(client, "process_knowledge", kb_q, limit=_search_top_k(top_k))
+        case_pts = search_kb(client, "historical_case", case_q, limit=_search_top_k(top_k))
+        record_retrieval("process_knowledge", kb_q, kb_pts)
+        record_retrieval("historical_case", case_q, case_pts)
+        # ⚠️ **검색은 넓게, 프롬프트는 좁게.** 계측용으로 더 뽑아도 LLM 에 실리는 건 top_k 그대로라
+        #   프롬프트 예산이 흔들리지 않는다(recipe 여유 13.6%). 이 덕에 hit@3 와 hit@10 을
+        #   한 라운드로 같이 잰다 — rerank(D16) 판단에 필요한 건 hit@10 자체가 아니라 **그 차이**다.
+        kb = [p.payload for p in kb_pts[:top_k]]
+        cases = [p.payload for p in case_pts[:top_k]]
         if not kb:
             _note_kb_empty("process_knowledge", "검색 성공·히트 0")
         if not cases:
@@ -299,16 +335,22 @@ def _search_manual_evidence(alert: AlertModel) -> dict:
 
     Returns: {"manual_hits": [...]} — payload 에 그대로 실릴 형.
     """
+    from .observe import ablated, record_retrieval
     from .tools.maintenance import build_manual_query
+
+    if ablated("kb"):  # ablation 라운드 (W40)
+        return {"manual_hits": []}
 
     top_k = _evidence_top_k()
     try:
         from ..vectordb import get_qdrant_client, search_kb
 
+        manual_q = build_manual_query(alert)
         hits = search_kb(
-            get_qdrant_client(), "error_manual", build_manual_query(alert), limit=top_k
+            get_qdrant_client(), "error_manual", manual_q, limit=_search_top_k(top_k)
         )
-        manual = [p.payload for p in hits]
+        record_retrieval("error_manual", manual_q, hits)
+        manual = [p.payload for p in hits[:top_k]]   # 프롬프트엔 top_k 만 (위 주석)
         if not manual:
             _note_kb_empty("error_manual", "검색 성공·히트 0")
         return {"manual_hits": manual}
@@ -626,6 +668,13 @@ def _log_latency(
     total = time.perf_counter() - t_start
     t_sup = total - t_prep - t_fanout
     budget = settings.get("agent.slow_path_max_sec")
+
+    # 계측 수집 (W40) — 평가 하네스가 켰을 때만 담긴다. 그동안 지연은 **로그로만** 나가서
+    # 결과 jsonl 만으로는 D4(30초) 초과 여부를 판정할 수 없었다.
+    from .observe import record_latency
+
+    record_latency(total=total, prep=t_prep, fanout=t_fanout,
+                   supervisor=(0.0 if gated else t_sup))
 
     if gated:
         logger.info(
