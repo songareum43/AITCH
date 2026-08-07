@@ -25,6 +25,7 @@ train_data.csv를 Row(3초 샘플) 단위로 리플레이하여 가상 챔버 N�
 import argparse
 import json
 import logging
+import os
 import signal
 import sys
 import time
@@ -51,7 +52,15 @@ logging.basicConfig(
 log = logging.getLogger("fdc-simulator")
 
 # 경로·메시지 조립·스키마 상수는 message_builder로 이동 (P3-1 — dry_run과 공용)
-DEFAULT_BOOTSTRAP = "localhost:9092"
+# 브로커 주소 — **env 우선, 호스트 기본값 폴백** (2026-08-07, #126 C 리뷰 🔴).
+#   컨테이너에서는 `localhost:9092` 가 자기 자신을 가리켜 Kafka 에 못 붙는다. 그런데
+#   confluent_kafka producer 는 **연결 실패를 예외로 안 내고 로컬 큐에 쌓는다** — 프로세스는
+#   정상으로 뜨고 주입 로그도 찍히는데 **데이터가 한 톨도 안 흐른다**(C 실측: gateway 컨테이너
+#   에서 S11 RUN → 시뮬 자식 정상, Kafka 미도달). 오늘 만난 실패들과 같은 모양이라 env 로 뚫는다.
+#   compose 가 이미 `KAFKA_BOOTSTRAP_SERVERS` 를 주입한다(agent-service 선례) — 같은 키를 쓴다.
+DEFAULT_BOOTSTRAP = (os.environ.get("KAFKA_BOOTSTRAP_SERVERS")
+                     or os.environ.get("KAFKA_BOOTSTRAP")     # run_stack.ps1 이 쓰는 구 키
+                     or "localhost:9092")
 TOPIC_RAW = "fdc.raw"
 SIM_EVENTS_PATH = ROOT / "sim_events.jsonl"  # 답안지 (CWD 무관 고정 경로)
 

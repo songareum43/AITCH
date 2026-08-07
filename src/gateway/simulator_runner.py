@@ -39,6 +39,17 @@ LOG_MAX = 400
 PARAMS_PATH = ROOT / "config" / "params.yaml"
 
 
+def _bootstrap() -> str:
+    """시뮬 자식에게 넘길 Kafka 브로커 주소 — env 우선, 호스트 기본값 폴백 (2026-08-07).
+
+    compose 가 주입하는 `KAFKA_BOOTSTRAP_SERVERS`(내부 리스너 `kafka:9093`)를 1순위로 쓴다.
+    `KAFKA_BOOTSTRAP` 은 `run_stack.ps1` 이 호스트 창에 넣는 구 키라 함께 본다.
+    """
+    return (os.environ.get("KAFKA_BOOTSTRAP_SERVERS")
+            or os.environ.get("KAFKA_BOOTSTRAP")
+            or "localhost:9092")
+
+
 def _sim_cfg() -> dict:
     """params.yaml simulator 섹션 (inject_control·persistent_run) — 실패 시 안전 기본값."""
     try:
@@ -130,8 +141,14 @@ class SimulatorRunner:
         무관하게 소진 후 정상종료한다. --delay 는 wafer 가 아니라 row 마다 걸리므로
         실측 6.6 wafer/s · 68 row/s, 8,247장(약 85,000행) = 약 25분이면 끝난다.
         "상주 세계" 라는 이름과 달리 발표 도중 조용히 죽는다 — 8/1~8/3 데이터 정지의 실제 원인.
+
+        `--bootstrap` 명시 (2026-08-07, #126 C 리뷰 🔴): 자식이 env 를 상속하긴 하지만
+        **명시적으로 넘겨** 게이트웨이가 보는 브로커와 시뮬이 붙는 브로커를 한 값으로 묶는다.
+        컨테이너에서 이게 어긋나면 시뮬 자식은 정상으로 뜨고 주입 로그도 찍히는데 **데이터가
+        한 톨도 안 흐른다** — confluent producer 가 연결 실패를 예외 없이 로컬 큐에 쌓기 때문.
         """
         return [sys.executable, "-m", "src.simulator.kafka_producer",
+                "--bootstrap", _bootstrap(),
                 "--delay", str(delay), "--limit", str(limit),
                 "--loop", "--inject-control"]
 
