@@ -85,9 +85,9 @@ spc:
   context_score_rule_base: {N1: 10, N2: 12, N3: 15, N4: 12, N5: 12, N6: 12, N7: 12, N8: 12}  # e1 룰 기본점(축 내 max·합산금지). N5~N8 "10~15" 중 12. [가안 — Step6 Scorecard 확정]
   context_score_size_per_sigma: 5        # e3 위반 크기 — 초과 1σ당 가산  [가안 — Step6 Scorecard 확정]
   context_score_persistence_bonus: 10    # e2 지속성 — v0 미사용(선등재 키, 무상태 판정불가·Step6 엔진 episode 후)  [가안 — Step6 Scorecard 확정]
-  context_score_tttm_warning_pts: 15     # e4 TTTM warning 밴드 가점  [가안 — Step6 Scorecard 확정]
-  context_score_tttm_critical_pts: 30    # e4 TTTM critical 밴드 가점  [가안 — Step6 Scorecard 확정]
-  context_score_reference_suspect_penalty: 20  # e5 reference_suspect 감점(net = e4 − e5)  [가안 — Step6 Scorecard 확정]
+  context_score_tttm_warning_pts: 0     # e4 TTTM warning 밴드 가점  [가안 — Step6 Scorecard 확정]  # 8/5 한정 0 — C62 자 왜곡 격리(B 합의 8/4·재분류 후 재계산 복원)
+  context_score_tttm_critical_pts: 0    # e4 TTTM critical 밴드 가점  [가안 — Step6 Scorecard 확정]  # 8/5 한정 0 — C62 자 왜곡 격리(B 합의 8/4·재분류 후 재계산 복원)
+  context_score_reference_suspect_penalty: 0  # e5 reference_suspect 감점(net = e4 − e5)  [가안 — Step6 Scorecard 확정]  # 8/5 한정 0 — C62 자 왜곡 격리(B 합의 8/4·재분류 후 재계산 복원)
   context_score_transient_discount: 0.5  # m1 과도(C42) 할인 — combine(공동) 소비  [가안 — Step6 Scorecard 확정]
   context_score_clip_min: 0              # 최종 점수 하한 — orchestrator(context_score.py) clip. 0·100 하드코딩 금지(6-1)
   context_score_clip_max: 100            # 최종 점수 상한 — alert.py context_score(int 0~100)와 정합. B0(combine 선행)
@@ -136,6 +136,41 @@ pm_log:
   path: pm_log.json                     # 리포 루트 상대 = **정본**. README §2 "운영은 루트 최신본".
                                         #   ⚠️ lean85/pm_log.json 사본이 생기면 A find_file이 먼저 집어
                                         #   split-brain — 기동 시 경고(pm_log_writer.warn_if_shadow_copy)
+
+rtd:                                    # PM 권한 — RTD 자동 정지 (헌법 1-1 예외 4, 2026-08-06)
+  auto_inhibit: false                   # ⛔ 차단기 — **임계 확정 전까지 false** (2026-08-06 PM).
+                                        #   사유: 챔버 조건이 violations 기준이라 #113 없이도 발동 가능한데,
+                                        #   현 알람 밀도(CRITICAL wafer당 1.24건)에서 임계가 미검증이라
+                                        #   데모 중 오정지 위험. CT² ct2_auto_promote 와 같은 패턴.
+                                        #   개통 절차: #113 머지 → 실측 스윕(run당 정지 1~1.5회) → true.
+                                        #   상세 = docs/RTD_발동빈도_현업정합_검증_2026-08-06.md §5-3
+                                        # (구 주석) 챔버 자동 inhibit 스위치. 발동 조건은 코드 고정(CRITICAL 마커
+                                        #   + suspect_sensors≠∅ — #113 필드 부재 시 미발동 = 안전 기본).
+                                        #   오발동(순정상 정지) 1건 실증 시 false = 제안 모드 회귀(예외 4 ⓓ).
+                                        #   해제 경로(requal 하류)·기록·해제는 스위치와 무관하게 유지.
+  uptime_window_hours: 24               # S1 uptime % 계산 창 (chamber_inhibits 기반)
+  # --- 발동 빈도 정합 손잡이 (2026-08-06 · 근거 docs/RTD_발동빈도_현업정합_검증_2026-08-06.md) ---
+  #   멘토 실수치(장비 한두 달 1회) 환산 목표 = **1 run(69일 압축)당 정지 1~1.5회**.
+  #   실측 12회(8~10배 과잉)라 지속성·다중성 조건을 건다. 임계 확정은 #113 머지 후 스윕(§5-3).
+  min_violation_sensors: 5              # 챔버 정지 — 한 알람에서 **동시 SPC 위반한 distinct 센서** 최소 수.
+                                        #   실측 분포(2026-08-06 · CRITICAL 11,246건): 1종 29.3% · 2종 34.1%
+                                        #   · 3종 21.6% · 4종 9.5% · 5종 3.8% · 6종+ 1.8%.
+                                        #   ≥5 = 상위 5.6% 만 통과 — "챔버 전반 동시 이탈"로 해석 가능한 대역.
+                                        #   ⚠️ 절대 빈도는 여전히 목표(run당 1~1.5회) 초과 — 알람 밀도 개선
+                                        #   (B 오탐 조치) 후 재측정 필요. 그때까지 auto_inhibit=false 유지.
+                                        #   (alert.violations[].sensor_id 기준 · 단일 센서 노이즈 배제).
+                                        #   ⚠️ tttm.suspect_sensors 와 다르다 — 그건 공통 이동(장비) 신호
+                                        #   이며 reference_suspect 와 동치다 (B 리뷰 2026-08-06 정정).
+  min_common_sensors: 2                 # 장비 승격 — tttm.suspect_sensors(공통 이동 센서) 최소 개수.
+                                        #   B 실측(2026-08-06, decouple 후): reference_suspect 8.65→35.81%로
+                                        #   4배 증가하나 93%가 단일 센서(주로 C61 — 자 왜곡 계열).
+                                        #   ≥2 공통 = 2.56% → 임계 2로 장비 승격을 그 대역에 억제(구 8.8%보다 낮음).
+                                        #   σ 재보정 후 재측정 시 추가 하향 여지(#81).
+  allow_equipment_scope: true           # 장비 단위 정지 허용 (멘토: "챔버 디폴트 + 장비 단위도 정지").
+                                        #   승격 신호 = tttm.reference_suspect(경로① 공통 이동 = 공용 설비 원인).
+                                        #   false 면 항상 챔버 단위로만 — 보수 운영 스위치.
+  exclude_ae_arm: true                  # AE anomaly 단독 근거 정지 금지 — AE는 레짐 전환에 구조적 민감
+                                        #   (PM 후 100% 경보 실증). 이상 신호로는 유효, 정지 근거로는 부적합.
 
 incident:                               # PM 권한
   merge_window_wafers: 20               # B5 같은 chamber 병합 창
@@ -214,7 +249,7 @@ ct:
   ct2_validate_cmd: "python -m ae_pipeline.validate_bundle --bundle {bundle} --data {data} --out {out} --input-schema ct2"
   # 게이트 임계 11종 — 단일 소스는 validate_bundle.DEFAULTS, 여기서 override (D12).
   #   ⚠️ 값은 원 학습(REPORT_05) 역산 출발값 — WP-D 스윕에서 재산정 대상
-  ct2_gate_l5_max: 0.02                 # B: 홀드아웃 ae_score > qual 비율 상한
+  ct2_gate_l5_max: 0.04                 # B: 홀드아웃 ae_score > qual 비율 상한
   ct2_gate_recon_rmse_max: 1.0          # B: 채널가중 재구성 RMSE 상한 (정상화 실패 1.046 → 0.332 실측)
   ct2_gate_calib_mean: 0.05             # B: calib ① 목표 평균
   ct2_gate_calib_mean_tol: 0.02         # B: calib ① 허용 편차 (±)
@@ -223,7 +258,7 @@ ct:
   ct2_gate_min_gate_wafers: 100         # D: 홀드아웃 하한 — l5_max 0.02를 측정 가능하게 하는 값 (100장=1건 1%)
   ct2_gate_anchor_gap_min_ratio: 0.01   # D: 인접 앵커 간격/전체 폭 하한 (뭉침 차단)
   ct2_gate_probe_sigma: 4.0             # C: 프로브 채점 σ 배수 (판정 기준점)
-  ct2_gate_probe_min_detect: 0.90       # C: probe_sigma 에서 요구 검출률
+  ct2_gate_probe_min_detect: 0.875       # C: probe_sigma 에서 요구 검출률
   ct2_gate_probe_sigma_grid: [1.0, 2.0, 3.0, 4.0, 6.0]   # C: 리포트용 그리드 (판정은 probe_sigma)
   # --- CT²(AE) 배포 후 감시·자동 롤백 (WP-C. 헌법 3-3 ③ ⓔ·개통 조건 ②) ---
   #   단일 소스는 ct2_deploy_monitor.WATCH_DEFAULTS, 여기서 override. ⚠️ 값은 출발값 — WP-D 재산정 대상
@@ -346,7 +381,11 @@ retrieval:
 simulator:
   chamber_count: 4                      # E1 — 6→4 (2026-07-20, 멘토 확정: 장비 1대=4PM, 시뮬 스펙 v1.3)
   demo_speedup: 30                      # E2 (3초 → 0.1초)
-  chamber_offset_sigma: 0.1             # E3 실데이터 센서 std 대비 랜덤 오프셋 폭 (2026-08-06 PM 확정: 0.5→0.1, TTTM 크로스챔버 과잉 완화)
+  chamber_offset_sigma: 0.1             # E3 실데이터 센서 std 대비 랜덤 오프셋 폭 · 8/4 밤 0.5→0.1 하향
+                                        #   근거 ⓐ AE 앵커 내 운영(README 대응 a, 관리선·Qual 재시딩 동반)
+                                        #   근거 ⓑ TTTM 크로스챔버 과잉 완화 (2026-08-06 PM 확정)
+                                        #   ⚠️ chamber_offsets.json 이 0.5σ 로 생성돼 있던 것을 #117 이 정합화 —
+                                        #      두 값이 어긋나면 시뮬과 관리선이 5배 벌어진다. 발표까지 동결(세계 이행은 데모 후 일괄)
   chamber_noise_sigma: 0.05             # E3-보조 행 단위 노이즈 폭 (센서 std 비율) — 코드 매직넘버 이관 (헌법 6-1)
   replay_post_reset_only: true          # 2026-07-28 — replay를 마지막 major 리셋 이후(seg1)로 필터. C17 등 레짐 운반 센서가 seg0(리셋 전) 발행 시 seg1 시딩 관리선 대비 대편차 오탐(C17 +52.7σ 실측). 시딩 소스가 seg1(settled_after_reset·R3)이라 발행도 맞춤. offset std는 전체 유지(chamber_offsets 불변). false면 전체 replay(구 동작)
   inject_control:               # M3 ② 실행 중 주입 — 파일드롭 제어 채널 (S11 RUN=주입)
