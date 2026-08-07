@@ -375,7 +375,11 @@ class SpcConsumer:
         self._last_processed: dict[str, int] = {}     # 커밋에 실을 처리 high-water(챔버별)
         self._restored_highwater: dict[str, int] = {} # 재시작 복원분(≤이면 크래시 dup → skip)
         self.stats = {"handled": 0, "skipped_deserialize": 0, "skipped_invalid": 0,
-                      "flushed": 0, "collector_failed": 0}   # B1 — collector(오케스트레이터) 호출 실패 계측
+                      "flushed": 0, "collector_failed": 0,   # B1 — collector(오케스트레이터) 호출 실패 계측
+                      # B7-1 §5 dedup 효과 3종 — "동작함"과 "안 남"을 구분(24h GREEN 게이트 지표).
+                      "durable_dedup_skips": 0,    # D14 — 크래시 재시작 시 high-water≤ 재전달 skip 히트(dedup이 일한 증거)
+                      "redelivery_dup_wafers": 0,  # D15 — 동일프로세스 재전달(중복 wafer) 감지 수(redelivery_events)
+                      "flush_fail": 0}             # D16 — flush 예외 누적(GREEN 0 조건 · _flush_fail_count 미러)
 
     # ── 수명주기 ────────────────────────────────────────────────────
     def request_stop(self, *_args) -> None:
@@ -507,6 +511,7 @@ class SpcConsumer:
         ch = row["chamber_id"]
         hw = self._restored_highwater.get(ch)    # D14 (§6-2-9 나) — 크래시 재시작 dedup
         if hw is not None and msg.offset() <= hw:  # 이미 처리한 offset의 재전달 → skip(챔버별 키)
+            self.stats["durable_dedup_skips"] += 1   # §5 — dedup이 일한 증거
             return
         buf = self.buffers.setdefault(ch, self._new_buffer())
         if buf["wafer_id"] is not None and row["wafer_id"] != buf["wafer_id"]:
@@ -570,6 +575,7 @@ class SpcConsumer:
             if first_msg is not None:            # D16 — 실패 offset 보관(버퍼는 리셋되나 상한 홀드)
                 self._pending_failed[ch] = first_msg
             self._flush_fail_count += 1
+            self.stats["flush_fail"] += 1        # §5 GREEN 게이트 0 조건
         finally:
             self.buffers[ch] = self._new_buffer()   # P3 — 다음 웨이퍼 오염 방지
         if ok and flushed_msg is not None:
@@ -660,6 +666,8 @@ class SpcConsumer:
         #   :604 가드로 처리(현행 유지), ⓒ 그 뒤 하류 판정(tally·collector·persist)은 `if dup: return`.
         #   (통째 write 이동은 :598 비교를 항상 False로 만들어 _post_pm를 조용히 정지시키므로 기각.)
         dup = self._last_wafer.get(chamber_id) == wafer_id
+        if dup:
+            self.stats["redelivery_dup_wafers"] += 1     # §5 — 동일프로세스 재전달 감지 수
         if not dup:
             for p in points:
                 try:

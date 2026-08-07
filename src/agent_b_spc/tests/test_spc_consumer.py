@@ -382,8 +382,10 @@ def test_restore_dedup_skips_reprocessed_on_restart():
     assert c._restored_highwater == {"CH1": 10}
     c._handle_raw(_row(chamber_id="CH1", wafer_id="A1"), FakeMsg(_row(), offset=5))   # ≤10 재전달
     assert not c.buffers.get("CH1", {"rows": []})["rows"]        # skip(버퍼에 안 쌓임)
+    assert c.stats["durable_dedup_skips"] == 1                   # §5 계측 — dedup이 일한 증거
     c._handle_raw(_row(chamber_id="CH1", wafer_id="A2"), FakeMsg(_row(), offset=11))  # >10 신규
     assert c.buffers["CH1"]["rows"]                              # 정상 처리
+    assert c.stats["durable_dedup_skips"] == 1                   # 신규분은 skip 아님
 
 
 def test_flush_exception_still_resets_buffer():
