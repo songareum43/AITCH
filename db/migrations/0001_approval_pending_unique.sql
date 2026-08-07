@@ -1,8 +1,10 @@
 -- 0001_approval_pending_unique.sql
 -- WP-B7 (R8) — approval_records: Incident당 PENDING 1행 DB 강제 (헌법 1-4 "동시 pending 1건")
 --
--- 상태: **미적용 — PM 판단 대기.** 이 파일은 마이그레이션 초안이며 init.sql(PM 소유)을
---   건드리지 않는다. 수동 적용(psql -f) 전 반드시 아래 ① 위반 조회를 먼저 돌린다.
+-- 상태: **적용 완료 (2026-08-03, PM 로컬).** ① 위반 조회 0건 확인 → ② 인덱스 생성 →
+--   ③ 앱 가드 정합 완료(같은 날). init.sql(PM 소유)은 건드리지 않는다.
+--   **팀원 DB 에는 자동 반영되지 않는다** — 각자 `git pull` 후 psql -f 로 1회 적용.
+--   재적용은 무해하다(가드 + IF NOT EXISTS).
 --
 -- 배경: src/orchestrator/ct2_deploy_approval.open_ct2_pending 등은 check-then-insert 패턴이라
 --   동시 호출 시 PENDING 2행 레이스가 가능하다. 애플리케이션 가드는 유지하되, DB가 최종
@@ -50,7 +52,15 @@ BEGIN
     RAISE NOTICE 'uq_approval_pending_per_incident 생성 완료 (위반 0건 확인).';
 END $$;
 
--- ── ③ 애플리케이션 정합 메모 ──────────────────────────────────────────────────
+-- ── ③ 애플리케이션 정합 — **완료 (2026-08-03)** ───────────────────────────────
 -- 인덱스 적용 후, open_ct2_pending / 본편 open_pending 은 INSERT의 psycopg2 IntegrityError를
 -- 잡아 False(=이미 PENDING 존재)로 환원해야 한다. check-then-insert의 SELECT 가드는 유지
 -- (빠른 경로) — 인덱스는 레이스 창에서만 발동하는 최종 방어선이다.
+--
+-- 반영 위치:
+--   · approval_graph.open_pending          — 07-31 (인덱스 도입 선행 조건으로 먼저 반영)
+--   · ct2_deploy_approval.open_ct2_pending — **08-03** (이게 남아 있었다)
+-- 둘 다 pgcode == '23505' 로 판별한다(psycopg2 를 import 하지 않아 테스트 격리 유지).
+--
+-- ⚠️ **환원 없이 인덱스만 걸면 도입 전보다 나쁘다.** 경합에서 진 호출이 False 가 아니라
+-- 예외로 터져 승인 노드가 통째로 죽는다. 인덱스를 먼저 건 DB 가 있다면 이 커밋을 반드시 받을 것.

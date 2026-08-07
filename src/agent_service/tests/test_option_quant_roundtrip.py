@@ -24,7 +24,7 @@ for p in (str(ROOT), str(ROOT / "src")):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from agent_service.app.report_writer import brief_to_row  # noqa: E402
+from agent_service.app.report_writer import _QUANT_FIELDS, brief_to_row  # noqa: E402
 from agent_service.app.schemas.report import (  # noqa: E402
     LimitOption,
     OptionSummary,
@@ -229,3 +229,18 @@ def test_value_proposed_survives_for_both_options(option: str) -> None:
     report = to_gate_report(_brief(option).model_dump(mode="json"), parts["lim"], parts["rcp"])
     payload = build_correction_payload(INC, option, report)
     assert payload["value_proposed"] is not None
+
+
+# ── PM #96 리뷰 공약: 게이트가 읽는 키 ⊆ 적재하는 키 (드리프트 가드) ──────────
+_GATE_READS = {
+    "limit_option": {"sensor_id", "limit_version", "center_after", "correction_id"},
+    "recipe_option": {"parameter_id", "delta_pct", "value_proposed"},
+}
+
+
+@pytest.mark.parametrize("opt", ["limit_option", "recipe_option"])
+def test_quant_fields_cover_what_gate_reads(opt: str) -> None:
+    """게이트(`supervisor_adapter._pick` 계열)가 읽는 키가 `_QUANT_FIELDS` 에서 빠지면
+    에러 없이 null 로 샌다(8/2 사고 구조) — 집합 포함으로 못박는다. 이 테스트가 빨개지면:
+    게이트가 새 키를 읽기 시작했는데 writer 적재 목록(`_QUANT_FIELDS`)에 없다는 뜻이다."""
+    assert _GATE_READS[opt] <= set(_QUANT_FIELDS[opt])
