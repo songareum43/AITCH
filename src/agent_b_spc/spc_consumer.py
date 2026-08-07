@@ -247,9 +247,25 @@ def _proposed_groups(conn, chamber: str) -> set:
             for r in conn.execute(_G2_PROPOSED, {"ch": chamber})}
 
 
+# ── D2 관측 전용: 봉쇄가 **얼마나 오래됐나** (2026-08-08 신설) ─────────────────────
+#   ⚠️ 위 G2/G3 **판정 쿼리(`_incident_blocked`·`_proposed_groups`)는 건드리지 않는다.**
+#   아래 둘은 경고 문구의 경과 시간을 재는 용도뿐이고 리캘리 발동 여부에 개입하지 않는다.
+#   경과는 파이썬이 아니라 **SQL에서 계산**한다 — DB TIMESTAMPTZ 와 `self.clock()`(주입형·
+#   테스트는 FakeClock)은 기준이 달라 파이썬에서 빼면 tz·스큐 문제가 생긴다.
+#   행이 없으면 MIN() 이 NULL → scalar() 가 None (봉쇄 아님 or 그 사유는 아님).
+_G3_OLDEST_OPEN_SEC = text(
+    "SELECT EXTRACT(EPOCH FROM (NOW() - MIN(created_at))) FROM incidents "
+    "WHERE chamber_id = :ch AND lifecycle NOT IN ('closed', 'actioned')")
+
+_G2_OLDEST_PROPOSED_SEC = text(
+    "SELECT EXTRACT(EPOCH FROM (NOW() - MIN(created_at))) FROM limit_corrections "
+    "WHERE chamber_id = :ch AND status = 'PROPOSED'")
+
+
 _RELOAD_RETRY_MIN_SEC = 30.0    # Step7 D5 — 리로드 재시도 최소 간격(매 wafer 재시도 시 DB 다운→Kafka 리밸런스)
 _PERIODIC_ENABLED_ENV = "SPC_PERIODIC_RECALC_ENABLED"   # Step7 §4 kill switch (기본 on)
 _GATE_STALE_WARN_SEC = 3 * 86400.0   # Step7 D2 — G2/G3 장기 봉쇄 경고 임계(관측 전용·판정 미개입·튜닝 대상)
+_GATE_STALE_RECHECK_SEC = 600.0   # D2 — 봉쇄 경과 DB 재조회 최소 간격(매 wafer 조회 방지·관측 전용)
 _SHADOW_MIN_POINTS = 10   # Step7b D1 — shadow 채점 최소 표본(미만=None/미채점, 경계선상·실측 후 params 이관 검토)
 
 # B5-2b — 활성 스냅샷 id(loader는 stats만 반환·id 미노출) + Qual A 지표 read(결정5, best-effort)
@@ -339,8 +355,9 @@ class SpcConsumer:
         self._first_fire_done: dict[str, bool] = {}  # 스태거 첫 발동 여부(D6-c)
         self._resolutions: dict = {}                 # main 주입 — σ-단위 자 분해능(load_resolutions)
         self._recalc_cfg = None                      # main 주입 — RecalcConfig(재산정 산식)
-        self._gate_blocked_since: dict[str, float] = {}  # Step7 D2 — G2/G3 최초 봉쇄 시각(장기 방치 경고)
+        self._gate_blocked_since: dict[str, float] = {}  # Step7 D2 — G2/G3 최초 봉쇄 시각(**DB 조회 불가 시 폴백 전용**)
         self._gate_warned: set = set()               # Step7 D2 — 챔버당 WARNING 1회 throttle
+        self._gate_checked_at: dict[str, float] = {}  # D2 — 봉쇄 경과 DB 재조회 시각(_GATE_STALE_RECHECK_SEC)
         # B5-2b — Qual 판정·적재 라이브 배선. 인메모리 수집 버퍼(chamber→{pm_count,date,wafer_ids,values})·
         #   config(신규 키 0 — 기존 qual 절 소비, 헌법 6-1). `_qual_cfg`(QualConfig)는 lazy 1회 로드.
         _qual = _section(_params, "qual", CONFIG_PATH)
@@ -934,14 +951,52 @@ class SpcConsumer:
         """
         if not blocked:
             self._gate_blocked_since.pop(chamber, None)
+            self._gate_checked_at.pop(chamber, None)
             self._gate_warned.discard(chamber)
             return
-        since = self._gate_blocked_since.setdefault(chamber, self.clock())
-        elapsed = self.clock() - since
-        if elapsed >= _GATE_STALE_WARN_SEC and chamber not in self._gate_warned:
+        if chamber in self._gate_warned:          # 이미 경고함 — 재조회도 하지 않는다(챔버당 1회)
+            return
+        now = self.clock()
+        last = self._gate_checked_at.get(chamber)
+        if last is not None and (now - last) < _GATE_STALE_RECHECK_SEC:
+            return                                # 재조회 간격 미달 — 매 wafer DB 조회 방지
+        self._gate_checked_at[chamber] = now
+        elapsed = self._gate_block_elapsed_sec(chamber)
+        if elapsed is None:                       # DB 미배선·조회 실패 → 구 동작(메모리) 폴백
+            since = self._gate_blocked_since.setdefault(chamber, now)
+            elapsed = now - since
+        if elapsed >= _GATE_STALE_WARN_SEC:
             self._gate_warned.add(chamber)
-            logger.warning("정기 리캘리 장기 봉쇄 — %.1f일째 방치(G2 PROPOSED 미승인/G3 미종결 incident). "
+            # 메시지 앞 ASCII 토큰(`gate_stale`)은 의도적이다 — 한글만 있으면 콘솔 인코딩이
+            #   깨진 파이프에서 grep 이 조용히 0건을 돌려준다(헌법 7장 · #133 선례).
+            logger.warning("gate_stale — 정기 리캘리 장기 봉쇄 %.1f일째 방치"
+                           "(G2 PROPOSED 미승인/G3 미종결 incident). "
                            "자동 해소 안 함(헌법 1-1) — 조사 필요: %s", elapsed / 86400.0, chamber)
+
+    def _gate_block_elapsed_sec(self, chamber: str) -> float | None:
+        """봉쇄 지속 시간(초) — **DB 기준**. 조회 불가면 None(호출자가 메모리로 폴백).
+
+        🔴 **왜 DB 인가 (2026-08-08 신설)**: 구현은 `self._gate_blocked_since`(프로세스 메모리)로
+        쟀는데, 그러면 **재시작마다 0 으로 리셋**돼 3일 경고가 사실상 영영 뜨지 않는다.
+        실측: 4챔버 전부 미종결 incident 302건으로 영구 봉쇄 상태였는데 경고는 **0건**이었다
+        (개발 중 consumer 를 하루에도 몇 번씩 재시작했다). 운영에서도 배포·크래시·리밸런스
+        한 번이면 같은 일이 난다 — **영구 차단을 알려줄 유일한 장치가 재시작에 지워진다.**
+        헌법 7장 "가드를 프로세스 메모리에 두지 말 것"과 같은 계열이다.
+
+        G2·G3 중 **더 오래된 쪽**을 쓴다 — 둘 다 막고 있으면 방치 기간은 긴 쪽이다.
+        조회 실패는 삼킨다(관측이 리캘리를 막으면 안 된다). 읽기 전용.
+        """
+        if self.engine is None:                   # 미배선(단위 테스트 등) — 폴백 신호
+            return None
+        try:
+            with self.engine.connect() as conn:
+                ages = [conn.execute(q, {"ch": chamber}).scalar()
+                        for q in (_G3_OLDEST_OPEN_SEC, _G2_OLDEST_PROPOSED_SEC)]
+        except Exception:                         # noqa: BLE001 — 관측 실패가 판정을 막지 않는다
+            logger.exception("gate_stale — 봉쇄 경과 조회 실패, 메모리 폴백: %s", chamber)
+            return None
+        vals = [float(a) for a in ages if a is not None]
+        return max(vals) if vals else None        # 전부 NULL = 봉쇄 사유 미확인 → 폴백
 
     def _try_phase2_proposal(self, chamber: str) -> None:
         """PHASE2_SIGNAL 후 정착 표본 충분해지면 **firm 관리선만** 제안(record_proposed) — C-2.
