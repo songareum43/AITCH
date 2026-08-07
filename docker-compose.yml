@@ -432,7 +432,10 @@ services:
     image: aitch-frontend:p1
     container_name: fdc-frontend
     ports:
-      - "8080:80"                                  # 데모 진입점. 배포판은 80 으로 직결(SG 팀 IP 제한)
+      # ⚠️ **8080 은 쓸 수 없다** — 4번 kafka-ui 가 이미 잡고 있다(`8080:8080`). 붙이면
+      #   `Bind for 0.0.0.0:8080 failed: port is already allocated` 로 기동이 막힌다(실측).
+      #   배포판에서는 80 으로 직결한다(SG 팀 IP 제한이 접근 통제를 담당).
+      - "8081:80"                                  # 데모 진입점 — http://localhost:8081
     depends_on:
       gateway:
         condition: service_healthy
