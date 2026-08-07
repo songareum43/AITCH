@@ -329,6 +329,33 @@ def test_flush_exception_holds_offset_via_pending_failed(monkeypatch):
     assert fake.commits == [[("fdc.raw", 0, 3)]]       # min(pending 3)−1=2 → 다음읽기 3(재전달 회수)
 
 
+def test_pending_failed_keeps_earliest_offset_on_consecutive_failures(monkeypatch):
+    """D16 회귀 — 같은 챔버가 연속 2회 flush 실패해도 **최초(최소) offset**을 홀드한다.
+
+    덮어쓰면 커밋 상한이 나중 실패 offset으로 올라가, 먼저 실패한 웨이퍼가 '처리됨'으로 커밋돼
+    재시작 회수가 불가능해진다(영구 유실 — PR #128 3차 리뷰 Critical).
+    """
+    c, fake = _rec()
+    orig = c._process_wafer
+
+    def boom(rows):                              # CH2만 처리 실패
+        if rows[-1]["chamber_id"] == "CH2":
+            raise RuntimeError("process fail")
+        return orig(rows)
+
+    monkeypatch.setattr(c, "_process_wafer", boom)
+    c._handle_raw(_row(chamber_id="CH2", wafer_id="B1"), FakeMsg(_row(), offset=3))
+    c._flush("CH2")                              # 1차 실패 → 3 보관
+    c._handle_raw(_row(chamber_id="CH2", wafer_id="B2"), FakeMsg(_row(), offset=7))
+    c._flush("CH2")                              # 2차 실패 → 3 유지(7로 덮어쓰기 금지)
+    assert c._pending_failed["CH2"][2] == 3
+    assert c.stats["flush_fail"] == 2
+
+    c._handle_raw(_row(chamber_id="CH1", wafer_id="A1"), FakeMsg(_row(), offset=9))
+    c._flush("CH1")
+    assert fake.commits == [[("fdc.raw", 0, 3)]]   # min(3)−1=2 → 다음읽기 3 (B1 회수 가능)
+
+
 def test_commit_holds_at_inprogress_qual_session():
     """§3-1-3 — 진행 중 qual 세션의 최초 offset을 커밋이 못 넘는다(#112 `_qual_buf` 편입)."""
     c, fake = _rec()

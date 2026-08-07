@@ -573,7 +573,10 @@ class SpcConsumer:
         except Exception:                        # noqa: BLE001 — 한 웨이퍼 실패가 루프를 못 죽인다
             logger.exception("flush 실패 — chamber=%s wafer=%s", ch, buf["wafer_id"])
             if first_msg is not None:            # D16 — 실패 offset 보관(버퍼는 리셋되나 상한 홀드)
-                self._pending_failed[ch] = first_msg
+                # setdefault — 같은 챔버가 연속 실패해도 **최초(최소) offset**을 유지한다. 덮어쓰면
+                #   커밋 상한이 나중 실패분으로 올라가 앞선 실패 웨이퍼가 '처리됨'으로 커밋되고,
+                #   재시작해도 회수 불가(영구 유실 — D16 취지 파괴). offset은 단조 증가라 최초=최소.
+                self._pending_failed.setdefault(ch, first_msg)
             self.stats["flush_fail"] += 1        # §5 GREEN 게이트 0 조건(loss=0 지표 단일 소스)
         finally:
             self.buffers[ch] = self._new_buffer()   # P3 — 다음 웨이퍼 오염 방지
