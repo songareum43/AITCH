@@ -123,6 +123,12 @@ services:
     logging: *json_log
 
   frontend:
+    # ⚠️ **배포판은 80 으로 직결한다** (#130 PM 리뷰 2026-08-07). base 는 `8081:80` 인데
+    #   그건 로컬에서 kafka-ui(8080)와 겹치지 않으려는 회피값이다. 오버레이가 덮지 않으면
+    #   EC2 에서도 8081 로 떠서 **SG 규칙·런북 URL 이 설계와 어긋난다**
+    #   (설계 v2 §1 "진입 = nginx 하나, SG 팀 IP만").
+    ports:
+      - "80:80"
     mem_limit: 256m               # 실측 23MiB (nginx alpine + 정적 파일)
     cpus: 0.25
     logging: *json_log
