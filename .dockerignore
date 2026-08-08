@@ -36,8 +36,14 @@ src/agent_a_mlops/
 src/agent_b_spc/
 # B6-2 G1 — SPC 이미지 빌드가 requirements.txt 를 COPY (소스는 계속 제외=마운트). 인라인 주석 금지(.dockerignore는 줄 앞 # 만 주석) · C 컨텍스트 영향 파일 1개 (PM 리뷰)
 !src/agent_b_spc/requirements.txt
+# 인프라 스텝1 — a-pred 이미지도 같은 형태(requirements 만 COPY · 소스는 리포 루트 마운트).
+# 위 B6-2 G1 선례와 동일 판단이며 컨텍스트 영향 파일 1개 (A·PM 리뷰)
+!src/agent_a_mlops/requirements.txt
 src/simulator/
 src/gateway/
+# 인프라 스텝1 — gateway 이미지도 requirements 만 COPY (소스는 리포 루트 마운트).
+# 위 B6-2 G1·a-pred 선례와 동일 (PM 리뷰)
+!src/gateway/requirements.txt
 frontend/
 models/
 notebooks/

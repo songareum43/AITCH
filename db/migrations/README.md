@@ -51,6 +51,7 @@ SELECT 하는 서비스가 전부 죽는다 — 팀 전체 로컬에서 동시�
 | `0004_add_settle_converged.sql` | `limit_corrections.settle_converged` (B6-3-e ② 미수렴 폴백 플래그 영속 — `a906bb5` 가 init.sql 에만 넣어 기동 중 DB 에는 안 붙던 컬럼) | B · 2026-07-26 |
 | `0005_agent_reports_supervisor_history.sql` | `agent_reports.supervisor_history` JSONB — D10 Supervisor 판단 변경 이력 append-only (#97 리뷰 공약 · 새 테이블 대신 컬럼, 3-2) **(#100 · 미머지 — 파일은 그 브랜치에 있다)** | PM · 2026-08-04 |
 | `0006_tttm_suspect_sensors.sql` | `tttm_comparisons.suspect_sensors` JSONB (경로① reference_suspect decouple — 실제 공통이동 센서 목록) | B · 2026-08-05 (#113) |
+| `0007_incidents_incident_type.sql` | `incidents.incident_type` — 7/28 P6-1 이 init.sql·그루퍼 INSERT 를 같은 커밋에서 고치면서 빠뜨린 소급분 (아래 번호 재조정 이력의 "철회" 참조) | C · 2026-08-07 (#130) |
 | `0008_chamber_inhibits.sql` | `chamber_inhibits` 신규 — RTD 자동 정지 이력 (헌법 1-1 예외 4 · S1 배지·uptime 단일 소스 · 부분 유니크 = 챔버당 열린 inhibit 1건) | PM · 2026-08-06 |
 | `0009_chamber_inhibits_scope.sql` | `chamber_inhibits.scope`·`equipment_id` — 정지 스코프 2단화(챔버/장비. 멘토 8/6 "장비 단위로도 정지한다"). 장비 정지도 행은 챔버별 + `scope='equipment'` 로 묶어 신호·해제 로직 무변경 재사용 | PM · 2026-08-06 |
 | `0010_quals_confirmed_verdict.sql` | `quals.confirmed_verdict`·`confirmed_at` — **P6-1(7/28) 소급분**. 컬럼·쓰기(`qual_recorder`)·테스트는 그때 전부 들어갔는데 **3-2 규약(7/31)보다 사흘 앞선 작업이라 마이그레이션만 빠졌다**. 구 볼륨 DB 는 Qual 확정 UPDATE 가 실패한다(테스트는 skip 가드로 피하지만 **라이브는 못 피한다**). 소비처 = 재시작 복구(계약 §8-B 갭)·CT⓪ 부트스트랩 경계 조회 | PM · 2026-08-07 |
@@ -82,18 +83,27 @@ SELECT 하는 서비스가 전부 죽는다 — 팀 전체 로컬에서 동시�
 후자는 흡수와 함께 **커넥션 반납 위생**도 같이 넣었다: 예외가 그대로 나가면 aborted
 트랜잭션 상태의 커넥션이 pool 로 돌아가 **다음 대여자**가 InFailedSqlTransaction 을 맞는다.
 
-## 적용 상태 (2026-08-03 기준)
+## 적용 상태 (2026-08-07 기준)
 
 | 파일 | 상태 |
 |---|---|
-| `0001` | **적용 완료 (2026-08-03)** — ① 위반 조회 0건 → ② `uq_approval_pending_per_incident` 생성 → ③ **앱 가드 정합 완료(08-03, 이 PR)** |
+| `0001` | **적용 완료 (2026-08-03)** — ① 위반 조회 0건 → ② `uq_approval_pending_per_incident` 생성 → ③ **앱 가드 정합 완료(08-03, #100)** |
 | `0002`·`0003` | 로컬 DB 적용됨 (07-31 — `agent_reports` supervisor/brief 컬럼 실재 확인 08-02) |
 | `0004` | 로컬 DB 적용됨 (07-26 — `limit_corrections.settle_converged`) |
 | `0005` | **미적용** — #100 머지 후 각자 1회 적용. 쓰기 배선이 C 후속이라 선적용 무해(컬럼 NULL 존재만) |
 | `0006` | **머지 직후 각자 1회 적용 필수** (#113 — `tttm_writer` 라이브 적재가 이 컬럼에 쓴다. 미적용 시 UndefinedColumn 으로 tttm 적재 중단) |
+| `0007` | **머지 직후 각자 1회 적용 필수** (#130 — 미적용이면 그루퍼가 Incident 를 하나도 못 만든다. 프로세스는 살아 있고 로그만 남아 **밖에서는 정상으로 보인다**) |
 | `0008`·`0009` | PM 로컬 적용됨 (08-06) — RTD 자동 정지 계열 |
 | `0011` | **머지 직후 각자 1회 적용 필수** — 미적용이면 수정 승인(MODIFIED)이 저장되지 않고 원안으로 폴백한다. **예외도 에러 로그도 없다** — 화면은 이미 "조치 나감" 이라 엔지니어는 자기가 고친 값이 걸렸다고 믿는다 |
 
 > ⚠️ **적용 상태는 각자 로컬 DB 기준이다.** 위 표는 PM 로컬에서 확인한 값이고,
 > 팀원 DB 에 자동으로 반영되지 않는다 — `git pull` 후 각자 1회 적용해야 한다.
+
+### 내 DB 가 뒤처졌는지 한 줄로 보기
+
+```powershell
+docker exec fdc-postgres psql -U fdc_admin -d fdc_platform -t -c "SELECT CASE WHEN EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name='incidents' AND column_name='incident_type') THEN 'OK' ELSE 'MISSING' END"
+```
+
+`MISSING` 이면 `0007` 미적용이다 (`pg_data` 볼륨을 2026-07-28 이전에 만든 환경 전부 해당).
 
