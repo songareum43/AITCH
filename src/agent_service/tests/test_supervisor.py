@@ -249,6 +249,67 @@ def test_citation_guard_catches_fake_report_id() -> None:
     assert "[미확인 인용: LIM-9999-XXXX-0001]" in out.supervisor_recommendation.evidence[2]
 
 
+# --- 가드 ③ 보강: 재료 0장 (C7-1) ------------------------------------------------
+# 「재료를 안 넘겼다(None)」와 「넘겼는데 0장이다([])」는 다른 상황이다. 구 판정식은 둘 다
+# falsy 라 한 덩어리로 묶었고, 그 결과 **재료가 전부 0장일 때 CASE- 검증이 통째로 꺼졌다** —
+# LLM 이 사례를 가장 지어내기 쉬운 상황에서 하필 가드가 없어지는 자리였다.
+def test_citation_guard_flags_case_id_when_search_returned_zero() -> None:
+    """검색은 했는데 0장인데 CASE- 를 인용하면 **유령이다** — 강등한다 (C7-1 핵심)."""
+    brief = _brief(evidence=["근거1 [SPC]", "근거2 [MODEL]", "유사 사례 [CASE-9999]"])
+    # 파이프라인이 실제로 넘기는 모양 — 슬롯은 있고 전부 0장(Qdrant 히트 0 또는 검색 실패)
+    out = sup.enforce_citation_guard(
+        brief, _reports(), _alert(), evidence_sources=[[], [], [], [], [], []]
+    )
+    assert "[미확인 인용: CASE-9999]" in out.supervisor_recommendation.evidence[2]
+    assert "실존하지 않는 인용" in out.supervisor_recommendation.counter_evidence
+
+
+def test_citation_guard_flags_case_id_when_cases_arg_is_empty_list() -> None:
+    """구 `cases=` 인자 경로도 같다 — `[]` 는 '검증 불가'가 아니라 '없음'이다."""
+    brief = _brief(evidence=["근거1 [SPC]", "근거2 [MODEL]", "유사 사례 [CASE-9999]"])
+    out = sup.enforce_citation_guard(brief, _reports(), _alert(), cases=[])
+    assert "[미확인 인용: CASE-9999]" in out.supervisor_recommendation.evidence[2]
+
+
+def test_citation_guard_still_skips_when_all_sources_none() -> None:
+    """재료를 아예 안 넘긴 호출은 **그대로 통과** — 오탐 방지 원칙은 유지한다.
+
+    2026-07-20 에 실존 문서 ID 11 건을 유령으로 오탐한 이력이 있어, 이 경로를 좁히면 안 된다.
+    """
+    brief = _brief(evidence=["근거1 [SPC]", "근거2 [MODEL]", "유사 사례 [CASE-9999]"])
+    out = sup.enforce_citation_guard(
+        brief, _reports(), _alert(), evidence_sources=[None, None, None]
+    )
+    assert "미확인" not in out.supervisor_recommendation.evidence[2]
+
+
+def test_citation_guard_flags_case_id_when_only_cases_slot_missing() -> None:
+    """`cases` 슬롯만 미조회(None)여도 **다른 재료가 있으면 CASE- 는 검증한다** — 의도된 동작.
+
+    `check_cases` 는 슬롯별이 아니라 **재료 전체에 대한 단일 토글**이다. cases 를 조회하지
+    않았다면 LLM 입력에 사례가 없었다는 뜻이라, 그 상태의 `CASE-` 인용은 근거 자체가 없다.
+    (설계 의도를 코드로 고정 — 자동 리뷰 확인 요청분 2026-08-04)
+    """
+    brief = _brief(evidence=["근거1 [SPC]", "근거2 [MODEL]", "유사 사례 [CASE-9999]"])
+    out = sup.enforce_citation_guard(
+        brief, _reports(), _alert(),
+        # cases 미조회(None) · kb_hits 는 실재 → 토글 ON, CASE- 도 검증 대상이 된다
+        evidence_sources=[None, [{"doc_id": "PK-TUNE-GAS"}], None],
+    )
+    assert "[미확인 인용: CASE-9999]" in out.supervisor_recommendation.evidence[2]
+
+
+def test_citation_guard_keeps_real_ids_when_search_returned_zero() -> None:
+    """0장이어도 alert·리포트 ID 는 실존한다 — 싸잡아 강등하지 않는다."""
+    alert = _alert()
+    brief = _brief(
+        evidence=["근거1 [SPC]", "근거2 [MODEL]", f"알람 {alert.alert_id} 기준 판정"]
+    )
+    out = sup.enforce_citation_guard(brief, _reports(), alert, evidence_sources=[[], []])
+    assert "미확인" not in out.supervisor_recommendation.evidence[2]
+    assert alert.alert_id in out.supervisor_recommendation.evidence[2]
+
+
 # --- 가드 ④: 기각 사유 누락 ------------------------------------------------------
 def test_rejection_reason_guard_fills_missing() -> None:
     """선택 안 한 옵션에 기각 사유가 없으면 '미기재' 표지 — 사유를 창작하지 않는다(§0)."""

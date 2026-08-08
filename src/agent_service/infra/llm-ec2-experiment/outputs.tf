@@ -11,8 +11,8 @@ output "public_ip" {
 output "purchase_mode" {
   description = "구매 모드 — 측정 라운드를 돌리기 전에 이 값이 on-demand 인지 확인한다"
   value = var.use_spot ? (
-    "spot ⚠️ 언제든 2분 예고 후 회수됨 — 20분짜리 평가 라운드에는 -var use_spot=false 권장"
-  ) : "on-demand ✅ 회수 없음"
+    "spot ⚠️ 언제든 2분 예고 후 회수됨 — 결과가 버려지면 안 되는 작업이면 -var use_spot 을 빼라(기본=온디맨드)"
+  ) : "on-demand ✅ 회수 없음 (기본값)"
 }
 
 output "ollama_endpoint" {

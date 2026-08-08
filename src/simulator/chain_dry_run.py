@@ -131,7 +131,7 @@ def run_chain(args) -> int:
 
     if CHAIN_EVENTS_PATH.exists():
         CHAIN_EVENTS_PATH.unlink()
-    injector = ScenarioInjector([], replicator._std, events_path=CHAIN_EVENTS_PATH)  # 빈 장전 = 상시
+    injector = ScenarioInjector([], replicator._std, std_lookup=replicator.local_std, events_path=CHAIN_EVENTS_PATH)  # 빈 장전 = 상시
     ctl = None
     if args.inject_via == "files":                     # 프로덕션 채널(파일드롭) 경유 검증
         ctl_dir = Path(tempfile.mkdtemp(prefix="chain_ctl_"))

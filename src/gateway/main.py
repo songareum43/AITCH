@@ -97,6 +97,32 @@ async def events() -> StreamingResponse:
 _gate: dict = {"app": None, "conn": None, "pool": None, "cm": None, "producer": None}
 
 
+def _load_env() -> None:
+    """`.env` 로드 — 게이트웨이만 이걸 안 해서 매번 셸에 DATABASE_URL 을 수동 export 했다.
+
+    ⚠️ **startup 훅이 아니라 모듈 import 시점에 즉시 호출한다** (2026-07-31 개정).
+    구 startup 훅 방식의 사고: 피드 객체(`_feed`·`_raw`)는 모듈 레벨에서 생성되며
+    생성자가 `os.getenv("DATABASE_URL")` 을 **import 시점**에 캡처한다 — 훅(startup)은
+    그보다 늦게 돌아, 셸 export 없이 띄우면 raw_feed 관리선 캐시가 dsn=None(σ 미환산)
+    으로 고착됐다. 실측: S1 전 센서 `sig:null` → 대시보드가 조용히 목업 폴백.
+    (승인 게이트는 startup 훅 안에서 getenv 하므로 멀쩡했다 — 증상이 갈린 이유.)
+
+    `override=False` — 셸에 이미 있는 값이 우선이다(운영/컨테이너에서 주입한 값 보호).
+    python-dotenv 미설치·파일 부재는 경고만 (기존처럼 셸 환경변수로 동작 — 6-2).
+    """
+    try:
+        from dotenv import load_dotenv
+        from pathlib import Path
+        env_path = Path(__file__).resolve().parents[2] / ".env"
+        load_dotenv(env_path, override=False)
+        log.info("✅ .env 로드: %s (override=False — 셸 값 우선)", env_path.name)
+    except Exception as e:                           # noqa: BLE001 — 없으면 셸 환경변수로 진행
+        log.warning("`.env` 로드 skip (셸 환경변수 사용): %s", e)
+
+
+_load_env()                                          # import 즉시 — 모듈 레벨 피드 생성자보다 먼저
+
+
 @app.on_event("startup")
 def _wire_approval_gate() -> None:
     """graph app + ApprovalStore + PostgresSaver 배선. 실패해도 /health 유지(경고만)."""
@@ -135,7 +161,9 @@ def _wire_approval_gate() -> None:
 
 @app.on_event("shutdown")
 def _teardown_approval_gate() -> None:
-    """종료 정리 — Kafka flush(이벤트 유실 방지) + 체크포인터/풀/커넥션 닫기."""
+    """종료 정리 — Kafka flush(이벤트 유실 방지) + 체크포인터/풀/커넥션 닫기 + 스택 자식 정리."""
+    if _stack.get("runner") is not None:
+        _stack["runner"].shutdown()                  # P6-4 — 자식 서비스 고아화 방지
     p = _gate.get("producer")
     if p is not None:
         try:
@@ -171,13 +199,33 @@ def _pending_timeout_sec():
         return None
 
 
+def _cum_warn_cfg() -> tuple:
+    """params.limit_engine — (누적 표류 경고 임계 σ, k_sigma). 실패 시 (None, None) = 배지 생략.
+
+    A-warn(2026-07-31 B): 승인마다 리셋되는 A3 누적 가드가 못 보는 **v1 대비 총 표류**를
+    S4 배지로 띄우기 위한 임계. 표시용이므로 로드 실패가 승인 목록을 죽이면 안 된다.
+    """
+    try:
+        le = PARAMS.get("limit_engine") or {}
+        return le.get("reset_cum_from_initial_warn_sigma"), le.get("control_limit_k_sigma")
+    except Exception:                                # noqa: BLE001 — 표시용 fail-open
+        return None, None
+
+
 @app.get("/approvals/pending")
 def approvals_pending() -> dict:
-    """승인 대기 목록 (S3 큐) — approval_records PENDING (+ age_sec/is_aged 에이징 표시, P6-1)."""
+    """승인 대기 목록 (S3 큐) — approval_records PENDING (+ 에이징·누적 표류 표시).
+
+    동봉 표시 필드: `age_sec`/`is_aged`(P6-1) · `cum_from_initial_sigma`/`is_cum_warned`
+    (A-warn, 2026-08-07 — v1 대비 누적 표류 배지). 둘 다 **비차단 표시**다 (헌법 1-1).
+    """
     if _gate["conn"] is None:
         raise HTTPException(status_code=503, detail="approval gate not wired (DATABASE_URL/langgraph 필요)")
     from .approvals import fetch_pending
-    return {"pending": fetch_pending(_gate["conn"], pending_timeout_sec=_pending_timeout_sec())}
+    warn_sigma, k_sigma = _cum_warn_cfg()
+    return {"pending": fetch_pending(_gate["conn"],
+                                     pending_timeout_sec=_pending_timeout_sec(),
+                                     cum_warn_sigma=warn_sigma, k_sigma=k_sigma)}
 
 
 @app.post("/approvals/{incident_id}")
@@ -185,25 +233,37 @@ def approvals_decide(incident_id: str, body: dict = Body(...)) -> dict:
     """엔지니어 결정(approve/modify/reject/escalate) → 그래프 resume (헌법 1-1 HITL)."""
     if _gate["app"] is None:
         raise HTTPException(status_code=503, detail="approval gate not wired")
-    from .approvals import resume_decision, validate_decision
+    from .approvals import has_resume_point, resume_decision, validate_decision
     try:
         payload = validate_decision(body)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     # CT² 배포(ct2_deploy)는 전용 그래프 + 파생 thread로 라우팅 (§8-E — 모델 게이트)
+    # 같은 조회가 **유령 성공 가드 ①** 을 겸한다 (아래 pending_found — 추가 왕복 0).
     rtype = None
+    pending_found: bool | None = None                 # None = 조회 불가 → 판정 보류(fail-open)
     try:
         if _gate["conn"] is not None:
             with _gate["conn"].cursor() as _c:
                 _c.execute("SELECT request_type FROM approval_records "
-                           "WHERE incident_id=%s AND status='PENDING' LIMIT 1", (incident_id,))
+                           "WHERE incident_id=%s AND status='PENDING' ORDER BY requested_at DESC, id DESC LIMIT 1", (incident_id,))
                 _row = _c.fetchone()
+                pending_found = _row is not None
                 rtype = _row[0] if _row else None
+            _gate["conn"].commit()                    # WP-B5 — read-only tx 종료 (idle-in-transaction 방지, 타 엔드포인트와 일관)
     except Exception:                                 # noqa: BLE001 — 조회 실패 시 본편 경로
         try:
             _gate["conn"].rollback()
         except Exception:
             pass
+    # 🔴 유령 성공 차단 ① — 열린 승인 요청이 없으면 재개할 대상 자체가 없다 (PR #71).
+    #   구 가드는 예외에만 의존해, **이미 결정된 Incident** 에 두 번째 결정을 보내면
+    #   LangGraph 가 조용히 통과시켜 200 + `approval_records` 무변화가 됐다 — 엔지니어는
+    #   반려했다고 믿는데 감사 추적엔 없다(헌법 1-1 훼손). S6 5초 폴링의 stale 선택이 실경로.
+    if pending_found is False:
+        raise HTTPException(
+            status_code=409,
+            detail=f"열린 승인 요청 없음 — 이미 결정됐거나 요청 미생성: {incident_id}")
     if rtype == "ct2_deploy":
         if _gate.get("ct2_app") is None:
             raise HTTPException(status_code=503, detail="ct2 approval graph not wired")
@@ -211,13 +271,41 @@ def approvals_decide(incident_id: str, body: dict = Body(...)) -> dict:
             raise HTTPException(status_code=400,
                                 detail="ct2_deploy는 approve/reject 2지선다 (번들 modify 불가 — §8-E)")
         from ..orchestrator.ct2_deploy_approval import thread_id_for
+        _tid = thread_id_for(incident_id)
+        if has_resume_point(_gate["ct2_app"], _tid) is False:      # 유령 성공 차단 ②
+            raise HTTPException(status_code=409,
+                                detail=f"재개할 CT² PENDING 없음 — thread 닫힘: {incident_id}")
         try:
-            resume_decision(_gate["ct2_app"], thread_id_for(incident_id), payload)
+            resume_decision(_gate["ct2_app"], _tid, payload)
         except Exception as e:                        # noqa: BLE001
             raise HTTPException(status_code=409,
                                 detail=f"재개할 CT² PENDING 없음: {incident_id} ({type(e).__name__})")
         return {"incident_id": incident_id, "action": payload["action"],
                 "status": "resumed", "request_type": "ct2_deploy"}
+    # 유령 성공 차단 ② — DB 는 PENDING 인데 thread 가 닫힌 불일치까지 거른다.
+    #   크래시 후 재개 지점이 남은 thread(next 비어있지 않음)는 재개가 정당하므로 통과시킨다.
+    if has_resume_point(_gate["app"], incident_id) is False:
+        raise HTTPException(
+            status_code=409,
+            detail=f"재개 지점 없음 — thread 가 닫혔거나 미시작: {incident_id}")
+    # 결정 시점 증거층 스냅샷 (2026-07-31 — PR #70). resume **전에** 굳힌다: resume 이 끝나면
+    # PENDING 행이 판정 상태로 넘어가 "무엇을 보고 결정했는가"를 붙일 자리가 사라진다.
+    # 실패해도 결정은 막지 않는다 — 감사 보강이 승인을 인질로 잡으면 본말전도다(6-2).
+    if _gate["conn"] is not None:
+        try:
+            snap = _evidence_of(_gate["conn"], incident_id)
+            with _gate["conn"].cursor() as _c:
+                _c.execute(
+                    """UPDATE approval_records SET evidence_snapshot = %s::jsonb
+                        WHERE incident_id = %s AND status = 'PENDING'""",
+                    (json.dumps(snap, ensure_ascii=False, default=str), incident_id))
+            _gate["conn"].commit()
+        except Exception as e:                    # noqa: BLE001
+            try:
+                _gate["conn"].rollback()
+            except Exception:
+                pass
+            log.warning("evidence_snapshot 기록 실패(결정은 계속): %s %s", incident_id, type(e).__name__)
     try:
         resume_decision(_gate["app"], incident_id, payload)
     except Exception as e:                        # noqa: BLE001 — 소진/미시작 스레드 재개 시도
@@ -271,6 +359,77 @@ def corrections_retry(correction_id: str, body: dict = Body(...)) -> dict:
 from .prediction_feed import PredictionFeed  # noqa: E402
 
 _feed = PredictionFeed()
+
+
+@app.on_event("startup")
+def _start_approval_autostart() -> None:
+    """Brief 적재 → 승인 그래프 자동 시작 폴러 (P5-1 완성 — 2026-07-31).
+
+    지금까지 그래프 시작은 start_approval CLI 의 **수동 대역**이었다(그 파일 docstring).
+    리허설 실측(2026-07-30): Brief 가 agent_reports 까지 자동으로 쌓여도 Approvals 는
+    비어 있었다 — 마지막 한 칸(그래프 invoke)이 수동이라서.
+
+    동작: `SUP-%` Brief 가 있는데 approval_records 가 **0행**인 Incident 를 주기 스캔해
+    `start_incident` 로 invoke 한다. merge_reports 경로③이 DB 에서 Brief 를 수합하고
+    gate 노드가 PENDING 오픈 후 interrupt — LLM 무관이라 ms 단위.
+      · '0행' 조건이 이중 invoke 를 막는다: PENDING 행은 gate 가 interrupt **전에** 만들고,
+        종결(APPROVED/REJECTED)행이 있는 Incident 는 재시작하지 않는다(재분석 = 수동 경로).
+      · incidents 실존 가드 포함 (7/24 유령 PENDING 사고 재발 방지 — start_approval 과 동일).
+      · 폴러는 **자기 전용 DB 커넥션**을 쓴다 — _gate["conn"] 은 요청 스레드와 공유라
+        동시 사용 경합이 난다(psycopg2 커넥션은 스레드 안전하지 않음).
+    """
+    import os as _os
+    import threading
+    import time as _time
+    if _gate.get("app") is None:
+        log.warning("승인 자동시작 폴러 미기동 — 승인 게이트 미배선")
+        return
+    try:
+        sec = (load_params().get("incident", {}) or {}).get("approval_autostart_poll_sec")
+    except Exception:                                # noqa: BLE001
+        sec = None
+    if not sec:
+        log.warning("승인 자동시작 폴러 비활성 — params incident.approval_autostart_poll_sec 미설정 "
+                    "(start_approval CLI 수동 대역)")
+        return
+    from ..orchestrator.approval_graph import start_incident
+
+    def _loop() -> None:
+        import psycopg2
+        conn = None
+        while True:
+            _time.sleep(float(sec))
+            try:
+                if conn is None or conn.closed:
+                    conn = psycopg2.connect(_os.environ["DATABASE_URL"])
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """SELECT DISTINCT ar.incident_id
+                             FROM agent_reports ar
+                            WHERE ar.report_id LIKE 'SUP-%%'
+                              AND EXISTS (SELECT 1 FROM incidents i
+                                           WHERE i.incident_id = ar.incident_id)
+                              AND NOT EXISTS (SELECT 1 FROM approval_records p
+                                               WHERE p.incident_id = ar.incident_id)
+                            LIMIT 5""")
+                    pending = [r[0] for r in cur.fetchall()]
+                conn.commit()
+                for inc in pending:
+                    try:
+                        start_incident(_gate["app"], inc, {})   # 경로③ — Brief 는 DB 에서 수합
+                        log.info("✅ 승인 그래프 자동 시작: %s (PENDING 오픈)", inc)
+                    except Exception as exc:                    # noqa: BLE001 — 한 건 실패가 폴러를 못 죽임
+                        log.warning("승인 자동시작 실패 %s: %s", inc, exc)
+            except Exception as exc:                            # noqa: BLE001
+                try:
+                    if conn is not None:
+                        conn.rollback()
+                except Exception:
+                    conn = None                                 # 죽은 커넥션 — 다음 주기 재접속
+                log.warning("승인 자동시작 폴러 스캔 실패(다음 주기 재시도): %s", exc)
+
+    threading.Thread(target=_loop, daemon=True, name="approval-autostart").start()
+    log.info("✅ 승인 자동시작 폴러 기동 — %ss 주기 (Brief 적재 → PENDING)", sec)
 
 
 @app.on_event("startup")
@@ -399,7 +558,85 @@ def requalify(incident_id: str, body: dict = Body(...)) -> dict:
         raise HTTPException(status_code=400, detail=str(e))
     _regime["emit"]("ChamberRequalified", payload)
     log.info(f"📢 ChamberRequalified — {payload['chamber_id']} ({incident_id}, firm {len(payload['corrections_applied'])}건)")
+
+    # RTD inhibit 해제 (헌법 1-1 예외 4 ⓒ) — 해제 경로는 requal 승인 하류인 '여기' 하나뿐.
+    try:
+        import os as _os
+        import psycopg2 as _pg
+        from src.orchestrator import chamber_inhibit as _ci
+        _conn = _pg.connect(_os.environ["DATABASE_URL"])
+        try:
+            n = _ci.release(_conn, payload["chamber_id"], incident_id,
+                            qual_id=payload.get("qual_id", ""),
+                            released_by=payload.get("approved_by", ""))
+            _conn.commit()
+        finally:
+            _conn.close()
+        if n:
+            log.info(f"□ RTD inhibit 해제 {n}건 — {payload['chamber_id']} (requal 하류)")
+    except Exception as e:                # 해제 실패가 requal 발행 응답을 막지 않게 (수동 복구 대상)
+        log.error(f"RTD inhibit 해제 실패 — {payload['chamber_id']}: {e}")
+
     return {"emitted": "ChamberRequalified", **payload}
+
+
+# ---------------------------------------------------------------------------
+# RTD 챔버 상태 — S1 배지 + uptime % (헌법 1-1 예외 4 · 멘토 제안 uptime 위젯)
+# 단일 소스 = chamber_inhibits (inhibit 구간 = downtime)
+# ---------------------------------------------------------------------------
+@app.get("/chambers/status")
+def chambers_status(window_hours: float = 24.0) -> dict:
+    """챔버별 {inhibited, inhibited_at, incident_id, uptime_pct} — S1 카드용.
+
+    uptime% = 1 − (창과 겹치는 inhibit 시간 합 / 창 길이). 창 기본 24h
+    (params rtd.uptime_window_hours — 프론트가 쿼리로 전달). 읽기 전용.
+    """
+    import os as _os
+    import psycopg2 as _pg
+    win_sec = max(1.0, float(window_hours) * 3600.0)
+    conn = _pg.connect(_os.environ["DATABASE_URL"])
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""SELECT DISTINCT chamber_id FROM wafer_predictions
+                           UNION SELECT DISTINCT chamber_id FROM chamber_inhibits""")
+            chambers = sorted(r[0] for r in cur.fetchall() if r[0])
+            cur.execute(
+                """SELECT chamber_id, incident_id, inhibited_at, released_at,
+                          COALESCE(scope, 'chamber'), equipment_id
+                     FROM chamber_inhibits
+                    WHERE COALESCE(released_at, NOW()) > NOW() - make_interval(secs => %s)
+                    ORDER BY inhibited_at""", (win_sec,))
+            rows = cur.fetchall()
+            cur.execute("SELECT NOW()")
+            now = cur.fetchone()[0]
+    finally:
+        conn.close()
+
+    from datetime import timedelta
+    w0 = now - timedelta(seconds=win_sec)
+    items = []
+    for ch in chambers:
+        down = 0.0
+        open_inh = None
+        for (cid, iid, t0, t1, sc, eq) in rows:
+            if cid != ch:
+                continue
+            if t1 is None:
+                open_inh = {"incident_id": iid, "inhibited_at": t0.isoformat(),
+                            "scope": sc, "equipment_id": eq}
+            down += max(0.0, (min(t1 or now, now) - max(t0, w0)).total_seconds())
+        items.append({
+            "chamber_id": ch,
+            "inhibited": open_inh is not None,
+            **({"incident_id": open_inh["incident_id"],
+                "inhibited_at": open_inh["inhibited_at"],
+                "scope": open_inh["scope"],                 # chamber | equipment
+                **({"equipment_id": open_inh["equipment_id"]} if open_inh["equipment_id"] else {}),
+                } if open_inh else {}),
+            "uptime_pct": round(100.0 * (1.0 - min(down, win_sec) / win_sec), 1),
+        })
+    equip_stop = any(i.get("scope") == "equipment" for i in items)
+    return {"window_hours": window_hours, "equipment_inhibited": equip_stop, "items": items}
 
 
 # ---------------------------------------------------------------------------
@@ -593,7 +830,7 @@ def limits_active(chamber: str | None = None) -> dict:
     """
     if _gate["conn"] is None:
         raise HTTPException(status_code=503, detail="DB not wired (DATABASE_URL 필요)")
-    sql = """SELECT chamber_id, recipe_id, step, sensor_id, limit_version, method,
+    sql = """SELECT chamber_id, recipe_id, step, sensor_window, sensor_id, limit_version, method,
                     center, sigma, ucl, lcl, k_sigma, trigger_type, effective_from
              FROM control_limits
              WHERE is_active AND sensor_window = 'settled'"""
@@ -700,6 +937,263 @@ def dispositions_pending(chamber: str | None = None, n: int = 50) -> dict:
     return {"dispositions": rows}
 
 
+# ---------------------------------------------------------------------------
+# 증거층 (2026-07-31 — PR #70 '서사층/증거층 분리' 결정의 PM 파트)
+# 서사(판단·권고)는 LLM 이 Incident 당 1회 만들어 얼리고, 증거(위반 건수·센서·severity)는
+# **화면이 조회 시점에** 여기서 읽는다. 그래야 Brief 를 다시 만들지 않고도 엔지니어가
+# 항상 현재 데이터를 본다 — LLM 21회 → 1회의 근거.
+# ---------------------------------------------------------------------------
+#: 증거 목록 상한 — 화면은 상위 6건만 그리지만, 신규분이 뒤로 밀리지 않게 여유를 둔다.
+#: **집계에는 쓰지 않는다** (그게 2026-07-31 버그의 원인이었다).
+EVIDENCE_LIST_MAX = 60
+
+
+def _evidence_of(conn, incident_id: str) -> dict:
+    """Incident 증거층 1건 — 위반 집계 + Brief 생성 이후 신규분 (배지 소스).
+
+    집계 소스는 `incident_alerts`(멤버십 정본, raw 에 원본 payload 보존)다. spc_violations 가
+    아니라 여기서 세는 이유는 그룹핑이 PM 소관이기 때문(계약 §4 — incidents_recent 와 동일 규칙).
+
+    `since_brief` = 최신 SUP Brief 의 created_at 이후 편입된 알람. 이게 배지의 "생성 이후
+    +N건 · 신규 센서" 다 — 화면이 낡음을 **드러내고** 사람이 [재분석] 을 당기게 하는 장치이지,
+    시스템이 pending 을 몰래 갱신하는 게 아니다(감사 정합).
+    """
+    # ⚠️ 집계와 목록을 **다른 쿼리**로 나눈다 (2026-07-31 실측 버그 수정).
+    #   목록에 LIMIT 을 걸고 그 결과로 집계까지 하면, 최신순으로 잘린 창이 전부 Brief
+    #   이후 것이라 "알람 200건 · 생성 이후 +200건 · 신규 센서 16개"처럼 **본 것 전부**가
+    #   신규로 잡힌다. 집계는 항상 Incident 전체를, 목록만 상한을 둔다.
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT COALESCE(brief_version, 1), needs_reanalysis, created_at
+                 FROM agent_reports WHERE incident_id = %s AND report_id LIKE 'SUP-%%'
+                ORDER BY id DESC LIMIT 1""", (incident_id,))
+        b = cur.fetchone()
+        brief_at = b[2] if b else None
+
+        # ① 알람 집계 — 전체
+        cur.execute(
+            """SELECT count(*) AS n_all,
+                      count(*) FILTER (WHERE %s::timestamptz IS NOT NULL
+                                         AND ia.created_at > %s::timestamptz) AS n_new
+                 FROM incident_alerts ia WHERE ia.incident_id = %s""",
+            (brief_at, brief_at, incident_id))
+        n_all, n_new = cur.fetchone()
+
+        # ② 센서 집합 — 전체 (jsonb 전개). old/new 를 갈라야 "처음 등장한 센서"가 나온다
+        cur.execute(
+            """SELECT DISTINCT v->>'sensor' AS sensor,
+                      (%s::timestamptz IS NOT NULL AND ia.created_at > %s::timestamptz) AS is_new
+                 FROM incident_alerts ia,
+                      LATERAL jsonb_array_elements(COALESCE(ia.raw->'violations', '[]'::jsonb)) v
+                WHERE ia.incident_id = %s AND v->>'sensor' IS NOT NULL""",
+            (brief_at, brief_at, incident_id))
+        sensors_all: set[str] = set()
+        sensors_new: set[str] = set()
+        sensors_old: set[str] = set()
+        for sid, is_new in cur.fetchall():
+            sensors_all.add(sid)
+            (sensors_new if is_new else sensors_old).add(sid)
+
+        # ③ 목록 — 화면 표시분만 (신규 우선, 그다음 최신순)
+        cur.execute(
+            """SELECT ia.alert_id, ia.severity, ia.context_score, ia.alert_ts,
+                      ia.suspect_start, ia.suspect_end, ia.raw,
+                      (%s::timestamptz IS NOT NULL AND ia.created_at > %s::timestamptz) AS is_new
+                 FROM incident_alerts ia
+                WHERE ia.incident_id = %s
+                ORDER BY is_new DESC, ia.alert_ts DESC
+                LIMIT %s""", (brief_at, brief_at, incident_id, EVIDENCE_LIST_MAX))
+        rows = _rows_as_dicts(cur)
+
+    violations: list[dict] = []
+    for r in rows:
+        raw = r.get("raw") or {}
+        for v in (raw.get("violations") or []):
+            if not isinstance(v, dict):
+                continue                              # 계약 밖 형태는 조용히 건너뛴다 (6-2)
+            sid = v.get("sensor")
+            violations.append({
+                "alert_id": r.get("alert_id"), "alert_ts": r.get("alert_ts"),
+                "sensor": str(sid) if sid else None, "rule_id": v.get("rule_id"),
+                "severity": v.get("severity") or r.get("severity"),
+                "description": v.get("description"),
+                "current_value": v.get("current_value"),
+                "limit_version": v.get("limit_version"),
+                "is_new": bool(r.get("is_new")),
+            })
+    return {
+        "incident_id": incident_id,
+        "alarms": int(n_all or 0),                    # 전체 (목록 상한과 무관)
+        "violations": violations[:EVIDENCE_LIST_MAX],
+        "violations_truncated": int(n_all or 0) > len(rows),
+        "sensors": sorted(sensors_all),
+        # 배지 — new_sensors 는 "Brief 이후 **처음** 등장한" 센서만 (기존 등장분 제외).
+        "since_brief": {
+            "alarms": int(n_new or 0),
+            "new_sensors": sorted(sensors_new - sensors_old),
+            "stale": int(n_new or 0) > 0,
+        },
+        "brief_version": (b[0] if b else None),
+        "needs_reanalysis": bool(b[1]) if b else False,
+        "brief_created_at": brief_at,
+    }
+
+
+@app.get("/incidents/{incident_id}/evidence")
+def incident_evidence(incident_id: str) -> dict:
+    """S4 02 패널의 증거층 — 조회 시점 기준 (Brief 재생성 없이 최신값)."""
+    if _gate["conn"] is None:
+        raise HTTPException(status_code=503, detail="DB not wired (DATABASE_URL 필요)")
+    try:
+        return _evidence_of(_gate["conn"], incident_id)
+    finally:
+        _gate["conn"].commit()                        # SELECT 도 트랜잭션을 연다 (idle-in-tx 방지)
+
+
+@app.post("/incidents/{incident_id}/reanalyze")
+def incident_reanalyze(incident_id: str) -> dict:
+    """[재분석] — 최신 Brief 에 needs_reanalysis 를 세운다 (재생성은 C 가 소비).
+
+    시스템이 자동으로 다시 만들지 않는 이유: 자동 재생성은 "빨리 내면 정보 부족, 기다리면
+    늦음" 딜레마에 빠지고 pending 이 사람 모르게 바뀐다. 사람이 당기는 구조면 그 딜레마가
+    소멸하고 감사도 깨끗하다 (PR #70 결정).
+    """
+    if _gate["conn"] is None:
+        raise HTTPException(status_code=503, detail="DB not wired (DATABASE_URL 필요)")
+    conn = _gate["conn"]
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """UPDATE agent_reports SET needs_reanalysis = TRUE
+                    WHERE id = (SELECT id FROM agent_reports
+                                 WHERE incident_id = %s AND report_id LIKE 'SUP-%%'
+                                 ORDER BY id DESC LIMIT 1)
+                RETURNING report_id, COALESCE(brief_version, 1)""", (incident_id,))
+            row = cur.fetchone()
+        conn.commit()
+    except Exception as e:                            # noqa: BLE001
+        conn.rollback()
+        raise HTTPException(status_code=500, detail=f"재분석 표시 실패: {type(e).__name__}")
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"Brief 없음: {incident_id}")
+    return {"incident_id": incident_id, "report_id": row[0],
+            "brief_version": row[1], "needs_reanalysis": True}
+
+
+@app.get("/incidents/recent")
+def incidents_recent(n: int = 60, chamber: str | None = None) -> dict:
+    """S3 Incident 목록 — incidents + 알람 집계 + 최신 Agent 판정 (P6-2 후속).
+
+    화면이 목업이던 자리(2026-07-30 리허설 실측 — 백엔드는 관통했는데 S3 에 안 보였다).
+    · `alarms`/`context_score` = incident_alerts 집계. 멤버십 정본이 이 테이블이므로
+      spc_violations 가 아니라 여기서 센다(계약 §4 — 그룹핑=PM 소관).
+    · **점수는 max 와 avg 를 함께 낸다** — max 는 분류(가장 심각한 알람이 우선순위를 끈다),
+      avg 는 전반 수준. max 만 내면 알람 925건 중 1건만 100이어도 Incident 가 100으로 보여
+      DB 평균과 대조할 때 오해가 난다(2026-07-30 PM 실사용 혼선).
+    · `title`/`verdict` = agent_reports 최신 1행(LATERAL). Agent 미가동 구간에는 NULL —
+      프론트가 incident_type 으로 대체 문구를 만든다(실값 위장 금지, 계약 §6 각주 준수).
+    · 정렬은 updated_at DESC — 그루퍼가 알람 편입마다 갱신하므로 "최근 움직인 사건" 순.
+    """
+    if _gate["conn"] is None:
+        raise HTTPException(status_code=503, detail="DB not wired (DATABASE_URL 필요)")
+    n = max(1, min(int(n), 200))
+    sql = """
+        SELECT i.incident_id, i.chamber_id, i.lifecycle, i.incident_type, i.severity_max,
+               i.priority_score, i.reopen_count, i.is_escalated, i.claimed_by,
+               i.created_at, i.updated_at, i.closed_at,
+               COALESCE(a.n, 0)          AS alarms,
+               COALESCE(a.max_score, 0)  AS context_score,
+               a.avg_score               AS context_score_avg,
+               r.supervisor_reason        AS title,
+               r.supervisor_recommendation AS verdict,
+               EXTRACT(EPOCH FROM (NOW() - i.created_at)) AS age_sec
+          FROM incidents i
+          LEFT JOIN (SELECT incident_id, count(*) AS n, max(context_score) AS max_score,
+                            round(avg(context_score)::numeric, 1) AS avg_score
+                       FROM incident_alerts GROUP BY incident_id) a
+                 ON a.incident_id = i.incident_id
+          LEFT JOIN LATERAL (SELECT supervisor_reason, supervisor_recommendation
+                               FROM agent_reports ar
+                              WHERE ar.incident_id = i.incident_id
+                              ORDER BY ar.id DESC LIMIT 1) r ON TRUE
+    """
+    args: list = []
+    if chamber:
+        sql += " WHERE i.chamber_id = %s"
+        args.append(chamber)
+    sql += " ORDER BY i.updated_at DESC LIMIT %s"
+    args.append(n)
+    cur = _gate["conn"].cursor()
+    try:
+        cur.execute(sql, args)
+        rows = _rows_as_dicts(cur)
+    finally:
+        cur.close()
+        _gate["conn"].commit()
+    return {"incidents": rows}
+
+
+@app.get("/rtd/status")
+def rtd_status() -> dict:
+    """RTD 3단(장비 정지 「제안」) 판정 — 순수 조회·쓰기 0건 (2026-08-04 PM · 8/5 GO/NO-GO 대상).
+
+    경로① 자동 감지: 어느 챔버든 `reference_suspect` 가 **연속 rtd_consecutive_k 롤업**(웨이퍼당
+    챔버당 1롤업 ≈ K장) 지속되면 정지 제안. 근거 = 2026-08-03 실측(tttm_comparisons 124,846행):
+    노이즈 런 최장 15 / 이벤트 런 최단 20 / **16~19 빈 골짜기**. K 는 params — B 검증(8/5 오전)으로
+    값만 교체(코드 무변경). 판정 = 챔버별 **꼬리 열린 런**(마지막 false 이후 연속 true 개수).
+    경로② 격리 승격(동시 격리 챔버 >= rtd_isolated_min_chambers): **2단 챔버 격리 미구현 —
+    not_wired 로 정직 표기**(실값 위장 금지, 배선 전 판정 불참).
+    카드는 상태 파생이다 — 런이 끊기면 제안도 스스로 내려간다(발화 이벤트 저장 없음·새 테이블 0건,
+    8/3 §2-12-다). **자동 정지 아님** — 결정은 사람(헌법 1-1 HITL·멘토: RTD 는 한두 달에 한 번짜리 결정).
+    """
+    if _gate["conn"] is None:
+        raise HTTPException(status_code=503, detail="DB not wired (DATABASE_URL 필요)")
+    p = load_params().get("incident", {})
+    k = int(p.get("rtd_consecutive_k", 18))
+    scan = int(p.get("rtd_scan_rollups", 4000))
+    iso_min = int(p.get("rtd_isolated_min_chambers", 2))
+    sql = """
+        WITH tail AS (
+            SELECT chamber_id, id, is_reference_suspect
+              FROM tttm_comparisons
+             WHERE id > (SELECT COALESCE(MAX(id), 0) FROM tttm_comparisons) - %s
+        ), last_false AS (
+            SELECT chamber_id, MAX(id) AS f_id
+              FROM tail WHERE NOT is_reference_suspect GROUP BY chamber_id
+        ), runs AS (
+            SELECT t.chamber_id, COUNT(*) AS open_run
+              FROM tail t
+              LEFT JOIN last_false f ON f.chamber_id = t.chamber_id
+             WHERE t.is_reference_suspect AND t.id > COALESCE(f.f_id, 0)
+             GROUP BY t.chamber_id
+        )
+        SELECT c.chamber_id, COALESCE(r.open_run, 0) AS open_run
+          FROM (SELECT DISTINCT chamber_id FROM tail) c
+          LEFT JOIN runs r ON r.chamber_id = c.chamber_id
+         ORDER BY c.chamber_id
+    """
+    cur = _gate["conn"].cursor()
+    try:
+        cur.execute(sql, (scan,))
+        rows = [{"chamber_id": r[0], "open_run": int(r[1]), "fired": int(r[1]) >= k}
+                for r in cur.fetchall()]
+    finally:
+        cur.close()
+        _gate["conn"].commit()
+    fired = [r["chamber_id"] for r in rows if r["fired"]]
+    return {
+        "proposed": bool(fired),
+        "lane1": {"k": k, "chambers": rows,
+                  "max_open_run": max((r["open_run"] for r in rows), default=0),
+                  "fired_chambers": fired},
+        "lane2": {"status": "not_wired", "isolated_min": iso_min,
+                  "note": "2단 챔버 격리 미구현 — 배선 전 판정 불참(실값 위장 금지)"},
+        "basis": "2026-08-03 실측: 노이즈 런 <=15 / 이벤트 런 >=20 / 빈 골짜기 16~19 — K 는 B 검증 대기",
+        "scan_rollups": scan,
+        "ts": now_iso(),
+    }
+
+
 @app.get("/requalify/{incident_id}/package")
 def requalify_package(incident_id: str) -> dict:
     """R9 승인 패키지 (§8-D 정본) — 대상 챔버 limit_corrections PROPOSED 수합 + settle_converged 경고.
@@ -732,3 +1226,53 @@ def requalify_package(incident_id: str) -> dict:
         "warning": (None if converged is not False
                     else "정착 미수렴 상태의 재수립 제안 — 승인 검토 주의 (#53)"),
     }
+
+# ---- P6-4 원클릭 리허설 — 백엔드 스택 관리 (S11 스택 패널 소스) ----------------------
+#   서비스 정의 = params.yaml stack.services (화이트리스트 — REST는 name만 받는다).
+#   기동 흐름: docker compose up -d → GATEWAY(본 프로세스) → 브라우저 [서비스 모두 시작].
+_stack: dict = {"runner": None}
+
+
+def _stack_runner():
+    """지연 생성 — params 로드 실패해도 /health 는 산다 (지연 배선 규약)."""
+    if _stack["runner"] is None:
+        from .stack_runner import StackRunner
+        _stack["runner"] = StackRunner()
+    return _stack["runner"]
+
+
+@app.get("/stack/status")
+def stack_status() -> dict:
+    """서비스 상태 목록 — S11 스택 패널 3초 폴링 소스."""
+    r = _stack_runner()
+    return {"services": r.status()}
+
+
+@app.post("/stack/start")
+def stack_start(body: dict = Body(default={})) -> dict:
+    """서비스 기동 — body.name 지정 시 1개, 생략 시 enabled 전체 (registered 순서)."""
+    r = _stack_runner()
+    try:
+        return {"services": r.start((body or {}).get("name"))}
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=f"미등록 서비스: {e} (params stack.services 참조)")
+
+
+@app.post("/stack/stop")
+def stack_stop(body: dict = Body(default={})) -> dict:
+    """서비스 정지 — body.name 지정 시 1개, 생략 시 전체."""
+    r = _stack_runner()
+    try:
+        return {"services": r.stop((body or {}).get("name"))}
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=f"미등록 서비스: {e}")
+
+
+@app.get("/stack/logs/{name}")
+def stack_logs(name: str, n: int = 120) -> dict:
+    """서비스 로그 꼬리 — 링버퍼 (new_console 서비스는 빈 목록: 로그는 그 창에)."""
+    r = _stack_runner()
+    try:
+        return {"name": name, "lines": r.logs(name, n)}
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"미등록 서비스: {name}")

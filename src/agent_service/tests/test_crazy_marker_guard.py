@@ -32,7 +32,11 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
+from agent_service.app.config import load_settings  # noqa: E402
 from agent_service.app.schemas.alert import AlertModel  # noqa: E402
+
+# 스텁 재산정은 관리선 σ 배수를 params A1(control_limit_k_sigma)에서 읽는다 (2026-07-30 이관).
+SETTINGS = load_settings()
 from agent_service.app.tools import limit as L  # noqa: E402
 from agent_service.app.tools import maintenance as M  # noqa: E402
 from agent_service.app.tools import recipe as R  # noqa: E402
@@ -103,12 +107,12 @@ def test_crazy_only_has_no_primary_violation():
 # --- limit: 허구 관리선 재산정을 막는다 ------------------------------------------
 def test_limit_recalc_is_none_on_crazy_only():
     """마커의 P99 컷·센티널 0.0 으로 center·σ 를 역산하지 않는다 (786·262 금지)."""
-    assert L._stub_recalc_api(_crazy_only_alert()) is None
+    assert L._stub_recalc_api(_crazy_only_alert(), SETTINGS) is None
 
 
 def test_limit_recalc_uses_real_violation_when_mixed():
     """마커가 섞여 있어도 재산정 대상은 진짜 위반 센서다."""
-    recalc = L._stub_recalc_api(_mixed_alert())
+    recalc = L._stub_recalc_api(_mixed_alert(), SETTINGS)
     assert recalc is not None
     assert recalc["sensor_id"] == "C62"                  # C65 가 아니다
     # 진짜 위반의 관리선(1965/1635)에서 역산된 값인지 — 마커(1572/0) 밴드가 아님

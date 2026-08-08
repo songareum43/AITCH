@@ -83,6 +83,17 @@
 
 - **R9 반려 시 b는 reactive** — 자동 재제안 **안 함**. 반려=사람 판단이라 **재분석·재트리거·에스컬레이션은 orchestrator(Incident)**. b는 재트리거될 때만 다시 제안. a는 AWAITING_PHASE2 holding 유지(훅 가드가 안전 처리) — provisional 밴드가 계속 보호.
 
+### 후속 보강 (2026-08-05) — cross-path PROPOSED supersede
+
+> C(신은비) PR #110 §8 리뷰로 드러난 갭. 구현 후 발견이라 위 결정을 덮지 않고 보강으로 남긴다(헌법 4-1).
+
+- **갭**: 재수립 제안은 `_try_phase2_proposal`이 **G2(`_proposed_groups`)·G3 없이** `record_proposed`를 호출한다(정기 리캘리 `_maybe_periodic_recalc`는 둘 다 있음). writer(`record_proposed`)도 supersede를 안 하고, status 전이는 `APPROVED_APPLIED`/`APPLY_FAILED`뿐이며 `limit_corrections` UNIQUE는 `correction_id`만 → **같은 그룹에 옛 정기 PROPOSED와 재수립 PROPOSED가 공존 가능.** 옛 정기 제안은 **PM 이전 상태** 기반이라, 나중에 독립 승인되면 `apply_approved`가 그 값을 적용해 관리선이 PM 이전으로 되돌아간다(미탐 위험).
+- **결정**: **`record_proposed`에서 신규 PROPOSED INSERT 직전, 같은 그룹의 기존 live PROPOSED를 `SUPERSEDED`로 종결**한다(`_SUPERSEDE_LIVE_PROPOSED`). 재수립(post-PM firm)이 옛 정기(pre-PM)를 **이긴다**. G2-skip이 아니라 supersede여야 하는 이유 = skip이면 옛(무효) 제안이 유일하게 남는다. 옛 행은 삭제하지 않고 상태만 바꿔 감사 이력 보존(1-1 ⓑ).
+- **배치 불변식**: supersede는 **두 가드(`decision != needs_approval` / `cur is None`) 뒤, `_insert_correction` 앞**. 실제 INSERT가 뒤따를 때만 실행 — 아니면 그룹 PROPOSED가 0이 되어 `derive_restore_state`의 AWAITING_PHASE2 파생(`_HAS_PROPOSED_ESTABLISH`)이 깨진다. 같은 트랜잭션이라 원자적.
+- **정합(전수 확인)**: ⓐ `_G2_PROPOSED`는 `status='PROPOSED'`만 세니 SUPERSEDED 자동 제외 → 정기 재제안 가능 ⓑ `approval_apply._SELECT_PROPOSED`는 superseded면 `None` → **멱등 no-op**(되돌림 원천 차단, 이득) ⓒ `_HAS_PROPOSED_ESTABLISH`는 incident PROPOSED로 판정하는데 supersede는 Phase2에서만 실효+즉시 새 incident INSERT라 마커 보존 ⓓ 정기 경로는 G2로 걸러져 no-op.
+- **스키마 무변경**: `limit_corrections.status`는 CHECK 없는 `VARCHAR(16)` → `'SUPERSEDED'` 그대로 저장. **마이그레이션·PM 불요, B 단독.**
+- **코드**: `recalc_engine.STATUS_SUPERSEDED` 상수 + `recalc_writer._SUPERSEDE_LIVE_PROPOSED`·`record_proposed` supersede. 테스트 `test_record_proposed_supersedes_prior_live_proposed`.
+
 ---
 
 ## 4. 처리 흐름 · 핵심 로직 (의사코드)
@@ -230,7 +241,8 @@ on_firm_correction_applied(chamber, recipe):
 | `src/agent_b_spc/establish_engine.py` | **Create** — `establish_group`·`select_establishment_sample`·`compute_y_threshold`·`write_y_threshold`·`rebase_snapshot`(패키지 산출·Y writer, 순수) |
 | `src/agent_b_spc/verify_forward.py` (또는 `shadow_eval.py`에 추가) | **Create/Extend** — `verify_forward`(shadow_eval 오탐 카운팅 forward 재사용) |
 | `src/agent_b_spc/limits/y_thresholds_ddl_proposal.sql` | **Create(제안)** — `y_thresholds` DDL 제안 → **PM init.sql 반영 대기**(Y-1 ⓑ) |
-| `src/agent_b_spc/recalc_writer.py` | **Edit** — `_insert_correction` trigger_type 파라미터화(결정5) |
+| `src/agent_b_spc/recalc_writer.py` | **Edit** — `_insert_correction` trigger_type 파라미터화(결정5) · **`record_proposed` cross-path supersede**(후속 보강 2026-08-05) |
+| `src/agent_b_spc/recalc_engine.py` | **Edit** — `STATUS_SUPERSEDED` 상수(후속 보강 2026-08-05) |
 | `src/agent_b_spc/tests/test_establish_engine.py` 등 | **Create** — 순수 테스트(seam mock) |
 | `initial_limits.py`·`qual_snapshot`·`shadow_eval.py`·`approval_apply.py`·`db/init.sql`·`params.yaml` | 읽기전용 — 재사용 산식·writer·스키마·config |
 

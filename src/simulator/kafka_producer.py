@@ -78,7 +78,7 @@ def run(args) -> None:
     injector = None
     if args.scenario:
         scenarios = [load_scenario(Path(p)) for p in args.scenario]
-        injector = ScenarioInjector(scenarios, replicator._std,
+        injector = ScenarioInjector(scenarios, replicator._std, std_lookup=replicator.local_std,
                                     events_path=SIM_EVENTS_PATH)
         log.info("💉 시나리오 장전: " + ", ".join(s["scenario_id"] for s in scenarios))
 
@@ -88,7 +88,7 @@ def run(args) -> None:
     ic_cfg = sim_cfg.get("inject_control") or {}
     if args.inject_control or ic_cfg.get("enabled", False):
         if injector is None:
-            injector = ScenarioInjector([], replicator._std, events_path=SIM_EVENTS_PATH)
+            injector = ScenarioInjector([], replicator._std, std_lookup=replicator.local_std, events_path=SIM_EVENTS_PATH)
         ctl = InjectControl(ROOT / ic_cfg.get("dir", "control/inject"), injector,
                             min_interval_sec=float(ic_cfg.get("min_interval_sec", 1.0)))
         log.info(f"🎚  라이브 주입 대기: {ctl.control_dir} "
@@ -136,9 +136,22 @@ def run(args) -> None:
     sent_wafers = 0
     sent_rows = 0
     idx_by_chamber: dict = {}          # M3 ② — 라이브 주입 start 스탬프 소스
+    inhibit_dir = ROOT / "control" / "inhibit"      # RTD 자동 정지 신호 (헌법 1-1 예외 4)
+    inhibited_state: dict = {}                      # chamber → bool (전이 로그용)
     for chamber_id, wafer, ch_wafer_idx, pm_count in replicator.stream_wafers(loop=args.loop):
         if stop["flag"] or (args.limit and sent_wafers >= args.limit):
             break
+
+        # RTD 챔버 inhibit — 신호 파일 존재 시 해당 챔버 생산 중단 (skip). 해제 = 파일 제거
+        # (requal 승인 하류 — orchestrator.chamber_inhibit.release 가 유일한 제거 주체).
+        # 다른 챔버는 계속 생산 (챔버 단위 정지 — 멘토 확정 'RP 생산 조절' 정합).
+        _inh = (inhibit_dir / f"{chamber_id}.json").exists()
+        if _inh != inhibited_state.get(chamber_id, False):
+            inhibited_state[chamber_id] = _inh
+            log.warning(f"{'■ 생산 중단' if _inh else '□ 생산 재개'} — {chamber_id} "
+                        f"(RTD inhibit {'발효' if _inh else '해제'}, idx {ch_wafer_idx})")
+        if _inh:
+            continue
 
         # 라이브 주입 폴링 — 드롭 파일을 현재 순번으로 장전 (효과는 이 wafer부터)
         idx_by_chamber[chamber_id] = ch_wafer_idx

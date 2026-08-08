@@ -26,7 +26,9 @@ from ..llm.client import LlmBackend, generate_structured
 from ..schemas.alert import AlertModel
 from ..schemas.report import LIM_PREFIX, LimitOption, make_fallback_report, make_report_id
 
-from .base import EVIDENCE_CARD_RULES, primary_violation, real_violations
+from ..observe import strip_ablated_alert
+from .base import (CONFIDENCE_RUBRIC, EVIDENCE_CARD_RULES, primary_violation, real_violations,
+                   system_prompt)
 
 logger = logging.getLogger(__name__)
 
@@ -42,13 +44,16 @@ FEWSHOT_EXAMPLES = """
 
 # 예시 A — 기준선 노후 신호 명확 → escalate 말고 재설정으로 **확정**
 입력 요지: 위반이 전부 N3 추세 · 급변/anomaly 없음 · PM 후 1,240장 경과 · TTTM 갭 낮음(분포 자체는 정상) · recalc delta_sigma=0.31(상한 0.5σ 이내)
-올바른 출력: {"method":"sigma","delta_sigma":0.31,"delta_pct":null,"shadow_eval":{"false_alarm_reduction_pct":41.0,"missed_detection":0},"rationale":"① 위반 전부 추세 N3·급변 부재 [SPC] ② PM 후 1,240장 — 정상 상태 이동의 전형 시점 [SPC] ③ 1회 이동 0.31σ (상한 0.5σ 이내) [SPC] ④ TTTM 갭 낮음 — 분포 자체는 정상(노후의 신호) [SPC]","escalate_reason":null,"confidence":0.85}
+올바른 출력: {"method":"sigma","delta_sigma":0.31,"delta_pct":null,"shadow_eval":{"false_alarm_reduction_pct":41.0,"missed_detection":0},"rationale":"① 위반 전부 추세 N3·급변 부재 [SPC] ② PM 후 1,240장 — 정상 상태 이동의 전형 시점 [SPC] ③ 1회 이동 0.31σ (상한 0.5σ 이내) [SPC] ④ TTTM 갭 낮음 — 분포 자체는 정상(노후의 신호) [SPC]","escalate_reason":null}
 
 # 예시 B — 급변·anomaly 동반 → 물러섬(노후 아님)
 입력 요지: N1/CRITICAL 급변 + anomaly_score 동반 상승 · 단일 챔버 국한 · PM 직후(경과 짧음)
-올바른 출력: {"method":"sigma","center_after":null,"delta_sigma":null,"delta_pct":null,"rationale":"① 급변(N1/CRITICAL)+anomaly 동반 — 정상 상태의 완만한 이동이 아님 [SPC] ② PM 직후로 노후 시점도 아님 [SPC] ③ 기준선을 넓히면 진짜 이상을 관리선 안에 숨긴다 — 재설정 대상 아님","escalate_reason":"급변·anomaly 동반 — 기준선 노후가 아니라 장비/공정 이상 의심. 재설정 대상 아님.","confidence":0.3}
+올바른 출력: {"method":"sigma","center_after":null,"delta_sigma":null,"delta_pct":null,"rationale":"① 급변(N1/CRITICAL)+anomaly 동반 — 정상 상태의 완만한 이동이 아님 [SPC] ② PM 직후로 노후 시점도 아님 [SPC] ③ 기준선을 넓히면 진짜 이상을 관리선 안에 숨긴다 — 재설정 대상 아님","escalate_reason":"급변·anomaly 동반 — 기준선 노후가 아니라 장비/공정 이상 의심. 재설정 대상 아님."}
 
-⚠️ 핵심: 노후 신호(추세 N3 + PM 경과 + TTTM 갭 낮음)가 **명확하면 escalate 로 넘기지 말고 재설정으로 확정하라** — recalc 섀도가 stub 이어도 그 패턴 근거로 confidence 를 준다(패턴이 곧 근거). 반대로 급변·anomaly 면 노후가 아니니 물러선다.
+⚠️ 핵심: 노후 신호(추세 N3 + PM 경과 + TTTM 갭 낮음)가 **명확하면 escalate 로 넘기지 말고 재설정으로 확정하라**. 반대로 급변·anomaly 면 노후가 아니니 물러선다 — 재설정으로 흡수하면 진짜 이상을 관리선 안에 숨긴다.
+⚠️ 확신: **양방향이다.** 물러설 때(escalate_reason 을 채울 때)는 confidence 를 낮춘다 — 물러섬은 "확신 있게 물러섰다"가 아니라 판단 재료가 부족했다는 뜻이다. **반대로 노후 신호(추세 N3 + PM 경과 + TTTM 갭 낮음)가 갖춰지고 재설정안을 내는 경우에는 그 근거의 강도에 걸맞게 높게 쓴다** — 근거가 갖춰졌는데 낮추면 Supervisor 가 "전 옵션 확신 부족"으로 읽고 escalate 로 흘려보낸다.
+⚠️ **다만 특정 숫자를 외우지 말 것.** 위 두 문장은 *방향*(언제 올리고 언제 내리는지)을 말하는 것이지 *값*을 말하는 것이 아니다. 확신도는 **이 사안의 근거 강도에서 직접 산출**하라 — 예시 값도, 관례적인 값도, 다른 옵션과 맞춘 값도 쓰지 않는다.
+⚠️ 예시의 `<...>` 는 자리 표시다. 인용 ID 는 **실제로 받은 재료의 ID** 만 쓴다 — 예시의 ID 를 그대로 옮기면 없는 근거를 지어낸 것이 된다.
 """
 
 # --- 역할 프롬프트 (라이브러리 §2 — 문서가 단일 소스, 개정 시 문서 먼저) ------------
@@ -81,10 +86,29 @@ SYSTEM_PROMPT = (
 6. recalc 가 null 이면 재설정 수치를 창작하지 말고 escalate_reason 에 사유를 쓴다.
 7. limit_version 은 쓰지 마라 — 코드가 alert 에서 승계한다 (지어내면 B 가 엉뚱한 관리선을 대체한다).
 """
-    # ⚠️ few-shot 배선 OFF (2026-07-23, fewshot2 리그레션): recipe 와 함께 켰더니 시스템 전체가
-    #   과잉 escalate 로 쏠림(baseline_aging 9→15 동반 변화). maintenance 단독 baseline(fewshot3)
-    #   확인 후 recipe 와 분리해 하나씩 재투입. 상수는 아래 보존.
-    # + FEWSHOT_EXAMPLES
+    # few-shot 배선 ON (2026-08-05, round14 대상) — recipe(round13) 에 이어 하나씩 재투입한다.
+    #   round13 근거: recipe few-shot 으로 recipe conf 0.9 이상이 16건→3건, 전체 정확도 75.7→78.4%.
+    #   7/23 "few-shot 이 폭락의 주범" 판단은 8/4 재진단에서 **스텁 엔진**으로 정리됐고(S3·S1 배선으로
+    #   제거), round13 이 그것을 실측으로 확인했다(우려하던 process 축이 5/10→6/10 로 오히려 상승).
+    #
+    #   ⚠️ 예시 자체는 유지하되 ⚠️핵심 문장을 정본(라이브러리 §2)에 되돌렸다. 코드에만 있던
+    #   "recalc 섀도가 stub 이어도 confidence 를 준다" 는 **스텁이 있던 시절의 지침**인데, 스텁은
+    #   #110(S1 배선)으로 사라졌다. round13 에서 모델이 실제로 그대로 행동했다 — uncertainty 에
+    #   "shadow_eval 이 stub 이라 미검증" 이라 써놓고 confidence=0.95 (ALERT-...SIMCH1-0005).
+    #   대신 "물러설 때는 confidence 를 낮춘다" 를 문서·코드 양쪽에 넣었다.
+    #   ※ 규칙5(missed_detection>0 → 0.5 이하)는 **발동한 적이 없다** — shadow_eval 이 42/42 결측
+    #     (스키마 Optional → 에러 없이 빠짐). 결측 자체는 별건으로 추적한다.
+    #
+    #   📉 round14 실패와 수정 (2026-08-05) — 확신 지침을 처음엔 "shadow_eval 이 없으면 0.9 이상
+    #   금지" 로 썼다. 그런데 그 필드가 **늘 결측**이라 조건부가 아니라 **무조건 상한**이 됐다:
+    #     limit 0.9이상 6→0건 (의도한 효과) · 그러나 평균 0.63→0.56 · 최대 0.95→0.85
+    #     → supervisor.py 의 "전 옵션 confidence < 0.6 → escalate" 게이트에 걸려
+    #       baseline_aging 이 5/9→2/9 (escalate 로 1→4건 유출) · 전체 78.4→67.6%
+    #   교훈: **늘 참인 조건으로 지침을 쓰면 조건이 아니라 상수가 된다.** 하한을 함께 명시해
+    #   양방향(물러섬↓ / 근거 갖춰짐↑)으로 고쳤다 — round15 에서 재측정.
+    #   ⚠️ 되돌리기: baseline_aging 이 또 급락하면 이 줄을 주석 처리해 round13 상태(78.4%)로 복귀.
+    + FEWSHOT_EXAMPLES
+    + CONFIDENCE_RUBRIC
     + EVIDENCE_CARD_RULES
     + "\n[JSON 스키마로만 응답]"
 )
@@ -104,34 +128,37 @@ SCHEMA_EXAMPLE = """{
   "delta_pct": null,
   "delta_sigma": 0.31,
   "shadow_eval": {"false_alarm_reduction_pct": 41.0, "missed_detection": 0},
-  "rationale": "① 위반이 전부 추세 룰(N3)이고 급변·anomaly 부재 [SPC] ② PM 후 1,240장 경과 — 정상 상태 이동의 전형 시점 [SPC] ③ 1회 이동 0.31σ (상한 0.5σ 이내) [SPC] ④ 섀도 평가: 오탐 41% 감소·미탐 0건 [SPC] ⑤ 유사 사례 3건 모두 재설정 후 재발 없음 [CASE-0077]",
+  "rationale": "① 위반이 전부 추세 룰(N3)이고 급변·anomaly 부재 [SPC] ② PM 후 1,240장 경과 — 정상 상태 이동의 전형 시점 [SPC] ③ 1회 이동 0.31σ (상한 0.5σ 이내) [SPC] ④ 섀도 평가: 오탐 41% 감소·미탐 0건 [SPC] ⑤ 유사 사례 3건 모두 재설정 후 재발 없음 [CASE:<검색된 사례 ID>]",
   "feasibility": "HIGH — 다운타임 없음, 승인 즉시 반영",
   "escalate_reason": null,
   "evidence_cards": [],
-  "confidence": 0.88,
+  "confidence": "<근거 층수에서 산출 — 위 규칙>",
   "uncertainty": "재산정 창(N=500)이 최근 캠페인 1종에 치우침 — 캠페인 전환 시 재확인 권장"
 }"""
 
 
-# ⚠️ B4-3 재산정 API **인터페이스 스텁** ---------------------------------------------
-# B4-3 자체는 완료(일정 v5.1 — "선행 완료, 5일 앞섬")지만, **C 가 실제 요청/응답 모양을
-# 대조한 적이 없다**(recipe 의 B5-4 스텁과 같은 상태). 그래서 지금은 스텁으로 선행하고,
-# 모양 확인 후 이 함수 하나만 실 호출로 교체한다 — tool 로직·프롬프트·payload 형은 불변.
+# ⚠️ B4-3 재산정 **스텁 — 운영 경로에서 내려왔다** (S1 배선 완료, 2026-08-04) ----------
+# 운영 수치는 이제 B 가 `limit_corrections` 에 써둔 PROPOSED 행에서 온다
+# (`pipeline._fetch_recalc` → `run(recalc=...)`). 이 스텁은 **주입 없는 단독 호출**
+# (tool 직접 호출 테스트·스모크)용 대역으로만 남는다.
 #
-# ⚠️ 단위 불일치 (B 확인 필요):
-#   · config A2 `limit_engine.reset_delta_max_sigma` = **σ 단위** (B4-4 에서 %→σ 전환, 2026-07-11)
-#   · 리포트 스키마 `LimitOption.delta_pct` = **% 단위** (라이브러리 §2, 2026-07-15 락)
-#   → 상한 판정은 σ 로 해야 하므로 스텁은 delta_sigma 를 함께 낸다. 실 API 가 delta_sigma 를
-#     안 주면 상한 가드가 판정 불가로 통과된다(오탐 방지) — B 대조 시 최우선 확인 항목.
-_STUB_DELTA_SIGMA = 0.3  # A2 상한(0.5σ) 이내 대역. B4-3 확정 시 실 재산정값으로 대체.
+# ⚠️ **이 함수의 수치는 지어낸 것이다.** 관리선 폭에서 +0.3σ 를 역산할 뿐 실제 표본을 보지
+#   않는다. `_provisional` 도장이 그 표지다 — 운영 payload 에 이 도장이 보이면 배선이
+#   빠진 것이다. 7/23 라운드에서 recipe/limit few-shot 이 39% 로 떨어진 원인이 이것이다.
+#
+# 단위 불일치(과거 "B 확인 필요" 항목) — **실물로 해소됨**:
+#   · config A2 `limit_engine.reset_delta_max_sigma` = σ 단위 (B4-4, 2026-07-11)
+#   · 리포트 스키마 `LimitOption.delta_pct` = % 단위 (라이브러리 §2, 2026-07-15 락)
+#   → B 행에 `delta_sigma`·`delta_pct` 가 **둘 다 있다**(2026-08-04 실측:
+#     delta_sigma=0.688 / delta_pct=2.90). 상한 가드는 σ 로 판정하며 판정 불가로 새지 않는다.
+_STUB_DELTA_SIGMA = 0.3  # A2 상한(0.5σ) 이내 대역 — 단독 호출 대역값(실물 아님)
 
 
-def _stub_recalc_api(alert: AlertModel) -> dict[str, Any] | None:
-    """[잠정] B4-3 재산정 API 대역 — 대표 위반 센서의 rolling mean ± 3σ 재산정안을 만든다.
+def _stub_recalc_api(alert: AlertModel, settings: Settings) -> dict[str, Any] | None:
+    """[단독 호출 대역] 대표 위반 센서의 관리선에서 재산정안 **모양**을 만든다.
 
-    ⚠️ **계약 상태: C 단독 초안 — B 미대조.** 반환 dict 의 필드는 프롬프트 §2 [입력] recalc
-    명세(method·center/ucl/lcl before·after·delta_pct·shadow_eval)를 따른 것이나, B4-3 의
-    실제 응답과 맞춰본 적이 없다. B 확정 시 필드 매핑 차이는 이 함수에서 흡수한다.
+    ⚠️ **운영 경로가 아니다** — 위 블록 참조. 필드 이름은 프롬프트 §2 [입력] recalc 명세를
+    따르고, 실물 행과의 대조는 2026-08-04 에 끝났다(`pipeline._to_recalc_dict` 가 정본 매핑).
 
     위반이 없으면 None → 프롬프트 규칙6(recalc null → 창작 금지)이 발동한다.
     **B9 crazy 마커만 있는 alert 도 여기서 None 이다** — 마커의 control_limit 은 관리선이 아니라
@@ -141,9 +168,12 @@ def _stub_recalc_api(alert: AlertModel) -> dict[str, Any] | None:
     v = primary_violation(alert)  # B9 마커 배제 후 대표 위반 (B 는 재산정 대상 그룹으로 선정)
     if v is None:
         return None  # 위반 0건 또는 crazy-only alert → 규칙6(recalc null → 창작 금지)
+    # 관리선 폭의 σ 배수는 params A1 이 정본이다 — 리터럴 3·6 을 박으면 A1 을 바꿔도 안 따라온다.
+    # 밴드가 center ± kσ 이므로 폭 = 2k·σ → σ = (ucl − lcl) / (2k). (round 자리수 4 는 표시용)
+    k_sigma = float(settings.require("limit_engine.control_limit_k_sigma"))
     ucl, lcl = v.control_limit_upper, v.control_limit_lower
     center_before = (ucl + lcl) / 2.0
-    sigma = (ucl - lcl) / 6.0  # ±3σ 밴드에서 역산 (KEEP* 분위수 그룹의 robust σ 와 같은 방식)
+    sigma = (ucl - lcl) / (2 * k_sigma)  # ±kσ 밴드 역산 (KEEP* 분위수 그룹의 robust σ 와 같은 방식)
     center_after = round(center_before + _STUB_DELTA_SIGMA * sigma, 4)
     return {
         "method": "sigma",  # KEEP* 그룹이면 quantile — B4-3 이 판정(1-1 예외2). 스텁은 sigma 고정.
@@ -151,8 +181,8 @@ def _stub_recalc_api(alert: AlertModel) -> dict[str, Any] | None:
         "sensor_window": v.window,
         "center_before": center_before,
         "center_after": center_after,
-        "ucl_after": round(center_after + 3 * sigma, 4),
-        "lcl_after": round(center_after - 3 * sigma, 4),
+        "ucl_after": round(center_after + k_sigma * sigma, 4),
+        "lcl_after": round(center_after - k_sigma * sigma, 4),
         # B RecalcProposal 은 % 를 산출하지 않는다 → null 유지(창작 금지). σ 가 이동량 정본.
         "delta_pct": None,
         "delta_sigma": _STUB_DELTA_SIGMA,  # 상한 가드의 정답지 (config A2 와 같은 σ 단위)
@@ -167,17 +197,20 @@ def _stub_recalc_api(alert: AlertModel) -> dict[str, Any] | None:
 
 
 def fetch_recalc(alert: AlertModel, settings: Settings) -> dict[str, Any] | None:
-    """재산정 수치 조회 — API_MODE 스위치로 스텁/실호출을 가른다 (config.py 스위치 2).
+    """재산정 수치 조달 — **tool 단독 호출용 스텁 경로**다 (S1 배선, 2026-08-04).
 
-    real 모드는 B4-3 응답 모양 대조 후 연결한다. 지금 real 로 켜면 명시적으로 실패하는 대신
-    스텁으로 폴백하고 경고를 남긴다 — 파이프라인 무중단(헌법 6-2)이 우선이고, 스텁 도장
-    (`_provisional`)이 리포트 재료에 남아 "실물 아님"이 드러나기 때문.
+    운영 경로에서는 `pipeline._fetch_recalc()` 가 B 가 써둔 `limit_corrections` 행을 읽어
+    `run(recalc=...)` 로 주입한다. 여기까지 내려오는 건 주입이 없는 경우 —
+    tool 을 직접 부르는 테스트·스모크가 배선 때문에 깨지지 않게 기존 동작을 보존한다.
+
+    real 모드인데 주입이 없다면 배선이 빠진 것이므로 경고를 남긴다.
     """
     if settings.api_mode is ApiMode.REAL:
         logger.warning(
-            "API_MODE=real 이지만 B4-3 재산정 API 미연결(응답 모양 미대조) — 스텁으로 진행"
+            "API_MODE=real 인데 recalc 주입이 없다 — 스텁으로 진행"
+            "(운영 경로는 pipeline._fetch_recalc 가 주입한다)"
         )
-    return _stub_recalc_api(alert)
+    return _stub_recalc_api(alert, settings)
 
 
 def build_case_query(alert: AlertModel) -> str:
@@ -221,7 +254,7 @@ def build_payload(
     """LLM 입력(user 메시지) 직렬화 — 라이브러리 §2 [입력] 항목 순서 그대로."""
     return json.dumps(
         {
-            "alert": alert.model_dump(mode="json"),
+            "alert": strip_ablated_alert(alert.model_dump(mode="json")),
             "recalc": recalc,
             "cases": cases or [],
             "limit_logs": limit_logs or [],
@@ -359,6 +392,7 @@ async def run(
     *,
     cases: list[dict[str, Any]] | None = None,
     limit_logs: list[dict[str, Any]] | None = None,
+    recalc: dict[str, Any] | None = None,
 ) -> LimitOption:
     """실력치 재설정안 리포트 1건 생성 — LLM 실호출 (재시도·fallback 은 generate_structured 소관).
 
@@ -370,13 +404,17 @@ async def run(
             None/[] 이면 D5 정책대로 "사례 없음"을 명시한다.
         limit_logs: cases 의 incident_id 로 페어링한 Postgres 조치로그(정밀 수치).
             벡터 KB 는 서사만 준다 — "얼마나 바꿨고 섀도가 어땠나"는 여기서 온다(app/db.py).
+        recalc: **B 가 써둔 재산정 제안**(S1 배선). pipeline 이 `limit_corrections` 에서
+            읽어 주입한다. 미주입이면 스텁으로 자체 조달한다(단독 호출 경로 보존).
+            ⚠️ 여기 실리는 수치가 리포트의 **유일한 소스**다 — 계약 §5.
     """
-    recalc = fetch_recalc(alert, settings)
+    if recalc is None:
+        recalc = fetch_recalc(alert, settings)
     payload = build_payload(alert, recalc=recalc, cases=cases, limit_logs=limit_logs)
 
     report = await generate_structured(
         backend,
-        SYSTEM_PROMPT,
+        system_prompt(SYSTEM_PROMPT, FEWSHOT_EXAMPLES),
         payload,
         LimitOption,
         fallback=lambda: make_fallback_report(LimitOption, alert),

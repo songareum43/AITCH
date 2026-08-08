@@ -76,6 +76,9 @@ class NelsonEngine:
         self.time_gap_sec = gap * 3600
         self._state: dict[tuple, _GroupState] = {}
         self._skip_logged: set = set()          # 감시 대상 아닌 그룹 skip 로그 (그룹당 1회)
+        # 관측 계측 — 드롭은 판정에서 빠지는 데이터라 "조용한 정지"로 보인다. 로그 하나가 유일한
+        #   신호면 grep·인코딩에 관측이 좌우되므로(헌법 7장 실측: 원인 규명 40분) 숫자로 노출한다.
+        self.stats: dict[str, int] = {"ts_reversal_drops": 0}
         self._warn_missing_limits(self.whitelist)
 
     def _warn_missing_limits(self, groups: set) -> None:
@@ -140,7 +143,11 @@ class NelsonEngine:
             return []
         st = self._state.setdefault(gk, _GroupState())
         if st.last_dt is not None and dt < st.last_dt:
-            logger.warning("timestamp 역전 — 드롭: wafer=%s", point.wafer_id)
+            self.stats["ts_reversal_drops"] += 1
+            # 메시지 앞의 ASCII 토큰(`ts_reversal`)은 의도적이다 — 한글만 있으면 콘솔 인코딩이
+            #   깨진 파이프에서 grep 이 조용히 0건을 돌려준다(헌법 7장). 원인은 단정하지 않는다
+            #   (producer 중복·재전달 등 여러 갈래라 코드가 단정하면 오진을 유도한다).
+            logger.warning("ts_reversal drop — timestamp 역전 드롭: wafer=%s", point.wafer_id)
             return []
         # 리셋 판정 (설계 §4)
         if st.last_pm_count is not None and point.pm_count > st.last_pm_count:

@@ -13,10 +13,13 @@ from __future__ import annotations
 
 import json
 import logging
+from pathlib import Path
 
 import numpy as np
+import pandas as pd
 from sqlalchemy import text
 
+from src.agent_b_spc import initial_limits as il
 from src.agent_b_spc.initial_limits import LimitConfig, compute_group_limits
 
 logger = logging.getLogger(__name__)
@@ -99,3 +102,84 @@ def seed_snapshot(conn, chamber: str, base_stats: dict, chamber_offsets: dict, *
     """
     sensor_stats = build_sensor_stats(base_stats, chamber, chamber_offsets)
     write_sensor_stats(conn, chamber, sensor_stats, qual_id=qual_id, snapshot_id=snapshot_id)
+
+
+def build_base_stats(cfg: LimitConfig, whitelist_df: pd.DataFrame, data_path) -> dict:
+    """seg1 복귀블록에서 건강8종 감시 그룹의 **전체창** 스냅샷 통계(base_stats)를 만든다.
+
+    표본·전처리는 initial_limits와 동일 소스(R3): determine_sample_wafers(seg1 복귀블록)
+    → build_wafer_summaries(wafer-mean). σ는 전체창(rolling_n 클립 없음 — F12). **방식 B
+    (2026-08-06) 이후 control_limits σ도 전체창**이라 σ는 동일하고 center만 다르다
+    (Qual=median/full · control_limits=최근창). method는 whitelist(KEEP=sigma / KEEP*=quantile) 승계.
+    반환 = `{(recipe, step, window, sensor): stats}` (원 챔버 C24_0 기준, offset shift 전).
+    """
+    df = il.load_data(Path(data_path))
+    sample_wafers, _meta = il.determine_sample_wafers(df, cfg)
+    df = df[df["C64"].isin(set(sample_wafers))]
+    df = il.add_derived_features(df)
+    summaries = il.build_wafer_summaries(df)
+
+    monitored = whitelist_df[
+        whitelist_df["sensor_id"].isin(HEALTH_SENSORS)
+        & whitelist_df["decision"].isin(("KEEP", "KEEP*"))
+    ]
+    base_stats: dict = {}
+    for r in monitored.itertuples(index=False):
+        key = (r.recipe_id, int(r.step), r.sensor_window, r.sensor_id)
+        g = summaries[
+            (summaries["C6"] == r.recipe_id)
+            & (summaries["C7"] == int(r.step))
+            & (summaries["sensor_window"] == r.sensor_window)
+            & (summaries["sensor_id"] == r.sensor_id)
+        ]
+        vals = g["value"].to_numpy()
+        if len(vals) < cfg.min_trim_n:      # 소표본 스냅샷은 왜곡 위험 → 건너뜀(경고)
+            logger.warning("스냅샷 건너뜀(표본 %d < %d): %s", len(vals), cfg.min_trim_n, key)
+            continue
+        base_stats[key] = snapshot_stats_for_group(vals, r.method, cfg)
+    logger.info("base_stats 그룹 %d개 (건강8종 seg1 전체창)", len(base_stats))
+    return base_stats
+
+
+def main() -> None:
+    """seg1 부트스트랩 스냅샷을 전 챔버에 시딩한다 (control_limits 시더와 대칭·멱등).
+
+    사용법: python -m src.agent_b_spc.seed_qual_snapshots   # → qual_snapshots (챔버별 active 1개)
+    챔버 목록·offset은 `chamber_offsets.json`에서 읽는다(하드코딩 금지 — 헌법 6-1).
+    """
+    import argparse
+    from datetime import datetime, timezone
+
+    from src.agent_b_spc.seed_control_limits import load_offsets, make_engine
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    root = Path(__file__).resolve().parents[2]
+    p = argparse.ArgumentParser(description="Qual seg1 부트스트랩 스냅샷 시딩")
+    p.add_argument("--data", default=root / "Data" / "문제1(하)" / "train_data.csv")
+    p.add_argument("--whitelist", type=Path,
+                   default=Path(__file__).parent / "limits" / "monitoring_whitelist_v1.csv")
+    p.add_argument("--offsets", type=Path, default=root / "config" / "chamber_offsets.json")
+    p.add_argument("--database-url", default=None, help="미지정 시 .env의 DATABASE_URL 사용")
+    args = p.parse_args()
+
+    cfg = LimitConfig.load()
+    whitelist_df = pd.read_csv(args.whitelist)
+    offsets = load_offsets(args.offsets)                       # {chamber: {sensor: offset}}
+    base_stats = build_base_stats(cfg, whitelist_df, args.data)
+    if not base_stats:
+        raise RuntimeError("base_stats 0건 — 시딩 중단 (표본/화이트리스트 확인)")
+
+    engine = make_engine(args.database_url)
+    now = datetime.now(timezone.utc)                           # 재실행마다 유니크(SEQ=시각) — 같은 날
+    stamp, seq = now.strftime("%Y%m%d"), now.strftime("%H%M%S")  # 재시딩 시 snapshot_id 충돌 방지
+    with engine.begin() as conn:                               # 전 챔버 원자 시딩
+        for chamber, ch_off in offsets.items():
+            sid = f"QUAL-{stamp}-{chamber.replace('_', '')}-{seq}"   # 헌법 ID: PREFIX-YYYYMMDD-CHAMBER-SEQ
+            seed_snapshot(conn, chamber, base_stats, ch_off,
+                          qual_id=QUAL_BOOTSTRAP_ID, snapshot_id=sid)
+    logger.info("✅ Qual 부트스트랩 시딩 완료: 챔버 %d개 × 그룹 %d개",
+                len(offsets), len(base_stats))
+
+
+if __name__ == "__main__":
+    main()

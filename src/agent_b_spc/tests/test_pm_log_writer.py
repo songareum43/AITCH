@@ -13,8 +13,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from src.agent_b_spc.pm_log_writer import (
-    DATE_FMT, PmLogWriter, resolve_pm_log_path, shadow_copy_dirs, to_naive_utc,
-    warn_if_shadow_copy)
+    DATE_FMT, PmLogWriter, resolve_pm_log_path, resolve_pm_log_pending_cap,
+    shadow_copy_dirs, to_naive_utc, warn_if_shadow_copy)
 
 _TS = "2026-07-28T05:12:33.000+00:00"
 
@@ -209,6 +209,56 @@ def test_write_failure_returns_false_and_queues(tmp_path, monkeypatch):
     assert len(calls) == 3                          # backoff 재시도 소진
     assert not p.exists() and list(tmp_path.iterdir()) == []   # tmp 정리됨
     assert len(w.pending) == 1                      # 유실 방지 큐(리뷰 H2)
+
+
+def test_pending_cap_errors_once_and_does_not_drop(tmp_path, caplog):
+    """B7-1 D4 — pending이 cap 초과 시 ERROR 1회(래치), **drop 하지 않는다**(유실 유발 §4-1)."""
+    import logging
+
+    p = tmp_path / "pm_log.json"
+    w = PmLogWriter(p, pending_cap=2)
+    with caplog.at_level(logging.ERROR, logger="src.agent_b_spc.pm_log_writer"):
+        for i in range(4):                          # cap=2 넘게 누적 (background=True → 재시도 로그는 DEBUG)
+            w._queue({"chamber_id": "SIM_CH_1", "pm_count": i, "date": "x"}, background=True, why="t")
+    assert len(w.pending) == 4                       # drop 없음 — 전부 보관
+    cap_err = [r for r in caplog.records
+               if r.levelno == logging.ERROR and "> cap" in r.getMessage()]
+    assert len(cap_err) == 1                         # cap 초과 ERROR 정확히 1회(래치)
+
+
+def test_pending_cap_latch_independent_of_last_error(tmp_path, caplog):
+    """리뷰3a — cap 래치가 `_last_error`(write/load 실패 `_log_once`)와 **독립**.
+
+    구현이 cap을 `_log_once("pending_cap")`로 했으면, write 실패 로그와 `_last_error` 슬롯을
+    핑퐁해 cap ERROR가 매번 반복(래치 무력화)된다. 전용 bool 플래그면 write 로그가 슬롯을
+    덮어써도 cap ERROR는 1회. (이 테스트는 구 구현에선 2회로 실패한다.)
+    """
+    import logging
+
+    p = tmp_path / "pm_log.json"
+    w = PmLogWriter(p, pending_cap=2)
+    with caplog.at_level(logging.ERROR, logger="src.agent_b_spc.pm_log_writer"):
+        for i in range(4):
+            w._queue({"chamber_id": "SIM_CH_1", "pm_count": i, "date": "x"}, background=True, why="t")
+            w._log_once("write:OSError", "pm_log 쓰기 실패")   # _last_error를 덮어씀(핑퐁 모사)
+    cap_err = [r for r in caplog.records
+               if r.levelno == logging.ERROR and "> cap" in r.getMessage()]
+    assert len(cap_err) == 1
+
+
+def test_resolve_pm_log_pending_cap_reads_key(tmp_path):
+    """정상 파싱 — params `spc.pm_log_pending_cap` → int (config 경로 직접 검증, 리뷰 minor)."""
+    p = tmp_path / "params.yaml"
+    p.write_text("spc:\n  pm_log_pending_cap: 7\n", encoding="utf-8")
+    assert resolve_pm_log_pending_cap(p) == 7
+
+
+def test_resolve_pm_log_pending_cap_missing_key_raises(tmp_path):
+    """키 부재 → raise(조용한 기본값 금지). 호출자가 잡아 기본값 폴백(3b)하되 함수 자체는 명시 실패."""
+    p = tmp_path / "params.yaml"
+    p.write_text("spc:\n  other: 1\n", encoding="utf-8")
+    with pytest.raises(KeyError):
+        resolve_pm_log_pending_cap(p)
 
 
 def test_pending_is_retried_on_next_append(tmp_path, monkeypatch):

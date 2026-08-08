@@ -28,6 +28,7 @@ def _write_cfg(tmp_path: Path, spc: dict | None = None, limit_engine: dict | Non
             "rolling_window_n": 500,
             "seasoning_exclude_wafers": 10,
             "seasoning_exclude_wafers_loud": 1000,
+            "resolution_deadband_k": 0.0,
             "min_establishment_wafers": 500,
             "snapshot_min_n": 30,
             "reset_delta_max_sigma": 0.5,

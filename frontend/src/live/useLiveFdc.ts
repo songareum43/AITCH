@@ -189,6 +189,8 @@ export function useLiveFdc(): LiveState {
   // append = SSE(/api/predictions/stream). 성공 시 목업 wafer 클럭 정지·실 wafer가 클럭.
   // 실패/피드 빈 상태 = 목업 유지 (시연 안전망 — 기존 동작 그대로).
   // W6-① 이후: 센서 곡선은 raw 피드가 담당 — raw 라이브면 여기선 시리즈를 건드리지 않는다.
+  // 2026-07-31: 판정을 1회에서 **5초 재시도**로 — 게이트웨이보다 페이지가 먼저 뜨거나
+  // 재시작 직후(버퍼 빈 시점)에 열리면 목업에 영구 고착돼 새로고침 전까지 안 붙던 실측 수정.
   useEffect(() => {
     let es: EventSource | null = null;
     let cancelled = false;
@@ -214,13 +216,14 @@ export function useLiveFdc(): LiveState {
       }
       setWaferTick((v) => v + 1);
     };
-    (async () => {
+    const init = async () => {
+      if (es != null || cancelled) return;               // 이미 라이브 — 재진입 금지
       try {
         const r = await fetch("/api/predictions/recent?n=8", { signal: AbortSignal.timeout(2500) });
         if (!r.ok || cancelled) return;
         const b = await r.json();
         const items: any[] = Array.isArray(b?.items) ? b.items : [];
-        if (!items.length) return;                       // 피드 비면 목업 유지
+        if (!items.length) return;                       // 피드 비면 목업 유지 (다음 주기 재시도)
         liveRef.current = true;
         setPulse(items.slice(0, 8).map(toPulse));        // recent = 최신 우선 — 그대로 시딩
         setLastC65((m) => {
@@ -232,9 +235,11 @@ export function useLiveFdc(): LiveState {
         es.addEventListener("prediction", (ev) => {
           try { applyWafer(JSON.parse((ev as MessageEvent).data)); } catch { /* 스킵 */ }
         });
-      } catch { /* 게이트 오프라인 — 목업 유지 */ }
-    })();
-    return () => { cancelled = true; es?.close(); };
+      } catch { /* 게이트 오프라인 — 목업 유지 (다음 주기 재시도) */ }
+    };
+    init();
+    const retry = window.setInterval(init, 5000);        // 라이브 붙으면 init 재진입 가드가 무시
+    return () => { cancelled = true; clearInterval(retry); es?.close(); };
   }, []);
 
   // W6-① — 센서 실곡선 배선: 초기 이력 = REST(/api/raw/recent), append = SSE(/api/raw/stream).
@@ -267,13 +272,14 @@ export function useLiveFdc(): LiveState {
       });
       setWaferTick((v) => v + 1);
     };
-    (async () => {
+    const init = async () => {
+      if (es != null || cancelled) return;               // 이미 라이브 — 재진입 금지
       try {
         const r = await fetch("/api/raw/recent?n=200", { signal: AbortSignal.timeout(2500) });
         if (!r.ok || cancelled) return;
         const b = await r.json();
         const items: any[] = Array.isArray(b?.items) ? b.items : [];
-        if (!items.length) return;                       // raw 없으면 목업 유지
+        if (!items.length) return;                       // raw 없으면 목업 유지 (다음 주기 재시도)
         rawLiveRef.current = true;
         liveRef.current = true;                          // 목업 wafer 클럭도 정지 (실 wafer가 클럭)
         // recent = 최신 우선 → 챔버별 시간순으로 재배열해 시딩
@@ -307,9 +313,11 @@ export function useLiveFdc(): LiveState {
         es.addEventListener("wafer", (ev) => {
           try { applyRaw(JSON.parse((ev as MessageEvent).data)); } catch { /* 스킵 */ }
         });
-      } catch { /* 게이트 오프라인 — 목업 유지 */ }
-    })();
-    return () => { cancelled = true; es?.close(); };
+      } catch { /* 게이트 오프라인 — 목업 유지 (다음 주기 재시도) */ }
+    };
+    init();
+    const retry = window.setInterval(init, 5000);        // 라이브 붙으면 init 재진입 가드가 무시
+    return () => { cancelled = true; clearInterval(retry); es?.close(); };
   }, []);
 
   // F2 — 승인(관리선 갱신) 마커: /api/limits/corrections 5초 폴링.

@@ -8,7 +8,11 @@ fastapi 무의존(라우트는 main.py). langgraph는 resume에서 지연 import
       → approval_gate의 interrupt가 그 자리에서 이어짐 → apply/reject/escalate 노드.
 """
 
+import logging
+
 from ..orchestrator.approval_graph import VALID_ACTIONS   # 4액션 단일 소스(approve/modify/reject/escalate)
+
+log = logging.getLogger("gateway.approvals")
 
 
 def validate_decision(body: dict) -> dict:
@@ -51,13 +55,44 @@ def resume_decision(graph_app, incident_id: str, resume_payload: dict) -> dict:
     return graph_app.invoke(Command(resume=resume_payload), cfg)
 
 
-def fetch_pending(conn, pending_timeout_sec: float | None = None) -> list:
+def has_resume_point(graph_app, thread_id: str) -> bool | None:
+    """이 thread에 **재개 지점이 남아 있는가** (interrupt 대기 중 = True).
+
+    🔴 닫힌 thread(승인 완료)·미접촉 thread는 `get_state().next` 가 비어 있다. LangGraph 는
+    재개 지점이 없는 thread 에 `Command(resume)` 을 보내도 **예외 없이 조용히 통과**하고
+    과거 상태를 그대로 돌려준다 (C 진단 프로브 실증 — PR #71, 2026-07-30). 따라서
+    예외 기반 가드(`except -> 409`)로는 못 잡는다. "에러가 안 나는 것"이 증상이다.
+
+    조회 자체가 실패하면 None — 호출자가 판정을 보류한다 (가드가 정상 승인을 막지 않도록).
+    """
+    try:
+        st = graph_app.get_state({"configurable": {"thread_id": thread_id}})
+    except Exception:                                  # noqa: BLE001 — 판정 보류(가드 fail-open)
+        return None
+    return bool(getattr(st, "next", ()) or ())
+
+
+def fetch_pending(conn, pending_timeout_sec: float | None = None,
+                  cum_warn_sigma: float | None = None,
+                  k_sigma: float | None = None) -> list:
     """대시보드 승인 대기 목록 — approval_records PENDING + incidents 조인 (우선순위순).
 
     P6-1 에이징(2026-07-28, PM 결정: **표시만·자동 조치 없음** — 1-1 HITL): 각 행에
     `age_sec`(요청 후 경과 초)와, pending_timeout_sec 주입 시 `is_aged`(초과 여부)를 동봉.
     UI(S3)가 배지로 노출 — 상태 전이·자동 escalate는 하지 않는다.
     incident_type(P6-1)도 동봉 — S3/S6 분기 소스(crazy_spot=처분 건).
+
+    2026-07-31 추가 — 표시 정합 2종 (리허설 실측: S4 가 score 2100/1072 를 보여줌):
+    · `context_score` = incident_alerts max — 화면의 score 는 이걸 쓴다. 구 폴백이던
+      priority_score 는 정렬용 합성값(100 초과)이라 점수 자리에 노출되면 오독된다.
+    · `brief_*` = agent_reports 최신 SUP 행 LATERAL — 경로③이 죽어 있던 구간(2026-07-31
+      이전 게이트웨이 pool 빌드)의 PENDING 은 original_value 가 {} 라, 카드 제목뿐 아니라
+      상세 패널(02 판정·03 옵션)도 이 동봉분으로 S4 가 Brief 를 재조립한다.
+      brief_selected = supervisor_recommendation 컬럼(선택 옵션명 — verdict 아님).
+
+    2026-08-07 추가 — **A-warn 누적 표류 배지**(`attach_cum_drift`): `cum_from_initial_sigma`·
+    `cum_worst_sensor`·`cum_warn_sigma`·`is_cum_warned` 동봉. 승인마다 리셋되는 A3 누적 가드가
+    못 보는 "v1 대비 총 표류"를 S4 가 배지로 노출한다. **비차단**(표시만 — 헌법 1-1).
     """
     with conn.cursor() as cur:
         cur.execute(
@@ -65,9 +100,29 @@ def fetch_pending(conn, pending_timeout_sec: float | None = None) -> list:
             SELECT ar.incident_id, i.chamber_id, i.incident_type, ar.request_type,
                    ar.selected_option, ar.requested_at, i.priority_score, i.severity_max,
                    ar.original_value,
-                   EXTRACT(EPOCH FROM (NOW() - ar.requested_at)) AS age_sec
+                   EXTRACT(EPOCH FROM (NOW() - ar.requested_at)) AS age_sec,
+                   COALESCE((SELECT max(ia.context_score) FROM incident_alerts ia
+                              WHERE ia.incident_id = ar.incident_id), 0) AS context_score,
+                   sup.supervisor_reason         AS brief_reason,
+                   sup.supervisor_recommendation AS brief_selected,
+                   sup.supervisor_confidence     AS brief_confidence,
+                   sup.recipe_option             AS brief_recipe_option,
+                   sup.limit_option              AS brief_limit_option,
+                   sup.manual_option             AS brief_manual_option,
+                   sup.supervisor_verdict        AS brief_verdict,
+                   sup.supervisor_evidence      AS brief_evidence,
+                   sup.supervisor_counter        AS brief_counter
               FROM approval_records ar
               JOIN incidents i ON i.incident_id = ar.incident_id
+              LEFT JOIN LATERAL (SELECT ar2.supervisor_reason, ar2.supervisor_recommendation,
+                                        ar2.supervisor_confidence, ar2.recipe_option,
+                                        ar2.limit_option, ar2.manual_option,
+                                        ar2.supervisor_verdict, ar2.supervisor_evidence,
+                                        ar2.supervisor_counter
+                                   FROM agent_reports ar2
+                                  WHERE ar2.incident_id = ar.incident_id
+                                    AND ar2.report_id LIKE 'SUP-%'
+                                  ORDER BY ar2.id DESC LIMIT 1) sup ON TRUE
              WHERE ar.status = 'PENDING'
              ORDER BY i.priority_score DESC NULLS LAST, ar.requested_at
             """
@@ -78,6 +133,123 @@ def fetch_pending(conn, pending_timeout_sec: float | None = None) -> list:
         r["age_sec"] = float(r["age_sec"]) if r.get("age_sec") is not None else None
         if pending_timeout_sec is not None and r["age_sec"] is not None:
             r["is_aged"] = r["age_sec"] >= float(pending_timeout_sec)
+    attach_cum_drift(rows, warn_sigma=cum_warn_sigma, k_sigma=k_sigma)
+    return rows
+
+
+# ── A-warn: v1 initial 대비 누적 표류 (비차단 경고 — S4 배지) ────────────────
+#   B(`correction_history.cum_from_initial`)가 계산을 제공하고 표시층이 소비한다는 계약
+#   (2026-07-31 B 명시). 여기가 그 호출자다.
+#
+#   왜 필요한가: 기존 누적 가드(A3 `reset_cum_max_sigma_per_cycle`)는 **reset_ref 기준**이라
+#   승인·incident·qual 마다 기준이 갱신돼 누적이 리셋된다. 그래서 "매번 조금씩 승인했는데
+#   총합으로는 크게 밀린" 상황을 못 본다 (B 실측: SIM_CH_3/C11 **11회 승인 → 3.7σ**).
+#   A-warn 은 항상 v1 initial 고정 기준이라 그 총 표류를 잡는다.
+#
+#   **비차단**(헌법 1-1 HITL): 승인을 막지 않고 배지만 띄운다. 판단은 엔지니어 몫이며,
+#   조회 실패는 목록 자체를 죽이지 않는다(fail-open — `is_aged` 에이징 표시와 같은 성격).
+_PROPOSED_CORRECTIONS_SQL = """
+    SELECT incident_id, chamber_id, recipe_id, step, sensor_window, sensor_id,
+           COALESCE(center_modified, center_after) AS center
+      FROM limit_corrections
+     WHERE status = 'PROPOSED' AND incident_id = ANY(:ids)
+"""
+
+_cum_engine: list = [None]          # 지연 생성 싱글턴 (None = 미시도 / False = 생성 실패)
+
+
+def _cum_sa_engine():
+    """A-warn 전용 **SQLAlchemy** 엔진 (지연 생성·읽기 전용). 실패하면 None → 배지 생략.
+
+    ⚠️ **왜 별도 엔진인가** (2026-08-07 배선 중 발견): B 의 `cum_from_initial` 은
+    SQLAlchemy Connection 계약이다 — 내부 `_fetch` 가 `conn.execute(text(...)).mappings()`
+    를 쓴다. 반면 게이트웨이의 `_gate["conn"]` 은 **psycopg2** 커넥션(`conn.cursor()`)이라
+    그대로 넘기면 `AttributeError: 'connection' object has no attribute 'execute'` 가 난다.
+    그리고 이 함수의 예외는 배지 생략으로 흡수되므로 **"배지가 영원히 안 뜨는" 형태로만**
+    드러난다 — 조용한 실패다. 그래서 타입을 맞춰 별도 엔진을 만든다.
+    B 코드(소유: 팀원 B, 헌법 3-1)는 손대지 않는다.
+    """
+    if _cum_engine[0] is not None:
+        return _cum_engine[0] or None
+    try:
+        import os
+        from sqlalchemy import create_engine
+        dsn = os.environ.get("DATABASE_URL") or ""
+        if not dsn:
+            _cum_engine[0] = False
+            return None
+        if dsn.startswith("postgres://"):            # SQLAlchemy 2 는 postgres:// 를 거부한다
+            dsn = "postgresql://" + dsn[len("postgres://"):]
+        _cum_engine[0] = create_engine(dsn, pool_size=1, max_overflow=1, pool_pre_ping=True)
+        return _cum_engine[0]
+    except Exception as e:                           # noqa: BLE001 — 표시용이라 실패해도 목록은 산다
+        log.warning("누적 표류 엔진 생성 실패(배지 생략): %s", e)
+        _cum_engine[0] = False
+        return None
+
+
+def attach_cum_drift(rows: list, warn_sigma: float | None = None,
+                     k_sigma: float | None = None, engine=None) -> list:
+    """각 PENDING 행에 v1 대비 누적 표류(σ)를 동봉 — 제자리 수정 후 rows 반환.
+
+    한 Incident 에 관리선 제안이 여러 건(센서별)일 수 있으므로 **최댓값**을 싣는다.
+    "이 승인 건에서 가장 많이 밀린 센서"가 배지가 말해야 할 값이기 때문이다.
+
+    동봉 필드 (계약 — 헌법 6-4 snake_case):
+      · `cum_from_initial_sigma` : 최대 누적 표류(σ). 산출 불가면 None
+      · `cum_worst_sensor`       : 그 최댓값을 만든 sensor_id (배지 툴팁용)
+      · `cum_warn_sigma`         : 비교에 쓴 임계 (`limit_engine.reset_cum_from_initial_warn_sigma`)
+      · `is_cum_warned`          : 임계 이상 여부 (배지 표시 스위치)
+
+    None 이 정상 값인 경우가 있다 — v1 initial 기저가 없거나(신규 그룹) σ_ref 가 퇴화면
+    B 계산이 None 을 돌려준다. **그때는 배지를 띄우지 않는다**(모른다 ≠ 안전하다이지만,
+    비차단 경고에서 근거 없는 배지는 신뢰를 깎는다). 산출 실패 건수는 debug 로만 남긴다.
+    """
+    ids = [r.get("incident_id") for r in rows if r.get("incident_id")]
+    for r in rows:                                     # 계약 필드는 항상 존재하게(프론트 분기 단순화)
+        r.setdefault("cum_from_initial_sigma", None)
+        r.setdefault("cum_worst_sensor", None)
+        r["cum_warn_sigma"] = float(warn_sigma) if warn_sigma is not None else None
+        r.setdefault("is_cum_warned", False)
+    if not ids:
+        return rows
+    eng = engine if engine is not None else _cum_sa_engine()
+    if eng is None:
+        return rows
+    worst: dict = {}
+    try:
+        from sqlalchemy import text
+        from ..agent_b_spc.correction_history import cum_from_initial   # B 소유·무수정 (3-1)
+        with eng.connect() as sconn:
+            proposals = [dict(m) for m in
+                         sconn.execute(text(_PROPOSED_CORRECTIONS_SQL), {"ids": ids}).mappings()]
+            for p in proposals:
+                center = p.get("center")
+                if center is None:
+                    continue
+                gk = (p["chamber_id"], p["recipe_id"], p["step"],
+                      p["sensor_window"], p["sensor_id"])
+                try:
+                    sigma = cum_from_initial(sconn, gk, float(center), float(k_sigma or 3.0))
+                except Exception as e:                 # noqa: BLE001 — 1그룹 실패가 전체를 죽이지 않게
+                    log.debug("누적 표류 산출 실패 %s: %s", gk, e)
+                    continue
+                if sigma is None:                      # 기저 부재·σ 퇴화 — 배지 없음이 정상
+                    continue
+                prev = worst.get(p["incident_id"])
+                if prev is None or sigma > prev[0]:
+                    worst[p["incident_id"]] = (float(sigma), p["sensor_id"])
+    except Exception as e:                             # noqa: BLE001 — 표시용이라 실패해도 목록은 산다
+        log.warning("누적 표류 조회 실패(배지 생략): %s", e)
+        return rows
+
+    for r in rows:
+        hit = worst.get(r.get("incident_id"))
+        if not hit:
+            continue
+        r["cum_from_initial_sigma"] = round(hit[0], 2)
+        r["cum_worst_sensor"] = hit[1]
+        r["is_cum_warned"] = warn_sigma is not None and hit[0] >= float(warn_sigma)
     return rows
 
 

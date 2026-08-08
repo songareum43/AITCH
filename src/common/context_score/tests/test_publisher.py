@@ -5,7 +5,7 @@ DB는 sqlite in-memory, producer는 fake — 브로커·Postgres 불요.
 
 핵심 계약: Phase 0 = 적재·발행 둘 다 skip(D-8) · severity·context_score는 운반만(passenger, D-9) ·
 alert_id = (날짜,챔버) max+1·`:04d`·챔버 언더스코어 제거(D-10) · 스위치 off = send만 skip(D-11) ·
-INSERT는 발행보다 먼저·독립 try(D-12) · AlertModel 함정 4종(최상위 wafer_id 금지·tttm 5필드·
+INSERT는 발행보다 먼저·독립 try(D-12) · AlertModel 함정 4종(최상위 wafer_id 금지·tttm 6필드·
 timestamp=wafer t0·shap 객체형→C코드).
 """
 from __future__ import annotations
@@ -145,9 +145,13 @@ def _rows(engine):
 # ── PublisherConfig (M2-1) ───────────────────────────────────────────────────
 
 def test_config_load_from_real_params():
-    """실 params.yaml 로드 — 발행 스위치 기본 off(D-11), TTL 승격값 600."""
+    """실 params.yaml 로드 — 발행 스위치 on(2026-07-30 PM 컷오버), TTL 승격값 600.
+
+    D-11 초기값은 off였으나 2026-07-30 PM이 `publish_enabled: true`로 컷오버(params.yaml:120
+    주석). config→테스트 방향 표류라 코드는 안 깨지고 CI만 red였음 → 컷오버 현실에 맞춰 갱신.
+    """
     cfg = PublisherConfig.load()
-    assert cfg.publish_enabled is False
+    assert cfg.publish_enabled is True                # 7/30 컷오버(구 False는 D-11 초기값)
     assert cfg.y_threshold_cache_ttl_sec == 600.0
 
 
@@ -221,12 +225,13 @@ def test_no_wafer_id_at_top_level():
     assert alert["prediction_context"]["wafer_id"] == "C64_10231"
 
 
-def test_tttm_neutral_stub_has_all_five_fields():
-    """함정② tttm None → 중립 5필드 전부(일부 누락 시 C ValidationError → alert 유실)."""
+def test_tttm_neutral_stub_has_all_fields():
+    """함정② tttm None → 중립 6필드 전부(일부 누락 시 C ValidationError → alert 유실)."""
     t = build_alert(_joined(tttm=None), 45, "A")["tttm"]
-    assert set(t) == {"reference", "score", "top_gap_sensor", "gap_pct", "reference_suspect"}
+    assert set(t) == {"reference", "score", "top_gap_sensor", "gap_pct",
+                      "reference_suspect", "suspect_sensors"}
     assert t == {"reference": "fleet_median", "score": 0.0, "top_gap_sensor": "",
-                 "gap_pct": 0.0, "reference_suspect": False}
+                 "gap_pct": 0.0, "reference_suspect": False, "suspect_sensors": []}
 
 
 def test_tttm_db_only_fields_excluded():
@@ -239,10 +244,22 @@ def test_tttm_db_only_fields_excluded():
     assert t["score"] == 2.13 and t["top_gap_sensor"] == "C11"
 
 
+def test_tttm_suspect_sensors_flows_to_alert():
+    """decouple(2026-08-05): rollup suspect_sensors 가 alert tttm 으로 유입(worst≠suspect)."""
+    rollup = {"reference": "fleet_median", "score": 5.0, "top_gap_sensor": "C62",
+              "gap_pct": 30.0, "reference_suspect": True, "suspect_sensors": ["C17"],
+              "reference_id": "v1", "chamber_id": "SIM_CH_1"}
+    t = build_alert(_joined(tttm=rollup), 45, "A")["tttm"]
+    assert t["suspect_sensors"] == ["C17"]
+    assert t["top_gap_sensor"] == "C62"          # worst 유지(진단용)
+    assert t["reference_suspect"] is True
+
+
 def test_tttm_partial_rollup_filled_with_neutral():
-    """rollup에 일부 키가 없어도 5필드를 채운다(계약 필수 충족)."""
+    """rollup에 일부 키가 없어도 6필드를 채운다(계약 필수 충족). suspect_sensors는 [] 중립."""
     t = _build_tttm({"score": 3.1})
-    assert len(t) == 5 and t["score"] == 3.1 and t["reference"] == "fleet_median"
+    assert len(t) == 6 and t["score"] == 3.1 and t["reference"] == "fleet_median"
+    assert t["suspect_sensors"] == []
 
 
 def test_tttm_none_valued_field_replaced_with_neutral():

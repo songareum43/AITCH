@@ -15,6 +15,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from agent_service.app import source as S  # noqa: E402
+from agent_service.app.config import load_settings  # noqa: E402
 from agent_service.app.report_writer import brief_to_row  # noqa: E402
 from agent_service.app.schemas.report import (  # noqa: E402
     SupervisorBrief,
@@ -202,7 +203,9 @@ def _run_kafka_with(monkeypatch, recs, *, grouper_ret="INC-1", pipeline=None):
 
     monkeypatch.setattr(R, "_build_grouper", lambda: (_FakeGrouper(), _FakeConn()))
     monkeypatch.setattr(R, "handle_alert_with_brief", pipeline or _ok)
-    monkeypatch.setattr(R, "save_brief", lambda _b: True)
+    # 시그니처가 (brief, reports=None) 로 늘었다 (2026-08-03 정량 필드 적재).
+    # 시임이 인자 수를 고정하면 본체 변경이 여기서 TypeError 로 터진다 — 넉넉히 받는다.
+    monkeypatch.setattr(R, "save_brief", lambda _b, _r=None: True)
     monkeypatch.setattr("agent_service.app.source.make_kafka_consumer", lambda: consumer)
     # fake consumer 는 소진되면 빈 dict 를 돌려주므로 should_stop 없이는 무한 루프가 된다
     # → 소진 시 멈추도록 감싼다(실 consumer 는 시그널로 멈춘다).
@@ -211,7 +214,9 @@ def _run_kafka_with(monkeypatch, recs, *, grouper_ret="INC-1", pipeline=None):
         "agent_service.app.source.iter_kafka_alerts",
         lambda c, **kw: real_iter(c, poll_timeout_ms=0, should_stop=lambda: c._drained),
     )
-    return asyncio.run(R.run_kafka(object())), consumer
+    # settings 를 실물로 넘긴다 — run_kafka 가 poll 대기(params D25)를 require 로 읽으므로
+    # 빈 object() 로는 못 돈다. 이 테스트가 보는 축(카운터·오프셋)과는 무관한 주입이다.
+    return asyncio.run(R.run_kafka(load_settings())), consumer
 
 
 def test_run_kafka_counts_skipped_separately(monkeypatch):
@@ -297,6 +302,8 @@ def test_brief_row_has_all_agent_reports_columns():
         "report_id", "incident_id", "chamber_id", "severity_score", "suspected_root_causes",
         "recipe_option", "limit_option", "manual_option",
         "supervisor_recommendation", "supervisor_reason", "supervisor_confidence",
+        # 2026-07-31 신설 — verdict·근거·반증이 적재에서 유실돼 S4 가 "—" 로 비던 갭 (mig 0002)
+        "supervisor_verdict", "supervisor_evidence", "supervisor_counter",
         "disposition_recommendation",
     }
     assert set(row) == expected

@@ -310,17 +310,21 @@ def next_alert_id(conn, chamber_id: str, date: Optional[str] = None) -> str:
 # AlertModel(agent_service/app/schemas/alert.py) 과 1:1. **필수 필드가 하나라도 빠지면 C 가
 # ValidationError 로 alert 을 통째 폐기**하므로, 함정 4종을 코드로 못박는다:
 #   ① 최상위 `wafer_id` 금지 — 계약상 위치는 `prediction_context` 안(넣으면 extra=ignore 로 증발)
-#   ② `tttm` 5필드 전부 — rollup 없으면 중립 스텁(일부만 채우면 ValidationError)
+#   ② `tttm` 6필드 전부 — rollup 없으면 중립 스텁(일부만 채우면 ValidationError)
 #   ③ `timestamp` = wafer t0(joined ts) — `now()` 금지(Incident 병합 이벤트시간 정렬 붕괴)
 #   ④ `shap_top3` 객체형 → C코드 문자열 리스트 (§2 fdc.prediction 과 §3 alert 의 형태가 다름)
-_TTTM_CONTRACT_FIELDS = ("reference", "score", "top_gap_sensor", "gap_pct", "reference_suspect")
+# suspect_sensors(2026-08-05 decouple): 역방향 실제 공통이동 센서 C코드 목록(list). rollup 에서
+#   유입돼 alert 로 나간다 — engine `ALERT_FIELDS` 와 짝(계약 §3). C AlertModel 미반영 구간엔
+#   extra=ignore 로 무해(하위호환 §2-2), 반영 후 실효.
+_TTTM_CONTRACT_FIELDS = ("reference", "score", "top_gap_sensor", "gap_pct",
+                         "reference_suspect", "suspect_sensors")
 # 참고: rollup 은 `reference_id`·`chamber_id` 도 싣지만 **DB 전용**이라 alert 유입 금지다
-#   (V8·tttm_engine.py #7 주석). 위 5키 **화이트리스트 추출**이 이를 구조적으로 차단하므로
+#   (V8·tttm_engine.py #7 주석). 위 화이트리스트 추출이 이를 구조적으로 차단하므로
 #   별도 블랙리스트 상수는 두지 않는다(이중 관리 방지).
-# tttm 결측 시 중립 스텁 — 5필드 전부. "판정"이 아니라 계약 **필드 충족**용
+# tttm 결측 시 중립 스텁 — 6필드 전부. "판정"이 아니라 계약 **필드 충족**용
 #   (TTTM 단독은 애초에 발행 skip 이라 이 값이 판정에 쓰이지 않는다).
 _TTTM_NEUTRAL = {"reference": "fleet_median", "score": 0.0, "top_gap_sensor": "",
-                 "gap_pct": 0.0, "reference_suspect": False}
+                 "gap_pct": 0.0, "reference_suspect": False, "suspect_sensors": []}
 
 
 def load_sensor_map(path=SENSOR_MAP_PATH) -> dict:
@@ -399,10 +403,11 @@ def _build_violation(v: dict, sensor_map: dict) -> dict:
 
 
 def _build_tttm(tttm_obj: Optional[dict]) -> dict:
-    """rollup → 계약 tttm 5필드. None 이면 중립 스텁.
+    """rollup → 계약 tttm 6필드. None 이면 중립 스텁.
 
-    DB 전용 키(`reference_id`·`chamber_id`)는 유입 금지(V8). 계약 5필드는 전부 default 가
-    없어 **일부만 채우면 ValidationError → 그 wafer alert 통째 유실**이므로 항상 5개를 채운다.
+    DB 전용 키(`reference_id`·`chamber_id`)는 유입 금지(V8). 계약 6필드는 전부 default 가
+    없어 **일부만 채우면 ValidationError → 그 wafer alert 통째 유실**이므로 항상 6개를 채운다.
+    `suspect_sensors`(list)는 빈 목록 `[]` 이 유효값이라 None-대체 대상이 아니다(아래 `is not None`).
 
     ⚠️ **키 부재뿐 아니라 값 `None` 도 중립값으로 대체**한다. rollup 은 키를 항상 채우지만
     값이 None 일 수 있다 — `tttm_engine._gap_pct` 는 `|fleet_median| <= EPS` 일 때 None 을

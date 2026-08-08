@@ -163,12 +163,21 @@ def test_call_retries_are_separate_from_parse() -> None:
 # --- 프롬프트 예산 가드 (400 조기 경고) — 2026-07-28 -----------------------------
 # 사고 3건: 07-21 recipe 18/25 · 07-23 fewshot2 41/41 · 07-28 round9 42/42.
 # 전부 vLLM max_model_len 초과 → 400 인데, 응답에 원인이 없어 "LLM 실패"로만 보였다.
-def test_over_budget_warns_before_call(caplog) -> None:
+#
+# ⚠️ 2026-07-30: 예산 검사는 `AGENT_LLM_MAX_MODEL_LEN`(.env)이 있을 때만 돈다 — 구 코드의
+#    `8192` 폴백을 제거했기 때문(그 폴백이 7/29 사고 원인). 아래 테스트들은 그동안 **그 폴백에
+#    조용히 의존**하고 있었고, 값이 없는 환경(CI)에서 검사가 skip 되며 실패했다. 이제 검사할
+#    예산을 테스트가 **명시적으로 선언**한다 — 주변 환경에 따라 결과가 달라지지 않게.
+_TEST_MAX_MODEL_LEN = "8192"    # 구 폴백과 같은 값 — "27k 토큰은 어떤 예산도 초과" 전제 유지
+
+
+def test_over_budget_warns_before_call(caplog, monkeypatch) -> None:
     """예산을 넘는 프롬프트면 호출 **전에** 경고한다 — 400 의 원인을 즉시 특정."""
     import logging
 
     from agent_service.app.llm import client as C
 
+    monkeypatch.setenv("AGENT_LLM_MAX_MODEL_LEN", _TEST_MAX_MODEL_LEN)
     long_payload = "가" * 60_000        # ≈27k 토큰(2.2자/토큰) — 어떤 예산도 초과
     backend = MockBackend([_valid_limit_json()])
     with caplog.at_level(logging.WARNING, logger=C.__name__):
@@ -178,12 +187,16 @@ def test_over_budget_warns_before_call(caplog) -> None:
     assert any("프롬프트 예산 초과 추정" in r.message for r in caplog.records)
 
 
-def test_within_budget_does_not_warn(caplog) -> None:
-    """정상 길이엔 경고하지 않는다 — 오탐이 나면 경고가 무시된다."""
+def test_within_budget_does_not_warn(caplog, monkeypatch) -> None:
+    """정상 길이엔 경고하지 않는다 — 오탐이 나면 경고가 무시된다.
+
+    env 를 명시하는 이유: 미설정이면 검사 자체가 skip 되어 **이유가 다른데 통과**한다(위장 통과).
+    """
     import logging
 
     from agent_service.app.llm import client as C
 
+    monkeypatch.setenv("AGENT_LLM_MAX_MODEL_LEN", _TEST_MAX_MODEL_LEN)
     backend = MockBackend([_valid_limit_json()])
     with caplog.at_level(logging.WARNING, logger=C.__name__):
         asyncio.run(generate_structured(backend, "role", "짧은 입력", LimitOption,
@@ -191,12 +204,13 @@ def test_within_budget_does_not_warn(caplog) -> None:
     assert not any("예산 초과" in r.message for r in caplog.records)
 
 
-def test_over_budget_call_failure_adds_hint(caplog) -> None:
+def test_over_budget_call_failure_adds_hint(caplog, monkeypatch) -> None:
     """예산 초과 + 호출만 실패(파싱 시도 0) = 400 의 전형 → fallback 로그에 원인 힌트."""
     import logging
 
     from agent_service.app.llm import client as C
 
+    monkeypatch.setenv("AGENT_LLM_MAX_MODEL_LEN", _TEST_MAX_MODEL_LEN)
     long_payload = "가" * 60_000
     backend = MockBackend([RuntimeError("400 Bad Request"), RuntimeError("400 Bad Request")])
     with caplog.at_level(logging.ERROR, logger=C.__name__):
@@ -205,6 +219,30 @@ def test_over_budget_call_failure_adds_hint(caplog) -> None:
         ))
     assert rep.confidence == 0.0                                    # fallback
     assert any("프롬프트 예산 초과 추정" in r.message for r in caplog.records)
+
+
+def test_max_model_len_unset_skips_check_but_warns(caplog, monkeypatch) -> None:
+    """env 미설정이면 검사를 건너뛰되 **조용히 넘어가지 않는다** (2026-07-30).
+
+    구 코드는 미설정 시 `8192` 를 가정했다. compose 가 변수를 안 넘긴 것을 아무도 모른 채
+    예산을 6144 로 오인해 recipe 가 전건 초과 판정되고 재시도로 max 43.8초까지 부풀었다.
+    폴백을 없앤 대신 **1회 경고**로 미설정 자체를 드러낸다 — 호출은 막지 않는다(6-2).
+    """
+    import logging
+
+    from agent_service.app.llm import client as C
+
+    monkeypatch.delenv("AGENT_LLM_MAX_MODEL_LEN", raising=False)
+    monkeypatch.setattr(C, "_warned_max_model_len_unset", False)  # 모듈 1회 플래그 초기화
+    long_payload = "가" * 60_000        # 예산이 있었다면 확실히 초과할 길이
+    backend = MockBackend([_valid_limit_json()])
+    with caplog.at_level(logging.WARNING, logger=C.__name__):
+        asyncio.run(generate_structured(
+            backend, "role", long_payload, LimitOption, fallback=_fallback
+        ))
+    msgs = [r.message for r in caplog.records]
+    assert not any("예산 초과 추정" in m for m in msgs)          # 검사는 skip
+    assert any("AGENT_LLM_MAX_MODEL_LEN" in m for m in msgs)      # 미설정은 드러난다
 
 
 def test_fallback_report_shape() -> None:

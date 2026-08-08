@@ -25,6 +25,7 @@ def _write_cfg(tmp_path: Path, spc: dict | None = None, limit_engine: dict | Non
             "reset_cum_max_sigma_per_cycle": 1.0,
             "recalc_interval_wafers": 500,
             "recalc_deadband_k_se": 2,
+            "resolution_deadband_k": 0.0,
             **(limit_engine or {}),
         },
         "spc": {

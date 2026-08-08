@@ -1,4 +1,4 @@
-﻿# run_round.ps1 — 평가 라운드 1회를 처음부터 끝까지 (도커 → GPU → 측정 → 정리)
+﻿# run_round.ps1 — 평가 라운드 1회 (데이터 계층 확인 → 준비 검문 → 측정)
 #
 # 왜 있나 (2026-07-22):
 #   라운드7·7b 를 도커가 꺼진 채로 돌렸다. 실행은 끝까지 '성공'했지만 Qdrant 가 없어
@@ -6,32 +6,48 @@
 #   아무 에러도 없어서 '측정 불가'를 '나쁜 성적'으로 읽고 하루를 잃었다.
 #   순서를 기억에 맡기지 않기 위해 스크립트로 고정한다.
 #
-# 사용:
-#   ./run_round.ps1 -Tag round8                  # 스팟(기본) — 끝나면 자동 destroy
-#   ./run_round.ps1 -Tag round8 -OnDemand        # 온디맨드 (G 온디맨드 쿼터 승인 후에만)
-#   ./run_round.ps1 -Tag round8 -KeepServer      # 연속 측정 — 서버 유지(요금 주의)
-#   ./run_round.ps1 -Tag round8 -Resume          # 중단분 이어서
+# ⚠️ **전원(EC2 start/stop)은 이 스크립트가 하지 않는다** (2026-08-04, W26-ⓔ).
+#   전원 정본은 `scripts/llm_power.ps1`(PM · PR #90) 하나다. 이 스크립트는 **켜져 있는지
+#   확인만** 하고, 안 켜져 있으면 무엇을 치라고 알려주고 멈춘다.
 #
-# ⚠ 이 파일은 UTF-8 **with BOM** 으로 저장한다 — PowerShell 5.1 은 BOM 이 없으면
+#   왜 나눴나 — 구 버전은 `terraform apply` → `terraform output public_ip` 로 직접 관리했는데,
+#   stop/start 하면 public IP 가 바뀌어 tfstate 가 낡는다. 낡은 IP 가 .env 에 박히면
+#   **죽은 주소로 30분 폴링하다 '실패'** 로 끝난다 — 서버는 멀쩡한데. 게다가 구 기본 동작이
+#   측정 후 `terraform destroy` 라, 플래그 하나 깜빡하면 가중치 캐시(EBS)까지 날아가
+#   다음 라운드가 20분 재생성이 됐다. **전원은 사람이 명시적으로 다루는 편이 안전하다.**
+#
+# 사용:
+#   # ① 켜기 (한 번만 · 3~8분)      — 라운드를 여러 번 돌 거면 켠 채로 둔다
+#   .\scripts\llm_power.ps1 -On
+#
+#   # ② 측정 (몇 번이든)
+#   .\src\agent_service\scripts\run_round.ps1 -Tag round12-realengine
+#   .\src\agent_service\scripts\run_round.ps1 -Tag round12-realengine -Resume  # 중단분 이어서
+#   .\src\agent_service\scripts\run_round.ps1 -Tag round13 -Concurrency 4
+#
+#   ⚠️ 태그는 **새 이름**을 쓴다 — 같은 태그면 notes/eval/supervisor_results_<tag>.jsonl 에
+#      이어붙어 옛 라운드와 섞인다. 기사용(2026-08-04): round3~11 · round5b ·
+#      round7b/7c · fewshot1~4 · probe · smoke10.
+#   .\src\agent_service\scripts\run_round.ps1 -Tag round12-realengine -Resume        # 중단분 이어서
+#   .\src\agent_service\scripts\run_round.ps1 -Tag round10 -Concurrency 4
+#
+#   # ③ 끄기 (반드시 · g6e.xlarge 는 시간당 $2 안팎)
+#   .\scripts\llm_power.ps1 -Off
+#
+# ⚠️ 이 파일은 UTF-8 **with BOM** 으로 저장한다 — PowerShell 5.1 은 BOM 이 없으면
 #   cp949 로 읽어 한글이 깨진다 (CLAUDE.md §7).
+# ⚠️ **foreground 로 실행한다.** 백그라운드면 WDAC 가 torch 를 막아 KB 임베딩이 죽고
+#   근거 0장으로 '성공'한다 — 측정이 조용히 무효가 된다 (docs/adr/TSR-0001).
 
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)][string]$Tag,
-  [switch]$OnDemand,
-  [switch]$KeepServer,
   [switch]$Resume,
-  [int]$Concurrency = 2,
-  # 2026-07-22 실측: S3 캐시가 적중해도 기동 → 서빙까지 약 20분 걸렸다
-  #   07:41 기동 · 07:52 bootstrap 완료(가중치 복원) · 08:00 vLLM startup complete.
-  #   35B AWQ 를 GPU 에 적재하고 CUDA 그래프를 컴파일하는 구간이 길다.
-  #   구 기본값 900초는 4분 모자라 '실패'로 끝났는데 서버는 멀쩡했다 — 근거 없는 타임아웃이었다.
-  [int]$BootTimeoutSec = 1800
+  [int]$Concurrency = 2
 )
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path "$PSScriptRoot\..\..\..").Path
-$TfDir    = Join-Path $RepoRoot "src\agent_service\infra\llm-ec2-experiment"
 
 function Step($n, $msg) { Write-Host "`n[$n] $msg" -ForegroundColor Cyan }
 function Ok($msg)       { Write-Host "    OK — $msg" -ForegroundColor Green }
@@ -54,58 +70,30 @@ if (-not $cols) { Pop-Location; Die "Qdrant 가 안 뜬다 — docker compose lo
 Ok "Qdrant 컬렉션 $($cols.Count)종: $($cols -join ', ')"
 Pop-Location
 
-# --- 2. GPU 인스턴스 ---------------------------------------------------------
-Step 2 "Terraform — GPU 인스턴스"
-Push-Location $TfDir
-if ($OnDemand) {
-  Write-Host "    구매 모드: 온디맨드 (회수 없음 · 약 +`$0.4/회)"
-  terraform apply -var use_spot=false -auto-approve | Out-Null
-} else {
-  Write-Host "    구매 모드: 스팟 (기본 · 언제든 회수 가능)"
-  terraform apply -auto-approve | Out-Null
-}
-if ($LASTEXITCODE -ne 0) {
-  Pop-Location
-  Die "terraform apply 실패. VcpuLimitExceeded 라면 G 온디맨드 쿼터(L-DB2E81BA)가 0이다 — -OnDemand 를 빼고 스팟으로 돌려라."
-}
-$ip = (terraform output -raw public_ip)
-Ok "인스턴스 $ip ($(terraform output -raw purchase_mode))"
+# --- 2. LLM 준비 검문 (전원은 안 건드린다) -----------------------------------
+Step 2 "LLM 엔드포인트 — 켜져 있는지 확인만"
+$envPath = Join-Path $RepoRoot ".env"
+if (-not (Test-Path $envPath)) { Die ".env 가 없다" }
+$hit = Select-String -Path $envPath -Pattern '^AGENT_LLM_BASE_URL=(.+)$'
+if (-not $hit) { Die ".env 에 AGENT_LLM_BASE_URL 이 없다 —  .\scripts\llm_power.ps1 -Status" }
+$base = $hit.Matches.Groups[1].Value.Trim()
 
-# --- 3. .env 갱신 (IP 는 매번 바뀐다) ----------------------------------------
-Step 3 ".env 엔드포인트 동기화"
-& "$TfDir\sync_llm_endpoint.ps1" | Out-Null
-Ok "AGENT_LLM_BASE_URL → http://${ip}:8000"
-
-# --- 4. vLLM 기동 대기 -------------------------------------------------------
-Step 4 "vLLM 기동 대기 (가중치 S3 복원 + 로드)"
-$deadline = (Get-Date).AddSeconds($BootTimeoutSec)
-$started  = Get-Date
-$ready = $false
-do {
-  Start-Sleep -Seconds 15
-  try {
-    $m = Invoke-RestMethod "http://${ip}:8000/v1/models" -TimeoutSec 8
-    if ($m.data) { $ready = $true }
-  } catch { }
-  # 조용히 폴링만 하면 멈춘 것처럼 보인다 — 1분마다 경과를 찍는다
-  $el = [int]((Get-Date) - $started).TotalSeconds
-  if (-not $ready -and $el % 60 -lt 15) {
-    Write-Host ("    대기 {0}분 / 최대 {1}분 (모델 적재·CUDA 그래프 컴파일 구간)" -f [int]($el/60), [int]($BootTimeoutSec/60))
-  }
-} while (-not $ready -and (Get-Date) -lt $deadline)
-Pop-Location
-if (-not $ready) {
-  Write-Host "    ※ 서버가 죽은 게 아니라 **아직 로딩 중**일 수 있다. 컨테이너·GPU 확인:" -ForegroundColor Yellow
-  Write-Host "       aws ssm start-session --target $(terraform output -raw instance_id) --region ap-northeast-2" -ForegroundColor Yellow
-  Write-Host "       (접속 후) docker logs --tail 20 vllm ; nvidia-smi" -ForegroundColor Yellow
-  Write-Host "    로딩만 끝나면 terraform 재실행 없이 측정만 다시 돌리면 된다:" -ForegroundColor Yellow
-  Write-Host "       python -m src.agent_service.eval_supervisor --real --tag <tag> --concurrency 2" -ForegroundColor Yellow
-  Die "vLLM 이 $BootTimeoutSec 초 안에 안 떴다"
+# ⚠️ `.env` 값을 믿지 않고 **실제로 찔러본다.** 인스턴스를 껐다 켜면 public IP 가 바뀌는데
+#    (EIP 없음) .env 가 낡아 있으면 죽은 주소가 그대로 남는다. 그 상태로 측정하면 전 건이
+#    LLM 실패 → fallback 리포트가 되어 '나쁜 성적'처럼 보인다.
+try {
+  $m = Invoke-RestMethod "$base/v1/models" -TimeoutSec 10
+} catch {
+  Write-Host "    엔드포인트 무응답: $base" -ForegroundColor Red
+  Write-Host "    → 켜져 있지 않거나 .env 가 낡았다. 전원은 이 스크립트가 다루지 않는다:" -ForegroundColor Yellow
+  Write-Host "        .\scripts\llm_power.ps1 -Status     # 지금 상태" -ForegroundColor Yellow
+  Write-Host "        .\scripts\llm_power.ps1 -On         # start + 새 IP -> .env + READY (3~8분)" -ForegroundColor Yellow
+  Die "LLM 미준비 — 위 명령 후 다시 실행"
 }
-Ok "모델 $($m.data[0].id) · max_model_len $($m.data[0].max_model_len)"
+Ok "모델 $($m.data[0].id) · max_model_len $($m.data[0].max_model_len) @ $base"
 
-# --- 5. 측정 ------------------------------------------------------------------
-Step 5 "평가 라운드 실행 — tag=$Tag"
+# --- 3. 측정 ------------------------------------------------------------------
+Step 3 "평가 라운드 실행 — tag=$Tag"
 Push-Location $RepoRoot
 $env:PYTHONIOENCODING = "utf-8"
 $evalArgs = @("-m", "src.agent_service.eval_supervisor", "--real", "--tag", $Tag, "--concurrency", $Concurrency)
@@ -114,18 +102,11 @@ python @evalArgs      # eval 자체 preflight(LLM+Qdrant+PG)가 한 번 더 검�
 $evalExit = $LASTEXITCODE
 Pop-Location
 
-# --- 6. 정리 ------------------------------------------------------------------
-Step 6 "정리"
-if ($KeepServer) {
-  Write-Host "    서버 유지 (-KeepServer). 끝나면 반드시:" -ForegroundColor Yellow
-  Write-Host "      cd $TfDir; terraform destroy" -ForegroundColor Yellow
-} else {
-  Push-Location $TfDir
-  terraform destroy -auto-approve | Out-Null
-  & "$TfDir\sync_llm_endpoint.ps1" -Local | Out-Null
-  Pop-Location
-  Ok "GPU 정리 완료 · .env 로컬 복귀"
-}
+# --- 4. 마무리 안내 (끄지 않는다) ---------------------------------------------
+Step 4 "완료"
+Write-Host "    ⚠️ 인스턴스는 켜진 채다 — 요금이 계속 나간다(g6e.xlarge ≈ 시간당 `$2)." -ForegroundColor Yellow
+Write-Host "       더 돌릴 거면 그대로 두고, 끝났으면:" -ForegroundColor Yellow
+Write-Host "         .\scripts\llm_power.ps1 -Off" -ForegroundColor Yellow
 
 Write-Host "`n결과: src/agent_service/notes/eval/supervisor_results_$Tag.jsonl" -ForegroundColor Cyan
 Write-Host "보기: notes/jsonl_viewer.html 에 드롭"

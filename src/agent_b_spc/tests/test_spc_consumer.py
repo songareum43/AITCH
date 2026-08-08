@@ -135,6 +135,29 @@ def test_broken_json_is_skipped_and_loop_survives():
     assert fake.closed is True
 
 
+@pytest.mark.parametrize("payload", [[1, 2, 3], "문자열", 123, True])
+def test_deserialize_rejects_non_dict_json(payload):
+    """dict 아닌 유효 JSON(list·str·숫자·bool)은 skip 처리(None 반환) — 7장 안티패턴 가드.
+
+    `json.loads` 성공을 dict로 가정하면 하류 `.get()`이 AttributeError로 컨슈머를 죽인다.
+    """
+    c, _ = _make([])
+    assert c._deserialize(FakeMsg(payload)) is None
+    assert c.stats["skipped_deserialize"] == 1
+
+
+def test_non_dict_json_payload_is_skipped_and_loop_survives():
+    """dict 아닌 유효 JSON(list) → skip+로그, 루프는 죽지 않고 다음 메시지 처리 (헌법 6-2·7장).
+
+    가드 없으면 `_valid([...])`의 `.get()`이 AttributeError로 새어 루프 전체가 죽는다.
+    """
+    c, fake = _make([FakeMsg([1, 2, 3]), FakeMsg(_row())])
+    c.run()
+    assert c.stats["skipped_deserialize"] == 1
+    assert c.stats["handled"] == 1          # 뒤 메시지는 정상 처리
+    assert fake.closed is True
+
+
 def test_invalid_row_is_skipped_not_handled():
     """필수 필드 결측 row는 핸들러까지 못 감."""
     bad = _row()
@@ -546,6 +569,46 @@ def test_flush_drives_fanout_end_to_end():
     assert len(collected) == 1 and collected[0][0] == "W1"
 
 
+# ── D15 (B7-1 §3-2-1) — 엔진 feed 앞 dedup 가드 (재전달 판정버퍼 오염 방지) ──────
+def _d15_wafer(wid, pm=3):
+    """distinct wafer_id·pm_count 지정 웨이퍼 rows(raw 3건). _drive_provisional이 _last_wafer를
+    설정하려면 provisional 주입 + pm_count가 필요하다."""
+    return [_row(wafer_id=wid, timestamp=f"2026-07-20T01:00:0{i}.000Z",
+                 sensors={"C11": 100.0 + i, "C12": 1.0}, pm_count=pm) for i in range(3)]
+
+
+def test_d15_duplicate_wafer_skips_feed_and_keeps_counter():
+    """같은 wafer 재전달 → 엔진 feed 스킵(판정 버퍼 불변) + _post_pm 카운터도 불변(:604 유지).
+
+    엔진 시간 가드가 동일 timestamp를 수용하므로, D15가 없으면 재전달 Point가 Nelson·TTTM
+    버퍼에 이중 적재된다(⑥⑦). 여기서 fed 길이 불변으로 스킵을 검증한다.
+    """
+    nelson, tttm = FakeNelson([_VIOL]), FakeTTTM(rollup=_TTTM_OBJ)
+    c, collected = _fan(nelson=nelson, tttm=tttm, provisional=_prov())
+    rows = _d15_wafer("W1", pm=3)
+    c._process_wafer(rows)                               # 1차 — feed + _last_wafer 설정 + collector
+    n1, t1 = len(nelson.fed), len(tttm.fed)
+    assert n1 > 0 and c._post_pm["SIM_CH_1"] == 1        # 1차엔 실제로 fed·카운트됨
+    assert len(collected) == 1                           # 1차엔 하류(collector) 1회
+    c._process_wafer(rows)                               # 2차 — 같은 wafer(재전달)
+    assert len(nelson.fed) == n1                         # Nelson 판정 버퍼 불변 (⑥ 차단)
+    assert len(tttm.fed) == t1                           # TTTM 롤링 윈도우 불변 (⑦ 차단)
+    assert c._post_pm["SIM_CH_1"] == 1                   # _post_pm 이중 증가 없음 (읽기만 전진)
+    assert len(collected) == 1                           # 🆕 하류 collector 재호출 없음 (dup no-op, 리뷰 지적1)
+
+
+def test_d15_distinct_wafers_both_fed():
+    """다른 wafer는 안 막는다 — 정상 처리 무영향(가드 과다 스킵 방지)."""
+    nelson, tttm = FakeNelson(), FakeTTTM()
+    c, _ = _fan(nelson=nelson, tttm=tttm, provisional=_prov())
+    c._process_wafer(_d15_wafer("W1", pm=3))
+    n1 = len(nelson.fed)
+    assert n1 > 0
+    c._process_wafer(_d15_wafer("W2", pm=3))             # 다른 wafer
+    assert len(nelson.fed) == 2 * n1                     # 둘 다 fed
+    assert c._post_pm["SIM_CH_1"] == 2                   # 카운터 2회 증가
+
+
 # ── B4-1 Step3b — 예측 캐시 배선 (구독→upsert · purge · 정규화 collector) ──────
 class FakePredictionCache:
     """예측 캐시 fake — upsert/purge/get 호출 관측 (3b 배선 검증용)."""
@@ -728,7 +791,8 @@ def test_live_kafka_end_to_end_nelson_fires():
     consumer = sc.make_consumer(bootstrap, group=group, auto_offset_reset="earliest")
     c = sc.SpcConsumer(consumer=consumer, limits=_limits(gk), whitelist={gk},
                        collector=collected.append, idle_flush_sec=3.0,
-                       topic_raw=topic)
+                       topic_raw=topic, topic_correction="test.fdc.correction.d02",
+                       topic_agent="test.fdc.agent.d02", topic_prediction="test.fdc.prediction.d02")
 
     t = threading.Thread(target=c.run, daemon=True)
     t.start()
@@ -1085,6 +1149,7 @@ def test_live_kafka_correction_e2e():
             consumer=sc.make_consumer(bootstrap, group=f"corr-e2e-{ns}",
                                       auto_offset_reset="earliest"),
             engine=engine, topic_raw=raw_topic, topic_correction=corr_topic,
+            topic_agent=f"test.agent.{ns}", topic_prediction=f"test.pred.{ns}",
             limits={gk: {"center": 100.0, "sigma": 10.0, "ucl": 130.0, "lcl": 70.0,
                          "method": "sigma", "limit_version": "v1"}}, whitelist={gk})
         t = threading.Thread(target=c.run, daemon=True)
@@ -1132,9 +1197,10 @@ def test_live_kafka_correction_e2e():
 # ── B4-2 라이브 배선: _persist_tttm (tttm_comparisons 적재) ──────────
 
 def _rollup(**over):
-    """엔진 chamber_rollup 산출 dict (7키 — rollups_to_rows가 요구)."""
+    """엔진 chamber_rollup 산출 dict (8키 — rollups_to_rows가 요구, suspect_sensors 포함)."""
     r = {"reference": "fleet_median", "chamber_id": "SIM_CH_1", "reference_id": "v1",
-         "score": 3.4, "top_gap_sensor": "C11", "gap_pct": 12.5, "reference_suspect": False}
+         "score": 3.4, "top_gap_sensor": "C11", "gap_pct": 12.5, "reference_suspect": False,
+         "suspect_sensors": []}
     r.update(over)
     return r
 
@@ -1236,7 +1302,8 @@ def test_persist_tttm_e2e_writes_row():
     engine = make_engine()
     ch = _TTTM_TEST_CH
     rollup = {"reference": "fleet_median", "chamber_id": ch, "reference_id": "v3",
-              "score": 4.1, "top_gap_sensor": "C17", "gap_pct": None, "reference_suspect": True}
+              "score": 4.1, "top_gap_sensor": "C62", "gap_pct": None, "reference_suspect": True,
+              "suspect_sensors": ["C17"]}
     try:
         with engine.begin() as conn:                  # DELETE-before (직전 크래시 잔여 청소)
             conn.execute(text("DELETE FROM tttm_comparisons WHERE chamber_id=:ch"), {"ch": ch})
@@ -1248,14 +1315,16 @@ def test_persist_tttm_e2e_writes_row():
         with engine.connect() as conn:
             rows = conn.execute(text(
                 "SELECT chamber_id, reference_type, reference_id, tttm_score, top_gap_sensor, "
-                "gap_pct, is_reference_suspect FROM tttm_comparisons WHERE chamber_id=:ch"),
+                "gap_pct, is_reference_suspect, suspect_sensors "
+                "FROM tttm_comparisons WHERE chamber_id=:ch"),
                 {"ch": ch}).mappings().all()
             assert len(rows) == 1
             r = rows[0]
             assert r["reference_type"] == "fleet_median" and r["reference_id"] == "v3"
-            assert r["tttm_score"] == 4.1 and r["top_gap_sensor"] == "C17"
+            assert r["tttm_score"] == 4.1 and r["top_gap_sensor"] == "C62"
             assert r["gap_pct"] is None                # None → NULL → None 왕복
             assert r["is_reference_suspect"] is True    # bool 왕복
+            assert r["suspect_sensors"] == ["C17"]      # JSONB list 왕복(decouple)
             cl_after = conn.execute(text("SELECT count(*) FROM control_limits")).scalar()
             assert cl_after == cl_before                # control_limits 무변경
     finally:
@@ -1283,7 +1352,8 @@ def test_persist_tttm_appends_across_calls():
         for score in (3.4, 4.1, 2.9):                 # 웨이퍼 3장 상당 (호출 3회)
             c._persist_tttm({"reference": "fleet_median", "chamber_id": ch,
                              "reference_id": "v1", "score": score, "top_gap_sensor": "C11",
-                             "gap_pct": 10.0, "reference_suspect": False})
+                             "gap_pct": 10.0, "reference_suspect": False,
+                             "suspect_sensors": []})
 
         with engine.connect() as conn:
             scores = [r[0] for r in conn.execute(text(
@@ -2250,6 +2320,10 @@ def _seed_recalc_initial(engine, ch, gk, center=100.0, sigma=10.0):
 def _wire_periodic(engine, ch):
     """Step7 정기 리캘리 배선한 consumer — 작은 interval·seasoning·min_group_n."""
     c, prov = _e2e_agent_consumer(engine, [])
+    # 이 챔버로 격리 — loader가 DB 전체 active 행을 로드하므로, 다른 챔버 잔여(시딩·타 테스트)가
+    # 있으면 chambers 수가 늘어 stagger_threshold 가 interval 을 넘겨(예: 5챔버·40 → 72) 40장에
+    # 미발동한다. 단일 챔버 가정을 self.limits 로 보장(DB 잔여 무관 — 테스트 격리).
+    c.limits = {gk: v for gk, v in c.limits.items() if gk[0] == ch}
     c.establish_cfg = _dc.replace(c.establish_cfg, seasoning_quiet=2, rolling_window_n=100)
     c._recalc_cfg = _dc.replace(_RecalcConfig.load(), min_group_n=5)
     c._resolutions = {}
@@ -2351,7 +2425,8 @@ def test_c_live_kafka_qual_verdict_drives_provisional():
         c = sc.SpcConsumer(consumer=consumer, engine=engine, limits=limits, whitelist=set(limits),
                            tttm=TTTMEngine(limits, set(limits)), establish_cfg=_ecfg(2),
                            idle_flush_sec=3.0, topic_raw=f"test.raw.{_time.time_ns()}",
-                           topic_correction=f"test.corr.{_time.time_ns()}", topic_agent=agent_topic)
+                           topic_correction=f"test.corr.{_time.time_ns()}", topic_agent=agent_topic,
+                           topic_prediction=f"test.pred.{_time.time_ns()}")
         prov = ProvisionalMode(_pcfg(2), limits=limits, writer=ProvisionalWriter(engine),
                                reload_fn=lambda: c.reload_limits(control_limits_loader.load(engine)[0]),
                                tttm=c.tttm, persist=None)
@@ -2707,3 +2782,14 @@ def test_process_wafer_forwards_timestamp_to_drive():
     c._drive_provisional = lambda ch, wid, pmc, pts, ts=None: got.update(ts=ts)
     c._process_wafer([_row(timestamp="2026-07-28T05:12:33.000Z")])
     assert got["ts"] == "2026-07-28T05:12:33.000Z"
+
+
+# ── B6-2 G5: 진입 가드 — 감시 화이트리스트 공집합 → 무음 정지 차단 ──────────
+def test_require_whitelist_raises_on_empty():
+    """시딩 부재/실패로 whitelist 공집합이면 루프 진입 전 명시적 RuntimeError(무음 정지 방지)."""
+    with pytest.raises(RuntimeError):
+        sc._require_whitelist(set())
+
+
+def test_require_whitelist_passes_nonempty():
+    sc._require_whitelist({("SIM_CH_1", "C6_0", 4, "settled", "C11")})   # no raise

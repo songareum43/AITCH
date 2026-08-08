@@ -236,6 +236,20 @@ class Lean85Predictor:
         return normalize_shap_top3(ranked)          # 정렬 규칙 단일 소스 (계약 §2)
 
 
+AE_OFFSET_CORRECT = os.environ.get("AE_OFFSET_CORRECT", "0") == "1"  # 8/4 밤 리허설: 챔버 기준선 보정(챔버별 캘리 최소형 — 시뮬 기지 오프셋 차감)
+_AE_OFFSETS_CACHE = None
+
+
+def _ae_chamber_offsets() -> dict:
+    """config/chamber_offsets.json -> {chamber: {sensor: offset}} (1회 로드 캐시)."""
+    global _AE_OFFSETS_CACHE
+    if _AE_OFFSETS_CACHE is None:
+        import json as _json
+        p = Path(__file__).resolve().parents[2] / "config" / "chamber_offsets.json"
+        _AE_OFFSETS_CACHE = _json.loads(p.read_text(encoding="utf-8"))["offsets"]
+    return _AE_OFFSETS_CACHE
+
+
 class AEPredictor:
     """ae_v3 AE 래퍼 — 번들 로드 + wafer 스코어링(anomaly·drift). 로드 실패 시 None.
 
@@ -498,8 +512,14 @@ def flush_wafer(wafer_id: str, predictor, ae_predictor, producer,
     ae_rec, ae_mode = None, "dummy"
     if ae_predictor is not None:
         try:
-            ae_rec = ae_predictor.score_wafer(rows_to_trace_ae(wafer_id, meta, rows))
-            ae_mode = "live" if ae_rec else "dummy(빈trace)"
+            trace_ae = rows_to_trace_ae(wafer_id, meta, rows)
+            if AE_OFFSET_CORRECT and not trace_ae.empty:
+                _offs = _ae_chamber_offsets().get(meta.get("chamber_id", ""), {})
+                for _sc, _off in _offs.items():
+                    if _sc in trace_ae.columns:
+                        trace_ae[_sc] = trace_ae[_sc] - _off
+            ae_rec = ae_predictor.score_wafer(trace_ae)
+            ae_mode = (("live-decal" if AE_OFFSET_CORRECT else "live") if ae_rec else "dummy(빈trace)")
         except Exception as e:
             log.warning("AE 스코어링 실패 → drift/anomaly 더미 폴백 (wafer=%s): %s", wafer_id, e)
             ae_rec = None
@@ -700,11 +720,11 @@ def main():
     try:
         while running:
             msg = consumer.poll(1.0)
-            if ae_predictor is not None:                   # live 모드만 — CT² 승격 신호 스캔 (§8-E)
-                _ct2_polls += 1
-                if _ct2_polls >= CT2_RELOAD_CHECK_EVERY:
-                    _ct2_polls = 0
-                    ae_predictor = _check_ct2_promote(ae_predictor)
+            if AE_MODE == "live":                          # live 모드면 스캔 — 초기 로드 실패로
+                _ct2_polls += 1                            # 더미 폴백(ae_predictor=None)이어도 스캔해
+                if _ct2_polls >= CT2_RELOAD_CHECK_EVERY:   # 새 번들 promote 로 **자력 복구**한다
+                    _ct2_polls = 0                         # (WP-B2 — 구 `is not None`은 폴백을 영구
+                    ae_predictor = _check_ct2_promote(ae_predictor)   # 실명시켜 재기동만이 복구였다)
             # 유휴 점검은 **poll 결과와 무관하게 주기적으로** 수행한다 — 한 챔버만 멈추고
             # 다른 챔버 트래픽이 계속되면 poll 이 None 을 반환하지 않아 멈춘 챔버의 마지막
             # wafer 가 영원히 회수되지 않는다 (리뷰 §3-1). 예외는 여기서 흡수 — 이 블록은

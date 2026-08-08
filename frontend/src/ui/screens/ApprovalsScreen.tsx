@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { briefs, incidentsAll, markerProposal, type Brief, type Incident } from "../../mock/fdc";
-import { APPROVER, fetchPending, modifyGuard, postDecision, type DecisionPayload, type GateResult } from "../../live/api";
+import { APPROVER, fetchEvidence, fetchPending, modifyGuard, postDecision, requestReanalysis,
+         type DecisionPayload, type GateResult, type IncidentEvidence } from "../../live/api";
 
 /** S4 승인 센터 — TypeBot형 가로 선택지 체인 (정의서 v1.6: 쓰기(resume)는 이 체인에서만) */
 const VERDICT_COLOR: Record<string, string> = {
@@ -11,8 +12,57 @@ const VERDICT_KO: Record<string, string> = {
   equipment_fault: "진짜 장비 이상", process_shift: "공정 조건 이탈",
   baseline_aging: "기준선 노후", escalate: "에스컬레이션",
 };
+/** A-warn 누적 표류 (2026-08-07) — gateway `fetch_pending` 이 동봉한 필드를 읽는다.
+ *
+ *  왜 필요한가: 엔진의 누적 가드(A3)는 reset_ref 기준이라 **승인할 때마다 기준이 갱신**돼
+ *  누적이 리셋된다. 그래서 "매번 상한 안이었는데 총합으로는 크게 밀린" 상태를 아무도 못 본다
+ *  (B 실측: C11 11회 승인 → 3.7σ). 이 배지가 그 총합을 승인 화면에 올린다.
+ *
+ *  **비차단**(헌법 1-1): 승인 버튼을 막지 않고 판단 재료만 준다. 값이 없으면(신규 그룹·σ 퇴화)
+ *  배지도 없다 — 근거 없는 경고는 경고를 무디게 만든다. */
+function cumDrift(row: any): { sigma: number; sensor: string | null; warned: boolean; thr: number | null } | null {
+  const s = row?.cum_from_initial_sigma;
+  if (typeof s !== "number") return null;
+  return { sigma: s, sensor: row?.cum_worst_sensor ?? null,
+           warned: !!row?.is_cum_warned, thr: row?.cum_warn_sigma ?? null };
+}
+
 /** 실 PENDING 행 + Brief 원문(original_value) — 목업 카드 앞에 병합 (P5-2b, 2026-07-24) */
-type LiveInc = Incident & { live?: boolean; ov?: any };
+type LiveInc = Incident & { live?: boolean; ov?: any; row?: any; cum?: ReturnType<typeof cumDrift> };
+
+/** 경로③ 죽은 구간(게이트웨이 pool 빌드, ~2026-07-31)의 PENDING 은 original_value 가 {} —
+ *  fetch_pending 이 동봉한 agent_reports SUP 행(brief_*)으로 Brief 원문 형태를 재조립한다.
+ *  (orchestrator fetch_bundle 과 대칭 — verdict 관례 매핑 포함) */
+const OPT_VERDICT: Record<string, string> = {
+  limit_option: "baseline_aging", recipe_option: "process_shift",
+  manual_option: "equipment_fault", escalate: "escalate",
+};
+/** C 실 리포트의 evidence_cards[{evidence:[{source_type,snippet}]}] → 근거 문자열 배열 */
+const cardLines = (o: any): string[] =>
+  (o?.evidence_cards ?? []).flatMap((c: any) =>
+    (c?.evidence ?? []).map((e: any) => `[${e.source_type}] ${e.snippet}`));
+const briefFromRow = (r: any) => {
+  if (!r || (r.brief_selected == null && r.brief_reason == null)) return undefined;
+  const po = {
+    recipe_option: r.brief_recipe_option ?? {},
+    limit_option: r.brief_limit_option ?? {},
+    manual_option: r.brief_manual_option ?? {},
+  };
+  const sel = (po as any)[String(r.brief_selected ?? "")] ?? {};
+  return {
+    parallel_options: po,
+    supervisor_recommendation: {
+      selected: r.brief_selected,
+      // 정본 = supervisor_verdict/evidence/counter 컬럼 (2026-07-31 적재 신설). 구 행은 폴백.
+      verdict: r.brief_verdict ?? sel.verdict ?? OPT_VERDICT[r.brief_selected ?? ""] ?? "escalate",
+      reason: r.brief_reason,
+      confidence: r.brief_confidence,
+      evidence: (Array.isArray(r.brief_evidence) && r.brief_evidence.length
+                 ? r.brief_evidence : cardLines(sel)),
+      counter_evidence: r.brief_counter ?? sel?.evidence_cards?.[0]?.counter_evidence,
+    },
+  };
+};
 
 export default function ApprovalsScreen({ initialId }: { initialId: string | null }) {
   // P5-2b — 진짜 PENDING 병합: 5초 폴링, 실카드는 목업 앞에 (목업 유지 = 시연 안전망)
@@ -36,12 +86,17 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
       id: r.incident_id,
       chamber: String(r.chamber_id ?? "").replace(/^SIM_?CH_?/, "CH") || "—",
       sev: String(r.severity_max ?? "").toUpperCase() === "CRITICAL" ? "critical" : "warning",
-      title: sup.reason
-        ?? (ov.verdict ? `${VERDICT_KO[ov.verdict] ?? ov.verdict} — 승인 대기`
-                       : `승인 대기 · ${r.selected_option ?? "리포트 수합 중"}`),
+      // 제목 우선순위: 경로③(DB 수합) Brief > original_value 내장 Brief > 폴백.
+      // brief_reason 은 fetch_pending 이 agent_reports 최신 SUP 행에서 동봉 (2026-07-31).
+      title: r.brief_reason ?? sup.reason
+        ?? (r.brief_selected ? `${VERDICT_KO[OPT_VERDICT[r.brief_selected] ?? ""] ?? r.brief_selected} — 승인 대기`
+        : ov.verdict ? `${VERDICT_KO[ov.verdict] ?? ov.verdict} — 승인 대기`
+                     : `승인 대기 · ${r.selected_option ?? "리포트 수합 중"}`),
       alarms: 0, ageMin, status: "pending" as const, owner: null,
-      score: Math.round(ov?.context_score ?? ov?.brief?.context_score ?? r.priority_score ?? 0),  // 표시=Context Score (priority는 정렬용)
-      live: true, ov,
+      // score = Context Score 만. priority_score 폴백 금지 — 정렬용 합성값(100 초과)이라
+      // 점수 자리에 나오면 "score 2100" 오독이 난다 (2026-07-31 리허설 실측).
+      score: Math.round(ov?.context_score ?? ov?.brief?.context_score ?? r.context_score ?? 0),
+      live: true, ov, row: r, cum: cumDrift(r),
     } as LiveInc;
   }), [liveRows]);
 
@@ -53,17 +108,43 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
   const [selId, setSelId] = useState(initialId ?? open[0]?.id ?? "");
   const inc: LiveInc | undefined = open.find((i) => i.id === selId);
 
+  // 증거층 (2026-07-31 — PR #70). 서사(Brief)는 얼려두고 증거만 조회 시점에 다시 읽는다.
+  // 5초 폴링이라 Brief 재생성 없이도 "지금 몇 건인지"가 계속 맞는다.
+  const [evid, setEvid] = useState<IncidentEvidence | null>(null);
+  const [reBusy, setReBusy] = useState(false);
+  useEffect(() => {
+    setEvid(null);
+    if (!inc?.live) return;                       // 목업 카드는 증거층 없음 (실값 위장 금지)
+    let stop = false;
+    const pull = async () => {
+      const e = await fetchEvidence(selId);
+      if (!stop && e) setEvid(e);
+    };
+    pull();
+    const t = setInterval(pull, 5000);
+    return () => { stop = true; clearInterval(t); };
+  }, [selId, inc?.live]);
+  const pullReanalysis = async () => {
+    if (reBusy || !evid) return;
+    setReBusy(true);
+    const ok = await requestReanalysis(selId);
+    if (ok) setEvid({ ...evid, needs_reanalysis: true });
+    setReBusy(false);
+  };
+
   // 실 Brief — original_value의 Brief 원문에서 변환 (없으면 목업 briefs 폴백)
   const liveBrief: Brief | undefined = useMemo(() => {
-    const raw = inc?.ov?.brief;
+    const raw = inc?.ov?.brief ?? briefFromRow(inc?.row);   // 경로③ 죽은 구간 행 구제 (2026-07-31)
     const ov = inc?.ov;
     if (!raw?.supervisor_recommendation) return undefined;
     const sup = raw.supervisor_recommendation ?? {};
     const po = raw.parallel_options ?? {};
     const pick = (k: string) => po[`${k}_option`] ?? {};
     const selKeyRaw = String(sup.selected ?? ov?.selected_option ?? "").replace("_option", "");
-    const selKey = (["recipe", "limit", "manual"].includes(selKeyRaw) ? selKeyRaw : "limit") as Brief["recommended"];
-    const selOpt = pick(selKey);
+    // none_executable(4지선다 ④)·미상 = 추천 없음 — 구 "limit" 강제 폴백이 가짜 '추천 1위'
+    // 배지를 붙였다 (2026-07-31). undefined 면 배지·하이라이트 없이 전 옵션 기각 사유만 노출.
+    const selKey = (["recipe", "limit", "manual"].includes(selKeyRaw) ? selKeyRaw : undefined) as Brief["recommended"];
+    const selOpt = selKey ? pick(selKey) : {};
     const T: Record<string, string> = { limit: "실력치 재설정", recipe: "Recipe 튜닝", manual: "정비" };
     const v = String(ov?.verdict ?? sup.verdict ?? "baseline_aging");
     return {
@@ -71,14 +152,21 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
       verdictKo: VERDICT_KO[v] ?? v,
       reason: sup.reason ?? "—",
       confidence: Number(sup.confidence ?? 0),
-      evidence: (selOpt.evidence ?? sup.evidence ?? []).slice(0, 3),
-      counter: selOpt.counter_evidence ?? sup.counter_evidence ?? "—",
+      evidence: (selOpt.evidence ?? sup.evidence ?? cardLines(selOpt)).slice(0, 3),
+      counter: selOpt.counter_evidence ?? sup.counter_evidence
+        ?? selOpt?.evidence_cards?.[0]?.counter_evidence ?? "—",
       recommended: selKey,
       options: (["limit", "recipe", "manual"] as const).map((k) => ({
-        key: k, title: T[k], action: pick(k).action ?? "-",
+        key: k, title: T[k], action: pick(k).action ?? pick(k).rationale ?? "-",
         feasibility: pick(k).confidence != null ? `conf ${Number(pick(k).confidence).toFixed(2)}` : "—",
         confidence: Number(pick(k).confidence ?? 0),
-        rejected: pick(k).rejected_because,
+        // 기각(흐림)은 **비선택 옵션의** rejected_because 만 (§4: 그 칸은 비선택 전용).
+        // 선택된 옵션에 실려오면 LLM 이 유보 caveat 를 오배치한 것 — 기각으로 표시하면
+        // "추천인데 기각" 모순 (실측 SUP-20260730-SIMCH4-0006 '가한계 Phase 대기').
+        // escalate_reason 은 항상 유보성 비고(note) (2026-07-31).
+        rejected: k === selKey ? undefined : pick(k).rejected_because,
+        note: k === selKey ? (pick(k).rejected_because ?? pick(k).escalate_reason)
+                           : pick(k).escalate_reason,
       })),
       dispo: { held: 0, rec: "RELEASE", reason: "—" },
     };
@@ -135,7 +223,8 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
               <span className={"qtick " + (i.sev === "critical" ? "crit" : "warn")} />
               <span className="tt">{i.title}</span>
               <span className="ss num">{i.chamber} · score {i.score}
-                {(i as LiveInc).live ? " · ● LIVE" : ""}{i.regime ? " · REGIME" : ""}</span>
+                {(i as LiveInc).live ? " · ● LIVE" : ""}{i.regime ? " · REGIME" : ""}
+                {(i as LiveInc).cum?.warned ? ` · ⚠ 누적 ${(i as LiveInc).cum!.sigma}σ` : ""}</span>
             </button>
           ))}
           {/* SYSTEM 제안 — 자동 개정 금지, 승인 경유 (원칙 4호). 원장 임계 충족 시 자동 생성 */}
@@ -151,6 +240,18 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
         {/* ② 상황·근거 */}
         <div className="cnode wide">
           <div className="cnh num">02 · 판정 & 근거</div>
+
+          {/* A-warn 누적 표류 (2026-08-07) — Brief 유무와 무관하게 항상 먼저 보인다.
+              엔지니어가 승인 버튼을 누르기 전에 봐야 하는 값이라 판정문 위에 둔다. */}
+          {(inc as LiveInc | undefined)?.cum?.warned && (
+            <div className="ev counter" style={{ borderColor: "var(--alarm)" }}>
+              <i className="num">누적</i>
+              최초 기준선(v1) 대비 <b>{(inc as LiveInc).cum!.sigma}σ</b> 이동
+              {(inc as LiveInc).cum!.sensor ? ` · ${(inc as LiveInc).cum!.sensor}` : ""}
+              {(inc as LiveInc).cum!.thr != null ? ` (경고 임계 ${(inc as LiveInc).cum!.thr}σ)` : ""}
+              {" — 개별 승인은 매번 상한 안이었어도 누적은 이만큼입니다."}
+            </div>
+          )}
           {isProposal ? (
             <>
               <div className="verdict">
@@ -199,6 +300,49 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
               리포트 수합 중 (ANALYZING) — Supervisor Brief 대기.{inc && inc.score < 31 ? " score<31 — 수동 분석 요청 건." : ""}
             </div>
           )}
+
+          {/* 증거층 — 판단(위)은 생성 시점에 얼렸고, 아래는 **지금** 값이다.
+              낡았으면 감추지 않고 배지로 드러내고, 갱신은 사람이 [재분석] 으로 당긴다. */}
+          {evid && (
+            <div className="evl">
+              <div className="evh">
+                <span>증거 · 알람 {evid.alarms}건 · 센서 {evid.sensors.length}종</span>
+                {evid.brief_version != null && <span>· Brief v{evid.brief_version}</span>}
+                {evid.since_brief.stale && (
+                  <span className="stale">
+                    생성 이후 +{evid.since_brief.alarms}건
+                    {evid.since_brief.new_sensors.length > 0 &&
+                      ` · 신규 센서 ${evid.since_brief.new_sensors.join(", ")}`}
+                  </span>
+                )}
+                {evid.needs_reanalysis
+                  ? <span className="rebtn" style={{ cursor: "default" }}>재분석 요청됨</span>
+                  : <button className="rebtn" onClick={pullReanalysis} disabled={reBusy}>
+                      {reBusy ? "요청 중…" : "재분석"}
+                    </button>}
+              </div>
+              {evid.violations.slice(0, 6).map((v, i) => (
+                <div key={`${v.alert_id}-${i}`}
+                     className={"evrow" + (String(v.severity).toUpperCase() === "CRITICAL" ? " crit" : "")
+                                + (v.is_new ? " fresh" : "")}>
+                  <span className="sid">{v.sensor ?? "—"}</span>
+                  <span className="rid num">{v.rule_id ?? "—"}</span>
+                  <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {/* description 이 "N1: ..." 로 시작하면 접두를 뗀다 — 왼쪽 rid 배지와 중복 */}
+                    {(v.description ?? "—").replace(new RegExp(`^${v.rule_id ?? ""}:\\s*`), "")}
+                  </span>
+                  {v.current_value != null &&
+                    <span className="num" style={{ color: "var(--faint)" }}>{Number(v.current_value).toFixed(1)}</span>}
+                </div>
+              ))}
+              {(evid.violations.length > 6 || evid.violations_truncated) && (
+                <div className="evrow" style={{ color: "var(--faint)" }}>
+                  … 외 {Math.max(0, evid.violations.length - 6)}건
+                  {evid.violations_truncated && " +"} (S3 에서 전체 확인)
+                </div>
+              )}
+            </div>
+          )}
         </div>
         <div className="carrow">→</div>
 
@@ -233,7 +377,8 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
                 <span className="num" style={{ marginLeft: "auto", color: "var(--faint)" }}>{o.confidence.toFixed(2)}</span>
               </div>
               <div className="oa">{o.action} · {o.feasibility}</div>
-              {o.rejected && <div className="orj">기각 사유 — {o.rejected}</div>}
+              {o.rejected ? <div className="orj">기각 사유 — {o.rejected}</div>
+                : o.note ? <div className="orj">유보 — {o.note}</div> : null}
             </button>
           )) : <div className="vreason" style={{ color: "var(--faint)" }}>—</div>}
         </div>
@@ -295,7 +440,7 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
                   ? (decision === "approve" || decision === "modify"
                     ? "prior_marker v1→v2 반영 · models/CHANGELOG 기록 · correction 미발행 (물리 미개입)"
                     : "approval_records 기록 · 마커 v1 유지")
-                  : <>approval_records 기록 · {decision === "approve" || decision === "modify" ? `fdc.correction 발행 (${chosen})` : "correction 미발행"}</>}
+                  : <>approval_records 기록 · {decision === "approve" || decision === "modify" ? `fdc.correction 발행 (${chosen ?? "—"})` : "correction 미발행"}</>}
               </div>
               {gate && (
                 <div className="num" style={{ fontSize: 10, marginTop: 3, color: gate.live ? "var(--mint-deep)" : "var(--alarm)" }}>

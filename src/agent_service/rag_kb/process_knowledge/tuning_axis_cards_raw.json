@@ -2,7 +2,7 @@
   {
     "knowledge_id": "PK-TUNE-TEMP",
     "topic": "튜닝 축[온도] — SHAP C17 → temp_target(목표 지정형·BL8)",
-    "principle": "튜닝 축[온도]. SHAP가 C17(히터/척 온도) 기여를 상위로 지목하면, 조정 손잡이는 temp_target — 목표 운전점을 직접 지정하는 방식(BL8, 2026-07-11 채택). 온도 setpoint 컬럼이 데이터 수집 채널 밖이라 delta(±%) 기준점이 없어, 다른 축처럼 delta_pct로 돌리지 않고 value_current(현 정착 레벨)·value_proposed(목표 레벨) 쌍으로 목표를 지정한다. 시뮬은 C17 모니터 채널을 그 목표로 서보 근사 수렴(선형 램프)시킨다. C17 손잡이 금지 원칙과 비충돌: 조작 대상은 temp_target(물리 목표)이고 C17은 결과가 찍히는 모니터 채널일 뿐이다. 근거: C17은 히터/척 온도이며 타겟과 강한 음의 Y상관. 드리프트 방향의 반대로 목표를 보정한다. D6 ±3% 준용. [temp target 목표 지정 BL8 chuck temperature heater C17 온도 척 히터 서보 수렴]",
+    "principle": "튜닝 축[온도]. SHAP가 C17(히터/척 온도) 기여를 상위로 지목하면, 조정 손잡이는 temp_target — 목표 운전점을 직접 지정하는 방식(BL8, 2026-07-11 채택). 온도 setpoint 컬럼이 데이터 수집 채널 밖이라 delta(±%) 기준점이 없어, 다른 축처럼 delta_pct로 돌리지 않고 value_current(현 정착 레벨)·value_proposed(목표 레벨) 쌍으로 목표를 지정한다. 시뮬은 C17 모니터 채널을 그 목표로 서보 근사 수렴(선형 램프)시킨다. C17 손잡이 금지 원칙과 비충돌: 조작 대상은 temp_target(물리 목표)이고 C17은 결과가 찍히는 모니터 채널일 뿐이다. 근거: C17은 히터/척 온도이며 타겟과 강한 음의 Y상관. 드리프트 방향의 반대로 목표를 보정한다. D6 ±3% 준용. **반복 조정 정책(2026-08-04)**: 온도는 명목 앵커가 없어 누적량을 잴 수 없다 — 그래서 **한 Incident 안에서는 1스텝만 제안하고, 같은 Incident 에서 다시 온도가 지목되면 수치 없이 에스컬레이션**한다. 새 Incident 면 초기화돼 다시 제안할 수 있다. [temp target 목표 지정 BL8 chuck temperature heater C17 온도 척 히터 서보 수렴 1스텝 반복 에스컬레이션]",
     "source": "멘토 확인 · SHAP축→가변para 매핑표 · BL8 목표 지정형 채택(2026-07-11) (process_knowledge ③축 튜닝 지식)",
     "equipment": "RIE_Etcher",
     "sensor": "C17",
@@ -24,13 +24,13 @@
   },
   {
     "knowledge_id": "PK-TUNE-GAS",
-    "topic": "튜닝 축[가스] — SHAP 가스 유량 → gas setpoint(C4·C5·C48)",
-    "principle": "튜닝 축[가스]. SHAP가 가스 유량 계열 기여를 지목하면, 조정 손잡이(가변 para)는 gas 유량 setpoint. 관련 C코드: C4(가스 유량 Setpoint A — confirmed), C5(가스 유량 Setpoint B — confirmed), C48(Main Gas Flow 설정값 — confirmed). 측정: C15/C16(가스 유량 실측·변동 신호). 멘토: 가스 유량 setpoint가 가변 para. SHAP 지목은 측정(C15/C16), 실제 조정은 설정값 C4·C5·C48. 정본: 합성 로그 v2 손잡이 발급 = C4·C5. [gas flow setpoint MFC C4 C5 C48 C15 C16 가스 유량]",
-    "source": "멘토 확인 · SHAP축→가변para 매핑표 · v2 합성 로그 손잡이 정본(C4·C5) (process_knowledge ③축)",
+    "topic": "튜닝 축[가스] — 조정 가능한 손잡이는 C4 하나 (C5·C48은 에스컬 대상)",
+    "principle": "튜닝 축[가스]. SHAP가 가스 유량 계열 기여를 지목하면, **자동 제안이 가능한 손잡이는 C4(가스 유량 Setpoint A) 하나**다. 측정은 C15/C16(가스 유량 실측)이고 조정은 설정값 C4로 한다 — C4↑ → monitor↑ 방향이 검증됐다(F11 동일일 2일 +97.2%/+85.2%). 다만 **부호만 검증됐고 배율은 미확정**이라(1.82배, 비례 아님) 한 번에 맞추지 않고 보수 스텝으로 간다. C5(가스 유량 Setpoint B)·C48(Main Gas Flow)은 **setpoint는 맞지만 자동 제안 대상이 아니다** — C5는 측정 짝이 없어 C4 효과에 묻혀 분리되지 않고, C48은 앵커 변화량이 −3.3%로 사실상 불변(정보 0)이다. 이 둘이 원인으로 지목되면 수치를 제안하지 말고 에스컬레이션한다. [gas flow setpoint MFC C4 C5 C48 C15 C16 가스 유량 에스컬레이션]",
+    "source": "멘토 확인 · SHAP축→가변para 매핑표 · D11 스코프 축소(PM 승인 2026-07-30) · 정본 config/recipe_knob_map.yaml (process_knowledge ③축)",
     "equipment": "RIE_Etcher",
     "sensor": "C4",
-    "sensor_name": "가스 유량 Setpoint A/B (가변 para — C4·C5)",
-    "cause_effect": "SHAP 가스 유량(C15/C16) 기여 → gas setpoint(C4·C5·C48) 조정 → 유량 정상화",
+    "sensor_name": "가스 유량 Setpoint A (자동 제안 대상 — C5·C48은 에스컬)",
+    "cause_effect": "SHAP 가스 유량(C15/C16) 기여 → gas setpoint C4 조정(보수 스텝) → 유량 정상화 / C5·C48 지목 시엔 측정 짝 부재로 에스컬레이션",
     "direction": null,
     "confidence_grade": "✅",
     "related_step": null,
@@ -46,17 +46,15 @@
     ],
     "shap_axis": "가스",
     "knob_param": [
-      "C4(가스유량_Setpoint_A)",
-      "C5(가스유량_Setpoint_B)",
-      "C48(Main_Gas_Flow_Set)"
+      "C4(가스유량_Setpoint_A)"
     ],
     "knob_priority": null,
-    "basis_note": "가스 손잡이 = C4·C5(가스 유량 Setpoint A/B, confirmed) + C48(Main Gas Flow 설정값, confirmed). C15/C16은 실측(partial) — SHAP 지목 측정 신호. 정본=v2 합성 로그가 발급하는 C4·C5. 3종 모두 confirmed setpoint라 손잡이 코드 확정(✅)."
+    "basis_note": "자동 제안 손잡이 = C4 하나(가스 유량 Setpoint A, confirmed · direction_sign +1). C15/C16은 실측 — SHAP 지목 측정 신호(축 라우팅용이라 related_sensors 유지). C5·C48도 confirmed setpoint지만 D11(PM 승인 2026-07-30)로 자동 제안에서 제외 — C5는 측정 짝 부재(C4 효과에 묻혀 분리 불가), C48은 앵커 Δ −3.3%로 정보 0. 이 둘은 knob_param 에서 빼 런타임 화이트리스트(recipe.allowed_knobs)와 B 엔진(config/recipe_knob_map.yaml gas/gas_b/gas_main)의 판정을 일치시킨다. ✅ = C4 손잡이 코드 확정(단 배율 미확정 — 부호만 검증)."
   },
   {
     "knowledge_id": "PK-TUNE-PRESSURE",
     "topic": "튜닝 축[압력] — 손잡이 미확정 (C57/C58=He Backside 냉각, 레시피 불변 → 에스컬레이션)",
-    "principle": "튜닝 축[압력]. SHAP가 압력 계열 기여를 지목해도 조정 손잡이(가변 para)는 현재 미확정이다. 전수 탐사 결과 C57(6~72 정수)·C58은 레시피가 바뀌어도 값이 불변이라 공정 압력 설정값이 아니다(He Backside 냉각 계통). 레시피 정의서 원문도 입수 불가로 압력 축 손잡이 C코드는 확정할 수 없다. 부활 경로: temp·pressure 축은 '목표 지정형(운전점 지정)' 방식(W5 결정 예정)으로 처리하며, 그때까지 이 축 알람은 Recipe 튜닝 대신 에스컬레이션 라우팅이 정답이다. [pressure setpoint 미확정 escalation 운전점 지정 C57 C58 He backside 압력 밸브]",
+    "principle": "튜닝 축[압력]. SHAP가 압력 계열 기여를 지목해도 조정 손잡이(가변 para)는 현재 미확정이다. 전수 탐사 결과 C57(6~72 정수)·C58은 레시피가 바뀌어도 값이 불변이라 공정 압력 설정값이 아니다(He Backside 냉각 계통). 레시피 정의서 원문도 입수 불가로 압력 축 손잡이 C코드는 확정할 수 없다. 부활 경로: 온도 축은 목표 지정형(temp_target)으로 2026-07-26 개통됐으나 **압력은 대응 setpoint 컬럼이 수집 채널 밖이라 여전히 미확정**이다(config/recipe_knob_map.yaml 에도 축 미등재 = 자동 에스컬). 이 축 알람은 Recipe 튜닝 대신 에스컬레이션 라우팅이 정답이다. [pressure setpoint 미확정 escalation 운전점 지정 C57 C58 He backside 압력 밸브]",
     "source": "전수 탐사(레시피 불변 확인) · 레시피 정의서 입수 불가 · W5 목표 지정형 부활 예정 (process_knowledge ③축)",
     "equipment": "RIE_Etcher",
     "sensor": null,
@@ -79,13 +77,13 @@
   },
   {
     "knowledge_id": "PK-TUNE-PLASMA",
-    "topic": "튜닝 축[플라즈마/이온에너지] — SHAP Vdc·RF → RF power setpoint(C1) · C12는 손잡이 금지",
-    "principle": "튜닝 축[플라즈마/이온에너지]. SHAP가 플라즈마·이온에너지 계열(DC Self-Bias·RF) 기여를 지목하면, 조정 손잡이(가변 para)는 RF 파워 설정값 C1(RF Power 설정값 — confirmed setpoint). 표기 주의: Vdc 측정은 C11(DC Self-Bias 전압 — confirmed), RF 출력은 C31(실측 반응값 — 손잡이 아님)이며 둘 다 SHAP 지목 측정 신호일 뿐 조정 대상이 아니다. C12(Vdc 연동 기준값, step 단위 갱신)는 레짐 도장(상태값)으로 손잡이 금지(7/10 확정) — knob에서 제외한다. 실제 조정은 RF 설정값 C1을 드리프트 반대로 보정한다. [Vdc RF power plasma ion energy C1 C11 C31 C12 DC self bias 플라즈마]",
-    "source": "멘토 확인 · SHAP축→가변para 매핑표 · C12 손잡이 금지(7/10 확정) (process_knowledge ③축)",
+    "topic": "튜닝 축[플라즈마/이온에너지] — 에스컬 대상 (측정 짝 부재로 자동 귀속 불가)",
+    "principle": "튜닝 축[플라즈마/이온에너지]. SHAP가 플라즈마·이온에너지 계열(DC Self-Bias·RF) 기여를 지목하면 **수치를 제안하지 말고 에스컬레이션한다** — 사람 판단이 필요한 축이다. 사유: 이 축의 손잡이 후보는 C1(RF Power 설정값, confirmed setpoint)이지만 **유효한 측정 짝이 원리적으로 부재**하다. 앵커가 1개뿐인데 그 앵커에서 손잡이 4개가 동시에 움직여(rank 1 · 필요 3) 어느 변화가 어느 손잡이 탓인지 귀속할 수 없다. C11(DC Self-Bias 측정)·C31(RF 출력 실측)과의 상관 −0.95~−0.99는 보조 정황일 뿐이며, 두 번째 앵커가 생기기 전에는 C11·C12·C61 모두 같은 결론이다(PM 확정 — C31 2026-07-30 / C11 2026-08-01). C12(Vdc 연동 기준값)는 레짐 도장이라 애초에 손잡이 금지(7/10 확정)이고, C31은 forbidden이라 매칭 전에 걸러진다. [Vdc RF power plasma ion energy C1 C11 C31 C12 DC self bias 플라즈마 에스컬레이션 측정 짝 부재]",
+    "source": "멘토 확인 · SHAP축→가변para 매핑표 · C12 손잡이 금지(7/10) · D11 스코프 축소(PM 승인 2026-07-30) · C11 파워축 지위 해제(PM 확정 2026-08-01) · 정본 config/recipe_knob_map.yaml (process_knowledge ③축)",
     "equipment": "RIE_Etcher",
     "sensor": "C11",
-    "sensor_name": "DC Self-Bias 전압 Vdc (SHAP 지목 측정)",
-    "cause_effect": "SHAP 플라즈마/이온에너지(C11 Vdc·C31 RF 실측) 기여 → RF 설정값 C1 조정 → 플라즈마 조건 정상화 (C12는 레짐 도장이라 손잡이 제외)",
+    "sensor_name": "DC Self-Bias 전압 Vdc (SHAP 지목 측정 — 손잡이 아님)",
+    "cause_effect": "SHAP 플라즈마/이온에너지(C11 Vdc·C31 RF 실측) 기여 → 측정 짝 부재로 손잡이 귀속 불가 → 수치 제안 없이 에스컬레이션(상태 점검·사람 판단)",
     "direction": null,
     "confidence_grade": "🔶",
     "related_step": null,
@@ -98,23 +96,21 @@
       "C1"
     ],
     "shap_axis": "플라즈마/이온에너지",
-    "knob_param": [
-      "C1(RF_Power_Set)"
-    ],
+    "knob_param": "에스컬레이션",
     "knob_priority": null,
-    "basis_note": "RF 조정 손잡이=C1(RF Power 설정값, confirmed setpoint). C31=RF 출력 실측(측정, 손잡이 아님). C11=DC Self-Bias 측정(confirmed). C12=Vdc 연동 기준값=레짐 도장(step 갱신 상태값) → 손잡이 금지(7/10 확정), knob 제외. SHAP 지목(측정 C11/C31) ↔ 조정(설정값 C1) 분리."
+    "basis_note": "C1(RF Power 설정값)은 confirmed setpoint지만 D11(PM 승인 2026-07-30)로 자동 제안에서 제외 — 사유는 '측정 짝 부재(앵커 1개·rank 1) → 자동 귀속 불가, 사람 판단 필요'(config/recipe_knob_map.yaml power.reason). C31=RF 출력 실측(forbidden), C11=DC Self-Bias 측정 — 둘 다 2026-07-30/08-01 PM 확정으로 파워축 monitor에서 제거됐다(related_sensors 에는 남긴다 — SHAP 축 라우팅용). C12=레짐 도장이라 별개 사유로 손잡이 금지(7/10). knob_param 을 '에스컬레이션'으로 두어 런타임 화이트리스트(recipe.allowed_knobs)에서 C1 이 빠지게 하고 B 엔진(power=escalate_only)과 판정을 일치시킨다."
   },
   {
     "knowledge_id": "PK-TUNE-ETCHTIME",
-    "topic": "튜닝 축[식각 시간] — SHAP 식각 시간 → step time(C41)",
-    "principle": "튜닝 축[식각 시간]. SHAP가 식각 시간 계열 기여를 지목하면, 조정 손잡이(가변 para)는 step time(C41 — Step 내 경과 시간, confirmed). 관측: recipe C6_1에서 step time이 2배로 실제 변경됨. over-etch/under-etch 보정 손잡이. [step time etch time C41 over etch under etch 식각 시간]",
-    "source": "멘토 확인 · SHAP축→가변para 매핑표 · C6_1 recipe 실제 변경 관측 (process_knowledge ③축)",
+    "topic": "튜닝 축[식각 시간] — 에스컬 대상 (C41은 setpoint가 아니라 경과 시간)",
+    "principle": "튜닝 축[식각 시간]. SHAP가 식각 시간 계열 기여를 지목하면 **수치를 제안하지 말고 에스컬레이션한다**. 사유: **C41은 조정하는 설정값(setpoint)이 아니라 관측되는 경과 시간**이다 — C41 = C10 − C39 로 계산되는 파생값이라 '이 값을 얼마로 두라'는 지시가 성립하지 않는다. step4 정착 구간 표준편차도 1.5237/3.8568 로 흔들린다. 과거 recipe C6_1 에서 step time 이 2배로 바뀐 관측이 있으나 그것은 레시피 자체가 교체된 것이지 우리가 돌릴 수 있는 손잡이가 아니다. over-etch/under-etch 가 의심되면 수치 제안 대신 공정 검토로 넘긴다. [step time etch time C41 over etch under etch 식각 시간 에스컬레이션 경과 시간 파생값]",
+    "source": "멘토 확인 · SHAP축→가변para 매핑표 · C6_1 recipe 변경 관측 · D11 스코프 축소(PM 승인 2026-07-30) · 정본 config/recipe_knob_map.yaml (process_knowledge ③축)",
     "equipment": "RIE_Etcher",
     "sensor": "C41",
-    "sensor_name": "Step 내 경과 시간 (step time 손잡이)",
-    "cause_effect": "SHAP 식각 시간(C41) 기여 → step time 조정 → 식각량 정상화 (over/under-etch 보정)",
+    "sensor_name": "Step 내 경과 시간 (관측 파생값 — 손잡이 아님)",
+    "cause_effect": "SHAP 식각 시간(C41) 기여 → C41은 setpoint가 아닌 경과 시간(C10−C39)이라 조정 지시 불가 → 수치 제안 없이 에스컬레이션(공정 검토)",
     "direction": null,
-    "confidence_grade": "✅",
+    "confidence_grade": "🔶",
     "related_step": null,
     "card_type": "tuning_axis",
     "category": "recipe 손잡이(③축)",
@@ -123,8 +119,8 @@
       "C41"
     ],
     "shap_axis": "식각 시간",
-    "knob_param": "step_time(C41)",
+    "knob_param": "에스컬레이션",
     "knob_priority": null,
-    "basis_note": "C41=Step 내 경과 시간(confirmed). C6_1에서 step time 2배 변경 관측 — 손잡이 코드 확정(✅)."
+    "basis_note": "C41=Step 내 경과 시간. D11(PM 승인 2026-07-30)로 자동 제안 제외 — 사유 'setpoint 아님 — C41 = C10 − C39(경과 시간), step4 std 1.5237/3.8568'(config/recipe_knob_map.yaml time.reason). C6_1 의 step time 2배 관측은 레시피 교체분이지 손잡이 조작이 아니다. knob_param 을 '에스컬레이션'으로 두어 런타임 화이트리스트(recipe.allowed_knobs)에서 C41 이 빠지게 하고 B 엔진(time=escalate_only)과 판정을 일치시킨다. 🔶 = 축은 실재하나 자동 제안 불가."
   }
 ]

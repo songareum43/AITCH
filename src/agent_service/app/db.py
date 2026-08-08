@@ -32,7 +32,14 @@ _DEFAULT_DSN = "postgresql://fdc_admin:fdc_pass_2026@localhost:5432/fdc_platform
 # 연결 타임아웃 (초) — **무중단의 핵심**. 없으면 Postgres 미기동 시 OS 기본 타임아웃(수십 초~분)
 # 까지 파이프라인이 멈춘다. "빈 결과로 진행"이 의미가 있으려면 빨리 포기해야 한다.
 # 리포트 지연 예산(D4 slow_path_max_sec=30) 안에서 근거 조회가 전체를 잡아먹지 않도록 짧게.
-CONNECT_TIMEOUT_SEC = 3
+#
+# params `agent.pg_connect_timeout_sec`(D24)에서 읽는다 (헌법 6-4 — 매직 넘버는 전부 params).
+# **모듈 속성으로 남기는 이유**: 테스트가 `monkeypatch.setattr(db, "CONNECT_TIMEOUT_SEC", 1)` 로
+# 짧게 줄여 미기동 경로를 검증한다(test_pipeline_fanout). 함수로 바꾸면 그 축이 깨진다.
+# import 시점에 `require` 로 읽으므로 키가 없으면 **즉시 명시적 에러** — 조용한 기본값 금지(6-1).
+from .config import load_settings  # noqa: E402 — 순환 없음(config 는 db 를 임포트하지 않는다)
+
+CONNECT_TIMEOUT_SEC = int(load_settings().require("agent.pg_connect_timeout_sec"))
 
 
 def dsn() -> str:
@@ -49,6 +56,45 @@ def connect() -> Iterator[Any]:
     import psycopg  # 지연 임포트 — Postgres 없이도 모듈 임포트는 되게
 
     conn = psycopg.connect(dsn(), connect_timeout=CONNECT_TIMEOUT_SEC)
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+# --- B 리졸버용 SQLAlchemy 커넥션 (S3 배선, 2026-08-04) --------------------------
+# ⚠️ **왜 스택이 둘인가.** 위 `connect()` 는 psycopg 인데, B 가 제공한 리졸버 3종
+#   (`recipe_writer.resolve_alert_context` · `resolve_applied_setpoints` ·
+#    `resolve_temp_tuned_this_incident`)은 **SQLAlchemy 커넥션**을 받는다(`conn.execute(...).mappings()`).
+#
+#   대안은 그 쿼리 3개를 psycopg 로 재구현하는 것이었으나 **하지 않는다** — `recipe_corrections`·
+#   `spc_violations` 는 B 소유 도메인이고, 베껴 쓰면 정본이 둘이 되어 갈라진다(2026-08-04 W17·W18
+#   이 정확히 그 사고였다). B 도 *"C 가 `compute_tuning(...)`에 주입할 값을 B 가 대신 조회한다"* 로
+#   대행을 명시했다. 스택 공존 선례는 이미 있다 — psycopg2/psycopg3(requirements.txt:59 체크포인터).
+#
+#   엔진은 **호출 시마다 만들지 않고 캐시**한다(pool 재사용). 연결 타임아웃은 위와 같은 정신 —
+#   Postgres 미기동 시 빨리 포기해야 "빈 결과로 진행"이 의미를 갖는다.
+_sa_engine = None
+
+
+def sa_engine():
+    """B 리졸버용 SQLAlchemy 엔진 (지연 생성·캐시). 실패는 호출자가 처리한다."""
+    global _sa_engine
+    if _sa_engine is None:
+        from sqlalchemy import create_engine  # 지연 임포트 — 없어도 모듈 임포트는 되게
+
+        _sa_engine = create_engine(
+            dsn(),
+            pool_pre_ping=True,               # 끊긴 커넥션을 조용히 물려주지 않는다
+            connect_args={"connect_timeout": CONNECT_TIMEOUT_SEC},
+        )
+    return _sa_engine
+
+
+@contextmanager
+def sa_connect() -> Iterator[Any]:
+    """B 리졸버에 넘길 SQLAlchemy 커넥션. **읽기 전용 용도** — commit 하지 않는다."""
+    conn = sa_engine().connect()
     try:
         yield conn
     finally:
@@ -108,6 +154,66 @@ def incident_ids_of(cases: list[dict[str, Any]] | None) -> list[str]:
 def fetch_limit_logs(incident_ids: list[str]) -> list[dict[str, Any]]:
     """실력치 재설정 조치로그 — limit tool 의 근거 ③(과거에 무엇이 통했나)."""
     return _fetch("limit_corrections", _LIMIT_COLS, incident_ids)
+
+
+# --- B 재산정 제안 조회 (S1 배선, 2026-08-04) ------------------------------------
+# limit 리포트의 **수치 소스**다. 계약 §5 가 "옵션②는 B 실력치 재산정 API 산출값을 그대로
+# 사용 — C 가 수치를 재계산·수정하는 것 금지"라고 못박아 두었으므로, 우리는 B 가 이미 써둔
+# 행을 **읽기만** 한다. B 엔진(`recompute_group`)을 직접 부르지 않는다 — 부르려면 최근 N 장
+# 표본이 필요한데 그건 B consumer 인메모리에만 있고 DB 어디에도 없다(2026-08-04 확인).
+#
+# **왜 incident_id 로 안 찾나.** B 의 writer 가 그 컬럼을 채우지 않는다(recalc_writer.py 의
+# INSERT 컬럼 목록에 없음). 대신 재산정의 실제 단위는 **group_key 5종**이고 B 자신도 그걸로
+# 찾는다(`_proposed_groups`). 그래서 같은 키로 맞춘다.
+_RECALC_SQL = """
+SELECT lc.correction_id, lc.chamber_id, lc.recipe_id, lc.step,
+       lc.sensor_window, lc.sensor_id, lc.limit_version_before,
+       lc.center_before, lc.center_after, lc.ucl_after, lc.lcl_after,
+       lc.delta_pct, lc.delta_sigma, lc.trigger_type, lc.calc_window_n,
+       lc.shadow_false_alarm_reduction_pct, lc.shadow_missed_detection,
+       cl.method
+  FROM limit_corrections lc
+  LEFT JOIN control_limits cl
+         ON cl.chamber_id = lc.chamber_id AND cl.recipe_id = lc.recipe_id
+        AND cl.step = lc.step AND cl.sensor_window = lc.sensor_window
+        AND cl.sensor_id = lc.sensor_id AND cl.is_active
+ WHERE lc.chamber_id = %s AND lc.recipe_id = %s AND lc.step = %s
+   AND lc.sensor_window = %s AND lc.sensor_id = %s
+   AND lc.status = 'PROPOSED'
+ ORDER BY lc.created_at DESC, lc.id DESC
+ LIMIT 1
+"""
+
+
+def fetch_recalc_proposal(chamber_id: str, recipe_id: str, step: int,
+                          sensor_window: str, sensor_id: str) -> dict[str, Any] | None:
+    """B 가 써둔 **승인대기(PROPOSED)** 재산정 제안 1건 — 없으면 None.
+
+    `status='PROPOSED'` 만 본다. `AUTO_APPLIED` 는 이미 적용이 끝난 것이라 "제안"이 아니고
+    (헌법 1-1 정기 리캘리 자동 적용 예외), 승인 화면에 올릴 대상이 아니다.
+
+    **None 이 흔한 게 정상이다.** B 의 정기 재산정은 챔버가 조용할 때만 돌고(G1 NORMAL·
+    G3 미종결 incident 없음), 우리 리포트는 알람이 왔을 때 만들어진다 — 두 시점이 구조적으로
+    어긋난다. None 이면 프롬프트 규칙6(창작 금지)이 발동해 "재산정안 없음"으로 나간다.
+
+    `method`(sigma|quantile)는 제안 행에 없어 활성 `control_limits` 에서 join 해 온다 —
+    1-1 예외 2(KEEP\\* 분위수 그룹)를 리포트가 구분해야 하기 때문.
+    """
+    try:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        with psycopg.connect(
+            dsn(), row_factory=dict_row, connect_timeout=CONNECT_TIMEOUT_SEC
+        ) as conn, conn.cursor() as cur:
+            cur.execute(_RECALC_SQL,
+                        (chamber_id, recipe_id, step, sensor_window, sensor_id))
+            row = cur.fetchone()
+            return dict(row) if row else None
+    except Exception as exc:  # 조회 실패 — 수치 없이 진행(창작보다 null 이 정직하다)
+        logger.warning("재산정 제안 조회 실패 — 수치 없이 진행 (%s: %s)",
+                       type(exc).__name__, exc)
+        return None
 
 
 def fetch_recipe_logs(incident_ids: list[str]) -> list[dict[str, Any]]:

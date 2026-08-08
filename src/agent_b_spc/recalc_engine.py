@@ -30,6 +30,7 @@ CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "params.yaml"
 # DB 저장값(영문 리터럴) — 모듈 상수화(리뷰 L5). 한글(대기/자동적용…)은 문서 설명용.
 STATUS_AUTO_APPLIED = "AUTO_APPLIED"
 STATUS_PROPOSED = "PROPOSED"
+STATUS_SUPERSEDED = "SUPERSEDED"   # 같은 그룹의 옛 PROPOSED가 신규 제안에 밀려난 종결 상태(cross-path dedup)
 TRIGGER_PERIODIC = "periodic"
 
 

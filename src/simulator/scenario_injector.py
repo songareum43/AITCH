@@ -10,6 +10,11 @@
   - spike       : start 시점 wafer 1장만 magnitude_sigma×std (crazy wafer 재현)
   - oscillation : ±magnitude_sigma×std 교대 (N4 유도, period_wafers 주기 — 기본 매 wafer 교대)
 
+σ 단위 원칙 (2026-07-31 개정 — PM): magnitude_sigma 의 "σ" = **그 행이 속한
+(recipe, step, C42) 구간 std** (std_lookup 주입 시). 관리선·B 판정·S1 표시와 같은 자다.
+구 전역 std 해석은 스텝 계단 센서에서 4σ 지정이 관리선 155σ 로 팽창했다 (현업 비현실 —
+노이즈 스케일 수정(2026-07-30)과 동일 원리의 잔재). std_lookup 미주입(레거시)은 전역 유지.
+
 패턴 (v1.2 — P5-3, 2026-07-20):
   - pm_reset    : 가상 PM(요란 레짐 전환) — 실측 리셋 사건(train reset, N=300 창)의 재현.
       · level_shifts_eng    : {센서: Δ공학단위} — 정착 레벨 영구 계단 (예: C17 −37.7)
@@ -95,9 +100,11 @@ class ScenarioInjector:
     """주입 상태 머신 — 챔버별 wafer 카운트 기준으로 패턴 적용."""
 
     def __init__(self, scenarios: list[dict], sensor_std: dict[str, float],
+                 *, std_lookup=None,
                  events_path: Path = Path("sim_events.jsonl")):
         self.scenarios = scenarios
         self.sensor_std = sensor_std
+        self._std_lookup = std_lookup            # (col, recipe, step, c42) → std | None (σ 단위 원칙)
         self.events_path = events_path
         self._announced: set[tuple[str, str]] = set()  # (scenario_id, chamber)
         self._c33_base: dict[tuple[str, str], float] = {}  # pm_reset C33 리베이스 기준
@@ -165,11 +172,14 @@ class ScenarioInjector:
         return 0.0
 
     def delta(self, chamber_id: str, sensor: str, chamber_wafer_index: int,
-              transient: bool = False) -> float:
+              transient: bool = False, recipe=None, step=None, c42=None) -> float:
         """이 (챔버, 센서, wafer 시점)에 더할 주입량 (전 시나리오 스택 합). 없으면 0.
 
         transient=True — 이 행이 과도 구간(stabilization_flag=1)임을 뜻한다.
         pm_reset의 ignition_shifts_eng는 과도 행에만 얹힌다 (wf_min 재현, 정착 평균 침묵 — F14).
+        recipe/step/c42 — σ 단위 원칙(모듈 도스트링): std_lookup 이 있으면 그 행의 구간 std 로
+        해석하고, 구간 std 미정의(상수 구간 등)면 **주입 생략** (perturb 노이즈와 동일 폴백 —
+        전역 std 로 떨어지지 않는다). 컨텍스트 미전달(레거시 호출)은 전역 std 유지.
         """
         total = 0.0
         for sc, k in self._active(chamber_id, chamber_wafer_index):
@@ -181,7 +191,11 @@ class ScenarioInjector:
                 if transient:
                     total += float(sc["ignition_shifts_eng"].get(sensor, 0.0))
             else:
-                total += self.pattern_delta(sc, self.sensor_std.get(sensor, 0.0), k)
+                if self._std_lookup is not None and (recipe is not None or step is not None):
+                    std = self._std_lookup(sensor, recipe=recipe, step=step, c42=c42) or 0.0
+                else:
+                    std = self.sensor_std.get(sensor, 0.0)
+                total += self.pattern_delta(sc, std, k)
         return total
 
     # ---- pm_reset 전용 훅 (P5-3) --------------------------------------------
