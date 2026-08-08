@@ -236,6 +236,20 @@ class Lean85Predictor:
         return normalize_shap_top3(ranked)          # 정렬 규칙 단일 소스 (계약 §2)
 
 
+AE_OFFSET_CORRECT = os.environ.get("AE_OFFSET_CORRECT", "0") == "1"  # 8/4 밤 리허설: 챔버 기준선 보정(챔버별 캘리 최소형 — 시뮬 기지 오프셋 차감)
+_AE_OFFSETS_CACHE = None
+
+
+def _ae_chamber_offsets() -> dict:
+    """config/chamber_offsets.json -> {chamber: {sensor: offset}} (1회 로드 캐시)."""
+    global _AE_OFFSETS_CACHE
+    if _AE_OFFSETS_CACHE is None:
+        import json as _json
+        p = Path(__file__).resolve().parents[2] / "config" / "chamber_offsets.json"
+        _AE_OFFSETS_CACHE = _json.loads(p.read_text(encoding="utf-8"))["offsets"]
+    return _AE_OFFSETS_CACHE
+
+
 class AEPredictor:
     """ae_v3 AE 래퍼 — 번들 로드 + wafer 스코어링(anomaly·drift). 로드 실패 시 None.
 
@@ -498,8 +512,14 @@ def flush_wafer(wafer_id: str, predictor, ae_predictor, producer,
     ae_rec, ae_mode = None, "dummy"
     if ae_predictor is not None:
         try:
-            ae_rec = ae_predictor.score_wafer(rows_to_trace_ae(wafer_id, meta, rows))
-            ae_mode = "live" if ae_rec else "dummy(빈trace)"
+            trace_ae = rows_to_trace_ae(wafer_id, meta, rows)
+            if AE_OFFSET_CORRECT and not trace_ae.empty:
+                _offs = _ae_chamber_offsets().get(meta.get("chamber_id", ""), {})
+                for _sc, _off in _offs.items():
+                    if _sc in trace_ae.columns:
+                        trace_ae[_sc] = trace_ae[_sc] - _off
+            ae_rec = ae_predictor.score_wafer(trace_ae)
+            ae_mode = (("live-decal" if AE_OFFSET_CORRECT else "live") if ae_rec else "dummy(빈trace)")
         except Exception as e:
             log.warning("AE 스코어링 실패 → drift/anomaly 더미 폴백 (wafer=%s): %s", wafer_id, e)
             ae_rec = None

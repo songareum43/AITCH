@@ -24,7 +24,7 @@ for p in (str(ROOT), str(ROOT / "src")):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from agent_service.app.report_writer import brief_to_row  # noqa: E402
+from agent_service.app.report_writer import _QUANT_FIELDS, brief_to_row  # noqa: E402
 from agent_service.app.schemas.report import (  # noqa: E402
     LimitOption,
     OptionSummary,
@@ -68,6 +68,7 @@ def _recipe_report() -> RecipeOption:
         parameter_id="C4",
         parameter_name="Gas_Set_A",
         value_current=40.0,
+        applied_value=39.6,     # 이미 -1.0% 조정된 이력이 있는 상태 (명목 40.0 ≠ 실제 39.6)
         value_proposed=39.2,
         delta_pct=-2.0,
         hypothesis="process_condition_shift",
@@ -142,6 +143,54 @@ def test_recipe_quant_survives_roundtrip() -> None:
     assert payload["delta_pct"] == -2.0
     assert payload["value_proposed"] == 39.2
     assert payload["correction_type"] == "recipe"
+
+
+# ---------------------------------------------------------------------------
+# 2-b. recipe — 승인 **화면**이 읽는 값 (2026-08-06, PR #122 리뷰)
+# ---------------------------------------------------------------------------
+def test_recipe_current_values_reach_the_approval_screen() -> None:
+    """엔지니어가 보는 "현재값"이 **명목값이 아니라 실제 걸린 값**으로 가는지.
+
+    2-a(payload)와 소비자가 다르다 — payload 는 `fdc.correction`(계약 §6, B·시뮬),
+    이쪽은 `approval_records.original_value`(= to_gate_report 결과, 승인 화면)다.
+    그래서 2-a 가 통과해도 화면은 여전히 명목값일 수 있고, 실제로 그랬다:
+    fixture 에 `value_current=40.0` 이 8/3부터 있었는데 **통과 여부를 아무도 안 봤다**.
+
+    가스 축은 조정 이력이 쌓이면 명목 40.0 ≠ 실제 39.6 이라, 화면이 명목값을 보이면
+    엔지니어는 "40.0 → 39.2 (-2%)" 로 읽지만 장비에는 "39.6 → 39.2 (-1%)" 가 걸린다.
+    """
+    brief = _brief("recipe_option")
+    row = brief_to_row(brief, [_limit_report(), _recipe_report()])
+    parts = _bundle_from_row(row)
+
+    report = to_gate_report(brief.model_dump(mode="json"), parts["lim"], parts["rcp"])
+    rt = report["recipe_tuning"]
+
+    assert rt["applied_value"] == 39.6      # 지금 걸린 값 — 화면의 "현재값"
+    assert rt["value_current"] == 40.0      # 명목값 — 누적 계산의 기준
+    assert rt["value_proposed"] == 39.2
+
+    # 계약 §6 페이로드에는 **일부러 안 싣는다** (B 보유값 · 필드 추가는 소비자 리뷰 — 헌법 2-2).
+    payload = build_correction_payload(INC, "recipe_option", report)
+    assert "applied_value" not in payload
+
+
+def test_applied_value_null_is_preserved_not_dropped() -> None:
+    """온도 축(temp_target)·첫 스텝은 applied_value 가 **정상적으로 null** 이다 (D11·라이브러리 §1).
+
+    키가 사라지면 화면이 "값 없음"과 "필드 자체가 없음"을 구분 못 한다 — limit 쪽에서
+    `or` 폴백이 0.0 을 삼켰던 것과 같은 계열(2026-07-22)이라 방향만 반대로 고정한다.
+    """
+    rcp = _recipe_report()
+    rcp.applied_value = None
+    brief = _brief("recipe_option")
+    parts = _bundle_from_row(brief_to_row(brief, [_limit_report(), rcp]))
+
+    report = to_gate_report(brief.model_dump(mode="json"), parts["lim"], parts["rcp"])
+    rt = report["recipe_tuning"]
+
+    assert "applied_value" in rt and rt["applied_value"] is None
+    assert rt["value_current"] == 40.0       # 명목값은 그대로 — 화면은 이것만 보이면 된다
 
 
 # ---------------------------------------------------------------------------
@@ -229,3 +278,18 @@ def test_value_proposed_survives_for_both_options(option: str) -> None:
     report = to_gate_report(_brief(option).model_dump(mode="json"), parts["lim"], parts["rcp"])
     payload = build_correction_payload(INC, option, report)
     assert payload["value_proposed"] is not None
+
+
+# ── PM #96 리뷰 공약: 게이트가 읽는 키 ⊆ 적재하는 키 (드리프트 가드) ──────────
+_GATE_READS = {
+    "limit_option": {"sensor_id", "limit_version", "center_after", "correction_id"},
+    "recipe_option": {"parameter_id", "delta_pct", "value_proposed"},
+}
+
+
+@pytest.mark.parametrize("opt", ["limit_option", "recipe_option"])
+def test_quant_fields_cover_what_gate_reads(opt: str) -> None:
+    """게이트(`supervisor_adapter._pick` 계열)가 읽는 키가 `_QUANT_FIELDS` 에서 빠지면
+    에러 없이 null 로 샌다(8/2 사고 구조) — 집합 포함으로 못박는다. 이 테스트가 빨개지면:
+    게이트가 새 키를 읽기 시작했는데 writer 적재 목록(`_QUANT_FIELDS`)에 없다는 뜻이다."""
+    assert _GATE_READS[opt] <= set(_QUANT_FIELDS[opt])

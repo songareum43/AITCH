@@ -28,7 +28,9 @@ from ..llm.client import LlmBackend, generate_structured
 from ..schemas.alert import AlertModel
 from ..schemas.report import MNT_PREFIX, ManualOption, make_fallback_report, make_report_id
 
-from .base import EVIDENCE_CARD_RULES, primary_violation
+from ..observe import strip_ablated_alert
+from .base import (CONFIDENCE_RUBRIC, EVIDENCE_CARD_RULES, primary_violation,
+                   system_prompt)
 
 logger = logging.getLogger(__name__)
 
@@ -45,13 +47,15 @@ FEWSHOT_EXAMPLES = """
 
 # 예시 A — 진짜 장비 이상(급변 + anomaly 동반) → 정비 제안, 높은 confidence
 입력 요지: violations=[{sensor:C31, rule_id:N1, severity:CRITICAL, window:transient}] · anomaly_score 동반 상승 · 단일 챔버 국한(reference_suspect=false) · manual_hits 1건(출력 불안정 증상) · cases 1건(focus ring 교체 성공)
-올바른 출력: {"action":"Focus Ring 점검·교체","symptom_match":"C31 N1 단발 급변 + anomaly 동반 — 매뉴얼 증상 일치 [KB]","rationale":"① N1 CRITICAL 급변 — 추세 아닌 이벤트 [SPC] ② anomaly 동반 — 센서 오류 아닌 상태 변화 [MODEL] ③ 매뉴얼 증상 일치 [KB] ④ 동일 증상 사례 교체로 종결 [CASE]","confidence":0.79,"escalate_reason":null}
+올바른 출력: {"action":"Focus Ring 점검·교체","symptom_match":"C31 N1 단발 급변 + anomaly 동반 — 매뉴얼 증상 일치 [KB]","rationale":"① N1 CRITICAL 급변 — 추세 아닌 이벤트 [SPC] ② anomaly 동반 — 센서 오류 아닌 상태 변화 [MODEL] ③ 매뉴얼 증상 일치 [KB] ④ 동일 증상 사례 교체로 종결 [CASE]","escalate_reason":null}
 
 # 예시 B — 추세만·급변/anomaly 없음 → 물러섬(정비 근거 부족), 낮은 confidence
 입력 요지: violations=[{sensor:C9, rule_id:N3, severity:WARNING, window:settled}] · anomaly 미동반 · 급변 없음 · manual_hits 에 온도 경고 '항목은 존재' · cases 유사도 낮음
-올바른 출력: {"action":null,"symptom_match":"C9 N3 추세(6점 연속 상승)만 — 급변(N1/CRITICAL)·anomaly 부재로 장비 이상 전형 신호 없음 [SPC]","rationale":"① N3 추세만·급변 없음 — 갑작스런 고장 아님 [SPC] ② anomaly 미동반 — 상태 급변 아님 [MODEL] ③ 매뉴얼에 온도 항목은 있으나 '항목 존재'는 정비 근거가 아니다 [KB] ④ 추세성은 기준선 노후·공정 이탈 가능성 — 정비 단정 불가","confidence":0.3,"escalate_reason":"추세성 이상 — 정비 근거 부족. 노후(실력치 재설정) 또는 공정 이탈 가능성, 근거 패키지로 에스컬레이션"}
+올바른 출력: {"action":null,"symptom_match":"C9 N3 추세(6점 연속 상승)만 — 급변(N1/CRITICAL)·anomaly 부재로 장비 이상 전형 신호 없음 [SPC]","rationale":"① N3 추세만·급변 없음 — 갑작스런 고장 아님 [SPC] ② anomaly 미동반 — 상태 급변 아님 [MODEL] ③ 매뉴얼에 온도 항목은 있으나 '항목 존재'는 정비 근거가 아니다 [KB] ④ 추세성은 기준선 노후·공정 이탈 가능성 — 정비 단정 불가","escalate_reason":"추세성 이상 — 정비 근거 부족. 노후(실력치 재설정) 또는 공정 이탈 가능성, 근거 패키지로 에스컬레이션"}
 
 ⚠️ 핵심: manual_hits 에 관련 항목이 **있다는 사실만으로는** 정비 근거가 아니다(매뉴얼은 대부분 센서에 항목이 있다). 급변·anomaly 같은 **변별 신호**가 있을 때만 confidence 를 높인다.
+⚠️ 위 예시에 **confidence 가 없는 것은 의도**다. 확신도는 **이 사안의 근거 강도에서 직접 산출**하라 — 예시 값도, 관례적인 값도, 다른 옵션과 맞춘 값도 쓰지 않는다.
+⚠️ 예시의 `<...>` 는 자리 표시다. 인용 ID 는 **실제로 받은 재료의 ID** 만 쓴다 — 예시의 ID 를 그대로 옮기면 없는 근거를 지어낸 것이 된다.
 """
 
 # --- 역할 프롬프트 (라이브러리 §3 — 문서가 단일 소스, 개정 시 문서 먼저) ------------
@@ -77,6 +81,7 @@ SYSTEM_PROMPT = (
 4. downtime은 매뉴얼·사례의 값만 인용. 없으면 null + "매뉴얼에 다운타임 정보 없음".
 """
     + FEWSHOT_EXAMPLES
+    + CONFIDENCE_RUBRIC
     + EVIDENCE_CARD_RULES
     + "\n[JSON 스키마로만 응답]"
 )
@@ -87,15 +92,15 @@ SCHEMA_EXAMPLE = """{
   "option_type": "manual_option",
   "action": "Focus Ring 마모 점검 및 교체",
   "target_component": "focus_ring",
-  "symptom_match": "C31(RF_Forward) 단발 +6σ 급변 + anomaly 동반 — 매뉴얼 §4.2 '출력 불안정' 증상과 일치 [KB:EM-042 p.13]",
+  "symptom_match": "C31(RF_Forward) 단발 +6σ 급변 + anomaly 동반 — 매뉴얼 §4.2 '출력 불안정' 증상과 일치 [KB:<검색된 문서 ID>]",
   "estimated_downtime_h": 8.0,
-  "similar_cases": [{"case_id": "CASE-0211", "similarity": 0.83, "action_taken": "focus ring 교체", "is_success": true}],
+  "similar_cases": [{"case_id": "<검색된 사례 ID>", "similarity": 0.83, "action_taken": "focus ring 교체", "is_success": true}],
   "disposition_note": "해당 wafer는 predicted_c65가 B9 임계 초과 + anomaly 동반 — HOLD 유지, 스크랩 여부는 승인 판단 [MODEL]",
   "rationale": "① N1 CRITICAL 단발 급변 — 추세가 아니라 이벤트 [SPC] ② anomaly_score 동반 — 센서 오류 아닌 상태 변화 [MODEL] ③ 매뉴얼 증상 일치 [KB] ④ 동일 증상 사례 1건 교체로 종결 [CASE]",
   "feasibility": "LOW — 정지 8h 필요",
   "escalate_reason": null,
   "evidence_cards": [],
-  "confidence": 0.79,
+  "confidence": "<근거 층수에서 산출 — 위 규칙>",
   "uncertainty": "manual_hits 1건뿐 — 증상 매칭이 단일 문서 의존"
 }"""
 
@@ -135,7 +140,7 @@ def build_payload(
     """LLM 입력(user 메시지) 직렬화 — 라이브러리 §3 [입력] 항목 순서 그대로."""
     return json.dumps(
         {
-            "alert": alert.model_dump(mode="json"),
+            "alert": strip_ablated_alert(alert.model_dump(mode="json")),
             "manual_hits": manual_hits or [],
             "cases": cases or [],
         },
@@ -248,7 +253,7 @@ async def run(
 
     report = await generate_structured(
         backend,
-        SYSTEM_PROMPT,
+        system_prompt(SYSTEM_PROMPT, FEWSHOT_EXAMPLES),
         payload,
         ManualOption,
         fallback=lambda: make_fallback_report(ManualOption, alert),

@@ -199,13 +199,33 @@ def _pending_timeout_sec():
         return None
 
 
+def _cum_warn_cfg() -> tuple:
+    """params.limit_engine — (누적 표류 경고 임계 σ, k_sigma). 실패 시 (None, None) = 배지 생략.
+
+    A-warn(2026-07-31 B): 승인마다 리셋되는 A3 누적 가드가 못 보는 **v1 대비 총 표류**를
+    S4 배지로 띄우기 위한 임계. 표시용이므로 로드 실패가 승인 목록을 죽이면 안 된다.
+    """
+    try:
+        le = PARAMS.get("limit_engine") or {}
+        return le.get("reset_cum_from_initial_warn_sigma"), le.get("control_limit_k_sigma")
+    except Exception:                                # noqa: BLE001 — 표시용 fail-open
+        return None, None
+
+
 @app.get("/approvals/pending")
 def approvals_pending() -> dict:
-    """승인 대기 목록 (S3 큐) — approval_records PENDING (+ age_sec/is_aged 에이징 표시, P6-1)."""
+    """승인 대기 목록 (S3 큐) — approval_records PENDING (+ 에이징·누적 표류 표시).
+
+    동봉 표시 필드: `age_sec`/`is_aged`(P6-1) · `cum_from_initial_sigma`/`is_cum_warned`
+    (A-warn, 2026-08-07 — v1 대비 누적 표류 배지). 둘 다 **비차단 표시**다 (헌법 1-1).
+    """
     if _gate["conn"] is None:
         raise HTTPException(status_code=503, detail="approval gate not wired (DATABASE_URL/langgraph 필요)")
     from .approvals import fetch_pending
-    return {"pending": fetch_pending(_gate["conn"], pending_timeout_sec=_pending_timeout_sec())}
+    warn_sigma, k_sigma = _cum_warn_cfg()
+    return {"pending": fetch_pending(_gate["conn"],
+                                     pending_timeout_sec=_pending_timeout_sec(),
+                                     cum_warn_sigma=warn_sigma, k_sigma=k_sigma)}
 
 
 @app.post("/approvals/{incident_id}")
@@ -538,7 +558,85 @@ def requalify(incident_id: str, body: dict = Body(...)) -> dict:
         raise HTTPException(status_code=400, detail=str(e))
     _regime["emit"]("ChamberRequalified", payload)
     log.info(f"📢 ChamberRequalified — {payload['chamber_id']} ({incident_id}, firm {len(payload['corrections_applied'])}건)")
+
+    # RTD inhibit 해제 (헌법 1-1 예외 4 ⓒ) — 해제 경로는 requal 승인 하류인 '여기' 하나뿐.
+    try:
+        import os as _os
+        import psycopg2 as _pg
+        from src.orchestrator import chamber_inhibit as _ci
+        _conn = _pg.connect(_os.environ["DATABASE_URL"])
+        try:
+            n = _ci.release(_conn, payload["chamber_id"], incident_id,
+                            qual_id=payload.get("qual_id", ""),
+                            released_by=payload.get("approved_by", ""))
+            _conn.commit()
+        finally:
+            _conn.close()
+        if n:
+            log.info(f"□ RTD inhibit 해제 {n}건 — {payload['chamber_id']} (requal 하류)")
+    except Exception as e:                # 해제 실패가 requal 발행 응답을 막지 않게 (수동 복구 대상)
+        log.error(f"RTD inhibit 해제 실패 — {payload['chamber_id']}: {e}")
+
     return {"emitted": "ChamberRequalified", **payload}
+
+
+# ---------------------------------------------------------------------------
+# RTD 챔버 상태 — S1 배지 + uptime % (헌법 1-1 예외 4 · 멘토 제안 uptime 위젯)
+# 단일 소스 = chamber_inhibits (inhibit 구간 = downtime)
+# ---------------------------------------------------------------------------
+@app.get("/chambers/status")
+def chambers_status(window_hours: float = 24.0) -> dict:
+    """챔버별 {inhibited, inhibited_at, incident_id, uptime_pct} — S1 카드용.
+
+    uptime% = 1 − (창과 겹치는 inhibit 시간 합 / 창 길이). 창 기본 24h
+    (params rtd.uptime_window_hours — 프론트가 쿼리로 전달). 읽기 전용.
+    """
+    import os as _os
+    import psycopg2 as _pg
+    win_sec = max(1.0, float(window_hours) * 3600.0)
+    conn = _pg.connect(_os.environ["DATABASE_URL"])
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""SELECT DISTINCT chamber_id FROM wafer_predictions
+                           UNION SELECT DISTINCT chamber_id FROM chamber_inhibits""")
+            chambers = sorted(r[0] for r in cur.fetchall() if r[0])
+            cur.execute(
+                """SELECT chamber_id, incident_id, inhibited_at, released_at,
+                          COALESCE(scope, 'chamber'), equipment_id
+                     FROM chamber_inhibits
+                    WHERE COALESCE(released_at, NOW()) > NOW() - make_interval(secs => %s)
+                    ORDER BY inhibited_at""", (win_sec,))
+            rows = cur.fetchall()
+            cur.execute("SELECT NOW()")
+            now = cur.fetchone()[0]
+    finally:
+        conn.close()
+
+    from datetime import timedelta
+    w0 = now - timedelta(seconds=win_sec)
+    items = []
+    for ch in chambers:
+        down = 0.0
+        open_inh = None
+        for (cid, iid, t0, t1, sc, eq) in rows:
+            if cid != ch:
+                continue
+            if t1 is None:
+                open_inh = {"incident_id": iid, "inhibited_at": t0.isoformat(),
+                            "scope": sc, "equipment_id": eq}
+            down += max(0.0, (min(t1 or now, now) - max(t0, w0)).total_seconds())
+        items.append({
+            "chamber_id": ch,
+            "inhibited": open_inh is not None,
+            **({"incident_id": open_inh["incident_id"],
+                "inhibited_at": open_inh["inhibited_at"],
+                "scope": open_inh["scope"],                 # chamber | equipment
+                **({"equipment_id": open_inh["equipment_id"]} if open_inh["equipment_id"] else {}),
+                } if open_inh else {}),
+            "uptime_pct": round(100.0 * (1.0 - min(down, win_sec) / win_sec), 1),
+        })
+    equip_stop = any(i.get("scope") == "equipment" for i in items)
+    return {"window_hours": window_hours, "equipment_inhibited": equip_stop, "items": items}
 
 
 # ---------------------------------------------------------------------------

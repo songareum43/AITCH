@@ -114,6 +114,117 @@ def test_retry_failed_correction_validates_input():
         pass
 
 
+# ── A-warn 누적 표류 배지 (2026-08-07) ──────────────────────────────────────
+#   B(correction_history.cum_from_initial)가 계산을 제공하고 표시층이 소비하는 계약의
+#   **호출자 쪽** 테스트. B 계산 자체는 B 테스트가 담당하므로 여기선 stub 으로 고정하고,
+#   ⓐ 최댓값 선택 ⓑ 임계 비교 ⓒ 계약 필드 상시 존재 ⓓ **실패 시 fail-open** 을 본다.
+#   ⓓ가 핵심이다 — 이 배선은 실패해도 예외가 안 나고 "배지가 안 뜸"으로만 드러난다.
+class _FakeSAConn:
+    def __init__(self, proposals, boom=False):
+        self._p, self._boom = proposals, boom
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, stmt, params=None):
+        if self._boom:
+            raise RuntimeError("DB down")
+        return _FakeResult(self._p)
+
+
+class _FakeResult:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def mappings(self):
+        return self._rows
+
+
+class _FakeEngine:
+    def __init__(self, proposals, boom=False):
+        self._p, self._boom = proposals, boom
+
+    def connect(self):
+        return _FakeSAConn(self._p, self._boom)
+
+
+def _prop(inc, sensor, center):
+    return {"incident_id": inc, "chamber_id": "SIM_CH_3", "recipe_id": "C6_0", "step": 4,
+            "sensor_window": "settled", "sensor_id": sensor, "center": center}
+
+
+def _with_stub_cum(fn, sigma_map):
+    """`cum_from_initial` 을 sensor_id → σ 맵으로 대체하고 fn 실행 (원복 보장)."""
+    import src.agent_b_spc.correction_history as chmod
+    orig = chmod.cum_from_initial
+    chmod.cum_from_initial = lambda conn, gk, center, k: sigma_map.get(gk[4])
+    try:
+        return fn()
+    finally:
+        chmod.cum_from_initial = orig
+
+
+def test_attach_cum_drift_takes_worst_sensor_and_warns():
+    """한 Incident 에 제안이 여러 건이면 **최댓값**을 싣고, 임계 이상이면 경고."""
+    from src.gateway.approvals import attach_cum_drift
+    rows = [{"incident_id": "INC-1"}]
+    eng = _FakeEngine([_prop("INC-1", "C11", 10.0), _prop("INC-1", "C17", 20.0)])
+    out = _with_stub_cum(
+        lambda: attach_cum_drift(rows, warn_sigma=2.0, k_sigma=3.0, engine=eng),
+        {"C11": 3.7, "C17": 1.2})
+    assert out[0]["cum_from_initial_sigma"] == 3.7      # max(3.7, 1.2)
+    assert out[0]["cum_worst_sensor"] == "C11"          # 그 값을 만든 센서
+    assert out[0]["is_cum_warned"] is True and out[0]["cum_warn_sigma"] == 2.0
+
+
+def test_attach_cum_drift_below_threshold_not_warned():
+    """임계 미만이면 값은 싣되 경고 배지는 끈다 (비차단·과경보 방지)."""
+    from src.gateway.approvals import attach_cum_drift
+    rows = [{"incident_id": "INC-2"}]
+    out = _with_stub_cum(
+        lambda: attach_cum_drift(rows, warn_sigma=2.0, k_sigma=3.0,
+                                 engine=_FakeEngine([_prop("INC-2", "C11", 1.0)])),
+        {"C11": 0.9})
+    assert out[0]["cum_from_initial_sigma"] == 0.9 and out[0]["is_cum_warned"] is False
+
+
+def test_attach_cum_drift_none_sigma_means_no_badge():
+    """기저 부재·σ 퇴화(B 가 None 반환)면 배지 없음 — 근거 없는 경고를 만들지 않는다."""
+    from src.gateway.approvals import attach_cum_drift
+    rows = [{"incident_id": "INC-3"}]
+    out = _with_stub_cum(
+        lambda: attach_cum_drift(rows, warn_sigma=2.0, k_sigma=3.0,
+                                 engine=_FakeEngine([_prop("INC-3", "C11", 1.0)])),
+        {})                                             # stub 이 None 반환
+    assert out[0]["cum_from_initial_sigma"] is None and out[0]["is_cum_warned"] is False
+
+
+def test_attach_cum_drift_is_fail_open_on_db_error():
+    """★ DB 실패해도 승인 목록은 살아야 한다 — 예외 전파 금지 + 계약 필드 유지."""
+    from src.gateway.approvals import attach_cum_drift
+    rows = [{"incident_id": "INC-4"}]
+    out = attach_cum_drift(rows, warn_sigma=2.0, k_sigma=3.0,
+                           engine=_FakeEngine([], boom=True))
+    assert out[0]["incident_id"] == "INC-4"
+    for k in ("cum_from_initial_sigma", "cum_worst_sensor", "cum_warn_sigma", "is_cum_warned"):
+        assert k in out[0]                              # 프론트 분기 단순화 — 항상 존재
+
+
+def test_attach_cum_drift_contract_fields_without_engine():
+    """엔진 미생성(DATABASE_URL 부재)에서도 계약 필드는 채워진다 — 환경 무관 고정."""
+    from src.gateway import approvals as ap
+    saved = ap._cum_engine[0]
+    ap._cum_engine[0] = False                           # 생성 실패 상태로 고정
+    try:
+        out = ap.attach_cum_drift([{"incident_id": "INC-5"}], warn_sigma=2.0)
+    finally:
+        ap._cum_engine[0] = saved
+    assert out[0]["is_cum_warned"] is False and out[0]["cum_warn_sigma"] == 2.0
+
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]

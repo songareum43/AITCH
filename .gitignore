@@ -36,6 +36,12 @@ venv.bak/
 # Environment variables
 .env
 *.env
+# ⚠️ 위 두 줄은 `.env.bak`·`.env.local` 같은 **접미 변형을 못 잡는다** (2026-08-06 실측:
+#   `.env.bak` 이 8/5 커밋에 딸려 들어가 원격까지 올라갔다). 비밀은 없었지만(키는 플레이스홀더,
+#   DB 비번은 db.py 기본값으로 이미 공개, IP 는 재기동마다 바뀜), 그 파일을 복사해 `.env` 로 쓰면
+#   **죽은 EC2 주소로 라운드를 돌리게 된다** — sync_llm_endpoint 가드가 막으려던 바로 그 사고다.
+.env.*
+!.env.example
 
 # IDE / Editor
 .vscode/
@@ -158,3 +164,11 @@ src/agent_a_mlops/lean85/v13_fdc_pool_wf_oof.csv.gz
 scripts/_arm_brief.json
 /control/
 /sim_events_chain.jsonl
+PM_할일_*.md
+
+# 리포 **안쪽**에 만든 git worktree (2026-08-08)
+#   `git worktree add _w<PR번호>` 로 PR 별 작업 사본을 두는 관례인데, 등록된 워크트리라도
+#   리포 디렉토리 안에 있으면 `git status` 에 그냥 **untracked 디렉토리로 뜬다**.
+#   `git add -A` 한 번이면 리포 사본이 통째로 스테이징된다 (실측 8/8 — 안쪽 7개:
+#   _w80·_w99·_w100·_w121·_wdev·_wdoc·_wllm). 무시해도 `git worktree list` 로는 그대로 보인다.
+_w*/

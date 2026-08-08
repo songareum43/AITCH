@@ -397,11 +397,19 @@ def test_probe_fails_when_no_target_channels():
 # ══════════════════════════════════════════════════════════════════════════
 
 def test_load_gate_params_reads_repo_params():
-    """리포 params.yaml 의 `ct.ct2_gate_*` 가 DEFAULTS 를 덮어쓴다."""
+    """리포 params.yaml 의 `ct.ct2_gate_*` 가 DEFAULTS 를 덮어쓴다.
+
+    값은 **2026-08-06 기준 개정 v1** (`docs/CT2_게이트_기준_개정_v1_2026-08-06.md`):
+      · l5_max 0.02 → **0.04** — 홀드아웃은 배회 포함 실운영 표본이고, 6라운드 실측 초과율이
+        3.2~3.8% 에 안착하며 홀드아웃 구성 우연만으로 3.17↔6.67% 출렁였다(n=600 꼬리 분산).
+      · probe_min_detect 0.90 → **0.875** — 4σ 검출률이 88.5~91.6% 진동으로 90% 경계 걸침.
+    ⚠️ 값 자체를 못박는 테스트다 — params 를 다시 컷오버하면 **여기도 같은 PR 에서** 갱신할 것
+    (7장 규칙: config→테스트 방향 표류는 런타임이 안 깨지고 CI 만 red 로 남는다).
+    """
     p = V.load_gate_params()
     assert set(V.DEFAULTS) <= set(p), "DEFAULTS 키가 유실되면 게이트 항목이 조용히 빠진다"
-    assert p["l5_max"] == pytest.approx(0.02)
-    assert p["probe_min_detect"] == pytest.approx(0.90)
+    assert p["l5_max"] == pytest.approx(0.04)
+    assert p["probe_min_detect"] == pytest.approx(0.875)
 
 
 def test_load_gate_params_override(tmp_path):

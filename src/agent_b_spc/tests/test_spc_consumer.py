@@ -2105,6 +2105,87 @@ def test_c_gate_block_cleared_on_progress():
     assert "SIM_CH_1" not in c._gate_blocked_since and "SIM_CH_1" not in c._gate_warned
 
 
+# ── D2 (2026-08-08): 봉쇄 경과를 **DB 기준**으로 잰다 ────────────────────────────
+#   구현은 프로세스 메모리(`_gate_blocked_since`)로 쟀는데, 재시작마다 0 으로 리셋돼
+#   3일 경고가 영영 안 떴다(실측: 4챔버 영구 봉쇄인데 경고 0건). 아래 3건이 그 회귀 가드다.
+
+class _AgeEngine:
+    """`_gate_block_elapsed_sec` 용 최소 엔진 stub — 쿼리 순서대로 값을 돌려준다."""
+
+    def __init__(self, ages, boom=False):
+        self._ages, self._boom = list(ages), boom      # [G3초, G2초] · None 허용
+        self.connects = 0
+
+    def connect(self):
+        self.connects += 1
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, stmt, params=None):
+        if self._boom:
+            raise RuntimeError("DB down")
+        return _AgeResult(self._ages.pop(0) if self._ages else None)
+
+
+class _AgeResult:
+    def __init__(self, v):
+        self._v = v
+
+    def scalar(self):
+        return self._v
+
+
+def test_c_gate_stale_uses_db_age_not_process_memory(caplog):
+    """★ 재시작 직후(메모리 0)여도 **DB 기준 경과**로 경고가 뜬다.
+
+    구 동작이면 `self.clock()` 기준이라 방금 시작한 프로세스는 elapsed=0 → 영영 무경고.
+    """
+    c, _ = _make([], clock=_Clk(0.0))
+    c.engine = _AgeEngine([_STALE + 86400.0, None])    # G3 4일째 · G2 해당 없음
+    with caplog.at_level("WARNING"):
+        c._note_gate_block("SIM_CH_1", True)           # 시계 진행 없이 첫 호출
+    msgs = [r.getMessage() for r in caplog.records]
+    assert any("gate_stale" in m and "장기 봉쇄" in m for m in msgs)
+    assert "SIM_CH_1" in c._gate_warned
+    assert "SIM_CH_1" not in c._gate_blocked_since     # DB 경로면 메모리 추적은 안 쓴다
+
+
+def test_c_gate_stale_takes_older_of_g2_g3():
+    """G2·G3 둘 다 막고 있으면 **더 오래된 쪽**이 방치 기간이다."""
+    c, _ = _make([], clock=_Clk(0.0))
+    c.engine = _AgeEngine([100.0, 900.0])              # G3 100s · G2 900s
+    assert c._gate_block_elapsed_sec("SIM_CH_1") == 900.0
+
+
+def test_c_gate_stale_db_failure_falls_back_to_memory(caplog):
+    """조회 실패해도 리캘리는 계속된다 — 예외 전파 금지 + 메모리 폴백."""
+    c, _ = _make([], clock=_Clk(0.0))
+    c.engine = _AgeEngine([], boom=True)
+    with caplog.at_level("WARNING"):
+        c._note_gate_block("SIM_CH_1", True)
+    assert "SIM_CH_1" in c._gate_blocked_since         # 폴백 경로로 추적
+    assert "SIM_CH_1" not in c._gate_warned            # elapsed=0 이라 아직 경고 없음
+
+
+def test_c_gate_stale_recheck_interval_throttles_db(caplog):
+    """매 wafer DB 조회 방지 — 재조회 간격 미달이면 쿼리하지 않는다."""
+    from src.agent_b_spc.spc_consumer import _GATE_STALE_RECHECK_SEC as _RECHECK
+    clk = _Clk(0.0)
+    c, _ = _make([], clock=clk)
+    eng = _AgeEngine([1.0, None])
+    c.engine = eng
+    c._note_gate_block("SIM_CH_1", True)
+    assert eng.connects == 1
+    clk.t = _RECHECK - 1
+    c._note_gate_block("SIM_CH_1", True)               # 간격 미달 — 조회 없음
+    assert eng.connects == 1
+
+
 def test_c_recalc_g3_block_tracked(monkeypatch):
     """G3 봉쇄가 _note_gate_block로 추적된다(통합)."""
     c, calls = _setup_recalc(monkeypatch, "auto_applied", blocked=True)

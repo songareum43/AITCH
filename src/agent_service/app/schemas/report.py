@@ -123,7 +123,14 @@ class RecipeOption(OptionReportBase):
     step: Optional[int] = None
     parameter_id: Optional[str] = Field(default=None, description="조정 손잡이 C코드 (knob_map 내)")
     parameter_name: Optional[str] = None
-    value_current: Optional[float] = None
+    value_current: Optional[float] = Field(
+        default=None, description="명목값 — 레시피에 적힌 값(누적 계산의 기준)"
+    )
+    applied_value: Optional[float] = Field(
+        default=None,
+        description="지금 장비에 실제로 걸린 값 (B TuningProposal.applied_value 승계). "
+                    "첫 스텝·escalate·온도(temp_target)에서는 None — 승인 화면 '현재값'의 정본",
+    )
     value_proposed: Optional[float] = None
     delta_pct: Optional[float] = Field(default=None, description="|delta|>3%(D6) 이면 튜닝 금지·escalate")
     shap_basis: list[dict[str, Any]] = Field(default_factory=list)

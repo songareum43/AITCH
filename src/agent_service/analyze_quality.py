@@ -214,8 +214,174 @@ def error_direction(scored: list[dict]) -> None:
           f"← 이관했어야 하는데 스스로 조치 판정")
 
 
+# --- ④ 판단인가 복제인가 (2026-08-06 신설 — W55) ----------------------------------
+# 🔴 **왜 필요한가.** round18 에서 LLM 이 프롬프트 예시를 통째로 베끼고 있었다 —
+#    42건 중 20건(48%)이 같은 근거 문장, 오답 7건은 7/7 전부. 그런데 그걸 **일회용 스크립트로
+#    손으로** 잡았다. 도구가 아니라 습관에 의존하면 다음엔 못 잡는다.
+#
+#    그리고 "옛 예시 문장이 안 나온다"는 증명이 못 된다 — 프롬프트에서 뺐으니 당연하다.
+#    봐야 할 것은 **베끼는 대상이 무엇이든 근거가 서로 얼마나 같은가** 다.
+#    서로 다른 사안 42건인데 근거가 몇 종류인가 — 그게 판단과 템플릿을 가른다.
+_PLACEHOLDER = re.compile(r"<[^>]{2,}>")
+
+
+def _norm(line: str) -> str:
+    """수치·ID 를 지운 뼈대만 남긴다 — 값만 바꿔 끼운 같은 문장을 같은 것으로 센다."""
+    s = re.sub(r"\[[^\]]*\]", "[]", line)          # 출처 태그·인용 ID
+    s = re.sub(r"[0-9]+(?:\.[0-9]+)?", "#", s)     # 모든 수치
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def judgment_or_copy(records: list[dict]) -> None:
+    """근거 문장의 **다양성**과 플레이스홀더 누출을 잰다."""
+    live = [r for r in records if not r.get("is_gated")]
+    lines = [e for r in live for e in (r.get("sup_brief") or {}).get("evidence", []) if e]
+    print("\n" + "=" * 72)
+    print(f"④ 판단인가 복제인가 — 근거 문장의 다양성 (가동 {len(live)}건)")
+    print("=" * 72)
+    if not lines:
+        print("  근거 0줄 — 계산 대상 없음")
+        return
+
+    shapes = Counter(_norm(x) for x in lines)
+    uniq, top_n, top_txt = len(shapes), *shapes.most_common(1)[0][::-1]
+    dup = sum(n for _, n in shapes.items() if n > 1)
+    print(f"  근거 총 {len(lines)}줄 · 서로 다른 뼈대 {uniq}종  (다양성 {uniq / len(lines) * 100:.0f}%)")
+    print(f"  2건 이상 반복된 줄 : {dup}/{len(lines)}  ({dup / len(lines) * 100:.0f}%)")
+    print(f"  최다 반복          : {top_n}회  \"{top_txt[:64]}\"")
+    print("     ※ 다양성이 낮을수록 사안이 아니라 **틀**을 쓰고 있다는 뜻이다.")
+    print("       (실측 기준선: round18=예시 복사 상태 · round19=예시 제거 직후)")
+
+    # 플레이스홀더 누출 — 중립화한 예시의 <...> 자리가 출력에 그대로 나오면 그것도 복제다
+    leaked = [x for x in lines if _PLACEHOLDER.search(x)]
+    mark = "✅" if not leaked else "🔴"
+    print(f"\n  {mark} 예시 자리표시(<...>) 누출 : {len(leaked)}줄  ← 0 이어야 한다")
+    for x in leaked[:3]:
+        print(f"       {x[:70]}")
+
+
+# --- ③-D 옵션별 확신 분포 (2026-08-06 신설) ---------------------------------------
+def confidence_spread(records: list[dict]) -> None:
+    """옵션별 confidence 분포 — **예시가 값을 가르치면 여기 최빈값으로 드러난다.**
+
+    실측(round18): limit 0.85 가 29/42 · recipe 0.4 가 18/42 — 전부 few-shot 예시의 값이었고,
+    `limit 0.85 > maint 0.79 > recipe 0.78` 이라는 예시 서열이 그대로 판정 서열이 됐다.
+    """
+    live = [r for r in records if not r.get("is_gated")]
+    by: dict[str, list[float]] = {}
+    for r in live:
+        for opt, c in _conf_by_option(r).items():
+            if c is not None:
+                by.setdefault(opt, []).append(round(float(c), 2))
+    print("\n" + "=" * 72)
+    print("③-D 옵션별 확신 분포 — 예시 값 고착 탐지")
+    print("=" * 72)
+    for opt in sorted(by):
+        v = by[opt]
+        c = Counter(v)
+        top, n = c.most_common(1)[0]
+        flag = "🔴 고착" if n / len(v) >= 0.5 else ("🟡" if n / len(v) >= 0.3 else "✅")
+        print(f"  {opt:<16} n={len(v):<4} 평균 {sum(v)/len(v):.2f}  "
+              f"최빈 {top} ({n}/{len(v)} = {n/len(v)*100:.0f}%)  {flag}")
+    print("     ※ 한 값이 절반을 넘으면 근거에서 산출한 것이 아니라 **어딘가에서 복사**한 것이다.")
+
+
+#: D4 지연 예산 폴백 — `agent.slow_path_max_sec` 를 못 읽을 때만 쓴다.
+_D4_BUDGET_DEFAULT = 30
+
+
+def _d4_budget_sec() -> float:
+    """D4 slow-path 지연 예산(초). 정본은 `config/params.yaml` `agent.slow_path_max_sec`.
+
+    판정하는 쪽(`app/pipeline.py`)과 **같은 값을 봐야** 한다 — 여기만 상수로 두면
+    예산이 바뀌었을 때 분석 스크립트만 낡은 기준으로 "초과 N건"을 센다
+    (config→소비처 표류. 런타임은 안 깨지고 숫자만 조용히 틀린다 — 헌법 7장).
+    """
+    try:
+        from .app.config import load_settings
+        return float(load_settings().require("agent.slow_path_max_sec"))
+    except Exception:      # noqa: BLE001 — 분석 도구는 config 없이도 돌아야 한다
+        return float(_D4_BUDGET_DEFAULT)
+
+
+# --- 라운드 요약 (2026-08-06 신설 — W66) --------------------------------------------
+def round_metrics(records: list[dict]) -> dict[str, Any]:
+    """②③④·지연·토큰을 **한 줄로 압축**해 돌려준다 — `runs_history` 에 실릴 형.
+
+    🔴 **왜 필요한가.** 그동안 `runs_history` 에는 ①(정확도·판정별)만 남았다. 그래서
+    *"②③④·지연이 라운드마다 어떻게 변했나"* 를 볼 때마다 **일회용 스크립트로 다시 계산**했다
+    (2026-08-06 하루에만 여러 번). 도구가 아니라 습관에 의존하면 다음엔 안 한다.
+    그리고 손으로 만든 추이표는 **재현되지 않는다** — 지금 그 표를 다시 그리려면 또 짜야 한다.
+
+    ⚠️ 위의 출력 함수들과 **같은 정의를 두 번 쓴다.** 갈라지지 않게 테스트가 둘을 대조한다
+    (`test_round_metrics_matches_printed_report`).
+    """
+    live = [r for r in records if not r.get("is_gated")]
+    scored = _scored(records)
+    out: dict[str, Any] = {}
+
+    # ② 오답의 방향 — 불가역 오판이 제일 비싼 실수다
+    wrong = [r for r in scored if r["sup_verdict_predict"] != r["sup_verdict_answer"]]
+    out["err_n"] = len(wrong)
+    out["err_irreversible"] = sum(
+        1 for r in wrong
+        if REVERSIBILITY.get(r["sup_verdict_answer"]) != "불가역"
+        and REVERSIBILITY.get(r["sup_verdict_predict"]) == "불가역")
+    out["err_missed_escalation"] = sum(
+        1 for r in wrong
+        if REVERSIBILITY.get(r["sup_verdict_answer"]) == "무개입"
+        and REVERSIBILITY.get(r["sup_verdict_predict"]) != "무개입")
+
+    # ③ 근거의 질
+    hits = [r for r in scored if r["sup_verdict_predict"] == r["sup_verdict_answer"]]
+    not_top = 0
+    for r in hits:
+        ans_opt = VERDICT_TO_OPTION.get(r["sup_verdict_answer"])
+        confs = _conf_by_option(r)
+        if ans_opt and ans_opt in confs and confs[ans_opt] < max(confs.values()):
+            not_top += 1
+    out["hit_n"] = len(hits)
+    out["hit_conf_not_top"] = not_top
+    out["hit_zero_cards"] = sum(1 for r in hits if not (r.get("tool_cards_n") or 0))
+
+    # ③-D 옵션별 확신 고착 — 한 값이 절반을 넘으면 산출이 아니라 복사다
+    for opt in ("recipe_option", "limit_option", "manual_option"):
+        v = [c for r in live for o, c in _conf_by_option(r).items() if o == opt and c is not None]
+        if v:
+            top, n = Counter(round(float(x), 2) for x in v).most_common(1)[0]
+            out[f"conf_mode_{opt.split('_')[0]}"] = top
+            out[f"conf_stick_{opt.split('_')[0]}_pct"] = round(n / len(v) * 100, 1)
+
+    # ④ 판단인가 복제인가
+    lines = [e for r in live for e in (r.get("sup_brief") or {}).get("evidence", []) if e]
+    if lines:
+        shapes = Counter(_norm(x) for x in lines)
+        out["evi_lines"] = len(lines)
+        out["evi_diversity_pct"] = round(len(shapes) / len(lines) * 100, 1)
+        out["evi_max_repeat"] = shapes.most_common(1)[0][1]
+        out["evi_placeholder_leak"] = sum(1 for x in lines if _PLACEHOLDER.search(x))
+
+    # 인용 가드
+    out["masked_citations"] = sum(r.get("sup_masked_citations") or 0 for r in live)
+
+    # 지연·토큰 — D4 예산 판정은 결과 파일만으로 되어야 한다
+    lat = sorted(r["obs_latency_total_sec"] for r in live if r.get("obs_latency_total_sec"))
+    if lat:
+        out["lat_median_sec"] = lat[len(lat) // 2]
+        out["lat_max_sec"] = lat[-1]
+        out["lat_over_d4_n"] = sum(1 for x in lat if x > _d4_budget_sec())
+        out["lat_over_d4_pct"] = round(out["lat_over_d4_n"] / len(lat) * 100, 1)
+    tok = sorted(r["obs_prompt_tokens"] for r in live if r.get("obs_prompt_tokens"))
+    if tok:
+        out["prompt_tokens_median"] = tok[len(tok) // 2]
+    ret = [r.get("obs_retrieved_n") or 0 for r in live]
+    if ret:
+        out["retrieved_per_alert"] = round(sum(ret) / len(ret), 1)
+    return out
+
+
 def main() -> int:
-    ap = argparse.ArgumentParser(description="근거의 질(③)·오답 방향(②) 사후 분석기")
+    ap = argparse.ArgumentParser(description="근거의 질(③)·오답 방향(②)·복제 탐지(④) 사후 분석기")
     ap.add_argument("--tag", type=str, help="라운드 라벨 (supervisor_results_<tag>.jsonl)")
     ap.add_argument("--path", type=str, help="결과 jsonl 직접 지정 (--tag 보다 우선)")
     args = ap.parse_args()
@@ -229,7 +395,9 @@ def main() -> int:
           f"({hits / len(scored) * 100:.1f}%)" if scored else "채점 대상 0건")
 
     evidence_quality(scored)
+    confidence_spread(records)
     error_direction(scored)
+    judgment_or_copy(records)
     print()
     return 0
 

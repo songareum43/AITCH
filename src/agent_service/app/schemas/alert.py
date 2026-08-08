@@ -79,6 +79,17 @@ class Tttm(BaseModel):
     reference_suspect: bool = Field(
         ..., description="true = 다수 챔버 동시 이탈 → 참조/공통 원인 의심 (역방향 룰)"
     )
+    # [B #113 · 2026-08-06 접수] 역방향 룰이 실제로 발동한 공통이동 센서 C코드 목록.
+    #   ⚠️ **required 로 올리지 말 것** — 이 모델은 나머지 5필드가 전부 required 라
+    #   여기에 required 를 하나 더 얹으면 tttm 을 5필드로 만드는 `generate_fixtures.py` 가
+    #   먼저 깨지고, 그러면 평가 라운드가 통째로 멈춘다. 선례 = `sensor_name`
+    #   (계약엔 有·publisher 발행엔 無 → optional 관용 처리).
+    #   `top_gap_sensor`(worst·경로② 진단용)와는 **별개 채널**이다 — B 가 decouple 하면서
+    #   worst=C62 인데 공통이동은 C17 인 masking 을 풀었다(계약 §3).
+    suspect_sensors: list[str] = Field(
+        default_factory=list,
+        description="역방향 룰 발동 센서 C코드 목록 (공통이동 없으면 []). B가 dedup·정렬해 보낸다",
+    )
 
 
 class SuspectWindow(BaseModel):

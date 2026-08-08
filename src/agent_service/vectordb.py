@@ -226,8 +226,37 @@ def dense_search(client, logical: str, query: str, limit: int = 5, query_filter=
     return res.points
 
 
+#: RRF 융합에 넣을 후보 수 — **`limit` 과 분리한 고정값** (2026-08-06).
+#
+# ⚠️ 전에는 `limit * 3` 이었다. 그래서 `limit` 을 바꾸면 **융합 풀이 같이 바뀌어 상위 순위 자체가
+#    달라졌다** (실측: 같은 질의에 limit=3 → `PK-TUNE-PLASMA` 1위 / limit=10 → `PK-SENSOR-C11` 1위).
+#    즉 *"top_k 를 3→5 로 올려보는 실험"*(D18)은 top_k 만 바꾸는 실험이 아니었다 — 검색 결과를
+#    함께 바꿔놓고 그 차이를 top_k 탓으로 읽게 되어 있었다. **한 번에 한 변수만 바꾸려면 끊어야 한다.**
+#
+# 고정하면 얻는 것: ⓐ 프롬프트에 몇 장을 싣든 **상위 순위가 동일** ⓑ 그래서 `hit@3` 와 `hit@10` 을
+#    *같은 검색 결과*를 자른 것으로 비교할 수 있다(rerank 판단 = 그 차이) ⓒ top_k 실험이 순수해진다.
+#
+# 값은 `config/params.yaml` `agent.rag_fusion_pool` (6-4 — 매직 넘버는 전부 params).
+#   기본 30 = 계측 폭 10의 3배(옛 비율 유지). 늘려도 프롬프트 예산과 무관하다 — 자르는 건 호출자다.
+#   ⚠️ config 를 못 읽어도 검색이 죽지 않아야 한다(KB 는 무중단이 원칙) — 실패 시 30 으로 진행한다.
+_FUSION_POOL_DEFAULT = 30
+
+
+def _fusion_pool() -> int:
+    """RRF 융합 후보 수 — params 우선, 실패 시 기본값."""
+    try:
+        from .app.config import load_settings
+
+        return int(load_settings().require("agent.rag_fusion_pool"))
+    except Exception:  # noqa: BLE001 — 근거 검색은 무중단(6-2)
+        return _FUSION_POOL_DEFAULT
+
+
 def hybrid_search(client, logical: str, query: str, limit: int = 5, query_filter=None):
-    """dense+sparse 검색 후 RRF 융합 (mode=dense 면 dense 단독). ScoredPoint 리스트 반환."""
+    """dense+sparse 검색 후 RRF 융합 (mode=dense 면 dense 단독). ScoredPoint 리스트 반환.
+
+    융합 후보 수는 `limit` 과 무관한 고정값(`_FUSION_POOL`)이다 — 위 주석 참조.
+    """
     from qdrant_client.models import Prefetch, FusionQuery, Fusion
     name = physical_name(logical)
     ecfg = embedding_cfg()
@@ -237,16 +266,47 @@ def hybrid_search(client, logical: str, query: str, limit: int = 5, query_filter
         res = client.query_points(name, query=emb["dense"], using=dense_name,
                                   limit=limit, with_payload=True, query_filter=query_filter)
         return res.points
+    pool = max(limit, _fusion_pool())   # limit 이 풀보다 크면 그만큼은 봐야 한다
     res = client.query_points(
         name,
         prefetch=[
-            Prefetch(query=emb["dense"], using=dense_name, limit=limit * 3),
-            Prefetch(query=_to_sparse_vector(emb["sparse"]), using=sparse_name, limit=limit * 3),
+            Prefetch(query=emb["dense"], using=dense_name, limit=pool),
+            Prefetch(query=_to_sparse_vector(emb["sparse"]), using=sparse_name, limit=pool),
         ],
         query=FusionQuery(fusion=Fusion.RRF),
-        limit=limit, with_payload=True, query_filter=query_filter,
+        # ⚠️ **자르는 것은 우리가 한다** — Qdrant 에 limit 을 주면 동점 구간에서 *어느 것을 남길지*를
+        #    Qdrant 가 정하고, 그 선택이 limit 값에 따라 달라진다(실측: limit=3 과 10 의 3번째가 다름).
+        #    풀 전체를 받아 아래에서 결정적으로 정렬한 뒤 자르면 **limit 과 무관하게 상위가 고정**된다.
+        limit=pool, with_payload=True, query_filter=query_filter,
     )
-    return res.points
+    return _break_ties(res.points)[:limit]
+
+
+def _tie_key(p):
+    """동점 정렬 키 — 점수 내림차순, 같으면 **안정된 문자열**로 가른다.
+
+    payload 식별자를 먼저 쓰고(적재 내용에 묶이므로 재적재해도 같은 순서), 없으면 point id.
+    """
+    pl = getattr(p, "payload", None) or {}
+    ident = pl.get("chunk_id") or pl.get("doc_id") or getattr(p, "id", "")
+    return (-(getattr(p, "score", 0.0) or 0.0), str(ident))
+
+
+def _break_ties(points):
+    """🔴 **검색을 재현 가능하게 만든다** (2026-08-06 실측 발견).
+
+    RRF 융합 점수는 **동점이 매우 흔하다** — 한 리스트에만 1위로 잡히면 전부 같은 값이 되어,
+    실측에서 error_manual 상위 3건이 전부 `0.5` 였다. 그 구간의 순서를 Qdrant 는 보장하지 않고,
+    **같은 질의를 같은 `limit` 으로 두 번 돌리면 순서가 달라졌다**(집합·점수는 동일).
+
+    왜 문제인가: 그 순서가 그대로 **프롬프트에 실리는 근거 카드의 순서**다. 입력이 매 실행
+    달라지면 `llm.seed` 를 42로 고정해도 출력이 달라진다 — *"같은 조건 재실행인데 5.4%p 흔들린다"*
+    (round16 83.8% ↔ round17 78.4%)의 유력한 후보다. 이걸 고정해야 남은 흔들림이 **정말로 LLM
+    쪽인지** 가려진다. 재현되지 않는 자로는 무엇을 재도 소용이 없다.
+
+    집합과 점수는 건드리지 않는다 — **순서만** 결정적으로 만든다.
+    """
+    return sorted(points or [], key=_tie_key)
 
 
 def fetch_knob_map(client) -> list:

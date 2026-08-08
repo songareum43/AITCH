@@ -26,7 +26,9 @@ from ..llm.client import LlmBackend, generate_structured
 from ..schemas.alert import AlertModel
 from ..schemas.report import LIM_PREFIX, LimitOption, make_fallback_report, make_report_id
 
-from .base import EVIDENCE_CARD_RULES, primary_violation, real_violations
+from ..observe import strip_ablated_alert
+from .base import (CONFIDENCE_RUBRIC, EVIDENCE_CARD_RULES, primary_violation, real_violations,
+                   system_prompt)
 
 logger = logging.getLogger(__name__)
 
@@ -42,13 +44,16 @@ FEWSHOT_EXAMPLES = """
 
 # 예시 A — 기준선 노후 신호 명확 → escalate 말고 재설정으로 **확정**
 입력 요지: 위반이 전부 N3 추세 · 급변/anomaly 없음 · PM 후 1,240장 경과 · TTTM 갭 낮음(분포 자체는 정상) · recalc delta_sigma=0.31(상한 0.5σ 이내)
-올바른 출력: {"method":"sigma","delta_sigma":0.31,"delta_pct":null,"shadow_eval":{"false_alarm_reduction_pct":41.0,"missed_detection":0},"rationale":"① 위반 전부 추세 N3·급변 부재 [SPC] ② PM 후 1,240장 — 정상 상태 이동의 전형 시점 [SPC] ③ 1회 이동 0.31σ (상한 0.5σ 이내) [SPC] ④ TTTM 갭 낮음 — 분포 자체는 정상(노후의 신호) [SPC]","escalate_reason":null,"confidence":0.85}
+올바른 출력: {"method":"sigma","delta_sigma":0.31,"delta_pct":null,"shadow_eval":{"false_alarm_reduction_pct":41.0,"missed_detection":0},"rationale":"① 위반 전부 추세 N3·급변 부재 [SPC] ② PM 후 1,240장 — 정상 상태 이동의 전형 시점 [SPC] ③ 1회 이동 0.31σ (상한 0.5σ 이내) [SPC] ④ TTTM 갭 낮음 — 분포 자체는 정상(노후의 신호) [SPC]","escalate_reason":null}
 
 # 예시 B — 급변·anomaly 동반 → 물러섬(노후 아님)
 입력 요지: N1/CRITICAL 급변 + anomaly_score 동반 상승 · 단일 챔버 국한 · PM 직후(경과 짧음)
-올바른 출력: {"method":"sigma","center_after":null,"delta_sigma":null,"delta_pct":null,"rationale":"① 급변(N1/CRITICAL)+anomaly 동반 — 정상 상태의 완만한 이동이 아님 [SPC] ② PM 직후로 노후 시점도 아님 [SPC] ③ 기준선을 넓히면 진짜 이상을 관리선 안에 숨긴다 — 재설정 대상 아님","escalate_reason":"급변·anomaly 동반 — 기준선 노후가 아니라 장비/공정 이상 의심. 재설정 대상 아님.","confidence":0.3}
+올바른 출력: {"method":"sigma","center_after":null,"delta_sigma":null,"delta_pct":null,"rationale":"① 급변(N1/CRITICAL)+anomaly 동반 — 정상 상태의 완만한 이동이 아님 [SPC] ② PM 직후로 노후 시점도 아님 [SPC] ③ 기준선을 넓히면 진짜 이상을 관리선 안에 숨긴다 — 재설정 대상 아님","escalate_reason":"급변·anomaly 동반 — 기준선 노후가 아니라 장비/공정 이상 의심. 재설정 대상 아님."}
 
-⚠️ 핵심: 노후 신호(추세 N3 + PM 경과 + TTTM 갭 낮음)가 **명확하면 escalate 로 넘기지 말고 재설정으로 확정하라** — recalc 섀도가 stub 이어도 그 패턴 근거로 confidence 를 준다(패턴이 곧 근거). 반대로 급변·anomaly 면 노후가 아니니 물러선다.
+⚠️ 핵심: 노후 신호(추세 N3 + PM 경과 + TTTM 갭 낮음)가 **명확하면 escalate 로 넘기지 말고 재설정으로 확정하라**. 반대로 급변·anomaly 면 노후가 아니니 물러선다 — 재설정으로 흡수하면 진짜 이상을 관리선 안에 숨긴다.
+⚠️ 확신: **양방향이다.** 물러설 때(escalate_reason 을 채울 때)는 confidence 를 낮춘다 — 물러섬은 "확신 있게 물러섰다"가 아니라 판단 재료가 부족했다는 뜻이다. **반대로 노후 신호(추세 N3 + PM 경과 + TTTM 갭 낮음)가 갖춰지고 재설정안을 내는 경우에는 그 근거의 강도에 걸맞게 높게 쓴다** — 근거가 갖춰졌는데 낮추면 Supervisor 가 "전 옵션 확신 부족"으로 읽고 escalate 로 흘려보낸다.
+⚠️ **다만 특정 숫자를 외우지 말 것.** 위 두 문장은 *방향*(언제 올리고 언제 내리는지)을 말하는 것이지 *값*을 말하는 것이 아니다. 확신도는 **이 사안의 근거 강도에서 직접 산출**하라 — 예시 값도, 관례적인 값도, 다른 옵션과 맞춘 값도 쓰지 않는다.
+⚠️ 예시의 `<...>` 는 자리 표시다. 인용 ID 는 **실제로 받은 재료의 ID** 만 쓴다 — 예시의 ID 를 그대로 옮기면 없는 근거를 지어낸 것이 된다.
 """
 
 # --- 역할 프롬프트 (라이브러리 §2 — 문서가 단일 소스, 개정 시 문서 먼저) ------------
@@ -81,10 +86,29 @@ SYSTEM_PROMPT = (
 6. recalc 가 null 이면 재설정 수치를 창작하지 말고 escalate_reason 에 사유를 쓴다.
 7. limit_version 은 쓰지 마라 — 코드가 alert 에서 승계한다 (지어내면 B 가 엉뚱한 관리선을 대체한다).
 """
-    # ⚠️ few-shot 배선 OFF (2026-07-23, fewshot2 리그레션): recipe 와 함께 켰더니 시스템 전체가
-    #   과잉 escalate 로 쏠림(baseline_aging 9→15 동반 변화). maintenance 단독 baseline(fewshot3)
-    #   확인 후 recipe 와 분리해 하나씩 재투입. 상수는 아래 보존.
-    # + FEWSHOT_EXAMPLES
+    # few-shot 배선 ON (2026-08-05, round14 대상) — recipe(round13) 에 이어 하나씩 재투입한다.
+    #   round13 근거: recipe few-shot 으로 recipe conf 0.9 이상이 16건→3건, 전체 정확도 75.7→78.4%.
+    #   7/23 "few-shot 이 폭락의 주범" 판단은 8/4 재진단에서 **스텁 엔진**으로 정리됐고(S3·S1 배선으로
+    #   제거), round13 이 그것을 실측으로 확인했다(우려하던 process 축이 5/10→6/10 로 오히려 상승).
+    #
+    #   ⚠️ 예시 자체는 유지하되 ⚠️핵심 문장을 정본(라이브러리 §2)에 되돌렸다. 코드에만 있던
+    #   "recalc 섀도가 stub 이어도 confidence 를 준다" 는 **스텁이 있던 시절의 지침**인데, 스텁은
+    #   #110(S1 배선)으로 사라졌다. round13 에서 모델이 실제로 그대로 행동했다 — uncertainty 에
+    #   "shadow_eval 이 stub 이라 미검증" 이라 써놓고 confidence=0.95 (ALERT-...SIMCH1-0005).
+    #   대신 "물러설 때는 confidence 를 낮춘다" 를 문서·코드 양쪽에 넣었다.
+    #   ※ 규칙5(missed_detection>0 → 0.5 이하)는 **발동한 적이 없다** — shadow_eval 이 42/42 결측
+    #     (스키마 Optional → 에러 없이 빠짐). 결측 자체는 별건으로 추적한다.
+    #
+    #   📉 round14 실패와 수정 (2026-08-05) — 확신 지침을 처음엔 "shadow_eval 이 없으면 0.9 이상
+    #   금지" 로 썼다. 그런데 그 필드가 **늘 결측**이라 조건부가 아니라 **무조건 상한**이 됐다:
+    #     limit 0.9이상 6→0건 (의도한 효과) · 그러나 평균 0.63→0.56 · 최대 0.95→0.85
+    #     → supervisor.py 의 "전 옵션 confidence < 0.6 → escalate" 게이트에 걸려
+    #       baseline_aging 이 5/9→2/9 (escalate 로 1→4건 유출) · 전체 78.4→67.6%
+    #   교훈: **늘 참인 조건으로 지침을 쓰면 조건이 아니라 상수가 된다.** 하한을 함께 명시해
+    #   양방향(물러섬↓ / 근거 갖춰짐↑)으로 고쳤다 — round15 에서 재측정.
+    #   ⚠️ 되돌리기: baseline_aging 이 또 급락하면 이 줄을 주석 처리해 round13 상태(78.4%)로 복귀.
+    + FEWSHOT_EXAMPLES
+    + CONFIDENCE_RUBRIC
     + EVIDENCE_CARD_RULES
     + "\n[JSON 스키마로만 응답]"
 )
@@ -104,11 +128,11 @@ SCHEMA_EXAMPLE = """{
   "delta_pct": null,
   "delta_sigma": 0.31,
   "shadow_eval": {"false_alarm_reduction_pct": 41.0, "missed_detection": 0},
-  "rationale": "① 위반이 전부 추세 룰(N3)이고 급변·anomaly 부재 [SPC] ② PM 후 1,240장 경과 — 정상 상태 이동의 전형 시점 [SPC] ③ 1회 이동 0.31σ (상한 0.5σ 이내) [SPC] ④ 섀도 평가: 오탐 41% 감소·미탐 0건 [SPC] ⑤ 유사 사례 3건 모두 재설정 후 재발 없음 [CASE-0077]",
+  "rationale": "① 위반이 전부 추세 룰(N3)이고 급변·anomaly 부재 [SPC] ② PM 후 1,240장 경과 — 정상 상태 이동의 전형 시점 [SPC] ③ 1회 이동 0.31σ (상한 0.5σ 이내) [SPC] ④ 섀도 평가: 오탐 41% 감소·미탐 0건 [SPC] ⑤ 유사 사례 3건 모두 재설정 후 재발 없음 [CASE:<검색된 사례 ID>]",
   "feasibility": "HIGH — 다운타임 없음, 승인 즉시 반영",
   "escalate_reason": null,
   "evidence_cards": [],
-  "confidence": 0.88,
+  "confidence": "<근거 층수에서 산출 — 위 규칙>",
   "uncertainty": "재산정 창(N=500)이 최근 캠페인 1종에 치우침 — 캠페인 전환 시 재확인 권장"
 }"""
 
@@ -230,7 +254,7 @@ def build_payload(
     """LLM 입력(user 메시지) 직렬화 — 라이브러리 §2 [입력] 항목 순서 그대로."""
     return json.dumps(
         {
-            "alert": alert.model_dump(mode="json"),
+            "alert": strip_ablated_alert(alert.model_dump(mode="json")),
             "recalc": recalc,
             "cases": cases or [],
             "limit_logs": limit_logs or [],
@@ -390,7 +414,7 @@ async def run(
 
     report = await generate_structured(
         backend,
-        SYSTEM_PROMPT,
+        system_prompt(SYSTEM_PROMPT, FEWSHOT_EXAMPLES),
         payload,
         LimitOption,
         fallback=lambda: make_fallback_report(LimitOption, alert),
