@@ -45,8 +45,12 @@ class FakeConsumer:
         self.msgs = list(msgs)
         self.on_exhausted = on_exhausted
         self.subscribed: list = []
-        self.committed: list = []
+        self.commits: list = []
         self.closed = False
+        self._committed_result: list = []        # committed() 반환(D14 restart 테스트용)
+
+    def committed(self, partitions, timeout=None):   # D14 — 재시작 metadata 조회
+        return self._committed_result
 
     def subscribe(self, topics):
         self.subscribed = list(topics)
@@ -59,7 +63,7 @@ class FakeConsumer:
         return None
 
     def commit(self, offsets=None, asynchronous=False):
-        self.committed.append(offsets)
+        self.commits.append(offsets)
 
     def close(self):
         self.closed = True
@@ -223,7 +227,7 @@ def _rec(msgs=(), clock=None, idle=30.0):
     fake = FakeConsumer(msgs, on_exhausted=lambda: holder["c"].request_stop())
     holder["c"] = RecordingConsumer(
         consumer=fake, idle_flush_sec=idle, clock=clock or FakeClock(),
-        offset_factory=lambda t, p, o: [(t, p, o + 1)])
+        offset_factory=lambda t, p, o, m=None: [(t, p, o + 1)])
     return holder["c"], fake
 
 
@@ -289,9 +293,253 @@ def test_commit_only_after_flush_with_next_offset():
     """M1 — flush된 웨이퍼의 마지막 offset+1(다음 읽을 위치)까지만 커밋."""
     c, fake = _rec()
     c._handle_raw(_row(wafer_id="W1"), FakeMsg(_row(), offset=41))
-    assert fake.committed == []                 # flush 전에는 커밋 없음
+    assert fake.commits == []                 # flush 전에는 커밋 없음
     c._flush("SIM_CH_1")
-    assert fake.committed == [[("fdc.raw", 0, 42)]]
+    assert fake.commits == [[("fdc.raw", 0, 42)]]
+
+
+# ── B7-1 §6-2: offset 정밀(D1) + D16 + qual 커플링(§3-1-3) ──────────────────────
+
+def test_commit_holds_at_min_unflushed_across_chambers():
+    """D1 — 타 챔버 미flush 웨이퍼가 있으면 커밋이 그 first offset을 못 넘는다(1파티션 loss 방지)."""
+    c, fake = _rec()
+    c._handle_raw(_row(chamber_id="CH1", wafer_id="A1"), FakeMsg(_row(), offset=10))  # 진행 중
+    c._handle_raw(_row(chamber_id="CH2", wafer_id="B1"), FakeMsg(_row(), offset=11))
+    c._flush("CH2")
+    assert fake.commits == [[("fdc.raw", 0, 10)]]     # min(CH1 first=10)−1=9 → 다음읽기 10(홀드)
+    c._flush("CH1")
+    assert fake.commits[-1] == [("fdc.raw", 0, 11)]   # 홀드 해제 → CH1 last(10) → 다음읽기 11
+
+
+def test_flush_exception_holds_offset_via_pending_failed(monkeypatch):
+    """D16 — flush 예외 웨이퍼 offset을 `_pending_failed`에 보관, 커밋 상한 홀드(재시작 회수)."""
+    c, fake = _rec()
+    orig = c._process_wafer
+    def boom(rows):                              # CH2만 처리 실패
+        if rows[-1]["chamber_id"] == "CH2":
+            raise RuntimeError("process fail")
+        return orig(rows)
+    monkeypatch.setattr(c, "_process_wafer", boom)
+    c._handle_raw(_row(chamber_id="CH2", wafer_id="B1"), FakeMsg(_row(), offset=3))
+    c._flush("CH2")
+    assert "CH2" in c._pending_failed and c.stats["flush_fail"] == 1
+    assert fake.commits == []                          # 실패분은 커밋 안 함
+    c._handle_raw(_row(chamber_id="CH1", wafer_id="A1"), FakeMsg(_row(), offset=5))
+    c._flush("CH1")
+    assert fake.commits == [[("fdc.raw", 0, 3)]]       # min(pending 3)−1=2 → 다음읽기 3(재전달 회수)
+
+
+def test_restore_retries_once_before_giving_up():
+    """D14 복원은 1회 재시도한다 (PM 리뷰 지적 2) — 복원 실패는 다음 재시작 보호까지 깎는다."""
+    from types import SimpleNamespace
+    c, _ = _rec()
+    calls = []
+
+    def flaky(partitions, timeout=None):
+        calls.append(timeout)
+        if len(calls) == 1:
+            raise RuntimeError("브로커 일시 지연")
+        return [SimpleNamespace(metadata='{"CH1": 7}')]
+
+    c.consumer.committed = flaky
+    c._restore_dedup_state()
+    assert len(calls) == 2 and calls[1] > calls[0]      # 2회 시도·timeout 증가
+    assert c._restored_highwater == {"CH1": 7}          # 재시도로 복원 성공
+    assert c.stats["dedup_restore_fail"] == 0          # 최종 성공이면 실패로 안 센다
+
+
+def test_stall_warning_covers_all_failed_chambers_and_rewarns(caplog, monkeypatch):
+    """정체 WARNING은 실패한 **전 챔버**를 덮고 주기적으로 재경고한다 (PM 리뷰 지적 4).
+
+    구 로직은 ⓐ `fm[2]==min_hold` 라 동시 실패 시 하나만 경고 ⓑ 챔버당 1회 throttle 이라
+    자동 해소 없는 영구 정체가 시간이 지나면 조용해졌다.
+    """
+    import logging
+    clk = FakeClock()
+    c, _ = _rec(clock=clk)
+    c._pending_failed = {"CH1": ("fdc.raw", 0, 3), "CH2": ("fdc.raw", 0, 9)}   # 동시 실패 2챔버
+
+    def stall_lines():
+        return [r for r in caplog.records if "커밋 정체" in r.getMessage()]
+
+    with caplog.at_level(logging.WARNING):
+        c._commit(("fdc.raw", 0, 20))
+        assert len(stall_lines()) == 2                  # 최솟값(3) 챔버만이 아니라 둘 다
+        caplog.clear()
+        c._commit(("fdc.raw", 0, 21))                   # 곧바로 재호출 → throttle 로 조용
+        assert stall_lines() == []
+        caplog.clear()
+        clk.t += sc._STALL_REWARN_SEC                   # 재경고 간격 경과
+        c._commit(("fdc.raw", 0, 22))
+        assert len(stall_lines()) == 2                  # 영구 정체가 조용해지지 않는다
+
+
+def test_single_partition_guard_logs_error(caplog):
+    """파티션 >1 이면 ERROR 로 남긴다 — 기동은 막지 않는다 (PM 리뷰 지적 3)."""
+    import logging
+    from types import SimpleNamespace
+    c, _ = _rec()
+    c.consumer.list_topics = lambda topic=None, timeout=None: SimpleNamespace(
+        topics={c.topic_raw: SimpleNamespace(partitions={0: object(), 1: object()})})
+    with caplog.at_level(logging.ERROR):
+        c._assert_single_partition()                    # 예외 없이 통과(기동 미차단)
+    assert any("파티션 전제 위반" in r.getMessage() for r in caplog.records)
+
+
+def test_single_partition_guard_never_blocks_startup(caplog):
+    """브로커 조회가 실패해도 기동을 막지 않는다 — 가드가 서비스를 죽이면 역전이다."""
+    c, _ = _rec()
+
+    def boom(topic=None, timeout=None):
+        raise RuntimeError("브로커 불가")
+
+    c.consumer.list_topics = boom
+    c._assert_single_partition()                        # 예외가 새면 여기서 터진다
+
+
+def test_commit_exception_does_not_escape_flush(monkeypatch):
+    """커밋 예외가 `_flush` 밖으로 새면 안 된다 — `run()`에 except가 없어 프로세스가 죽는다.
+
+    `_commit`은 min-hold 계산 때문에 버퍼 리셋(finally) **뒤**에 있어야 해서 try 밖에 있다.
+    그래서 `KafkaException`(코디네이터 페일오버·타임아웃)이 루프 밖으로 전파되고, 그 경로가
+    `run()`의 `finally: _flush_all()`을 지나며 **거기서 또 던져 원래 예외를 대체**한다
+    (죽은 이유가 트레이스백에 안 남음 — PR #128 PM 리뷰 지적 1). 커밋 offset은 누적이라
+    삼켜도 안전하다(다음 성공 커밋이 덮는다).
+    """
+    c, fake = _rec()
+
+    def boom(offsets=None, asynchronous=False):
+        raise RuntimeError("코디네이터 페일오버")
+
+    fake.commit = boom
+    c._handle_raw(_row(chamber_id="CH1", wafer_id="A1"), FakeMsg(_row(), offset=5))
+    c._flush("CH1")                                   # 예외가 새면 여기서 터진다
+    assert c.buffers["CH1"]["rows"] == []             # 버퍼는 정상 리셋
+    assert c.stats["flushed"] == 1                    # 판정 자체는 성공으로 남는다
+
+
+def test_pending_failed_keeps_earliest_offset_on_consecutive_failures(monkeypatch):
+    """D16 회귀 — 같은 챔버가 연속 2회 flush 실패해도 **최초(최소) offset**을 홀드한다.
+
+    덮어쓰면 커밋 상한이 나중 실패 offset으로 올라가, 먼저 실패한 웨이퍼가 '처리됨'으로 커밋돼
+    재시작 회수가 불가능해진다(영구 유실 — PR #128 3차 리뷰 Critical).
+    """
+    c, fake = _rec()
+    orig = c._process_wafer
+
+    def boom(rows):                              # CH2만 처리 실패
+        if rows[-1]["chamber_id"] == "CH2":
+            raise RuntimeError("process fail")
+        return orig(rows)
+
+    monkeypatch.setattr(c, "_process_wafer", boom)
+    c._handle_raw(_row(chamber_id="CH2", wafer_id="B1"), FakeMsg(_row(), offset=3))
+    c._flush("CH2")                              # 1차 실패 → 3 보관
+    c._handle_raw(_row(chamber_id="CH2", wafer_id="B2"), FakeMsg(_row(), offset=7))
+    c._flush("CH2")                              # 2차 실패 → 3 유지(7로 덮어쓰기 금지)
+    assert c._pending_failed["CH2"][2] == 3
+    assert c.stats["flush_fail"] == 2
+
+    c._handle_raw(_row(chamber_id="CH1", wafer_id="A1"), FakeMsg(_row(), offset=9))
+    c._flush("CH1")
+    assert fake.commits == [[("fdc.raw", 0, 3)]]   # min(3)−1=2 → 다음읽기 3 (B1 회수 가능)
+
+
+def test_commit_holds_at_inprogress_qual_session():
+    """§3-1-3 — 진행 중 qual 세션의 최초 offset을 커밋이 못 넘는다(#112 `_qual_buf` 편입)."""
+    c, fake = _rec()
+    c._qual_buf["CH1"] = {"pm_count": 3, "date": "20260720", "wafer_ids": ["q1"],
+                          "values": {}, "session_first_msg": ("fdc.raw", 0, 7)}
+    c._handle_raw(_row(chamber_id="CH2", wafer_id="B1"), FakeMsg(_row(), offset=20))
+    c._flush("CH2")
+    assert fake.commits == [[("fdc.raw", 0, 7)]]       # min(qual 7)−1=6 → 다음읽기 7(세션 홀드)
+
+
+def test_flush_registers_qual_session_first_offset(monkeypatch):
+    """§3-1-3 — qual 웨이퍼 flush 시 진행 세션 최초 offset을 홀드로 등록."""
+    c, _ = _rec()
+    def sim_qual(rows):                          # #112 _handle_qual_wafer 시뮬(세션버퍼 생성)
+        ch = rows[-1]["chamber_id"]
+        c._qual_buf.setdefault(ch, {"pm_count": 3, "date": "d", "wafer_ids": [], "values": {}})[
+            "wafer_ids"].append(rows[-1]["wafer_id"])
+    monkeypatch.setattr(c, "_process_wafer", sim_qual)
+    c._handle_raw(_row(chamber_id="CH1", wafer_id="q1", is_qual=True), FakeMsg(_row(), offset=7))
+    c._flush("CH1")
+    assert c._qual_buf["CH1"]["session_first_msg"] == ("fdc.raw", 0, 7)
+
+
+def test_commit_monotonic_guard_no_rewind():
+    """단조 가드 — 이미 커밋한 offset 이하로는 되감지 않는다(재소비 방지)."""
+    c, fake = _rec()
+    c._handle_raw(_row(wafer_id="W1"), FakeMsg(_row(), offset=50))
+    c._flush("SIM_CH_1")                          # commit 50 → 다음읽기 51
+    assert c._last_committed_off == 50
+    c._handle_raw(_row(wafer_id="W2"), FakeMsg(_row(), offset=20))  # 낮은 offset(비현실이나 가드)
+    c._flush("SIM_CH_1")
+    assert fake.commits == [[("fdc.raw", 0, 51)]]  # 두 번째는 20<50이라 되감기 안 함(추가 커밋 없음)
+
+
+def test_commit_carries_dedup_metadata():
+    """D14 (§6-2-9 가) — 커밋에 챔버별 마지막 처리 offset을 metadata로 동봉(커밋 offset과 별개)."""
+    captured = {}
+    c, _ = _rec()
+    c.offset_factory = lambda t, p, o, m=None: captured.update(meta=m) or [(t, p, o + 1)]
+    c._handle_raw(_row(chamber_id="CH1", wafer_id="A1"), FakeMsg(_row(), offset=8))
+    c._flush("CH1")
+    assert json.loads(captured["meta"]) == {"CH1": 8}   # CH1 처리 high-water
+
+
+def test_restore_dedup_skips_reprocessed_on_restart():
+    """D14 (§6-2-9 나) — 재시작 시 metadata high-water 이하 재전달은 skip(크래시 dup 방지)."""
+    from types import SimpleNamespace
+    c, _ = _rec()
+    c.consumer._committed_result = [SimpleNamespace(metadata='{"CH1": 10}')]
+    c._restore_dedup_state()
+    assert c._restored_highwater == {"CH1": 10}
+    c._handle_raw(_row(chamber_id="CH1", wafer_id="A1"), FakeMsg(_row(), offset=5))   # ≤10 재전달
+    assert not c.buffers.get("CH1", {"rows": []})["rows"]        # skip(버퍼에 안 쌓임)
+    assert c.stats["durable_dedup_skips"] == 1                   # §5 계측 — dedup이 일한 증거
+    c._handle_raw(_row(chamber_id="CH1", wafer_id="A2"), FakeMsg(_row(), offset=11))  # >10 신규
+    assert c.buffers["CH1"]["rows"]                              # 정상 처리
+    assert c.stats["durable_dedup_skips"] == 1                   # 신규분은 skip 아님
+
+
+def test_restore_failure_counted_and_run_continues():
+    """D14 계측 — 복원 실패는 진행을 막지 않되 `dedup_restore_fail`로 계측한다(§5 GREEN 0 조건).
+
+    실패해도 at-least-once로 진행하므로 로그만으로는 "크래시 dup 방어가 조용히 꺼진" 상태를 놓친다.
+    """
+    c, _ = _rec()
+
+    def boom(*_a, **_kw):
+        raise RuntimeError("broker timeout")
+
+    c.consumer.committed = boom
+    c._restore_dedup_state()                       # 예외를 삼키고 진행(치명 아님)
+    assert c.stats["dedup_restore_fail"] == 1
+    assert c._restored_highwater == {}             # 방어 없이 진행(복원분 없음)
+
+
+def test_restore_seeds_last_processed_so_metadata_survives_partial_flush():
+    """D14 회귀 — 재시작 후 **한 챔버만** flush해도 커밋 metadata가 나머지 챔버 high-water를 승계한다.
+
+    복원분을 `_last_processed`에 시딩하지 않으면 첫 커밋이 metadata를 자기 챔버 것만으로 덮어써,
+    연쇄 크래시(재시작→일부 flush→재크래시) 시 나머지 챔버의 dedup 보호가 사라진다(PR #128 2차 리뷰 Critical).
+    """
+    from types import SimpleNamespace
+    captured = {}
+    c, _ = _rec()
+    c.offset_factory = lambda t, p, o, m=None: captured.update(meta=m) or [(t, p, o + 1)]
+    c.consumer._committed_result = [
+        SimpleNamespace(metadata='{"CH1": 10, "CH2": 20, "CH3": 30, "CH4": 40}')]
+    c._restore_dedup_state()
+    assert c._last_processed == {"CH1": 10, "CH2": 20, "CH3": 30, "CH4": 40}   # 복원분 시딩
+
+    c._handle_raw(_row(chamber_id="CH1", wafer_id="A1"), FakeMsg(_row(), offset=50))  # CH1만 신규 flush
+    c._flush("CH1")
+    meta = json.loads(captured["meta"])
+    assert meta["CH1"] == 50                                   # 새 값으로 갱신
+    assert meta["CH2"] == 20 and meta["CH3"] == 30 and meta["CH4"] == 40   # 나머지 승계(유실 없음)
 
 
 def test_flush_exception_still_resets_buffer():
@@ -305,14 +553,14 @@ def test_flush_exception_still_resets_buffer():
     c._handle_raw(_row(wafer_id="W1"), FakeMsg(_row(), offset=5))
     c._flush("SIM_CH_1")                        # 예외를 삼키고 루프 생존
     assert c.buffers["SIM_CH_1"]["rows"] == []
-    assert fake.committed == []                 # 처리 실패 → 미커밋(재전달 창)
+    assert fake.commits == []                 # 처리 실패 → 미커밋(재전달 창)
 
 
 def test_flush_empty_buffer_is_noop():
     """빈 버퍼 flush는 무해 — 집계·커밋 모두 없음."""
     c, fake = _rec()
     c._flush("없는챔버")
-    assert c.flushed == [] and fake.committed == []
+    assert c.flushed == [] and fake.commits == []
 
 
 # ── D0-2-3: 집계 브리지 (§5) ────────────────────────────────────────
@@ -463,7 +711,7 @@ def _fan(nelson=None, tttm=None, limits=None, **kw):
     collected: list = []
     fake = FakeConsumer()
     c = sc.SpcConsumer(consumer=fake, idle_flush_sec=30.0, clock=FakeClock(),
-                       offset_factory=lambda t, p, o: [(t, p, o + 1)],
+                       offset_factory=lambda t, p, o, m=None: [(t, p, o + 1)],
                        limits=limits if limits is not None else _limits(_GK_C11, _GK_DVDC),
                        nelson=nelson or FakeNelson(), tttm=tttm or FakeTTTM(),
                        collector=collected.append, **kw)
@@ -638,7 +886,7 @@ def _pred_consumer(cache, msgs=(), clock=None):
     fake = FakeConsumer(list(msgs), on_exhausted=lambda: holder["c"].request_stop())
     c = sc.SpcConsumer(consumer=fake, prediction_cache=cache, clock=clock or FakeClock(),
                        limits=_limits(_GK_C11, _GK_DVDC), nelson=FakeNelson(), tttm=FakeTTTM(),
-                       idle_flush_sec=30.0, offset_factory=lambda t, p, o: [(t, p, o + 1)])
+                       idle_flush_sec=30.0, offset_factory=lambda t, p, o, m=None: [(t, p, o + 1)])
     holder["c"] = c
     return c, fake
 
@@ -733,7 +981,7 @@ def test_real_engines_end_to_end_nelson_fires():
     holder["c"] = sc.SpcConsumer(consumer=fake, limits=limits, whitelist=set(limits),
                                  collector=collected.append, idle_flush_sec=30.0,
                                  clock=FakeClock(),
-                                 offset_factory=lambda t, p, o: [(t, p, o + 1)])
+                                 offset_factory=lambda t, p, o, m=None: [(t, p, o + 1)])
     holder["c"].run()
 
     viols = [v for _, _, _, vs, *_ in collected for v in vs]
@@ -873,10 +1121,10 @@ def test_correction_bypasses_valid_and_reaches_handler():
 def test_correction_commits_when_handler_returns_true():
     """①(b) — 핸들러 True(성공·skip) → 오프셋 커밋."""
     c, fake = _make([FakeMsg(_corr(), topic=sc.TOPIC_CORRECTION, offset=7)],
-                    offset_factory=lambda t, p, o: [(t, p, o + 1)])
+                    offset_factory=lambda t, p, o, m=None: [(t, p, o + 1)])
     c._handle_correction = lambda row: True
     c.run()
-    assert fake.committed == [[(sc.TOPIC_CORRECTION, 0, 8)]]
+    assert fake.commits == [[(sc.TOPIC_CORRECTION, 0, 8)]]
 
 
 def test_correction_not_committed_when_handler_returns_false():
@@ -884,7 +1132,7 @@ def test_correction_not_committed_when_handler_returns_false():
     c, fake = _make([FakeMsg(_corr(), topic=sc.TOPIC_CORRECTION)])
     c._handle_correction = lambda row: False
     c.run()
-    assert fake.committed == []
+    assert fake.commits == []
 
 
 def test_raw_path_still_validated_after_split():
@@ -1281,10 +1529,10 @@ def test_persist_failure_still_commits_offset(monkeypatch):
     fake = FakeConsumer()
     c = sc.SpcConsumer(consumer=fake, engine=FakeEngine(), nelson=FakeNelson([]),
                        tttm=FakeTTTM(rollup=_rollup()), idle_flush_sec=30.0,
-                       clock=FakeClock(), offset_factory=lambda t, p, o: [(t, p, o + 1)])
+                       clock=FakeClock(), offset_factory=lambda t, p, o, m=None: [(t, p, o + 1)])
     c._handle_raw(_row(wafer_id="W1"), FakeMsg(_row(), offset=5))
     c._flush("SIM_CH_1")
-    assert fake.committed == [[("fdc.raw", 0, 6)]]    # persist 실패해도 커밋
+    assert fake.commits == [[("fdc.raw", 0, 6)]]    # persist 실패해도 커밋
 
 
 # ── 실 DB (skipif) — ⚠️ commit + teardown (Task 3 롤백 트릭 불가) ────
@@ -2077,7 +2325,7 @@ def test_c_agent_via_run_loop_commits():
     c, fake = _make([msg], provisional=prov, establish_cfg=_ecfg(2))
     c.run()
     assert c.get_phase("SIM_CH_1") == Phase.PHASE_1    # 배선 관통
-    assert len(fake.committed) == 1                     # 커밋됨
+    assert len(fake.commits) == 1                     # 커밋됨
 
 
 # ── c-5: firm apply 확장 (제안·firm 후속 게이트·verify tally) ─────────

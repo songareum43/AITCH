@@ -51,7 +51,7 @@ def _consumer(engine=None, provisional=None, nelson=None, tttm=None, collector=N
     fake = FakeConsumer()
     return sc.SpcConsumer(
         consumer=fake, engine=engine, provisional=provisional,
-        idle_flush_sec=30.0, clock=FakeClock(), offset_factory=lambda t, p, o: [(t, p, o + 1)],
+        idle_flush_sec=30.0, clock=FakeClock(), offset_factory=lambda t, p, o, m=None: [(t, p, o + 1)],
         limits=limits if limits is not None else {},
         nelson=nelson or FakeNelson(), tttm=tttm or FakeTTTM(), collector=collector)
 
