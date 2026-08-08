@@ -43,7 +43,9 @@ def _bootstrap() -> str:
     """시뮬 자식에게 넘길 Kafka 브로커 주소 — env 우선, 호스트 기본값 폴백 (2026-08-07).
 
     compose 가 주입하는 `KAFKA_BOOTSTRAP_SERVERS`(내부 리스너 `kafka:9093`)를 1순위로 쓴다.
-    `KAFKA_BOOTSTRAP` 은 `run_stack.ps1` 이 호스트 창에 넣는 구 키라 함께 본다.
+    ⚠️ 다만 **gateway 컨테이너에 실제로 들어오는 키는 `KAFKA_BOOTSTRAP`** 이다 (#130 의 gateway
+    블록 · C 리뷰 #136) — 2순위가 gateway 의 현행 정본이고, `run_stack.ps1` 이 호스트 창에 넣는
+    키도 같다. 둘 다 보므로 어느 쪽이 지워져도 살아남는다 — **한 줄로 줄이지 말 것.**
     """
     return (os.environ.get("KAFKA_BOOTSTRAP_SERVERS")
             or os.environ.get("KAFKA_BOOTSTRAP")

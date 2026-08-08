@@ -57,9 +57,13 @@ log = logging.getLogger("fdc-simulator")
 #   confluent_kafka producer 는 **연결 실패를 예외로 안 내고 로컬 큐에 쌓는다** — 프로세스는
 #   정상으로 뜨고 주입 로그도 찍히는데 **데이터가 한 톨도 안 흐른다**(C 실측: gateway 컨테이너
 #   에서 S11 RUN → 시뮬 자식 정상, Kafka 미도달). 오늘 만난 실패들과 같은 모양이라 env 로 뚫는다.
-#   compose 가 이미 `KAFKA_BOOTSTRAP_SERVERS` 를 주입한다(agent-service 선례) — 같은 키를 쓴다.
+#   ⚠️ 키 이름이 서비스마다 갈린다 (C 실측 · #130 compose · #136 리뷰): agent-service·spc-consumer·
+#   prediction-sink = `KAFKA_BOOTSTRAP_SERVERS` / **gateway·grouper = `KAFKA_BOOTSTRAP`**.
+#   이 코드가 실제로 도는 곳은 gateway 라 **2순위가 현행 정본**이다 — 둘 다 보는 이 폴백이라
+#   어느 키가 지워져도 하나는 남는다. 한 줄로 줄이면 컨테이너 안에서 localhost = 자기 자신이 되어
+#   이 PR 이 고친 증상(프로세스 정상·로그 정상·데이터 0)이 그대로 돌아온다.
 DEFAULT_BOOTSTRAP = (os.environ.get("KAFKA_BOOTSTRAP_SERVERS")
-                     or os.environ.get("KAFKA_BOOTSTRAP")     # run_stack.ps1 이 쓰는 구 키
+                     or os.environ.get("KAFKA_BOOTSTRAP")     # gateway·grouper 정본 (+ run_stack.ps1)
                      or "localhost:9092")
 TOPIC_RAW = "fdc.raw"
 SIM_EVENTS_PATH = ROOT / "sim_events.jsonl"  # 답안지 (CWD 무관 고정 경로)
