@@ -329,6 +329,95 @@ def test_flush_exception_holds_offset_via_pending_failed(monkeypatch):
     assert fake.commits == [[("fdc.raw", 0, 3)]]       # min(pending 3)−1=2 → 다음읽기 3(재전달 회수)
 
 
+def test_restore_retries_once_before_giving_up():
+    """D14 복원은 1회 재시도한다 (PM 리뷰 지적 2) — 복원 실패는 다음 재시작 보호까지 깎는다."""
+    from types import SimpleNamespace
+    c, _ = _rec()
+    calls = []
+
+    def flaky(partitions, timeout=None):
+        calls.append(timeout)
+        if len(calls) == 1:
+            raise RuntimeError("브로커 일시 지연")
+        return [SimpleNamespace(metadata='{"CH1": 7}')]
+
+    c.consumer.committed = flaky
+    c._restore_dedup_state()
+    assert len(calls) == 2 and calls[1] > calls[0]      # 2회 시도·timeout 증가
+    assert c._restored_highwater == {"CH1": 7}          # 재시도로 복원 성공
+    assert c.stats["dedup_restore_fail"] == 0          # 최종 성공이면 실패로 안 센다
+
+
+def test_stall_warning_covers_all_failed_chambers_and_rewarns(caplog, monkeypatch):
+    """정체 WARNING은 실패한 **전 챔버**를 덮고 주기적으로 재경고한다 (PM 리뷰 지적 4).
+
+    구 로직은 ⓐ `fm[2]==min_hold` 라 동시 실패 시 하나만 경고 ⓑ 챔버당 1회 throttle 이라
+    자동 해소 없는 영구 정체가 시간이 지나면 조용해졌다.
+    """
+    import logging
+    clk = FakeClock()
+    c, _ = _rec(clock=clk)
+    c._pending_failed = {"CH1": ("fdc.raw", 0, 3), "CH2": ("fdc.raw", 0, 9)}   # 동시 실패 2챔버
+
+    def stall_lines():
+        return [r for r in caplog.records if "커밋 정체" in r.getMessage()]
+
+    with caplog.at_level(logging.WARNING):
+        c._commit(("fdc.raw", 0, 20))
+        assert len(stall_lines()) == 2                  # 최솟값(3) 챔버만이 아니라 둘 다
+        caplog.clear()
+        c._commit(("fdc.raw", 0, 21))                   # 곧바로 재호출 → throttle 로 조용
+        assert stall_lines() == []
+        caplog.clear()
+        clk.t += sc._STALL_REWARN_SEC                   # 재경고 간격 경과
+        c._commit(("fdc.raw", 0, 22))
+        assert len(stall_lines()) == 2                  # 영구 정체가 조용해지지 않는다
+
+
+def test_single_partition_guard_logs_error(caplog):
+    """파티션 >1 이면 ERROR 로 남긴다 — 기동은 막지 않는다 (PM 리뷰 지적 3)."""
+    import logging
+    from types import SimpleNamespace
+    c, _ = _rec()
+    c.consumer.list_topics = lambda topic=None, timeout=None: SimpleNamespace(
+        topics={c.topic_raw: SimpleNamespace(partitions={0: object(), 1: object()})})
+    with caplog.at_level(logging.ERROR):
+        c._assert_single_partition()                    # 예외 없이 통과(기동 미차단)
+    assert any("파티션 전제 위반" in r.getMessage() for r in caplog.records)
+
+
+def test_single_partition_guard_never_blocks_startup(caplog):
+    """브로커 조회가 실패해도 기동을 막지 않는다 — 가드가 서비스를 죽이면 역전이다."""
+    c, _ = _rec()
+
+    def boom(topic=None, timeout=None):
+        raise RuntimeError("브로커 불가")
+
+    c.consumer.list_topics = boom
+    c._assert_single_partition()                        # 예외가 새면 여기서 터진다
+
+
+def test_commit_exception_does_not_escape_flush(monkeypatch):
+    """커밋 예외가 `_flush` 밖으로 새면 안 된다 — `run()`에 except가 없어 프로세스가 죽는다.
+
+    `_commit`은 min-hold 계산 때문에 버퍼 리셋(finally) **뒤**에 있어야 해서 try 밖에 있다.
+    그래서 `KafkaException`(코디네이터 페일오버·타임아웃)이 루프 밖으로 전파되고, 그 경로가
+    `run()`의 `finally: _flush_all()`을 지나며 **거기서 또 던져 원래 예외를 대체**한다
+    (죽은 이유가 트레이스백에 안 남음 — PR #128 PM 리뷰 지적 1). 커밋 offset은 누적이라
+    삼켜도 안전하다(다음 성공 커밋이 덮는다).
+    """
+    c, fake = _rec()
+
+    def boom(offsets=None, asynchronous=False):
+        raise RuntimeError("코디네이터 페일오버")
+
+    fake.commit = boom
+    c._handle_raw(_row(chamber_id="CH1", wafer_id="A1"), FakeMsg(_row(), offset=5))
+    c._flush("CH1")                                   # 예외가 새면 여기서 터진다
+    assert c.buffers["CH1"]["rows"] == []             # 버퍼는 정상 리셋
+    assert c.stats["flushed"] == 1                    # 판정 자체는 성공으로 남는다
+
+
 def test_pending_failed_keeps_earliest_offset_on_consecutive_failures(monkeypatch):
     """D16 회귀 — 같은 챔버가 연속 2회 flush 실패해도 **최초(최소) offset**을 홀드한다.
 

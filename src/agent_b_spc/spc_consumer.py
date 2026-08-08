@@ -257,6 +257,8 @@ def _proposed_groups(conn, chamber: str) -> set:
 
 _RELOAD_RETRY_MIN_SEC = 30.0    # Step7 D5 — 리로드 재시도 최소 간격(매 wafer 재시도 시 DB 다운→Kafka 리밸런스)
 _DEDUP_RESTORE_TIMEOUT_SEC = 5.0   # D14 — 재시작 시 committed() 메타데이터(high-water) 조회 브로커 타임아웃(초)
+_DEDUP_RESTORE_RETRY_FACTOR = 2    # D14 — 복원 1회 재시도 시 timeout 배수 (PM 리뷰 지적 2)
+_STALL_REWARN_SEC = 300.0          # D16 — 커밋 정체 재경고 간격(초). 영구 정체가 조용해지는 것 방지(지적 4)
 _PERIODIC_ENABLED_ENV = "SPC_PERIODIC_RECALC_ENABLED"   # Step7 §4 kill switch (기본 on)
 _GATE_STALE_WARN_SEC = 3 * 86400.0   # Step7 D2 — G2/G3 장기 봉쇄 경고 임계(관측 전용·판정 미개입·튜닝 대상)
 _SHADOW_MIN_POINTS = 10   # Step7b D1 — shadow 채점 최소 표본(미만=None/미채점, 경계선상·실측 후 params 이관 검토)
@@ -368,7 +370,7 @@ class SpcConsumer:
         # B7-1 §3-1 ③ (D16) — flush 예외 웨이퍼의 first offset 보관. 버퍼는 리셋되나 커밋 상한은
         #   이 offset을 넘지 못하게 홀드 → 재시작 시 Kafka 재전달로 회수(유실 방지). {chamber: (t,p,off)}
         self._pending_failed: dict[str, tuple] = {}
-        self._commit_stall_warned: set = set()   # 장기 정체 WARNING throttle(챔버당 1회)
+        self._commit_stall_warned: dict[str, float] = {}   # 정체 WARNING 최근 시각(챔버별 — 주기 재경고)
         self._last_committed_off = -1            # fdc.raw 커밋 단조 가드(되감기=재소비 방지)
         # B7-1 §6-2-9 (D14) durable dedup — 챔버별 마지막 처리(flush) offset을 commit metadata로
         #   싣고, 재시작 시 복원해 크래시 재전달(이미 처리분)을 _handle_raw가 챔버별 skip한다.
@@ -382,7 +384,10 @@ class SpcConsumer:
                       "flush_fail": 0,             # D16 — flush 예외 누적(§5 GREEN 0 조건 · loss=0 지표 단일 소스)
                       # D14 — 복원(committed 조회·파싱) 실패 누적. 실패해도 at-least-once로 진행하므로
                       #   로그만으로는 "크래시 dup 방어가 조용히 꺼진" 상태를 놓친다(§5 GREEN 0 조건).
-                      "dedup_restore_fail": 0}
+                      "dedup_restore_fail": 0,
+                      # 커밋 실패 누적(PM 리뷰 지적 1). 삼켜도 안전하지만(다음 성공분이 덮음)
+                      #   지속되면 랙이 쌓이므로 숫자로 남긴다 — 정상 런 0.
+                      "commit_fail": 0}
 
     # ── 수명주기 ────────────────────────────────────────────────────
     def request_stop(self, *_args) -> None:
@@ -403,6 +408,7 @@ class SpcConsumer:
         self._running = True
         self.consumer.subscribe(                                            # B4-1 Step3b — 4토픽
             [self.topic_raw, self.topic_correction, self.topic_agent, self.topic_prediction])
+        self._assert_single_partition()                                      # 지적 3 — 파티션 1 전제 가드
         self._restore_dedup_state()                                         # D14 — 크래시 재시작 dedup 복원
         try:
             while self._running:
@@ -584,7 +590,16 @@ class SpcConsumer:
         finally:
             self.buffers[ch] = self._new_buffer()   # P3 — 다음 웨이퍼 오염 방지
         if ok and flushed_msg is not None:
-            self._commit(flushed_msg)            # 리셋 後 정밀 커밋(§3-1)
+            # 리셋 後 정밀 커밋(§3-1 — min-hold가 버퍼 리셋 뒤에 돌아야 해서 try 밖이다).
+            #   try 밖이라 예외가 루프 밖으로 새는데 `run()`엔 except가 없어 프로세스가 죽고,
+            #   그 경로가 `run()`의 `finally: _flush_all()`을 지나며 **거기서 또 던져 원래 예외를
+            #   대체**한다(죽은 이유가 트레이스백에 안 남음). 커밋 offset은 누적이라 삼켜도
+            #   안전하다 — 다음 성공 커밋이 덮는다. (PR #128 PM 리뷰 지적 1)
+            try:
+                self._commit(flushed_msg)
+            except Exception:                    # noqa: BLE001 — 커밋은 누적이라 다음 성공분이 덮는다
+                self.stats["commit_fail"] += 1   # 조용히 삼키지 않도록 계측(§5 관측)
+                logger.exception("commit 실패 — 다음 flush에서 재시도 (chamber=%s)", ch)
 
     def _commit(self, flushed_msg: tuple) -> None:
         """정밀 커밋 (B7-1 §3-1 D1) — 커밋 상한 = 전 챔버 **min un-flushed offset − 1**.
@@ -608,13 +623,18 @@ class SpcConsumer:
         commit_off = (min_hold - 1) if min_hold is not None else flushed_off
         # D16 정체 관측 — 실패 offset이 커밋 상한을 홀드하면 WARNING 1회/챔버(_note_gate_block 선례).
         #   자동 해소 없음(만료=유실 승인이라 취지 위배). 정상 런엔 발생하면 안 되는 사건 = 조사 대상.
-        if min_hold is not None:
-            for fch, fm in self._pending_failed.items():
-                if fm[2] == min_hold and fch not in self._commit_stall_warned:
-                    logger.warning("커밋 정체 — chamber=%s 실패 offset %d 이 상한 홀드 중"
-                                   "(재시작 회수 대기·자동해소 없음, flush 실패 누적 %d). 정상 런엔 없어야 함",
-                                   fch, fm[2], self.stats["flush_fail"])
-                    self._commit_stall_warned.add(fch)
+        # 지적 4 — ⓐ 최솟값 보유 챔버만 경고하면 **동시 실패 시 하나만** 보인다(나머지도 홀드 중인데
+        #   조용). ⓑ 챔버당 1회 throttle 이면 자동 해소가 없는 **영구 정체가 시간이 지나며 조용해진다**.
+        #   → 실패한 전 챔버를 대상으로, `_STALL_REWARN_SEC` 마다 재경고한다.
+        now = self.clock()
+        for fch, fm in self._pending_failed.items():
+            last = self._commit_stall_warned.get(fch)
+            if last is None or (now - last) >= _STALL_REWARN_SEC:
+                logger.warning("커밋 정체 — chamber=%s 실패 offset %d 홀드 중"
+                               "(재시작 회수 대기·자동해소 없음, 커밋 상한 %s, flush 실패 누적 %d)."
+                               " 정상 런엔 없어야 함",
+                               fch, fm[2], commit_off, self.stats["flush_fail"])
+                self._commit_stall_warned[fch] = now
         if commit_off <= self._last_committed_off:   # 단조 가드 — 되감기(재소비) 방지
             return
         self._last_committed_off = commit_off
@@ -622,6 +642,28 @@ class SpcConsumer:
         metadata = json.dumps(self._last_processed, separators=(",", ":")) if self._last_processed else None
         self.consumer.commit(offsets=self.offset_factory(topic, partition, commit_off, metadata),
                              asynchronous=False)
+
+    def _assert_single_partition(self) -> None:
+        """`fdc.raw` 파티션 1 전제를 기동 시 확인해 ERROR 로 남긴다 (PM 리뷰 지적 3).
+
+        두 군데가 파티션 1을 전제한다 — `_restore_dedup_state`의 `TopicPartition(topic, 0)`
+        하드코딩, 그리고 `_commit`의 min-hold가 **파티션 구분 없이 offset을 섞어 min()** 하는 것.
+        파티션을 늘리면 **조용히 틀린다**: 커밋이 과다 진행되면 loss, 반대면 영구 정체인데
+        **둘 다 예외가 안 난다.** docstring에만 적혀 있던 전제를 코드로 옮긴다.
+
+        **기동은 막지 않는다** — 관측 전용이고, 브로커 조회 실패가 컨슈머를 못 띄우게 하면
+        안 된다(가드가 서비스를 죽이는 역전). 조회 실패는 debug 로만 남긴다.
+        """
+        try:
+            md = self.consumer.list_topics(topic=self.topic_raw, timeout=_DEDUP_RESTORE_TIMEOUT_SEC)
+            n = len((md.topics[self.topic_raw].partitions or {}))
+            if n > 1:
+                logger.error("파티션 전제 위반 — %s 파티션 %d개(1 전제). D14 복원은 partition 0만 "
+                             "읽고 min-hold는 파티션을 안 나눠 **조용히 틀린다**(loss 또는 영구 정체). "
+                             "파티션을 늘렸다면 offset 정밀 로직을 파티션별로 분리해야 한다",
+                             self.topic_raw, n)
+        except Exception as e:                   # noqa: BLE001 — 관측 전용, 기동을 막지 않는다
+            logger.debug("파티션 수 확인 실패(무시): %s", e)
 
     def _restore_dedup_state(self) -> None:
         """D14 (§6-2-9) — 기동 시 `fdc.raw` 커밋 metadata(챔버별 마지막 처리 offset)를 읽어 복원.
@@ -632,14 +674,31 @@ class SpcConsumer:
         """
         try:
             from confluent_kafka import TopicPartition
-            parts = self.consumer.committed([TopicPartition(self.topic_raw, 0)],
-                                            timeout=_DEDUP_RESTORE_TIMEOUT_SEC)
-            for tp in parts or []:
-                if getattr(tp, "metadata", None):
-                    self._restored_highwater = {k: int(v) for k, v in json.loads(tp.metadata).items()}
+            # 1회 재시도 — 복원 실패는 **이번 재시작의 dedup 만 잃는 게 아니다**. `_last_processed`가
+            #   빈 채로 남아 이번 세션에 flush 한 챔버만 metadata 에 실리므로, 직전 metadata 의
+            #   나머지 챔버 high-water 가 커밋 한 번에 소멸해 **다음 재시작의 보호까지** 깎는다
+            #   (2차 리뷰 Critical과 같은 형태 — PM 리뷰 지적 2). 브로커 일시 지연이 흔한 실패
+            #   원인이라 timeout 을 늘려 한 번 더 시도한다. 그래도 실패면 at-least-once 로 진행.
+            last_err: Exception | None = None
+            for attempt, timeout in enumerate((_DEDUP_RESTORE_TIMEOUT_SEC,
+                                               _DEDUP_RESTORE_TIMEOUT_SEC * _DEDUP_RESTORE_RETRY_FACTOR), 1):
+                try:
+                    parts = self.consumer.committed(
+                        [TopicPartition(self.topic_raw, 0)], timeout=timeout)
+                    for tp in parts or []:
+                        if getattr(tp, "metadata", None):
+                            self._restored_highwater = {
+                                k: int(v) for k, v in json.loads(tp.metadata).items()}
+                    last_err = None
+                    break
+                except Exception as e:           # noqa: BLE001 — 재시도 후에도 실패면 아래에서 처리
+                    last_err = e
+                    logger.warning("D14 dedup 복원 시도 %d 실패(timeout=%.1fs): %s", attempt, timeout, e)
+            if last_err is not None:
+                raise last_err
         except Exception:                        # noqa: BLE001 — 복원 실패는 치명 아님(at-least-once)
             self.stats["dedup_restore_fail"] += 1   # §5 계측 — 방어가 조용히 꺼진 상태 감지(GREEN 0 조건)
-            logger.exception("D14 dedup 복원 실패 — 크래시 dup 방어 없이 진행")
+            logger.exception("D14 dedup 복원 실패(재시도 포함) — 크래시 dup 방어 없이 진행")
         if self._restored_highwater:
             # 복원분을 커밋 metadata 원본(`_last_processed`)에도 시딩한다. 안 하면 재시작 후 **먼저
             #   flush한 챔버 하나**의 커밋이 metadata를 자기 것만으로 덮어써 나머지 챔버 high-water가
