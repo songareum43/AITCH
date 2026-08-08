@@ -25,6 +25,7 @@ train_data.csv를 Row(3초 샘플) 단위로 리플레이하여 가상 챔버 N�
 import argparse
 import json
 import logging
+import os
 import signal
 import sys
 import time
@@ -52,7 +53,19 @@ logging.basicConfig(
 log = logging.getLogger("fdc-simulator")
 
 # 경로·메시지 조립·스키마 상수는 message_builder로 이동 (P3-1 — dry_run과 공용)
-DEFAULT_BOOTSTRAP = "localhost:9092"
+# 브로커 주소 — **env 우선, 호스트 기본값 폴백** (2026-08-07, #126 C 리뷰 🔴).
+#   컨테이너에서는 `localhost:9092` 가 자기 자신을 가리켜 Kafka 에 못 붙는다. 그런데
+#   confluent_kafka producer 는 **연결 실패를 예외로 안 내고 로컬 큐에 쌓는다** — 프로세스는
+#   정상으로 뜨고 주입 로그도 찍히는데 **데이터가 한 톨도 안 흐른다**(C 실측: gateway 컨테이너
+#   에서 S11 RUN → 시뮬 자식 정상, Kafka 미도달). 오늘 만난 실패들과 같은 모양이라 env 로 뚫는다.
+#   ⚠️ 키 이름이 서비스마다 갈린다 (C 실측 · #130 compose · #136 리뷰): agent-service·spc-consumer·
+#   prediction-sink = `KAFKA_BOOTSTRAP_SERVERS` / **gateway·grouper = `KAFKA_BOOTSTRAP`**.
+#   이 코드가 실제로 도는 곳은 gateway 라 **2순위가 현행 정본**이다 — 둘 다 보는 이 폴백이라
+#   어느 키가 지워져도 하나는 남는다. 한 줄로 줄이면 컨테이너 안에서 localhost = 자기 자신이 되어
+#   이 PR 이 고친 증상(프로세스 정상·로그 정상·데이터 0)이 그대로 돌아온다.
+DEFAULT_BOOTSTRAP = (os.environ.get("KAFKA_BOOTSTRAP_SERVERS")
+                     or os.environ.get("KAFKA_BOOTSTRAP")     # gateway·grouper 정본 (+ run_stack.ps1)
+                     or "localhost:9092")
 TOPIC_RAW = "fdc.raw"
 DEFAULT_LOCK_PORT = 47651   # 단일 기동 락 전용(127.0.0.1) — 정본은 params.yaml
                             # simulator.single_instance.port. 여기 값은 키 부재 시 폴백
