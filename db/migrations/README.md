@@ -78,7 +78,7 @@ SELECT 하는 서비스가 전부 죽는다 — 팀 전체 로컬에서 동시�
 
 `0001` 은 적용 전 **중복 PENDING 0건**을 확인하는 가드를 포함한다. 적용 선행 조건인
 23505 흡수는 **두 함수 모두** 반영됐다 — `approval_graph.open_pending` (선행) ·
-`ct2_deploy_approval.open_ct2_pending` (**#100 · 미머지** — dev 반영은 그 PR 머지 시점).
+`ct2_deploy_approval.open_ct2_pending` (**#100 머지(2026-08-08)** — dev 반영 완료).
 후자는 흡수와 함께 **커넥션 반납 위생**도 같이 넣었다: 예외가 그대로 나가면 aborted
 트랜잭션 상태의 커넥션이 pool 로 돌아가 **다음 대여자**가 InFailedSqlTransaction 을 맞는다.
 
