@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -241,6 +242,16 @@ def build_report(cfg: ContextScoreConfig, gate: float) -> str:
     scores = sorted({c.score(cfg) for c in combos})
 
     L = [f"# G1 도달 격자 분석 (게이트 {gate:g})", ""]
+    # 배점 스탬프 — **이 리포트가 어떤 config 로 만들어졌는지 문서가 스스로 밝힌다.**
+    #   산출물이 전제를 안 적으면 나중에 "이 표가 어느 배점 기준이지?" 를 알 수 없고,
+    #   그 혼동이 실제로 사고를 냈다(2026-08-08: e4/e5 가 이미 0 인데 15/30 으로 오판).
+    L += ["| 배점 전제 (이 리포트 생성 시점 `params.yaml`) | 값 |", "| --- | ---: |",
+          f"| e4 TTTM warning / critical | {cfg.tttm_warning_pts:g} / {cfg.tttm_critical_pts:g} |",
+          f"| e5 reference_suspect 감점 | {cfg.reference_suspect_penalty:g} |",
+          f"| e1 rule_base (N1/N3) | {cfg.rule_base.get('N1', 0):g} / {cfg.rule_base.get('N3', 0):g} |",
+          f"| e3 size_per_sigma | {cfg.size_per_sigma:g} |",
+          f"| m1 과도 할인 | ×{cfg.transient_discount:g} |",
+          f"| 게이트 (`spc.context_score_agent_min`) | {gate:g} |", ""]
     L += ["| 항목 | 값 |", "| --- | --- |",
           f"| 조합 수 | {split['total']:,} (정상 {len(normal):,} + 과도 {len(normal):,}) |",
           f"| 도달 가능 점수 | {len(scores)}종 |",
@@ -318,6 +329,13 @@ def main() -> None:
                    help="게이트 임계. 미지정 시 params spc.context_score_agent_min")
     p.add_argument("--out", type=Path, default=None, help="마크다운 저장 경로")
     args = p.parse_args()
+
+    # Windows 콘솔·리다이렉트는 기본 cp949 라 '—' 하나에 UnicodeEncodeError 로 죽는다.
+    # (`--out` 저장은 utf-8 이라 멀쩡한데 마지막 print 만 터져서 exit=1 로 보인다.)
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")     # type: ignore[union-attr]
+    except (AttributeError, OSError):                # 비-TextIO stdout 은 건너뛴다
+        pass
 
     cfg = ContextScoreConfig.load()
     gate = args.gate if args.gate is not None else _load_gate()
