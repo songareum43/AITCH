@@ -12,14 +12,21 @@ $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
 Write-Host "[1/3] docker compose up -d (infra + topics + sink)..."
-docker compose up -d
+# --scale agent-service=0 : container path is BROKEN until hf_cache volume is filled
+#   (empty volume + HF_HUB_OFFLINE=1 -> zero-evidence Briefs). Worse: container uses the
+#   default consumer group while host c-agent uses -demo -> DIFFERENT groups -> both
+#   process every alert -> duplicate Briefs. Host c-agent (S11 button) is the working path.
+docker compose up -d --scale agent-service=0
 
 $dsn = "postgresql://fdc_admin:fdc_pass_2026@localhost:5432/fdc_platform"
 
 $procs = @(
     # B-SPC removed - runs as compose service spc-consumer (B6-2). See NOTE above.
-    @{ T = "A-PRED";   C = "python -m src.agent_a_mlops.consumer" },
-    @{ T = "GROUPER";  C = "python -m src.orchestrator.incident_grouper" },
+    # A-PRED / GROUPER removed (2026-08-07, #130 follow-up) - both run as compose services
+    #   now (a-pred, grouper). Same rule as B-SPC: starting them here too = 2 consumers in
+    #   one group = one works, one silently idles (fdc.alert is single-partition).
+    # C-AGENT stays commented - container path exists but hf_cache volume is empty (no KB),
+    #   so the host process with local HF cache remains the working path until C wires it.
     @{ T = "GATEWAY";  C = "uvicorn src.gateway.main:app --port 8000" },
     # @{ T = "C-AGENT"; C = "python -m src.agent_service.app.run" },   # enable after AGENT_* env ready
     @{ T = "FRONTEND"; C = "npm run dev"; D = "frontend" }

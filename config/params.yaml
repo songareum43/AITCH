@@ -447,14 +447,15 @@ stack:
     # b-spc 제거: docker-compose `spc-consumer` 컨테이너로 이관(B6-2 #88). 버튼 스택이
     #   호스트 프로세스로도 띄우면 같은 consumer group에 컨슈머 2개 → 이중 기동/파티션 꼬임.
     #   #80(버튼 스택)이 #88(컨테이너) 뒤가 아니라 앞서 머지되며 이 항목이 남았다(#88 리뷰 ①).
-    - name: a-pred
-      cmd: "python -m src.agent_a_mlops.consumer"
-      env: { LEAN85_AE_MODE: live }
-      new_console: true                # TSR-0001 — AE(torch)가 파이프 자식에서 WDAC에 막히면 예측 0건.
-                                       #   StackRunner 경로는 실기동 미검증(7/30 리허설은 run_stack.ps1 실콘솔)
-                                       #   이라 켠 채로 둔다. 로그는 S11 패널이 아니라 별도 창에 뜬다.
-    - name: grouper
-      cmd: "python -m src.orchestrator.incident_grouper"
+    # a-pred·grouper 제거 (2026-08-07, #130 후속): 둘 다 compose 서비스로 이관(#130 —
+    #   `a-pred`·`grouper`). b-spc 와 같은 이유·같은 처리 — fdc.alert 는 파티션 1개라
+    #   호스트로도 띄우면 하나만 일하고 하나는 **조용히 논다**(둘 다 정상 로그 — 구분 불가).
+    #   특히 grouper 는 컨테이너/호스트가 control/inhibit 가시성이 달라(#130 리뷰 ⛔)
+    #   누가 파티션을 잡느냐에 따라 RTD 정지가 되기도 안 되기도 한다.
+    # c-agent 는 **잔류** — 컨테이너 경로(agent-service)는 hf_cache 볼륨 미충전으로 근거
+    #   0장 Brief 라 8/7 컨테이너·볼륨을 내렸다(로컬 정본 = 호스트). C 컨테이너화에서
+    #   볼륨 충전·검증 후 이관하면 그때 이 항목을 뺀다. ⚠️ 그동안 compose 로 agent-service
+    #   를 다시 올리지 말 것 — 호스트와 **그룹이 달라**(-demo 분리) 둘 다 전 알람을 처리한다.
     - name: c-agent
       cmd: "python -m src.agent_service.app.run"
       new_console: true                # TSR-0001 — KB 검색(vectordb.py:125 FlagEmbedding→torch)이
