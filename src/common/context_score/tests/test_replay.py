@@ -26,11 +26,16 @@ _WHITELIST_CSV = _LIMITS_ROOT / "monitoring_whitelist_v1.csv"
 _TRAIN_CSV = Path("Data/문제1(하)/train_data.csv")   # anchor 출처 (R1 대조 기준)
 
 
-def _cfg(seasoning=2, rolling_n=500, min_trim_n=1):
-    """테스트용 LimitConfig — seasoning 등 소량으로 (params.yaml 불요·hermetic)."""
+def _cfg(seasoning=2, rolling_n=500, min_trim_n=1, resolution_deadband_k=0.0):
+    """테스트용 LimitConfig — seasoning 등 소량으로 (params.yaml 불요·hermetic).
+
+    `resolution_deadband_k=0.0` = 분해능 dead-band **비활성**(#117 신설 필드). 리플레이는 구·신
+    관리선 비교가 목적이라 밴드 floor 가 끼면 대조가 흐려진다 — 필요한 테스트만 값을 준다.
+    """
     return LimitConfig(k_sigma=3.0, rolling_n=rolling_n, seasoning_wafers=seasoning,
                        trim_quantile=0.0, false_alarm_warn_pct=5.0, cv_warn=1.0,
-                       q_low=0.003, q_high=0.997, min_trim_n=min_trim_n)
+                       q_low=0.003, q_high=0.997, min_trim_n=min_trim_n,
+                       resolution_deadband_k=resolution_deadband_k)
 
 
 # ── 합성 df 빌더 ──────────────────────────────────────────────────────────────

@@ -13,7 +13,13 @@ from src.common.context_score.analysis.step6 import rescore as R
 from src.common.context_score.config import ContextScoreConfig
 from src.common.context_score.context_score import context_score
 
-CFG = ContextScoreConfig.load()
+# 반사실(counterfactual) **로직**을 보는 테스트라 튜닝값에 흔들리면 안 된다.
+#   `ContextScoreConfig.load()`(실 params)를 쓰면 `[가안 — Step6 Scorecard 확정]` 키가 바뀔 때마다
+#   flip 수가 달라져 red 가 된다 — 런타임은 멀쩡한데 CI 만 더럽히는 형태다(헌법 7장.
+#   실측: e4/e5 20/30→0 컷오버(#119) 후 flipped 2→0). 값을 고정해 hermetic 하게 둔다.
+CFG = ContextScoreConfig.load().__class__(
+    **{**ContextScoreConfig.load().__dict__,
+       "tttm_warning_pts": 15.0, "tttm_critical_pts": 30.0, "reference_suspect_penalty": 20.0})
 
 
 def _v(rule="N1", sensor="C11", cur=115.0, ucl=110.0, lcl=90.0, chamber="SIM_CH_1"):

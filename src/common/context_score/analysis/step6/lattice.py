@@ -250,11 +250,22 @@ def build_report(cfg: ContextScoreConfig, gate: float) -> str:
     eff_n = effective_gate(combos, cfg, gate, transient=False)
     eff_t = effective_gate(combos, cfg, gate, transient=True)
     near_n = reachable_scores(combos, cfg, False, gate - _GATE_WINDOW, gate + _GATE_WINDOW)
+    # `effective_gate` 는 gate 이상 도달 점수가 **하나도 없으면 None** 을 낸다(정당한 반환).
+    #   그건 "임계가 구멍 위" 보다 심한 상태 — **어떤 조합으로도 게이트를 못 넘는다** = 그 구간은
+    #   사실상 영구 침묵이다. 포맷에서 터뜨리지 말고(구 코드는 `{None:g}` 로 TypeError) 그 사실을
+    #   표에 드러낸다. (실측 2026-08-08: e4/e5 를 0 으로 두자 과도 구간이 도달 불가가 됐다)
+    def _fmt(v):
+        return f"{v:g}" if v is not None else "**도달 불가**"
+
+    def _mark(v):
+        if v is None:
+            return "❌ **어떤 조합으로도 미달**"
+        return "✅" if v == gate else "❌ **구멍 위**"
+
     L += ["## Q0. 임계의 실효값 — 도달 가능한 점수인가", "",
           "| 구간 | 명목 게이트 | **실효 게이트** | 일치 |", "| --- | ---: | ---: | --- |",
-          f"| 정상 | {gate:g} | {eff_n:g} | {'✅' if eff_n == gate else '❌ **구멍 위**'} |",
-          f"| 과도(×{cfg.transient_discount:g}) | {gate:g} | {eff_t:g} | "
-          f"{'✅' if eff_t == gate else '❌ **구멍 위**'} |", "",
+          f"| 정상 | {gate:g} | {_fmt(eff_n)} | {_mark(eff_n)} |",
+          f"| 과도(×{cfg.transient_discount:g}) | {gate:g} | {_fmt(eff_t)} | {_mark(eff_t)} |", "",
           f"정상 구간 도달 점수({gate - _GATE_WINDOW:g}~{gate + _GATE_WINDOW:g}): "
           f"`{'` · `'.join(f'{s:g}' for s in near_n)}`", ""]
     if eff_n != gate:

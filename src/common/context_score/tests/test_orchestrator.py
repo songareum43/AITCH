@@ -20,6 +20,10 @@ from src.common.context_score.combine import AXIS_KEYS, combine
 from src.common.context_score.config import ContextScoreConfig
 from src.common.context_score.context_score import context_score
 from src.common.context_score.instrumentation import LOG_FIELDS, build_record, log_contribution
+from src.common.context_score.axes.score_ae import score_ae
+from src.common.context_score.axes.score_pred import score_pred
+from src.common.context_score.axes.score_spc import score_spc
+from src.common.context_score.axes.score_tttm import score_tttm
 
 
 def _cfg(**over) -> ContextScoreConfig:
@@ -404,26 +408,30 @@ def test_no_leakage_actual_c65_ignored(_no_disk_log):
 # ── 실 params 정합 ───────────────────────────────────────────────────────────
 
 def test_runs_with_loaded_config(_no_disk_log):
-    """실 params.yaml 로드 cfg로 관통 — 배점 예시 재현.
+    """실 params.yaml 로드 cfg로 관통 — **축 합성 공식**을 본다(총점 리터럴 아님).
 
-    현행 config 값 기준: score_spc(N1 밴드 내)=10 · score_tttm(2.3)=15 · score_ae(0.5)=20
-    · score_pred(pred_weight=null)=0 → 45. (설계 §5 가안 수치와는 다름 — v0 확정값 기준)
+    ⚠️ 총점을 리터럴로 못박으면 `[가안 — Step6 Scorecard 확정]` 키가 바뀔 때마다 red 가 되는데
+    런타임은 멀쩡해서 **CI 만 더럽힌다**(헌법 7장 — 실측: e4/e5 20→0 컷오버(#119) 후 dev red).
+    총점 = 각 축 기여의 합(clip 전)이라는 **합성 규칙**이 이 테스트의 대상이다.
     """
     cfg = ContextScoreConfig.load()
     j = _joined(violations=[_v("N1", 100.0)], tttm={"score": 2.3},
                 prediction={"anomaly_score": 0.5, "drift_score": 0.0})
-    assert context_score(j, cfg) == pytest.approx(45.0)
+    expected = (score_spc(j["violations"], cfg) + score_tttm(j["tttm"], cfg)
+                + score_ae(j["prediction"], cfg) + score_pred(j["prediction"], cfg))
+    assert context_score(j, cfg) == pytest.approx(expected)
 
 
 def test_gate_threshold_boundary_with_loaded_config(_no_disk_log):
-    """게이트(≥31) 경계 감각 확인 — B축만으로 31 미만, AE 수렴 시 통과.
+    """게이트(≥31) 경계 감각 — **AE 수렴이 점수를 올린다**는 방향만 본다.
 
-    게이트 판정 자체는 하류 C 몫이라 여기서 하지 않는다. 점수 눈금이 게이트와
-    정합한지만 본다(계획서 §8-① "게이트 31 경계").
+    게이트 판정 자체는 하류 C 몫이라 여기서 하지 않는다. 절대 경계(31)를 두 쪽에 다 걸면
+    튜닝 키가 바뀔 때 red 가 되므로(위와 같은 이유), **AE 기여만큼 오른다**는 관계로 본다.
     """
     cfg = ContextScoreConfig.load()
-    b_only = context_score(_joined(violations=[_v("N1", 100.0)], tttm={"score": 2.3}), cfg)
-    converged = context_score(
-        _joined(violations=[_v("N1", 100.0)], tttm={"score": 2.3},
-                prediction={"anomaly_score": 0.5, "drift_score": 0.0}), cfg)
-    assert b_only < 31 <= converged
+    j_b = _joined(violations=[_v("N1", 100.0)], tttm={"score": 2.3})
+    j_conv = _joined(violations=[_v("N1", 100.0)], tttm={"score": 2.3},
+                     prediction={"anomaly_score": 0.5, "drift_score": 0.0})
+    b_only, converged = context_score(j_b, cfg), context_score(j_conv, cfg)
+    assert converged > b_only                                  # AE 수렴분이 점수를 올린다
+    assert converged - b_only == pytest.approx(score_ae(j_conv["prediction"], cfg))

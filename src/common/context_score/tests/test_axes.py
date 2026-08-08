@@ -12,8 +12,9 @@ from __future__ import annotations
 import copy
 
 import pytest
+import yaml
 
-from src.common.context_score.config import ContextScoreConfig
+from src.common.context_score.config import ContextScoreConfig, CONFIG_PATH
 from src.common.context_score.axes.score_spc import score_spc
 from src.common.context_score.axes.score_tttm import score_tttm
 from src.common.context_score.axes.score_pred import score_pred
@@ -154,18 +155,32 @@ def test_design_example2_b_axes_sum():
 # ── ContextScoreConfig.load (실 params·doc-code sync) ────────────────────────
 
 def test_config_load_reads_flat_params_and_reuses_keys():
-    """실 params flat 키 로드 + k_sigma·tttm 임계 기존 키 재사용 확인(스펙 §8)."""
+    """실 params flat 키 로드 + k_sigma·tttm 임계 기존 키 재사용 확인(스펙 §8).
+
+    ⚠️ **`[가안 — Step6 Scorecard 확정]` 키는 리터럴로 못박지 않는다.** 그 값들은 튜닝 대상이라
+    바뀔 때마다 이 테스트가 red 가 되는데, 런타임은 멀쩡해서 **CI 만 더럽히고 다른 PR 신호까지
+    묻는다**(헌법 7장 — 실측: `reference_suspect_penalty` 20→0 컷오버(#119) 후 dev 가 red 였다).
+    대신 **params.yaml 이 실제로 담은 값과 대조**해 "키가 옳게 매핑됐는지"만 본다. 반대로
+    멘토확정·구조 키(k_sigma·tttm 임계·rule_base)는 회귀 감지를 위해 핀을 유지한다.
+    """
     cfg = ContextScoreConfig.load()
     assert cfg.rule_base["N1"] == 10.0 and cfg.rule_base["N3"] == 15.0
-    assert cfg.reference_suspect_penalty == 20.0
     assert cfg.k_sigma == 3.0            # limit_engine.control_limit_k_sigma 재사용
     assert cfg.tttm_warning == 2.0 and cfg.tttm_critical == 3.0   # 기존 spc 키 재사용
+    # 튜닝 키 — 값이 아니라 **매핑**을 검증 (spc.context_score_* → 데이터클래스 필드)
+    spc = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))["spc"]
+    assert cfg.reference_suspect_penalty == float(spc["context_score_reference_suspect_penalty"])
+    assert cfg.tttm_warning_pts == float(spc["context_score_tttm_warning_pts"])
+    assert cfg.tttm_critical_pts == float(spc["context_score_tttm_critical_pts"])
 
 
 def test_axes_run_with_loaded_config():
+    """실 cfg 관통 — **공식**을 보되 튜닝 상수는 cfg 에서 유도한다(위 테스트와 같은 이유)."""
     cfg = ContextScoreConfig.load()
     assert score_spc([_v("N1", 115.0)], cfg) == pytest.approx(17.5)
-    assert score_tttm({"score": 3.5, "reference_suspect": True}, cfg) == 10.0
+    # critical 밴드 선택 + reference_suspect 감점이 걸리는지 = e4 − e5 (net)
+    assert score_tttm({"score": 3.5, "reference_suspect": True}, cfg) == pytest.approx(
+        cfg.tttm_critical_pts - cfg.reference_suspect_penalty)
 
 
 def test_config_loads_clip_bounds():
