@@ -49,7 +49,7 @@ SELECT 하는 서비스가 전부 죽는다 — 팀 전체 로컬에서 동시�
 | `0002_agent_reports_supervisor_cols.sql` | `supervisor_verdict`·`supervisor_evidence`·`supervisor_counter` (S4 근거·반증 유실 갭) | PM · 2026-07-31 |
 | `0003_brief_versioning_and_snapshot.sql` | `brief_version`·`covered_signatures`·`evidence_snapshot` (서사층/증거층 분리 — PR #70 결정) | PM · 2026-07-31 |
 | `0004_add_settle_converged.sql` | `limit_corrections.settle_converged` (B6-3-e ② 미수렴 폴백 플래그 영속 — `a906bb5` 가 init.sql 에만 넣어 기동 중 DB 에는 안 붙던 컬럼) | B · 2026-07-26 |
-| `0005_agent_reports_supervisor_history.sql` | `agent_reports.supervisor_history` JSONB — D10 Supervisor 판단 변경 이력 append-only (#97 리뷰 공약 · 새 테이블 대신 컬럼, 3-2) **(#100 · 미머지 — 파일은 그 브랜치에 있다)** | PM · 2026-08-04 |
+| `0005_agent_reports_supervisor_history.sql` | `agent_reports.supervisor_history` JSONB — D10 Supervisor 판단 변경 이력 append-only (#97 리뷰 공약 · 새 테이블 대신 컬럼, 3-2) **(#100 머지 — 2026-08-08)** | PM · 2026-08-04 |
 | `0006_tttm_suspect_sensors.sql` | `tttm_comparisons.suspect_sensors` JSONB (경로① reference_suspect decouple — 실제 공통이동 센서 목록) | B · 2026-08-05 (#113) |
 | `0007_incidents_incident_type.sql` | `incidents.incident_type` — 7/28 P6-1 이 init.sql·그루퍼 INSERT 를 같은 커밋에서 고치면서 빠뜨린 소급분 (아래 번호 재조정 이력의 "철회" 참조) | C · 2026-08-07 (#130) |
 | `0008_chamber_inhibits.sql` | `chamber_inhibits` 신규 — RTD 자동 정지 이력 (헌법 1-1 예외 4 · S1 배지·uptime 단일 소스 · 부분 유니크 = 챔버당 열린 inhibit 1건) | PM · 2026-08-06 |
@@ -79,7 +79,7 @@ SELECT 하는 서비스가 전부 죽는다 — 팀 전체 로컬에서 동시�
 
 `0001` 은 적용 전 **중복 PENDING 0건**을 확인하는 가드를 포함한다. 적용 선행 조건인
 23505 흡수는 **두 함수 모두** 반영됐다 — `approval_graph.open_pending` (선행) ·
-`ct2_deploy_approval.open_ct2_pending` (**#100 · 미머지** — dev 반영은 그 PR 머지 시점).
+`ct2_deploy_approval.open_ct2_pending` (**#100 머지(2026-08-08)** — dev 반영 완료).
 후자는 흡수와 함께 **커넥션 반납 위생**도 같이 넣었다: 예외가 그대로 나가면 aborted
 트랜잭션 상태의 커넥션이 pool 로 돌아가 **다음 대여자**가 InFailedSqlTransaction 을 맞는다.
 
