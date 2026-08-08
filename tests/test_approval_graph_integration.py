@@ -20,13 +20,25 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # FakeStore 재사용
 
+
+def _bail(msg: str):
+    """전제 미충족 시 중단 — 스크립트면 종료, **pytest 수집 중이면 모듈 스킵**.
+
+    ⚠️ 모듈 레벨 `sys.exit()` 는 수집 단계에서 SystemExit 로 새어나가 **세션 전체를
+    INTERNALERROR 로 죽인다** (자기 파일만 실패하는 게 아니다 — 2026-08-07 실측).
+    """
+    print(msg)
+    if "pytest" in sys.modules:
+        import pytest
+        pytest.skip(msg, allow_module_level=True)
+    sys.exit(1)
+
+
 try:
     from langgraph.checkpoint.memory import MemorySaver
     from langgraph.types import Command
 except ImportError as exc:                                  # langgraph 미설치 안내
-    print("[중단] langgraph 미설치 — `pip install langgraph` 후 재실행.")
-    print("       상세:", exc)
-    sys.exit(1)
+    _bail(f"[중단] langgraph 미설치 — `pip install langgraph` 후 재실행. 상세: {exc}")
 
 from orchestrator.approval_graph import build_graph          # noqa: E402
 from test_approval_graph import FakeStore                    # noqa: E402

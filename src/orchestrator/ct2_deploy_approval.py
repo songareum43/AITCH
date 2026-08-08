@@ -80,26 +80,82 @@ def ct_id_for(incident_id: str) -> str:
 
 # ── DB 헬퍼 (pool 주입 — 본편 ApprovalStore 미사용: lifecycle 무접촉 원칙) ────────
 
+def _is_unique_violation(exc: BaseException) -> bool:
+    """예외가 Postgres UniqueViolation(SQLSTATE 23505)인가 — 라이브러리 무의존 판별.
+
+    `approval_graph._is_unique_violation` 과 같은 로직을 **의도적으로 중복**한다
+    (`ct_id_for` 와 같은 이유): 이 모듈은 orchestrator 내부를 import 하지 않는 CLI 진입점이고,
+    psycopg2 를 isinstance 로 끌어오면 langgraph 지연 import 로 지켜온 테스트 격리가 깨진다.
+    판별은 `pgcode` 속성으로, 래핑된 예외는 원인 체인(__cause__)을 한 겹까지 본다.
+    """
+    for e in (exc, getattr(exc, "__cause__", None)):
+        if e is not None and getattr(e, "pgcode", None) == "23505":
+            return True
+    return False
+
+
 def open_ct2_pending(conn, incident_id: str, bundle: str, report: dict) -> bool:
-    """PENDING 오픈 (멱등 + Incident 기준 동시 1건). incidents.lifecycle 무접촉."""
-    with conn.cursor() as cur:
-        cur.execute("SELECT 1 FROM approval_records WHERE incident_id=%s AND status='PENDING'",
-                    (incident_id,))
-        if cur.fetchone():
-            return False                                     # 동시 pending 1건 (Incident 기준)
-        cur.execute(
-            """INSERT INTO approval_records
-                   (incident_id, request_type, status, selected_option, original_value)
-               VALUES (%s, %s, 'PENDING', %s, %s::jsonb)""",
-            (incident_id, REQUEST_TYPE, Path(bundle).name,
-             json.dumps({"bundle": bundle, "report": report}, ensure_ascii=False)))
+    """PENDING 오픈 (멱등 + Incident 기준 동시 1건). incidents.lifecycle 무접촉.
+
+    멱등 방어는 2층이다 (2026-08-03 — `db/migrations/0001` **적용 후속**. 본편
+    `approval_graph.open_pending` 과 같은 규약이고, 0001 의 ③ 정합 메모가 요구한 환원이다):
+      ① SELECT 선검사 — 순차 재실행/단일 프로세스를 거르는 통상 경로
+      ② UniqueViolation(23505) 흡수 — ①과 INSERT 사이의 **경합 창**은 SELECT 로 못 막는다
+         (두 호출이 동시에 "없음"을 보고 둘 다 INSERT). `uq_approval_pending_per_incident`
+         가 걸린 지금, 진 쪽이 받는 예외는 실패가 아니라 "다른 요청이 이미 열었다" = False 다.
+         **인덱스를 걸어놓고 이 환원을 안 하면 인덱스 도입 전보다 나쁘다** — 경합에서 진
+         호출이 예외로 터져 CT² 승인 노드가 통째로 죽는다. 인덱스 없는 DB 에서는 무해하다.
+
+    **커넥션 위생 — 이쪽이 더 큰 구멍이었다.** 이 conn 은 `build_ct2_graph` 가 pool 에서
+    빌려 `finally: putconn` 으로 되돌린다. 예외가 그대로 나가면 **중단(aborted)된 트랜잭션
+    상태의 커넥션이 pool 로 돌아가** 다음 대여자가 첫 쿼리에서 InFailedSqlTransaction 을
+    맞는다 — CT² 바깥의 게이트웨이 DB 작업까지 같이 죽는 자리였다. 그래서 **모든 이탈
+    경로**에 commit 또는 rollback 을 남긴다. SELECT 만 하고 나가는 False 경로도 암묵
+    트랜잭션을 열므로 rollback 대상이다 (`approval_graph.read_conn` 과 같은 반납 위생 규약).
+
+    번들명 폭 선검사도 여기서 한다 — 자동 promote 경로(`auto_promote`)에는 있는데 승인
+    그래프 경로에는 없어서, 32자 초과 번들이면 승인 한복판에 22001 DataError 로 터졌다.
+    """
+    name = Path(bundle).name
+    if len(name) > SELECTED_OPTION_MAX:
+        raise RuntimeError(
+            f"CT² PENDING 오픈 거부 — 번들명 {len(name)}자 > "
+            f"{SELECTED_OPTION_MAX} (approval_records.selected_option 폭 초과)")
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM approval_records WHERE incident_id=%s AND status='PENDING'",
+                        (incident_id,))
+            if cur.fetchone():
+                conn.rollback()                              # SELECT 암묵 트랜잭션 정리 후 반납
+                return False                                 # 동시 pending 1건 (Incident 기준)
+            cur.execute(
+                """INSERT INTO approval_records
+                       (incident_id, request_type, status, selected_option, original_value)
+                   VALUES (%s, %s, 'PENDING', %s, %s::jsonb)""",
+                (incident_id, REQUEST_TYPE, name,
+                 json.dumps({"bundle": bundle, "report": report}, ensure_ascii=False)))
+    except Exception as exc:                                 # noqa: BLE001 — 23505 만 흡수
+        conn.rollback()
+        if _is_unique_violation(exc):
+            log.info("CT² PENDING 경합 — 다른 요청이 선점 (incident=%s, 23505 흡수)", incident_id)
+            return False
+        raise
     conn.commit()
     return True
 
 
 def close_ct2_pending(conn, incident_id: str, status: str, reason: Optional[str],
-                      approver: Optional[str], role: Optional[str]) -> bool:
-    """PENDING → Approved/Rejected (ct2_deploy 행 한정, 멱등 가드)."""
+                      approver: Optional[str], role: Optional[str],
+                      commit: bool = True) -> bool:
+    """PENDING → Approved/Rejected (ct2_deploy 행 한정, 멱등 가드).
+
+    커넥션 위생(예외 시 rollback·반납)은 **호출자 책임** — 그래프 `_put`·CLI `finally` 담당
+    (#100 리뷰 ① — pool 커넥션으로 직접 부를 다음 사람을 위한 규약 명시).
+
+    `commit=False` 면 커밋하지 않는다 — 호출자가 후속 쓰기(`mark_ct_decision`)와 **한
+    트랜잭션으로 묶기** 위한 스위치다 (#100 리뷰 ② 후속). 기존 호출자는 기본값으로
+    거동 무변경.
+    """
     with conn.cursor() as cur:
         cur.execute(
             """UPDATE approval_records
@@ -108,7 +164,8 @@ def close_ct2_pending(conn, incident_id: str, status: str, reason: Optional[str]
                 WHERE incident_id=%s AND request_type=%s AND status='PENDING'""",
             (status, reason, approver, role, incident_id, REQUEST_TYPE))
         won = cur.rowcount > 0
-    conn.commit()
+    if commit:
+        conn.commit()
     return won
 
 
@@ -143,6 +200,7 @@ def r9_approval_exists(conn, incident_id: str) -> bool:
     자동 promote 에서 **인간 개입의 유일한 근거**가 이 승인이다. 오케스트레이터의 가드
     g3 가 같은 검사를 하지만, 이 모듈은 CLI 로 직접 호출될 수 있어 여기서도 확인한다
     (게이트 리포트를 재검증하는 것과 같은 이유 — 호출 경로를 신뢰하지 않는다).
+    커넥션 위생은 호출자 책임 (#100 리뷰 ①).
     """
     with conn.cursor() as cur:
         cur.execute("""SELECT 1 FROM approval_records
@@ -168,6 +226,8 @@ def record_auto_approval(conn, incident_id: str, bundle: str, report_path: Optio
 
     Raises:
         RuntimeError: 같은 Incident 에 Rejected/PENDING `ct2_deploy` 행이 존재.
+
+    커넥션 위생은 호출자 책임 (#100 리뷰 ①).
     """
     name = Path(bundle).name
     with conn.cursor() as cur:
@@ -200,7 +260,8 @@ def record_auto_approval(conn, incident_id: str, bundle: str, report_path: Optio
     return True
 
 
-def mark_ct_decision(conn, incident_id: str, status: str, bundle: Optional[str]) -> bool:
+def mark_ct_decision(conn, incident_id: str, status: str, bundle: Optional[str],
+                     commit: bool = True) -> bool:
     """ct_decisions 상태 전이 (PROMOTED/AUTO_PROMOTED/REJECTED — 3-3 ② ⓒ 기록).
 
     오케스트레이터가 처리 시작 시 RUNNING 행을 선점(claim_running)하므로 이 UPDATE는
@@ -210,6 +271,9 @@ def mark_ct_decision(conn, incident_id: str, status: str, bundle: Optional[str])
 
     Returns:
         갱신된 행이 있으면 True.
+
+    커넥션 위생은 호출자 책임 (#100 리뷰 ①). `commit=False` 는 선행 쓰기와 한 트랜잭션으로
+    묶기 위한 스위치다 (close_ct2_pending 참조).
     """
     with conn.cursor() as cur:
         cur.execute(
@@ -217,17 +281,72 @@ def mark_ct_decision(conn, incident_id: str, status: str, bundle: Optional[str])
                 WHERE ct_id=%s""",
             (status, Path(bundle).name if bundle else None, ct_id_for(incident_id)))
         hit = cur.rowcount > 0
-    conn.commit()
+    if commit:
+        conn.commit()
     if not hit:
         log.warning("ct_decisions 갱신 0행 (ct_id=%s) — 행이 아직 없다면 호출자가 "
                     "status=%s·번들명으로 INSERT 해야 한다", ct_id_for(incident_id), status)
     return hit
 
 
+def promote_signal_path(incident_id: str) -> Path:
+    """관리형 리로드 신호 파일 경로 — 드롭(생성)과 복구 판정(드롭 이력 확인)이 같은 정의를 쓴다."""
+    return PROMOTE_DIR / f"promote_{incident_id}.json"
+
+
+def promote_signal_dropped(incident_id: str) -> bool:
+    """신호를 **한 번이라도 떨궜는가** — 원본 자리 + processed/ + failed/ 3곳 스캔.
+
+    consumer 가 신호를 소비하면 processed/ 로, 로드 실패면 failed/ 로 옮기므로
+    (consumer._check_ct2_promote) 원본 자리만 보면 **정상 완료의 몇 초 뒤도 '없음'**이
+    된다 (#100 리뷰 ③). 롤백 뒤에도 processed/ 에 원본이 남아 있어 롤백 번들 되밀기를
+    막는다. failed/ 도 '떨궜음'으로 센다 — 같은 번들 재드롭은 또 실패할 뿐이라 복구가
+    아니라 별도 에스컬레이션 건이다.
+    """
+    name = promote_signal_path(incident_id).name
+    return any((PROMOTE_DIR / sub / name).exists() if sub else (PROMOTE_DIR / name).exists()
+               for sub in ("", "processed", "failed"))
+
+
+def approved_ct2_exists(conn, incident_id: str) -> bool:
+    """이 Incident 의 ct2_deploy APPROVED 행 실존 — promote 부분 실패 복구 판정 재료.
+
+    커넥션 위생은 호출자 책임 (#100 리뷰 ①).
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT 1 FROM approval_records
+                WHERE incident_id=%s AND request_type=%s AND UPPER(status)=%s LIMIT 1""",
+            (incident_id, REQUEST_TYPE, STATUS_APPROVED))
+        return cur.fetchone() is not None
+
+
+def _promote_recovery_needed(conn, incident_id: str) -> bool:
+    """promote 부분 실패(①② 커밋 후 ③ 신호 드롭 실패) 복구 필요 판정.
+
+    close_ct2_pending 이 0행(False)일 때만 부른다. 「APPROVED 인데 신호를 **한 번도
+    떨군 적 없다**」 = 이전 시도가 ③에서 죽었다는 뜻 — ②③④를 재수행하면 복구된다
+    (auto_promote 와 대칭·멱등). 판정 재료는 신호 '실존'이 아니라 **드롭 이력 3곳**
+    (promote_signal_dropped) — consumer 가 처리 후 파일을 옮기므로 실존만 보면
+    정상 완료·로드 실패(failed/)·자동 롤백 후를 전부 '복구 필요'로 오판해 재드롭한다
+    (#100 리뷰 ③ — 특히 롤백 번들 되밀기가 최악).
+
+    ⚠️ **현재 이 판정에 도달하는 호출 경로가 없다** (#100 리뷰 ② — ⓒ 채택): 게이트웨이
+    가드 ①(PENDING 0행 → 409)이 부분 실패 상태의 재시도를 선차단한다. 배선은 승인 경로
+    밖 **주기 점검(리뷰 ② ⓑ)**으로 후속 — 인프라 스프린트 WP. 가드에 예외를 두는 ⓐ는
+    방금 굳힌 유령 성공 차단을 재수술하는 리스크라 기각(ⓑ가 무재시도 크래시까지 커버해
+    상위호환). pending_found=None(fail-open)의 좁은 경로에서만 실행될 수 있으며, 그
+    경우에도 본 판정은 드롭 이력 기준이라 안전하다.
+    PENDING 되돌리기(전 라운드 ⓑ)는 기각 유지 — 시스템이 승인 기록을 역전시키면 감사
+    추적(1-1)이 혼탁해진다. 복구는 언제나 앞으로만 간다.
+    """
+    return approved_ct2_exists(conn, incident_id) and not promote_signal_dropped(incident_id)
+
+
 def drop_promote_signal(incident_id: str, bundle: str) -> Path:
     """관리형 리로드 신호 파일 드롭 — consumer가 감지해 번들 재적재+Drift 리셋."""
     PROMOTE_DIR.mkdir(parents=True, exist_ok=True)
-    sig = PROMOTE_DIR / f"promote_{incident_id}.json"
+    sig = promote_signal_path(incident_id)
     tmp = sig.with_suffix(".json.tmp")                       # 원자 교체 (부분 읽기 방지)
     tmp.write_text(json.dumps({
         "incident_id": incident_id,
@@ -310,7 +429,18 @@ def build_ct2_graph(pool, checkpointer):
         return pool.getconn()
 
     def _put(c):
-        pool.putconn(c)
+        # 반납 위생 (2026-08-03). 성공 경로는 이미 commit 되어 rollback 이 무해하고,
+        # 예외로 빠져나온 경로는 여기서 중단된 트랜잭션을 정리한다. 이게 없으면 aborted
+        # 상태의 커넥션이 pool 로 돌아가 **다음 대여자**가 첫 쿼리에서
+        # InFailedSqlTransaction 을 맞는다 — CT² 밖 게이트웨이 DB 작업까지 같이 죽는다.
+        ok = True
+        try:
+            c.rollback()
+        except Exception:                                    # noqa: BLE001 — 반납은 무조건 한다
+            ok = False
+            log.warning("커넥션 반납 전 rollback 실패 — 폐기 반납한다(close=True, #100 리뷰 ③)",
+                        exc_info=True)
+        pool.putconn(c, close=not ok)
 
     def gate(s: Ct2State) -> dict:
         c = _conn()
@@ -329,15 +459,31 @@ def build_ct2_graph(pool, checkpointer):
                 "approver": rv.get("approver")}
 
     def promote(s: Ct2State) -> dict:
+        # 부분 실패 자기치유 (#100 리뷰 ② ⓐ): ①close(커밋)·②mark(커밋) 뒤 ③신호 드롭이
+        # 죽으면 재시도의 close 는 0행이다 — 그때 「APPROVED + 신호 부재」면 ②③④를 재수행
+        # 한다(auto_promote 와 대칭). 신호를 먼저 떨구는 순서 역전은 금지 — DB 닫기 실패 시
+        # "승인 안 났는데 배포됨"(1-1 위반)이 된다 (C 리뷰 의견 채택).
         c = _conn()
         try:
-            if close_ct2_pending(c, s["incident_id"], STATUS_APPROVED, s.get("reason"),
-                                 s.get("approver"), None):
-                mark_ct_decision(c, s["incident_id"], "PROMOTED", s.get("bundle"))
-                sig = drop_promote_signal(s["incident_id"], s.get("bundle", ""))
-                append_changelog(s["incident_id"], s.get("bundle", ""), s.get("approver"),
-                                 s.get("report"))
-                log.info("PROMOTED %s → 리로드 신호 %s", s.get("bundle"), sig.name)
+            # ①② 단일 트랜잭션 (#100 리뷰 ② 후속): 구현은 각각 커밋해서, ①만 커밋되고
+            # ②가 죽으면 "APPROVED 인데 ct_decisions 미갱신"이 고착됐다(재시도는 ①이 0행).
+            # 한 트랜잭션으로 묶으면 ② 실패 시 ①도 함께 풀려 **PENDING 이 유지**되고
+            # 재승인이 정상 동작한다. 이중 쓰기의 참여자를 3자(①②③)에서 2자(①②|③)로 줄인
+            # 것이며, 남는 ③ 경계는 주기 점검(reconciler)이 수렴시킨다.
+            won = close_ct2_pending(c, s["incident_id"], STATUS_APPROVED, s.get("reason"),
+                                    s.get("approver"), None, commit=False)
+            if not won and not _promote_recovery_needed(c, s["incident_id"]):
+                return {}                                    # 중복 resume 등 — 종전대로 무시
+                                                             #   (_put 이 rollback 하므로 안전)
+            if not won:
+                log.warning("promote 부분 실패 복구 — APPROVED 인데 신호 파일 부재, ②③④ 재수행 "
+                            "(incident=%s)", s["incident_id"])
+            mark_ct_decision(c, s["incident_id"], "PROMOTED", s.get("bundle"), commit=False)
+            c.commit()                                       # ①② 원자 확정
+            sig = drop_promote_signal(s["incident_id"], s.get("bundle", ""))
+            append_changelog(s["incident_id"], s.get("bundle", ""), s.get("approver"),
+                             s.get("report"))
+            log.info("PROMOTED %s → 리로드 신호 %s", s.get("bundle"), sig.name)
         finally:
             _put(c)
         return {}
@@ -345,9 +491,12 @@ def build_ct2_graph(pool, checkpointer):
     def reject(s: Ct2State) -> dict:
         c = _conn()
         try:
+            # promote 와 동일하게 ①② 원자 처리 — 반려도 "기록은 REJECTED 인데
+            # ct_decisions 는 그대로"인 반쪽 상태를 만들면 안 된다.
             if close_ct2_pending(c, s["incident_id"], STATUS_REJECTED, s.get("reason"),
-                                 s.get("approver"), None):
-                mark_ct_decision(c, s["incident_id"], "REJECTED", s.get("bundle"))
+                                 s.get("approver"), None, commit=False):
+                mark_ct_decision(c, s["incident_id"], "REJECTED", s.get("bundle"), commit=False)
+                c.commit()
                 log.info("REJECTED — challenger 보존·미배포 (%s)", s.get("bundle"))
         finally:
             _put(c)

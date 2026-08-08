@@ -21,7 +21,9 @@ from ..llm.client import LlmBackend, generate_structured
 from ..schemas.alert import AlertModel
 from ..schemas.report import RCP_PREFIX, RecipeOption, make_fallback_report, make_report_id
 
-from .base import EVIDENCE_CARD_RULES, primary_violation, real_violations
+from ..observe import strip_ablated_alert
+from .base import (CONFIDENCE_RUBRIC, EVIDENCE_CARD_RULES, primary_violation, real_violations,
+                   system_prompt)
 
 logger = logging.getLogger(__name__)
 
@@ -35,17 +37,24 @@ FEWSHOT_EXAMPLES = """
 
 # 예시 A — 조정 가능한 손잡이(가스 축) → 튜닝안 제시
 입력 요지: SHAP 상위 C15(가스 측정) · knob_map 가스 축 knob_param=C4 · tuning delta_pct=-2.0(D6 ±3% 이내) · process_shift 신호
-올바른 출력: {"parameter_id":"C4","value_proposed":39.2,"delta_pct":-2.0,"hypothesis":"process_condition_shift","rationale":"① N3 추세가 가스 계열에서 시작 [SPC] ② SHAP 상위 축=가스 → knob_map 손잡이 C4 [KB] ③ 유사 사례 소폭 튜닝으로 개선 [CASE]","escalate_reason":null,"confidence":0.78}
+올바른 출력: {"parameter_id":"C4","value_proposed":39.2,"delta_pct":-2.0,"hypothesis":"process_condition_shift","rationale":"① N3 추세가 가스 계열에서 시작 [SPC] ② SHAP 상위 축=가스 → knob_map 손잡이 C4 [KB] ③ 유사 사례 소폭 튜닝으로 개선 [CASE]","escalate_reason":null}
 
 # 예시 B — 원인이 레짐 신호(C12) → 물러섬(손잡이 아님)
 입력 요지: SHAP 상위 C12(Vdc 연동 기준값 = 레짐 도장) · knob_map 어느 축 knob_param 에도 없음 · 압력 축은 knob_param='미확정'
-올바른 출력: {"parameter_id":null,"value_proposed":null,"delta_pct":null,"hypothesis":"regime_signal","rationale":"① 원인 후보 상위가 C12 — 조정 손잡이가 아니라 레짐(챔버 상태) 신호 [SPC] ② knob_map 어느 축에도 등재 안 됨 — 튜닝 대상 없음 [KB] ③ 이건 손잡이로 되돌릴 문제가 아니다","escalate_reason":"레짐 신호(C12) — 레시피 튜닝 대상 아님. 상태 점검/에스컬레이션.","confidence":0.35}
+올바른 출력: {"parameter_id":null,"value_proposed":null,"delta_pct":null,"hypothesis":"regime_signal","rationale":"① 원인 후보 상위가 C12 — 조정 손잡이가 아니라 레짐(챔버 상태) 신호 [SPC] ② knob_map 어느 축에도 등재 안 됨 — 튜닝 대상 없음 [KB] ③ 이건 손잡이로 되돌릴 문제가 아니다","escalate_reason":"레짐 신호(C12) — 레시피 튜닝 대상 아님. 상태 점검/에스컬레이션."}
 
 # 예시 C — 온도 축 완만 드리프트 → 목표 지정형 튜닝안 (2026-07-26 멘토 확정: 온도는 레짐이 아니라 가변 축)
 입력 요지: SHAP 상위 C17(척 온도 실측) · rule_id=N3 추세(급변 없음) · C12 미동반 · knob_map 온도 축 knob_param='temp_target' · tuning delta_pct=-1.2
-올바른 출력: {"parameter_id":"temp_target","value_proposed":58.2,"delta_pct":-1.2,"hypothesis":"process_condition_shift","rationale":"① N3 추세만·급변 없음 — 이벤트가 아니라 이동 [SPC] ② SHAP 상위 C17 → 온도 축, 손잡이는 temp_target(목표 지정형) [KB] ③ 유사 사례에서 목표 온도 소폭 하향으로 개선 [CASE]","escalate_reason":null,"confidence":0.7}
+올바른 출력: {"parameter_id":"temp_target","value_proposed":58.2,"delta_pct":-1.2,"hypothesis":"process_condition_shift","rationale":"① N3 추세만·급변 없음 — 이벤트가 아니라 이동 [SPC] ② SHAP 상위 C17 → 온도 축, 손잡이는 temp_target(목표 지정형) [KB] ③ 유사 사례에서 목표 온도 소폭 하향으로 개선 [CASE]","escalate_reason":null}
+
+# 예시 D — 온도 축이지만 이 Incident 에서 이미 1스텝 소진 → 물러섬 (사유를 옮긴다)
+입력 요지: SHAP 상위 C17 · N3 추세 · C12 미동반 · tuning 수치 전부 null + escalate_reason="온도축 — 이 Incident에서 이미 1스텝 튜닝(반복) — 명목 앵커 부재로 사람 판단으로 에스컬(A)"
+올바른 출력: {"parameter_id":null,"value_proposed":null,"delta_pct":null,"hypothesis":"insufficient_evidence","rationale":"① N3 추세·급변 없음 — 온도 축 자체는 조정 대상 [SPC] ② 그러나 이번 Incident 에서 온도는 이미 1회 조정됨 [SPC] ③ 온도는 명목 앵커가 없어 누적 상한을 잴 수 없다 — 반복 조정은 사람 판단 [KB]","escalate_reason":"이번 Incident 에서 온도는 이미 1회 조정됨 — 추가 조정은 사람 판단(명목 앵커 부재). 새 Incident 면 다시 제안된다."}
 
 ⚠️ 핵심: "knob_param 에 없다"만으로 레짐이라 단정하지 말 것(측정 센서는 원래 knob_param 에 없다). 하지만 원인 후보 **상위가 레짐(C12)·압력뿐**이면 튜닝안을 내지 말고 물러선다.
+⚠️ 물러설 때도 **왜 물러섰는지**를 남긴다 — 예시 D 처럼 B 가 준 사유를 사람 문장으로 옮긴다. "튜닝안 없음"만 쓰면 승인 화면에서 판단 근거가 사라진다.
+⚠️ 위 예시에 **confidence 가 없는 것은 의도**다. 확신도는 **이 사안의 근거 강도에서 직접 산출**하라 — 예시 값도, 관례적인 값도, 다른 옵션과 맞춘 값도 쓰지 않는다.
+⚠️ 예시의 `<...>` 는 자리 표시다. 인용 ID 는 **실제로 받은 재료의 ID** 만 쓴다 — 예시의 ID 를 그대로 옮기면 없는 근거를 지어낸 것이 된다.
 """
 
 # --- 역할 프롬프트 (라이브러리 §1 — 문서가 단일 소스, 개정 시 문서 먼저) ------------
@@ -54,7 +63,9 @@ SYSTEM_PROMPT = (
 
 [입력]
 - alert: fdc.alert 원문 (violations, tttm, context_score, prediction_context)
-- tuning: B 정량 엔진 산출 (parameter_id, value_current, value_proposed, delta_pct, 감도 통계) ← 수치의 유일한 소스
+- tuning: B 정량 엔진 산출 (parameter_id, value_current, applied_value, value_proposed, delta_pct, 감도 통계) ← 수치의 유일한 소스
+  · value_current = **명목값**(레시피에 적힌 값 · 누적 계산의 기준) / applied_value = **지금 장비에 실제로 걸린 값**
+  · applied_value 는 **첫 스텝·escalate·온도(temp_target)에서는 null** 이다 — 없는 값을 지어내지 마라
 - knob_map: 손잡이 매핑 테이블 (축별: axis, knob_param=조정 setpoint, related_sensors=그 축 센서(측정 포함), cause_effect=측정→setpoint 연결, doc_id)
 - kb_hits: Process Knowledge 검색 결과 (문서 스니펫 + doc_id)
 - cases: 유사 사례 검색 결과 (case_id, similarity, 조치, is_success) — 서사
@@ -63,6 +74,10 @@ SYSTEM_PROMPT = (
 
 [작성 규칙]
 1. 튜닝 수치는 tuning 입력을 그대로 인용한다. delta를 재계산하거나 "조금 더" 같은 조정을 하지 않는다.
+1-1. **"현재값"은 applied_value(지금 걸린 값)로 말한다** — 승인 화면에서 엔지니어가 보는 값이다.
+   applied_value 가 있으면 "현재 39.6 (명목 40.0 대비 누적 -1.0%) → 39.204" 형태로 **둘 다** 쓴다.
+   null 이면(첫 스텝·escalate·온도) 명목값만 쓰고 **누적 문구를 붙이지 않는다.**
+   ⚠️ 명목값만 말하면 장비 실제와 달라진다 — 엔지니어가 틀린 현재값을 보고 승인하게 된다.
 2. |delta_pct| > 3.0(D6)이면 튜닝안을 내지 말고 escalate_reason에 사유를 쓴다 — 상한 초과 제안은 금지.
 3. 근거(rationale)는 3층으로 쓴다: ① 어떤 위반 패턴이(SPC) ② 어떤 물리 축을 가리키고(SHAP+KB) ③ 과거에 무엇이 통했나(CASE).
    ③은 recipe_logs가 있으면 정밀 수치로 쓴다 — "과거 동일 축 튜닝 N건, delta -2.1%로 개선 [RCP-...]".
@@ -83,13 +98,26 @@ SYSTEM_PROMPT = (
      ⓐ 급변: violations에 rule_id=N1 또는 severity=CRITICAL이 있다 (장비 이상 가능 — 정비/에스컬 소관)
      ⓑ C12 동반: violations·shap_top3에 C12가 함께 있다 (레짐 도장이 찍힘 — 챔버 상태가 바뀐 것)
    두 경우 escalate_reason에 그 사유를 쓴다.
+4-2. **온도는 Incident당 1스텝이다.** 온도는 데이터에 setpoint 컬럼이 없어 **명목 앵커가 없고**,
+   누적 상한(D6 ±3%)을 원리적으로 잴 수 없다(매번 현재값 대비 ±step → 무한 드리프트 가능).
+   같은 Incident 에서 **두 번째 온도 사안부터는 B 가 수치를 내지 않고 에스컬레이션으로 보낸다**
+   (새 Incident 면 리셋된다). 이때 tuning 은 escalate_reason 만 있고 수치가 전부 null → **6-1을 따른다.**
 5. 이 레시피 튜닝은 "크기를 한 번에 맞추는 시스템"이 아니라 보수 스텝→검증→재조정 루프다(F16). expected_effect에 "1스텝 기대 효과"로 서술하고 단정하지 않는다.
 6. tuning 이 null 이면 튜닝 수치를 창작하지 말고 hypothesis=insufficient_evidence + escalate_reason 에 사유를 쓴다.
+6-1. **tuning 이 있어도 escalate_reason 이 채워져 있고 수치가 전부 null 이면, B 가 이미 "사람 판단"으로 보낸 것이다.**
+   ⓐ 수치를 만들지 마라 ⓑ **B 의 escalate_reason 을 그대로 옮긴 뒤** 사람이 읽을 문장으로 풀어 써라.
+   예: "이번 Incident 에서 온도는 이미 1회 조정됨 — 추가 조정은 사람 판단(명목 앵커 부재)."
+   ⚠️ 사유를 지우고 "튜닝안 없음"으로만 쓰면 **왜 없는지가 사라진다.**
 """
-    # ⚠️ few-shot 배선 OFF (2026-07-23, fewshot2 리그레션): 이 대조쌍을 켰더니 process_shift 6→0
-    #   (튜닝안을 하나도 안 냄 — "레짐이면 물러서" 과적용). 정답률 61→39% 폭락의 주범.
-    #   maintenance 단독 baseline(fewshot3) 확인 후, 더 부드러운 예시로 재투입 검토. 상수는 아래 보존.
-    # + FEWSHOT_EXAMPLES
+    # few-shot 배선 ON (2026-08-05, round13 대상) — 2026-07-23 fewshot2 때 껐던 것을 되돌린다.
+    #   당시 판단은 "이 대조쌍이 정답률 61→39% 폭락의 주범"이었으나, 2026-08-04 재진단에서 원인은
+    #   **스텁 엔진**으로 정리됐다(대기_항목 「라운드 재개 전 체크리스트」). 그 스텁은 S3·S1 배선
+    #   (#109·#110)으로 제거됐으므로 few-shot 의 실제 효과는 **아직 측정된 적이 없다** — round13 이
+    #   첫 측정이다. 노리는 것은 ③축 recipe 과확신(round12: 정답 옵션이 confidence 1위가 아닌 11/19,
+    #   그중 10건이 recipe 에 밀림 · 실측 0.95 반복)이며, 예시가 0.78/0.35/0.7 을 직접 가르친다.
+    #   ⚠️ 되돌리기: ①축 process 가 급락하면(fewshot2 증상 = 튜닝안 0건) 이 줄을 다시 주석 처리한다.
+    + FEWSHOT_EXAMPLES
+    + CONFIDENCE_RUBRIC
     + EVIDENCE_CARD_RULES
     + "\n[JSON 스키마로만 응답]"
 )
@@ -103,15 +131,16 @@ SCHEMA_EXAMPLE = """{
   "parameter_id": "C4",
   "parameter_name": "Gas_Set_A",
   "value_current": 40.0,
+  "applied_value": 39.6,
   "value_proposed": 39.2,
   "delta_pct": -2.0,
   "shap_basis": [{"sensor": "C15", "contribution": 0.44, "direction": "high"}],
   "expected_effect": "1스텝 기대: predicted_c65 하향 (감도 통계 기준, 검증 루프 전제) [MODEL]",
-  "rationale": "① N3 추세 위반이 가스 계열에서 시작 [SPC] ② SHAP 상위 축이 가스 유량 — knob_map상 손잡이는 C4 [KB:PK-013] ③ 유사 사례 2건에서 동일 방향 소폭 튜닝으로 개선 [CASE-0182]",
+  "rationale": "① N3 추세 위반이 가스 계열에서 시작 [SPC] ② SHAP 상위 축이 가스 유량 — knob_map상 손잡이는 C4 [KB:<검색된 문서 ID>] ③ 유사 사례 2건에서 동일 방향 소폭 튜닝으로 개선 [CASE:<검색된 사례 ID>]",
   "hypothesis": "process_condition_shift",
   "escalate_reason": null,
   "evidence_cards": [],
-  "confidence": 0.78,
+  "confidence": "<근거 층수에서 산출 — 위 규칙>",
   "uncertainty": "감도 통계의 표본이 정착 구간 한정 — 과도 구간 거동은 미보증"
 }"""
 
@@ -200,7 +229,7 @@ def build_payload(
     """
     return json.dumps(
         {
-            "alert": alert.model_dump(mode="json"),
+            "alert": strip_ablated_alert(alert.model_dump(mode="json")),
             "tuning": tuning,
             "knob_map": knob_map,
             "kb_hits": kb_hits or [],
@@ -514,7 +543,7 @@ async def run(
 
     report = await generate_structured(
         backend,
-        SYSTEM_PROMPT,
+        system_prompt(SYSTEM_PROMPT, FEWSHOT_EXAMPLES),
         payload,
         RecipeOption,
         fallback=lambda: make_fallback_report(RecipeOption, alert),
@@ -525,7 +554,14 @@ async def run(
 
     # report_id 는 LLM 이 정할 값이 아니다 — 예시를 그대로 베끼는 것이 실측됨(2026-07-16 스모크).
     # 네이밍 규칙(6-4)·결정성은 우리 소관이므로 무조건 덮어쓴다.
-    report = report.model_copy(update={"report_id": make_report_id(RCP_PREFIX, alert)})
+    # applied_value 도 같다 — **B 가 준 사실**(직전 적용값)이지 LLM 의 판단이 아니다(W21).
+    #   숫자 가드(④)에 맡기지 않는 이유: 그 가드는 창작·목표지정형 분기에서 early return 하므로
+    #   강등 경로에서 applied_value 가 LLM 값인 채로 남는다. 승인 화면의 '현재값'이라 조용히
+    #   틀리면 엔지니어가 장비 실제와 다른 값을 보고 승인하게 된다.
+    report = report.model_copy(update={
+        "report_id": make_report_id(RCP_PREFIX, alert),
+        "applied_value": (tuning or {}).get("applied_value"),
+    })
 
     # 2단계: 코드 강제 가드 4종 (LLM 이 규칙을 어겨도 위험한 튜닝안은 승인 큐로 못 간다, 헌법 1-1).
     # 순서 = 숫자 → 손잡이 → 온도패턴 → delta:

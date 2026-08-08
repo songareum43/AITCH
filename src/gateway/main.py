@@ -199,13 +199,33 @@ def _pending_timeout_sec():
         return None
 
 
+def _cum_warn_cfg() -> tuple:
+    """params.limit_engine — (누적 표류 경고 임계 σ, k_sigma). 실패 시 (None, None) = 배지 생략.
+
+    A-warn(2026-07-31 B): 승인마다 리셋되는 A3 누적 가드가 못 보는 **v1 대비 총 표류**를
+    S4 배지로 띄우기 위한 임계. 표시용이므로 로드 실패가 승인 목록을 죽이면 안 된다.
+    """
+    try:
+        le = PARAMS.get("limit_engine") or {}
+        return le.get("reset_cum_from_initial_warn_sigma"), le.get("control_limit_k_sigma")
+    except Exception:                                # noqa: BLE001 — 표시용 fail-open
+        return None, None
+
+
 @app.get("/approvals/pending")
 def approvals_pending() -> dict:
-    """승인 대기 목록 (S3 큐) — approval_records PENDING (+ age_sec/is_aged 에이징 표시, P6-1)."""
+    """승인 대기 목록 (S3 큐) — approval_records PENDING (+ 에이징·누적 표류 표시).
+
+    동봉 표시 필드: `age_sec`/`is_aged`(P6-1) · `cum_from_initial_sigma`/`is_cum_warned`
+    (A-warn, 2026-08-07 — v1 대비 누적 표류 배지). 둘 다 **비차단 표시**다 (헌법 1-1).
+    """
     if _gate["conn"] is None:
         raise HTTPException(status_code=503, detail="approval gate not wired (DATABASE_URL/langgraph 필요)")
     from .approvals import fetch_pending
-    return {"pending": fetch_pending(_gate["conn"], pending_timeout_sec=_pending_timeout_sec())}
+    warn_sigma, k_sigma = _cum_warn_cfg()
+    return {"pending": fetch_pending(_gate["conn"],
+                                     pending_timeout_sec=_pending_timeout_sec(),
+                                     cum_warn_sigma=warn_sigma, k_sigma=k_sigma)}
 
 
 @app.post("/approvals/{incident_id}")

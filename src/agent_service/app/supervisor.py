@@ -53,6 +53,18 @@ SYSTEM_PROMPT = """[역할] 당신은 세 명의 분석 보조(레시피·실력
 
 [판정 절차 — 위에서부터 순서대로 확인하고, 처음 확정되는 곳에서 멈춘다. 4지선다 중 반드시 하나.]
 
+★★★ **대전제 — 아래 모든 STEP 에 적용된다. 원인 판정과 조치 가능성은 다른 질문이다.**
+   · verdict(①②③④) = **왜 이런 일이 났나** (원인)
+   · selected        = **지금 실행할 수 있는 조치가 무엇인가** (실행)
+   다음은 전부 **조치 쪽 사실**이고, 어느 것도 verdict 를 ④로 만들지 않는다:
+     "자동 튜닝 불가/금지/차단" · "레시피 조정으로 조치 불가" · "손잡이가 없다/특정할 수 없다"
+     · "자동화 처리가 불가능" · "조정량을 낼 근거가 없다" · "그 축은 에스컬레이션 고정"
+   조치가 없으면 `selected="none_executable"` 로 두고 rejected_because 에 그 사유를 옮긴다.
+   **④는 원인이 ①②③ 중 아무것도 아닐 때만** 쓴다(헌법 1-4 "모두 아닌가"). ④의 사유는
+   **원인 쪽 문장**이어야 한다 — 레짐 전환·다챔버 공통 원인·근거 상충·신호 자체가 불명확.
+   ⚠️ 급변(N1/CRITICAL)이 있고 TTTM 갭이 뚜렷하면 그것은 ①이다. **손잡이가 없다는 이유로
+      ①을 ④로 바꾸지 마라** — 정비는 원래 손잡이로 하는 조치가 아니다.
+
 STEP 0. 에스컬레이션부터 배제:
   reference_suspect=true(다챔버 공통 원인) / 리포트 간 근거 상충 /
   유사 사례 0건이면서 전 옵션 confidence < 0.6 / 가한계 구간의 애매 신호  → ④ escalate
@@ -65,31 +77,45 @@ STEP 1. 위반이 N1/CRITICAL 급변인가?  ← 최상위 분기 (shift 냐 dri
      · 급변은 있으나 TTTM 갭이 이웃 수준이거나 원인이 레짐/온도뿐  → ④ escalate
        (온도가 가변 축이 된 뒤에도 이 줄은 유효하다 — **급변한 온도는 손잡이로 되돌릴 문제가 아니다**.
         온도 손잡이는 B 가지(추세)에서만 열린다)
+     ※ **"그 센서에 손잡이가 없다"는 ①을 부정하지 않는다** (대전제). 정비는 손잡이로 하는
+       조치가 아니다 — 급변 + TTTM 갭이 서면 ①이고, 자동 튜닝 가능 여부와 무관하다.
+       (실측 2026-08-06: 이 오독으로 ① 6건이 ④로 샜다 — 전부 manual 리포트가 있는데도.)
      ※ **어떤 센서인지는 ①의 근거가 아니다** — RF 계열(C62 등)도 노후(③)에서 똑같이 나온다.
        매뉴얼에 그 센서 경고 항목이 있다는 것도 근거가 못 된다(대부분 센서에 항목이 존재한다).
        ①을 가르는 건 **위반 패턴(N1 급변)과 TTTM 이탈 폭**뿐이다.
 
   B. 급변 없음(N3/N5 추세, drift):
-     · SHAP top3 중 하나가 **recipe 리포트가 실제 조정 손잡이로 지목한 것**이면
-       — SHAP 1위가 측정값(C31 등)이어도 손잡이를 우선하고, 측정값에 꽂혀 ③으로 새지 말 것 —
-       분포 이동 완만  → ② process_shift
-       ※ 손잡이 목록을 여기서 외우지 말 것 — 어느 축이 조정 가능한지는 knob_map 카드가 정하고
-         그 판정은 recipe 리포트에 이미 반영돼 있다(parameter_id 가 채워졌나 / escalate_reason 인가).
-       ※ recipe 가 parameter_id=null + hypothesis=insufficient_evidence 를 냈으면 그 축은
-         **손잡이는 있으나 조정량을 낼 근거가 없는 축**이다 → ② 아님 → ④ escalate
-       ※ 손잡이 히트가 전혀 없으면(압력 등 knob_param 미확정 축) ② 아님 → ③/④
-     · **위반 센서가 C17(온도)이고 C12가 함께 있지 않으면** 온도 축에는 손잡이가 있다
-       (temp_target — 목표 지정형·BL8)  → ② process_shift
-       (2026-07-26 멘토 확정: 온도는 레짐이 아니라 가변 축. 급변 없는 온도 이동은 손잡이로 되돌린다)
-       ※ C17이 SHAP top3에 끼어 있을 뿐 위반 센서가 아니면 이 가지가 아니다 — 위반 센서의 축으로 판단한다.
-     · **위반 센서가 C17인데 C12가 SHAP·위반·spc_flags 어디에든 함께 있으면 → ④ escalate**
-       (C12가 1위가 아니어도, 상위에 다른 센서가 섞여 있어도 마찬가지다. 레짐 도장이 찍혔다는
-        사실 자체가 온도 손잡이보다 우선한다 — 챔버 상태가 바뀐 것이라 손잡이로 되돌릴 문제가 아니다)
-     · SHAP 1위가 레짐(C12/C33)이고 상위가 레짐뿐  → ④ escalate
-     · 급변 없는 N3/N5 추세 + TTTM 갭 낮음(분포는 이웃과 정상) = 선이 낡은 것  → ③ baseline_aging
-       ★ 이건 명확한 판정이다 — 조건이 맞으면 escalate(④)로 도망가지 말고 ③으로 확정하라.
-         RF·물리 측정값의 N3 추세도 급변 없으면 노후(③)다. (PM 경과·섀도 미탐 0이면 확신 ↑)
-     · 위 어느 것에도 안 맞고 원인이 정말 불명확할 때만  → ④ escalate
+
+     ★★★ **B-1. 먼저 TTTM 갭으로 ②와 ③을 가른다 — 이 가지의 첫 질문이다.**
+        · 이웃 대비 갭이 **뚜렷하다** = 이 챔버의 공정이 이동했다        → ② process_shift
+        · 이웃 대비 갭이 **낮다**(분포는 이웃과 정상) = 선이 낡은 것    → ③ baseline_aging
+        **SHAP 축·손잡이 유무는 여기서 보지 않는다.** 그건 ②로 확정된 뒤 *무엇을 조정하나*를
+        정하는 재료다(B-3). 손잡이가 있어도 갭이 낮으면 ③이고, 없어도 갭이 뚜렷하면 ②다.
+        ⚠️ **"갭이 낮다"고 써놓고 ②로 가지 마라.** 실측(2026-08-06)에서 그 자기모순이 나왔다 —
+           *"TTTM 갭이 이웃 수준(0.8%)으로 낮아 … 공정 조건 이동으로 판정"*. 갭이 낮으면 ③이다.
+        ⚠️ 온도 계열이라는 이유로 갭 판정을 뒤집지 마라 — *"갭은 없으나 SHAP 상위가 온도 축이라 ②"*
+           도 같은 오독이다. **어느 축인지는 원인을 가르지 않는다.**
+
+     ★★ **B-2. 다만 아래는 원인 자체가 ①②③ 중 아무것도 아니므로 ④다** (B-1 보다 우선):
+        · SHAP 1위가 레짐(C12/C33)이고 상위가 레짐뿐 → ④ (챔버 상태가 바뀐 것)
+        · 위반 센서가 C17인데 C12 가 SHAP·위반·spc_flags 어디에든 함께 있으면 → ④
+          (레짐 도장이 찍혔다는 사실 자체가 온도 손잡이보다 우선한다)
+
+     **B-3. verdict 를 확정한 뒤 — selected(조치)를 고른다. 여기서만 손잡이를 본다.**
+        · ②로 확정 + SHAP top3 중 하나가 recipe 리포트가 지목한 손잡이 → recipe_option
+          (SHAP 1위가 측정값이어도 손잡이를 우선한다. 어느 축이 조정 가능한지는 knob_map 이
+           정하고 그 판정은 recipe 리포트에 이미 반영돼 있다 — parameter_id / escalate_reason)
+        · **위반 센서가 C17(온도)이고 C12 가 없으면 온도 축에는 손잡이가 있다**
+          (temp_target — 목표 지정형·BL8. 2026-07-26 멘토 확정: 온도는 레짐이 아니라 가변 축)
+          ※ C17이 SHAP top3에 끼어 있을 뿐 위반 센서가 아니면 이 가지가 아니다.
+        · ③으로 확정 → limit_option · ①로 확정 → manual_option
+        · 해당 옵션이 실행 불가(수치 없음·escalate_reason)면 `selected="none_executable"` 로 두고
+          rejected_because 에 사유를 옮긴다. **verdict 는 그대로 둔다**(대전제).
+     ※ B-1 의 ③ 은 **명확한 판정이다** — 갭이 낮으면 escalate(④)로 도망가지 말고 ③으로 확정하라.
+       RF·물리 측정값(C62·C11 등)의 N3 추세도 급변 없고 갭이 낮으면 노후(③)다.
+       (PM 경과·섀도 미탐 0 이면 확신 ↑)
+     ※ B-1·B-2 어느 것에도 안 맞고 **원인 자체가** 정말 불명확할 때만 → ④ escalate.
+       "조치를 못 해서"는 사유가 될 수 없다(대전제).
 
 STEP 2. 판정 확정 전 — 아래 '절대 금지'를 마지막으로 점검하고, 어겼으면 판정을 되돌려라:
   ⛔ 급변(N1/CRITICAL)이 없는데 ①(equipment_fault)을 골랐다 → 취소. 급변 없으면 ①은 불가.
@@ -100,6 +126,16 @@ STEP 2. 판정 확정 전 — 아래 '절대 금지'를 마지막으로 점검�
          (사례의 결말은 참고일 뿐, 급변 관문을 대체하지 못한다)
      · 급변 없는 N3 추세의 답은 ②(손잡이 있으면)·③(선 낡음)·④지, 절대 ①이 아니다.
   ⛔ verdict 와 대응하지 않는 옵션을 selected 로 골랐다 → selected 를 비운다(§규칙7·8).
+  ⛔ **④를 골랐는데 그 사유가 "조치를 못 해서"다** → 취소 (대전제 위반).
+     reason 을 소리 내어 읽어보라. **"~할 수 없다 / ~불가 / ~금지·차단됐다 / ~대상이 아니다"가
+     조치·수단에 걸려 있으면** 원인 판정을 조치 가능성과 섞은 것이다. 표현은 여러 가지다 —
+       "자동 튜닝 불가" · "레시피 조정으로 조치 불가" · "손잡이를 특정할 수 없다"
+       · "자동화 처리가 불가능" · "그 축은 에스컬레이션 고정" · "조정량을 낼 근거가 없다"
+     → **원인을 다시 판정하라**: 급변+TTTM 갭이면 ①, 갭이 뚜렷하면 ②, 갭이 낮으면 ③.
+       조치는 selected="none_executable" 로 표현한다.
+     ④의 사유는 **원인 쪽 문장**이어야 한다 — 레짐 전환·다챔버 공통 원인·근거 상충·신호 불명확.
+     ⚠️ 특히 **manual(정비) 리포트가 확신 있게 조치를 제시했는데 ④를 고르는 것**은 거의 항상
+        이 오독이다. 정비는 손잡이가 없어도 할 수 있는 조치다.
 
 [판정 규칙]
 1. 확신이 서지 않으면 ④를 선택한다. 틀린 확신보다 정직한 에스컬레이션이 낫다.
@@ -125,33 +161,58 @@ STEP 2. 판정 확정 전 — 아래 '절대 금지'를 마지막으로 점검�
 [JSON 스키마로만 응답]"""
 
 # 프롬프트에 중복 탑재할 JSON 예시 (헌법 6-3 이중 방어 — guided_json 과 별개).
+#
+# 🔴 **판정 내용을 담지 않는다** (2026-08-06 중립화 — W56).
+#
+#   이 상수는 *"형태 참고"* 인데, 전에는 **완결된 판정 1건**이 들어 있었다
+#   (`selected="limit_option"` · `verdict="baseline_aging"` · conf 0.88 · 근거 문장 3개).
+#   그 결과 round18 에서 LLM 이 **판단 대신 이 예시를 베꼈다**:
+#     · 가동 42건 중 예시 근거 문장을 그대로 쓴 것 20건(48%)·18건(43%)
+#     · **오답 7건은 7/7 전부** 예시 문장을 썼고, 판정도 예시와 같은 `baseline_aging` 이었다
+#     · 없는 `[CASE-0077]`(이 예시의 ID)을 인용한 것 4건 — 인용 가드가 마스킹
+#   아침에 limit 재료를 100% 로 채우자 **상황이 예시를 닮았고, 그래서 예시로 수렴**했다.
+#
+#   ⚠️ 멘토 승인 구조는 *"서브(tool)=few-shot 정답사례 · **메인(Supervisor)=프롬프트 규칙**"* 이다.
+#      완결된 판정을 여기 두면 **형태 예시라는 이름의 few-shot 1개**가 되어 그 구조를 깬다.
+#   ⚠️ 8/5 round14 가 *"확신 지침"* 으로 눌러보려다 실패한 이유도 이것이다 —
+#      **지침은 예시를 이기지 못한다.** 값을 가르치지 않는 것이 유일한 처방이다.
+#
+#   그래서 **값 자리에는 무엇을 넣어야 하는지만** 적는다. 형태(키·타입·배열 길이)는 그대로라
+#   6-3 이중 방어 목적은 유지되고, `guided_json` 이 타입을 토큰 레벨로 강제한다.
 SCHEMA_EXAMPLE = """{
-  "report_id": "SUP-20260713-SIMCH3-001",
-  "incident_id": "INC-20260713-SIMCH3-001",
-  "chamber_id": "SIM_CH_3",
-  "context_score": 72,
-  "suspected_root_causes": ["PM 후 장기 경과 시점의 정상 상태 이동 — C11 추세 위반이 급변·anomaly 없이 진행 [SPC]"],
+  "report_id": "SUP-<YYYYMMDD>-<CHAMBER>-<SEQ>",
+  "incident_id": "<주어진 incident_id 그대로>",
+  "chamber_id": "<주어진 chamber_id 그대로>",
+  "context_score": 0,
+  "suspected_root_causes": ["<이 사안의 원인 가설 — 출처 표기 [SPC]/[MODEL]/[CASE]/[KB]>"],
   "parallel_options": {
-    "recipe_option": {"report_id": "RCP-20260713-SIMCH3-001", "action": "튜닝안 없음", "feasibility": "N/A", "confidence": 0.35, "rejected_because": "SHAP 상위가 손잡이 축이 아니라 레짐 신호(C12) — 튜닝 근거 부족"},
-    "limit_option": {"report_id": "LIM-20260713-SIMCH3-001", "action": "C11 실력치 재설정 (1회 이동 0.31σ)", "feasibility": "HIGH — 다운타임 없음", "confidence": 0.88},
-    "manual_option": {"report_id": "MNT-20260713-SIMCH3-001", "action": "Focus Ring 점검", "feasibility": "LOW — 정지 8h", "confidence": 0.42, "rejected_because": "급변·anomaly 부재 — 장비 이상 신호 없음"}
+    "recipe_option": {"report_id": "<recipe 리포트의 report_id 그대로>", "action": "<그 리포트의 조치 요지>", "feasibility": "<실행 난이도>", "confidence": "<근거 강도에서 산출>", "rejected_because": "<고르지 않았다면 그 사유, 골랐다면 생략>"},
+    "limit_option": {"report_id": "<limit 리포트의 report_id 그대로>", "action": "<그 리포트의 조치 요지>", "feasibility": "<실행 난이도>", "confidence": "<근거 강도에서 산출>", "rejected_because": "<고르지 않았다면 그 사유, 골랐다면 생략>"},
+    "manual_option": {"report_id": "<manual 리포트의 report_id 그대로>", "action": "<그 리포트의 조치 요지>", "feasibility": "<실행 난이도>", "confidence": "<근거 강도에서 산출>", "rejected_because": "<고르지 않았다면 그 사유, 골랐다면 생략>"}
   },
   "supervisor_recommendation": {
     "decision_frame": "4지선다",
-    "selected": "limit_option",
-    "verdict": "baseline_aging",
-    "reason": "기준선 노후 — 분포는 정상인데 선이 낡았다. 실력치 재설정(0.31σ)을 권고한다.",
+    "selected": "<recipe_option | limit_option | manual_option | none_executable>",
+    "verdict": "<equipment_fault | process_shift | baseline_aging | escalate — 판정 절차로 확정한 것>",
+    "reason": "<왜 그 판정인지 한 문장>",
     "evidence": [
-      "위반 전부가 추세 룰(N3)이고 급변·anomaly 없음 — 이벤트가 아니라 이동 [SPC]",
-      "TTTM 갭 0.8% — 이웃 챔버와 분포 자체는 정상 [SPC]",
-      "유사 상황 3건 모두 재설정으로 종결, 재발 없음 [CASE-0077]"
+      "<근거 1 — 이 사안의 실제 값을 인용하고 출처를 표기 [SPC]>",
+      "<근거 2 — 위와 다른 축의 근거 [MODEL]/[CASE]/[KB]>",
+      "<근거 3 — 반드시 3개. 없으면 '해당 근거 없음'이라고 쓴다>"
     ],
-    "counter_evidence": "이동 속도가 과거 사례보다 빠름 — 초기 열화의 전조일 가능성. 재설정 후 30 wafer 섀도 감시로 방어",
-    "confidence": 0.88
+    "counter_evidence": "<이 판정이 틀렸다면 그 이유가 될 신호. 없으면 그렇게 쓴다>",
+    "confidence": "<근거 강도에서 산출>"
   },
-  "wafer_disposition": {"held_wafers": [], "recommendation": "RELEASE", "reason": "예측 정상 범위 + anomaly 없음 [MODEL]"},
+  "wafer_disposition": {"held_wafers": [], "recommendation": "<RELEASE | HOLD | SCRAP>", "reason": "<판단 근거 — 출처 표기>"},
   "approval_status": "PENDING"
-}"""
+}
+
+⚠️ 위 꺾쇠(`<...>`)는 **채워 넣으라는 자리 표시**다. 그 문구를 그대로 쓰지 말고 **이 사안의
+   실제 값**으로 채운다. 숫자 자리에 예시 값을 두지 않은 것은 의도다 — 값을 보여주면 그 값이
+   그대로 복사된다(실측: tool 예시의 `0.0` 이 recipe 응답의 38% 로 나왔다).
+⚠️ confidence 는 **근거 층수에서 산출**한다. 3층(SPC 신호 / 수치·모델 / 사례·문서)이 다 서고
+   서로 충돌 없으면 0.80~0.90, 2층이면 0.60~0.75, 1층뿐이면 0.40~0.55, 재료가 없거나
+   ④로 물러서면 0.20~0.35. **다른 옵션과 맞추거나 관례적인 값을 반복하지 않는다.**"""
 
 
 # --- 입력 조립 ------------------------------------------------------------------
@@ -162,7 +223,7 @@ _SUMMARY_FIELDS = (
     "report_id", "option_type", "confidence", "rationale", "uncertainty",
     "escalate_reason", "feasibility", "hypothesis",
     # 조치 식별 — 어떤 옵션인지 사람이 읽을 수 있게
-    "parameter_id", "value_current", "value_proposed", "delta_pct",
+    "parameter_id", "value_current", "applied_value", "value_proposed", "delta_pct",
     "sensor_id", "method", "center_after", "delta_sigma",
     "action", "target_component", "estimated_downtime_h", "disposition_note",
 )
@@ -340,13 +401,28 @@ def enforce_verdict_option_guard(brief: SupervisorBrief) -> SupervisorBrief:
     )
 
 
-# 인용 ID 패턴 — 리포트 ID(RCP/LIM/MNT/SUP-...)·사례(CASE-...)·문서(EM-/PK-...)·알람(ALERT-...)
-_ID_RE = re.compile(r"\b(?:RCP|LIM|MNT|SUP|CASE|INC|ALERT|EM|PK)-[A-Za-z0-9_-]+")
+# 인용 ID 패턴 — 리포트 ID(RCP/LIM/MNT/SUP-...)·사례(CASE-...)·문서(EM-/PK-/MAN-...)·알람(ALERT-...)
+#
+# 🔴 **접두 목록은 헌법 6-4 의 업무 ID 접두와 같아야 한다** (2026-08-06 실측으로 발견).
+#    빠진 접두로 인용하면 가드가 **아예 보지 않는다** — 유령 ID 가 조용히 승인 화면까지 간다.
+#    round18 에서 `MAN-20260726` 이 그렇게 샜다: `MAN-` 은 실재 형식(`MAN-<DOC>-<SEQ>`,
+#    예 `MAN-OXF-0001`)인데 LLM 이 **날짜를 끼운 가짜**를 만들었고, 정규식에 MAN 이 없어
+#    통과했다. 오늘 붙인 계측(`obs_retrieval` — 그 건이 실제로 받아온 doc_id 목록)이
+#    **가드와 독립된 채널**이라 교차 검증에서 드러났다(인용 53건 중 1건).
+#    ⚠️ 헌법 6-4 에 접두가 추가되면 여기도 같이 고친다. 안 고치면 그 접두는 무검사 통로가 된다.
+_ID_RE = re.compile(
+    r"\b(?:RCP|LIM|MNT|SUP|CASE|INC|ALERT|EM|PK|MAN|QUAL|CT)-[A-Za-z0-9_-]+"
+)
 
 
 # 근거 재료의 ID 가 실릴 수 있는 키들 — 컬렉션마다 이름이 다르다.
 #   historical_case: case_id·incident_id / process_knowledge·error_manual: doc_id·chunk_id
-_REF_KEYS = ("case_id", "incident_id", "doc_id", "chunk_id", "correction_id", "recipe_correction_id")
+_REF_KEYS = ("case_id", "incident_id", "doc_id", "chunk_id", "correction_id", "recipe_correction_id",
+             # 🔴 2026-08-06 추가 — `manual_id`(MAN-<DOC>-<SEQ>)가 정답지에 없었다.
+             #    error_manual 은 doc_id 가 매뉴얼 **1권 단위**(oxford_100_manual)라 조각을
+             #    가리키는 유일한 식별자가 manual_id 인데, 그게 빠져 있어 정비 사례를 정확히
+             #    인용해도 정답지에 없었다. 아래 _ID_RE 구멍과 세트로 발견됐다.
+             "manual_id", "qual_id")
 
 
 def known_refs(

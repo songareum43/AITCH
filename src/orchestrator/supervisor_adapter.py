@@ -9,7 +9,10 @@
   · 스키마 정본 = docs/Agent_프롬프트_라이브러리_v1.md §4 (Brief) · §2 (LIM 상세) · §1 (RCP 상세).
   · 게이트 소비 형 = approval_graph.build_correction_payload가 읽는 키:
       report.selected_option / report.limit_analysis{sensor, limit_version_current, center_proposed, correction_id}
-      / report.recipe_tuning{parameter_id, delta_pct, value_proposed, recipe_correction_id}
+      / report.recipe_tuning{parameter_id, value_current, applied_value, delta_pct,
+                             value_proposed, recipe_correction_id}
+      ※ value_current·applied_value 는 승인 화면(original_value) 표시용이며 계약 §6 페이로드에는
+        싣지 않는다 (2026-08-06 — PR #122 리뷰. 상세는 아래 to_gate_report 주석).
   · chamber_id·correction_id (2026-07-21 추가 — C-②·B-② 요청): chamber_id는 Brief 필수
       (agent_reports NOT NULL), correction ID는 B 채번 승계값 (헌법 6-4 — 생성 금지).
   · ADR-31 드랍 정책: 필수 위반 = 드랍(problems 반환 — 호출측이 에스컬/재시도 결정),
@@ -148,8 +151,14 @@ def to_gate_report(brief: dict, lim_detail: Optional[dict] = None,
         }
     rcp = rcp_detail or {}
     if rcp:
+        # value_current·applied_value 는 **승인 화면 전용**이다 (2026-08-06 추가 — PR #122 리뷰).
+        # original_value = 이 report 이므로(open_pending) 여기 실어야 엔지니어가 본다.
+        # 계약 §6 `fdc.correction`(build_correction_payload)에는 **넣지 않는다** — B 가 이미
+        # 보유한 값이라 불필요하고, 계약 필드 추가는 소비자 리뷰 대상이다(헌법 2-2).
         out["recipe_tuning"] = {
             "parameter_id": rcp.get("parameter_id"),
+            "value_current": rcp.get("value_current"),   # 명목값 — 레시피에 적힌 값(누적 계산 기준)
+            "applied_value": rcp.get("applied_value"),   # 지금 장비에 실제로 걸린 값. null 이면 명목값만 표시
             "delta_pct": rcp.get("delta_pct"),
             "value_proposed": rcp.get("value_proposed"),
             "recipe_correction_id": rcp.get("recipe_correction_id"),   # RCP 대칭 (recipe_corrections PK)

@@ -39,7 +39,18 @@ def test_stub_mode_does_not_touch_db(monkeypatch) -> None:
     """API_MODE 가 real 이 아니면 DB 커넥션을 아예 열지 않는다.
 
     스텁 모드에서 Postgres 를 찾으러 가면 미기동 환경(CI·동료 로컬)에서 느려지거나 죽는다.
+
+    ⚠️ 모드를 **명시적으로 주입**한다 (2026-08-05 수정). 예전에는 주변 `.env` 가 mock 이라는
+    가정에 기대고 있어서, 라운드를 실 엔진으로 돌리려고 `AGENT_API_MODE=real` 로 바꾸자
+    이 테스트가 깨졌다 — 테스트가 개발자 로컬 설정에 의존하면 안 된다(②와 같은 패턴).
     """
+    from agent_service.app.config import ApiMode
+
+    class _MockSettings:
+        api_mode = ApiMode.MOCK
+
+    monkeypatch.setattr("agent_service.app.config.load_settings", lambda: _MockSettings())
+
     called = {"db": False}
 
     def _boom():

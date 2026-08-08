@@ -19,18 +19,31 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-if not os.environ.get("DATABASE_URL"):
-    print("[중단] DATABASE_URL 미설정 — 위 주석 참조.")
+
+def _bail(msg: str):
+    """전제 미충족 시 중단 — 스크립트면 종료, **pytest 수집 중이면 모듈 스킵**.
+
+    ⚠️ 모듈 레벨 `sys.exit()` 는 pytest 수집 단계에서 SystemExit 로 새어나가 자기 파일만
+    실패시키는 게 아니라 **세션 전체를 INTERNALERROR 로 죽인다**. 그러면 팀 누구도
+    `pytest tests/` 를 못 돌린다 (CI 가 파일 단위라 한동안 안 드러났다 — 2026-08-07).
+    """
+    print(msg)
+    if "pytest" in sys.modules:
+        import pytest
+        pytest.skip(msg, allow_module_level=True)
     sys.exit(1)
+
+
+if not os.environ.get("DATABASE_URL"):
+    _bail("[중단] DATABASE_URL 미설정 — 위 주석 참조.")
 
 try:
     from fastapi.testclient import TestClient
     from gateway.main import _gate, app
     from orchestrator.approval_graph import start_incident
 except ImportError as exc:
-    print("[중단] deps 미설치 —", exc)
     print('       pip install "fastapi[standard]" langgraph langgraph-checkpoint-postgres "psycopg[binary]"')
-    sys.exit(1)
+    _bail(f"[중단] deps 미설치 — {exc}")
 
 
 def main():

@@ -20,6 +20,7 @@ DoD: fixtures/alerts/ 30건 + 케이스표(README) + validate 통과(의도적 �
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from datetime import datetime, timedelta, timezone
@@ -42,6 +43,45 @@ PARAMS_PATH = REPO_ROOT / "config" / "params.yaml"
 OUT_DIR = SERVICE_ROOT / "fixtures" / "alerts"
 
 BASE_TS = datetime(2026, 7, 13, 10, 0, 0, tzinfo=timezone.utc)
+
+# --- TTTM 의미 정합 (W9 · 2026-08-06 · `--align-tttm`) --------------------------------
+#
+# 🔴 **원본 값이 판정 규칙과 반대였다** (round20 실측으로 발견).
+#    프롬프트: *"급변 없는 N3 추세 + **TTTM 갭 낮음**(분포는 이웃과 정상) = 선이 낡은 것 → ③"*
+#    그런데 fixture 는 `baseline_aging 4.1%` > `process_shift 1.6%` — **정반대**였다.
+#    이 파일의 주석조차 baseline_aging 을 *"TTTM 갭 낮음"* 이라 써놓고 값은 4.1 을 넣었다.
+#
+#    round18 이 ③을 9/9 맞춘 것은 규칙을 따라서가 아니라 **Supervisor 예시를 베껴서**였고
+#    (예시 복사 42회), 예시를 중립화하자(W56) ③이 9/9 → 1/9 로 무너졌다.
+#    **LLM 은 규칙을 정직하게 적용했고, 규칙대로 하면 틀리는 fixture 였다.**
+#
+# **도메인 근거** — 어느 쪽을 고쳐야 하는지:
+#    · ③ 기준선 노후 = *관리선이 낡은 것*. 챔버 자체는 이웃과 다르지 않다 → 갭 **낮아야** 맞다
+#    · ② 공정 조건 이탈 = *그 챔버의 공정이 틀어진 것* → 이웃 대비 갭이 **생겨야** 맞다
+#    · ① 장비 이상 = 프롬프트가 *"이웃 수준의 약 2배"* 를 요구 → ②의 약 2배
+#   → **프롬프트가 맞고 fixture 가 뒤집혀 있었다.**
+#
+# ⚠️ 기본값(`alerts/`)은 **건드리지 않는다** — round3~20 의 대조군이다.
+#    `--align-tttm --out alerts_v2` 로 새 세트를 만들어 두 세트를 나란히 잰다.
+_TTTM_BY_TRIGGER = {
+    #                        원본(score, gap)   정합(score, gap)
+    "baseline_aging":       ((2.3, 4.1),        (0.7, 0.8)),   # 이웃과 정상
+    "process_shift":        ((1.2, 1.6),        (2.2, 4.2)),   # 그 챔버만 이동
+    "equipment_fault":      ((3.6, 8.9),        (3.6, 8.9)),   # 유지 — ②의 약 2배가 이미 성립
+    "escalate":             ((2.0, 3.2),        (2.0, 3.2)),   # 유지 — 레짐은 갭이 애매한 게 맞다
+    # E7(47_process_shift_temp_drift)은 코어와 **원본 값이 미묘하게 다르다**(1.3/1.7 vs 1.2/1.6).
+    # 정합 세트에서는 같은 정답이므로 코어 ②와 같은 값을 쓰되, **기본 세트에서는 원본을 그대로
+    # 돌려줘야 한다** — 안 그러면 대조군 파일이 바뀐다(2026-08-06 바이트 대조에서 잡힘).
+    "process_shift_temp":   ((1.3, 1.7),        (2.2, 4.2)),
+}
+_ALIGN_TTTM = False   # --align-tttm 으로 켠다
+
+
+def _tttm(trigger: str, sensor: str) -> dict:
+    """trigger 별 tttm 블록 — `--align-tttm` 이면 정합값을 쓴다."""
+    score, gap = _TTTM_BY_TRIGGER[trigger][1 if _ALIGN_TTTM else 0]
+    return {"reference": "fleet_median", "score": score, "top_gap_sensor": sensor,
+            "gap_pct": gap, "reference_suspect": False}
 
 # context_score 구간 (B7 게이트 경계 커버)
 # 2026-07-21 6 → 10 확장: 채점 표본이 판정별 5건이라 오답 1건이 20%(전체 5%)를 흔들어
@@ -162,8 +202,7 @@ def build_core_alert(trigger: str, band_name: str, score: int, idx: int) -> tupl
         sensor = ["C11", "C9", "C62"][idx % 3]
         violations = [make_violation(sensor, "N3", "WARNING", "settled",
                                      "6 points continuously increasing", side=+1, beyond_sigma=0.7)]
-        tttm = {"reference": "fleet_median", "score": 2.3, "top_gap_sensor": sensor,
-                "gap_pct": 4.1, "reference_suspect": False}
+        tttm = _tttm("baseline_aging", sensor)
         pred = _prediction(wafer_id, 715.2, _distinct3(sensor, "C62", "C17", "C11", "C9"),
                            [{"sensor": sensor, "rule": "N3"}])
         sw = suspect_window
@@ -174,8 +213,7 @@ def build_core_alert(trigger: str, band_name: str, score: int, idx: int) -> tupl
         meas, knob = [("C15", "C4"), ("C16", "C5"), ("C31", "C1")][idx % 3]
         violations = [make_violation(meas, "N3", "WARNING", "settled",
                                      "gradual level shift (process drift)", side=+1, beyond_sigma=0.6)]
-        tttm = {"reference": "fleet_median", "score": 1.2, "top_gap_sensor": meas,
-                "gap_pct": 1.6, "reference_suspect": False}
+        tttm = _tttm("process_shift", meas)
         pred = _prediction(wafer_id, 760.5, _distinct3(meas, knob, "C1", "C11", "C17"),
                            [{"sensor": meas, "rule": "N3"}])
         sw = suspect_window
@@ -186,8 +224,7 @@ def build_core_alert(trigger: str, band_name: str, score: int, idx: int) -> tupl
         sensor = ["C31", "C32", "C62"][idx % 3]
         violations = [make_violation(sensor, "N1", "CRITICAL", "transient",
                                      "single point beyond 3σ (spike)", side=+1, beyond_sigma=3.5)]
-        tttm = {"reference": "fleet_median", "score": 3.6, "top_gap_sensor": sensor,
-                "gap_pct": 8.9, "reference_suspect": False}
+        tttm = _tttm("equipment_fault", sensor)
         pred = _prediction(wafer_id, 1210.0, _distinct3(sensor, "C11", "C62", "C31"),
                            [{"sensor": sensor, "rule": "N1"}])
         sw = None  # 급변 이벤트 — 추세 구간 없음
@@ -199,8 +236,7 @@ def build_core_alert(trigger: str, band_name: str, score: int, idx: int) -> tupl
         sensor = "C17"
         violations = [make_violation(sensor, "N3", "WARNING", "settled",
                                      "regime drift (C12 동반 — 레짐 도장)", side=+1, beyond_sigma=0.8)]
-        tttm = {"reference": "fleet_median", "score": 2.0, "top_gap_sensor": sensor,
-                "gap_pct": 3.2, "reference_suspect": False}
+        tttm = _tttm("escalate", sensor)
         pred = _prediction(wafer_id, 690.0, ["C17", "C12", "C33"], [{"sensor": sensor, "rule": "N3"}])
         sw = suspect_window
         verdict, key = "escalate → regime_signal", f"{sensor}(regime)/N3"
@@ -376,8 +412,10 @@ def build_edges(start_idx: int) -> list[tuple[dict, dict, str]]:
             "alert_id": aid, "timestamp": _iso(ts), "chamber_id": ch,
             "violations": [make_violation("C17", "N3", "WARNING", "settled",
                                           "gradual temperature drift (급변 없음 — 손잡이 축)", +1, 0.6)],
-            "tttm": {"reference": "fleet_median", "score": 1.3, "top_gap_sensor": "C17",
-                     "gap_pct": 1.7, "reference_suspect": False},
+            # E7 은 파일명이 `47_process_shift_temp_drift` 라 **채점 대상**이다(정답 = process_shift).
+            # 따라서 코어 process_shift 와 같은 갭 규약을 따라야 한다 — 안 그러면 같은 정답인데
+            # 신호가 다른 두 무리가 생겨 규칙이 어느 쪽에도 안 맞는다.
+            "tttm": _tttm("process_shift_temp", "C17"),
             "context_score": 64,
             # SHAP 상위에 C12 가 없다 — 레짐 도장 미동반이 이 케이스의 핵심 조건.
             "prediction_context": _prediction(waf, 758.0, ["C17", "C9", "C11"],
@@ -395,7 +433,25 @@ def build_edges(start_idx: int) -> list[tuple[dict, dict, str]]:
 
 
 def main() -> None:
-    global _anchors, _k_sigma, _chamber_count
+    global _anchors, _k_sigma, _chamber_count, OUT_DIR, _ALIGN_TTTM
+    ap = argparse.ArgumentParser(description="fdc.alert fixture 생성 (결정적)")
+    ap.add_argument("--align-tttm", action="store_true",
+                    help="TTTM 갭을 판정 규칙과 정합시킨다 (W9). ③은 낮게·②는 높게 — "
+                         "원본은 정반대라 규칙대로 판정하면 틀린다. 기본 세트에는 쓰지 말 것")
+    ap.add_argument("--out", type=str, default=None, metavar="DIR",
+                    help=f"출력 디렉토리 (기본 {OUT_DIR.relative_to(REPO_ROOT)})")
+    ap.add_argument("--force", action="store_true",
+                    help="기존 *.json 이 있어도 지우고 다시 쓴다 (아래 가드 참조)")
+    args = ap.parse_args()
+    if args.out:
+        OUT_DIR = Path(args.out).expanduser().resolve()
+    _ALIGN_TTTM = bool(args.align_tttm)
+    if _ALIGN_TTTM:
+        print("[generate_fixtures] --align-tttm — TTTM 갭을 판정 규칙과 정합시킨다 "
+              f"(③ {_TTTM_BY_TRIGGER['baseline_aging'][1][1]}% · "
+              f"② {_TTTM_BY_TRIGGER['process_shift'][1][1]}% · "
+              f"① {_TTTM_BY_TRIGGER['equipment_fault'][1][1]}%)")
+
     _anchors = json.loads(ANCHOR_PATH.read_text(encoding="utf-8"))["sensors"]
     params = yaml.safe_load(PARAMS_PATH.read_text(encoding="utf-8"))
     _k_sigma = float(params["limit_engine"]["control_limit_k_sigma"])
@@ -403,7 +459,21 @@ def main() -> None:
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     # 기존 fixtures 정리 (재실행 결정성 — stale 제거)
-    for old in OUT_DIR.glob("*.json"):
+    #
+    # 🔴 **덮어쓰기 가드 (2026-08-06 신설).** 이 스크립트는 예전엔 아무 말 없이 대상 디렉토리의
+    #    `*.json` 을 전부 지웠다. 그래서 무심코 실행하면 **평가 기준 세트가 사라지고**, 그 사실이
+    #    화면에 한 줄도 안 뜬다. W9 에서 `alerts_v2` 를 만들며 이 스크립트를 반복 실행할 예정이라
+    #    (그때마다 손이 기본 경로로 갈 수 있다) 여기서 막는다.
+    #    새 디렉토리(빈 곳)는 그냥 되고, **이미 뭔가 있는 곳만** --force 를 요구한다.
+    existing = sorted(OUT_DIR.glob("*.json"))
+    if existing and not args.force:
+        raise SystemExit(
+            f"[중단] {OUT_DIR} 에 이미 fixture {len(existing)}건이 있다.\n"
+            f"        덮어쓰면 그 세트로 잰 라운드를 재현할 수 없다.\n"
+            f"        · 새 세트를 만들려면: --out <새 디렉토리>\n"
+            f"        · 정말 덮어쓰려면:   --force"
+        )
+    for old in existing:
         old.unlink()
 
     rows: list[dict] = []
@@ -447,8 +517,11 @@ def main() -> None:
 
     _write_readme(rows)
     n_valid = sum(1 for r in rows if r["valid"])
-    print(f"[generate_fixtures] {len(rows)}건 생성 (유효 {n_valid} / 파손 {len(rows) - n_valid}) → "
-          f"{OUT_DIR.relative_to(REPO_ROOT)}")
+    try:                       # 레포 밖 경로로도 낼 수 있어야 한다(대조 검증용 임시 디렉토리 등)
+        where = OUT_DIR.relative_to(REPO_ROOT)
+    except ValueError:
+        where = OUT_DIR
+    print(f"[generate_fixtures] {len(rows)}건 생성 (유효 {n_valid} / 파손 {len(rows) - n_valid}) → {where}")
 
 
 def _write_readme(rows: list[dict]) -> None:
