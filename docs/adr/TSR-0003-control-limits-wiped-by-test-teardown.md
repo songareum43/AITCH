@@ -116,37 +116,101 @@ TSR-0002 와 정확히 대칭이다 — 그쪽은 *"예외가 안 났으니 성�
 
 ## Consequences
 
-**복구 (2026-08-09)**
+**복구 (2026-08-09) — ⚠️ 초판 서술 정정**
 
-`control_limits_backup_20260806`(8/6 백업 테이블) 에서 전체 복원. 복원 전 현재 상태를
-`control_limits_backup_before_restore_20260809`(481행) 로 스냅샷.
+> **초판은 "백업 테이블에서 복원했다"로 적었고 그것을 해결로 기록했다. 그 복원은 틀렸다.**
+> 아래는 정정본이다(2026-08-09 후속). 코드 수정(스키마 격리)은 그대로 유효하며, 바뀌는 것은
+> **이미 지워진 데이터를 되살리는 방법**뿐이다.
 
+**틀린 복구 — 백업 테이블 복원**
+
+`control_limits_backup_20260806` 에서 전체 복원했다. 행 수·활성 그룹 수가 다 맞아
+(376행 · 활성 180 · quantile 24) 정상으로 보였고, 컨슈머 재기동 왕복 확인도 통과했다
+(`control_limits 로드 완료: 그룹 180개`).
+
+**그러나 그 백업은 #117(2026-08-06 σ 재보정) 「직전」 스냅샷**이다 — `σ재보정_실행체크리스트`
+가 롤백 대상으로 만든 것이고, 일반 백업이 아니다. 복원 결과 관리선이 시뮬레이터 데이터와
+어긋났다:
+
+| C62 step1 · SIM_CH_1 | center |
+| --- | ---: |
+| 시딩 CSV(-3657.9) + 챔버 오프셋(+144.0) | **-3513.9** |
+| 실제 관측값 | **-3511.0** ✅ |
+| **복원된 백업** | **-2937.8** ❌ 576 어긋남 |
+
+**행 수가 맞아서 알아채지 못했다.** 값이 틀린 것은 다음 라운드(T4 1차)에서 점수가 전부
+clip 상한 100 에 포화되고 나서야 드러났다(C62 가 **160σ** 이탈로 계산). 그 라운드는 폐기했다.
+
+**맞는 복구 — CSV 재시딩**
+
+```bash
+docker exec ... psql -c "UPDATE control_limits SET is_active=false WHERE trigger_type <> 'initial';"
+python -m src.agent_b_spc.seed_control_limits          # CSV 기반 · 멱등 · 항상 현재 정본
 ```
-복원 후:  총 376행 · 활성 180 · 활성 그룹 180 · quantile(KEEP*) 24 · v1 180행
-왕복 확인: docker restart fdc-spc-consumer
-          → "control_limits 로드 완료: 그룹 180개"   ← DB 에서 실제로 읽음
-```
+
+`initial_limits_v1.csv` + `chamber_offsets.json` 이 관리선의 **단일 소스**이므로, 재시딩은
+정의상 현재 정본과 일치한다. 백업 테이블은 "언제 찍힌 것인지"를 따로 알아야 쓸 수 있다.
+시연 런북(#150)도 같은 경로를 규정한다 — `docker compose run --rm spc-seed`.
+
+**교훈**: 스냅샷을 복구 소스로 쓰기 전에 **어느 시점 상태인지** 확인한다. 행 수·스키마가
+맞는 것은 **값이 맞다는 뜻이 아니다.** 재생성 가능한 소스(CSV·시딩 스크립트)가 있으면
+그쪽이 우선이다.
+
+**백업 테이블 2개 삭제 (2026-08-09)** — `control_limits_backup_20260806`,
+`control_limits_backup_before_restore_20260809`. 같은 오인을 다시 부르는 함정이고, 복구
+경로는 재시딩으로 일원화했다. #117 은 8/6 머지 후 검증(오탐 45.9%→12.8%)·3일 안정이라
+롤백 대상이 아니며, 필요하면 CSV 를 되돌려 재시딩하면 된다.
 
 **측정 결과 영향 없음** — 마지막 정상 로드가 2026-08-09 02:39:58 이고 Step6 측정
 (T1·T7·T11·T14·T18·T2·G2·G3·G6·G7·라벨 세트 5종)은 전부 그 이전이다. 당시 DB 는 180행 활성이었다.
+복원 이후 라이브를 탄 것은 **T4 1차뿐**이고, 그것만 재실행했다(T4 2차 = 정본).
 
 **검증**
 
 | | 수정 전 | 수정 후 |
 |---|---|---|
 | `test_control_limits_loader.py` | 6 errors (setup) | **6 passed** |
-| B 전체 스위트 | 745 passed / 6 errors | **751 passed / 2 skipped** |
-| 실행 후 `public.control_limits` | 활성 180 → **0** | 활성 180 → **180** |
+| `test_publisher.py` | 64 passed **+ 라이브 61,503행 삭제** | **65 passed · 라이브 무변화** |
+| 두 스위트 합계 | — | **1,005 passed / 2 skipped** *(별건 4 fail — 아래)* |
+| 실행 후 `public.control_limits` 활성 | 180 → **0** | 180 → **180** |
+| 실행 후 `public.spc_violations` | 61,503 → **0** | 567 → **567** |
 | 임시 스키마 잔존 | — | 0 (DROP 확인) |
+
+> 별건 4 fail = `test_axes.py`·`test_orchestrator.py` — `params.yaml` 의 e4/e5 가 8/5 에 0 으로
+> 바뀌었는데(`context_score_reference_suspect_penalty` 등, "재분류 후 복원" 임시값) 테스트가
+> 20.0 을 못박고 있다. **dev 기존 상태이며 본 수정과 무관**하다. 헌법 7장의 *"config 플립하면서
+> 테스트 안 고침"* 사례로, 임시값을 어떻게 검증할지 결정이 필요해 별건으로 남긴다(CI 미대상).
+
+**★ 동형 패턴 전수 스캔 (2026-08-09 · PM 제공 — #160 리뷰)**
+
+초판의 *"다른 파트에도 있을 수 있다"* 를 실제로 훑었다. `test_*.py` 의 `TRUNCATE`/`DELETE FROM` 전수:
+
+| 위치 | 내용 | 판정 |
+| --- | --- | --- |
+| **`common/context_score/tests/test_publisher.py:641-653`** | `DELETE FROM spc_violations` — **WHERE 절 없음** | 🔴 **발동형** — 아래 |
+| `agent_b_spc/tests/test_spc_consumer.py` (1338·1436·1557 외) | 챔버 한정 DELETE | ✅ 무해 — `_L3_CH="TEST_CH_CORR_L3"`·`_E2E_CH="TEST_CH_E2E_C"` (전용 테스트 챔버) |
+| `test_spc_consumer_qual.py:220-221` | `quals`·`qual_snapshots` 챔버 한정 | ✅ 무해 (동일 패턴) |
+| `tests/test_api_live.py:84-85` | `incident_id` 한정 | ✅ 무해 (협소·CI ignore) |
+
+**`test_publisher.py` 는 이번 건과 같은 계열이고 범위가 더 크다.** `pg_only` 가
+`skipif(not _db_available())` 라 **`DATABASE_URL` 이 붙는 로컬에서 그대로 발동**한다.
+2026-08-09 재현: **61,503행 → 0행**. 예외 없음, 64 passed.
+
+**이것이 "spc_violations 가 왜 0행인가" 미스터리의 답**이기도 하다 — T4 준비 중 이 표가
+비어 있어 원인을 못 찾았는데, 같은 세션에서 내가 이 테스트를 돌린 것이 원인이었다.
+`control_limits`(#160)와 **완전히 같은 형태**가 다른 테이블에서 한 번 더 있었다.
+
+조치: 같은 스키마 격리를 적용하고, 격리 기계를 공용 모듈
+`src/common/context_score/tests/db_schema_isolation.py` 로 뺐다(두 벌로 두면 다음에 또 갈라진다).
 
 **남은 리스크**
 
-- 같은 형태(공유 DB 에 커밋하는 통합테스트)가 다른 파트에도 있을 수 있다. 이번 수정은
-  B 파일 1개에 한정한다 — 타 파트 점검은 소유자(헌법 3-1) 몫으로 남긴다.
-- 스키마 사본은 `LIKE ... INCLUDING ALL` 이라 **FK·트리거는 복제되지 않는다**. 현재
-  `control_limits` 에는 둘 다 없어 무해하나, 추가되면 이 fixture 를 함께 갱신해야 한다.
-- **백업 테이블이 있어서 복구할 수 있었다.** `control_limits_backup_20260806` 은 8/6 재시딩 때
-  임시로 만든 것이며 정기 백업 체계가 아니다 — 관리선 백업 정책은 별건으로 남는다.
+- 스키마 사본은 `LIKE ... INCLUDING ALL` 이라 **FK·트리거는 복제되지 않는다**. 현재 두 테이블
+  모두 없어 무해하나, 추가되면 헬퍼를 함께 갱신해야 한다.
+- 스캔은 `test_*.py` 의 `TRUNCATE`/`DELETE FROM` 문자열 기준이다. **`UPDATE`·`INSERT` 로
+  라이브를 오염시키는 경로는 안 봤다** — 파괴적이지 않아 눈에 덜 띄지만 같은 계열이다.
+- **관리선 백업 정책은 여전히 없다.** 이번엔 재시딩으로 풀었지만, 재생성 불가한 상태
+  (라이브 재산정으로 누적된 periodic 행 등)는 그 방법으로 못 되살린다 — 별건으로 남는다.
 
 **재발 방지**
 

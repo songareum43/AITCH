@@ -627,42 +627,27 @@ def test_alert_parses_when_prediction_and_tttm_missing():
 # `_NEXT_ALERT_SEQ` 는 Postgres 전용 문법(`SUBSTRING(x FROM 정규식)`)이라 sqlite 로는
 # 실행 자체가 안 된다. 위 단위 테스트들은 fake conn·대체 구현으로 **포맷과 의미**만 보므로,
 # SQL 문자열 자체(컬럼명·정규식·CAST)는 여기서만 검증된다. DB 없으면 skip(리포 관례).
-_PROBE_TIMEOUT_SEC = 2      # 헌법 6-1 — DB 미기동 시 오래 매달리지 않게 짧게 바운드
+from src.common.context_score.tests.db_schema_isolation import db_available, isolated_schema
 
-
-def _db_available() -> bool:
-    """`DATABASE_URL` 짧은 타임아웃 프로브. 미설정·미기동 등 어떤 예외든 False(skip 판정)."""
-    try:
-        import os
-
-        url = os.environ.get("DATABASE_URL")
-        if not url:
-            return False
-        probe = create_engine(url, connect_args={"connect_timeout": _PROBE_TIMEOUT_SEC})
-        try:
-            probe.connect().close()
-        finally:
-            probe.dispose()
-        return True
-    except Exception:       # noqa: BLE001 — 원인 불문 skip
-        return False
-
-
-pg_only = pytest.mark.skipif(not _db_available(), reason="DATABASE_URL 미접속 — 통합테스트 skip")
+pg_only = pytest.mark.skipif(not db_available(), reason="DATABASE_URL 미접속 — 통합테스트 skip")
 
 
 @pytest.fixture()
 def pg_engine():
-    """실 Postgres 엔진 + spc_violations 정리(테스트 격리)."""
-    import os
+    """실 Postgres 엔진 — **전용 스키마의 `spc_violations` 사본**만 본다 (TSR-0003).
 
-    eng = create_engine(os.environ["DATABASE_URL"])
-    with eng.begin() as conn:
-        conn.execute(text("DELETE FROM spc_violations"))
-    yield eng
-    with eng.begin() as conn:
-        conn.execute(text("DELETE FROM spc_violations"))
-    eng.dispose()
+    ⚠️ 이 fixture 는 `DELETE FROM spc_violations`(WHERE 없음)로 앞뒤를 정리한다. 채번
+    SQL(`max+1`)이 빈 테이블 전제라 정리가 필요한데, **public 에서 돌면 라이브 전량 삭제**다
+    (2026-08-09 실측: 61,503행 → 0. `pg_only` 는 `DATABASE_URL` 이 붙으면 통과하므로 스택을
+    켠 로컬에서 그대로 발동한다). 예외가 안 나서 테스트는 초록으로 통과하고 라이브만 빈다.
+
+    그래서 정리를 얌전히 하는 대신 **보는 테이블을 바꾼다** — `isolated_schema` 가 사본을
+    만들고 `search_path` 로 그쪽을 먼저 보게 하며, 격리 여부를 조회로 확인한 뒤 넘겨준다.
+    """
+    with isolated_schema(["spc_violations"]) as eng:
+        with eng.begin() as conn:
+            conn.execute(text("DELETE FROM spc_violations"))    # 사본 — 채번 max+1 전제
+        yield eng
 
 
 @pg_only
@@ -702,12 +687,13 @@ def test_pg_seq_scoped_per_chamber_and_date(pg_engine):
 @pg_only
 def test_pg_seq_is_restart_safe(pg_engine):
     """새 엔진(=재시작)으로도 이어채번 — 인메모리 카운터가 아님(D-10)."""
-    import os
-
     with pg_engine.begin() as conn:
         for _ in range(2):
             insert_violations(conn, _joined(), next_alert_id(conn, "SIM_CH_1", date="20260728"), 45)
-    fresh = create_engine(os.environ["DATABASE_URL"])
+    # 새 엔진은 **같은 스키마**를 봐야 한다 — `DATABASE_URL` 그대로 쓰면 격리 사본이 아니라
+    #   public 을 보게 되어 "이어채번" 대신 0001 이 나온다(TSR-0003 격리 도입 후 실측).
+    #   검증 대상은 "커넥션 풀이 달라도 DB 가 SEQ 를 들고 있는가"이므로 스키마는 동일해야 한다.
+    fresh = create_engine(pg_engine.url.render_as_string(hide_password=False))
     try:
         with fresh.begin() as conn:
             assert next_alert_id(conn, "SIM_CH_1", date="20260728").endswith("-0003")
