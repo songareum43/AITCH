@@ -327,6 +327,14 @@ ct:
   ct2_auto_promote: false               # 자동 배포 스위치 (구 auto_deploy 키 대체 — 코드 정본과 정합).
                                         #   false = 차단기 모드: FAIL은 봉인, PASS는 파생 thread 승인으로 회귀 (D13)
                                         #   true 금지 조건: 배포 후 감시·롤백 미구현 (WP-C) — 헌법 3-3 ③ 개통 조건 ②
+  reconciler_poll_sec: 0                # A14 — CT² promote 이중 쓰기 정합 폴러 주기(초). 0/미설정 = **비활성 (기본 off)**.
+                                        #   ①②(DB 승인·ct_decisions) 커밋 후 ③(신호 드롭) 전에 죽은 배포를 승인 경로
+                                        #   **밖**에서 복구 (#100 리뷰 ② ⓑ — _promote_recovery_needed 의 "주기 점검" 배선).
+                                        #   판정: 무흔적→재드롭(실행당 1건 상한) / 원본 방치→ERROR 로그 / failed/→
+                                        #   에스컬레이션(재드롭 금지) / processed·롤백→무동작. 신호 파일은 옮기지 않는다.
+                                        #   개통 절차: 컨테이너화(B4) 후 실환경 검증 → 값 설정 (ct2_auto_promote 와 같은 패턴).
+                                        #   수동 1회 대역: python -m src.orchestrator.ct2_reconciler --once
+  reconciler_stale_min: 10              # A14 — 원본 자리 신호 방치 판정(분). consumer 신호 폴링 주기의 여유 배수.
   ct2_cmd_cwd: "src/agent_a_mlops/Autoencoder"   # retrain·validate subprocess 실행 cwd (ae_pipeline 패키지 루트)
   ct2_retry_backoff_sec: 30             # handle_event 실패 후 seek 되감기 재시도 대기(초) — DB 다운 등 일시 장애의 바쁜 루프 방지 (H1)
   ct2_retrain_cmd: "python -m ae_pipeline.retrain --data {data} --out {out} --input-schema ct2 --model-version z16_rev3_ct2 --calib-version calib_v2"

@@ -433,6 +433,56 @@ def _start_approval_autostart() -> None:
 
 
 @app.on_event("startup")
+def _start_ct2_reconciler() -> None:
+    """CT² promote 이중 쓰기 정합 폴러 (A14) — **기본 off**.
+
+    `ct.reconciler_poll_sec` 미설정/0 = 비활성 (수동 대역:
+    `python -m src.orchestrator.ct2_reconciler --once`). 판정·조치는
+    `ct2_reconciler.reconcile_once` — 쓰기 조치는 「APPROVED·드롭 이력 0곳 → 재드롭」
+    하나뿐이고 실행당 1건 상한. 신호 파일을 옮기거나 지우지 않는다(소유 = consumer).
+    approval-autostart 폴러와 동형: **자기 전용 커넥션** (psycopg2 커넥션은 스레드
+    비안전 — _gate["conn"] 공유 금지).
+    """
+    import os as _os
+    import threading
+    import time as _time
+    try:
+        _ct = (load_params().get("ct", {}) or {})
+        sec = _ct.get("reconciler_poll_sec")
+    except Exception:                                # noqa: BLE001
+        _ct, sec = {}, None
+    if not sec:
+        log.info("CT² reconciler 폴러 비활성 — params ct.reconciler_poll_sec 미설정/0 "
+                 "(CLI --once 수동 대역)")
+        return
+    stale_min = float(_ct.get("reconciler_stale_min", 10))
+    from ..orchestrator.ct2_reconciler import reconcile_once
+
+    def _loop() -> None:
+        import psycopg2
+        conn = None
+        while True:
+            _time.sleep(float(sec))
+            try:
+                if conn is None or conn.closed:
+                    conn = psycopg2.connect(_os.environ["DATABASE_URL"])
+                summary = reconcile_once(conn, stale_min=stale_min)
+                conn.commit()                        # SELECT 트랜잭션 정리 (idle-in-tx 방지)
+                if summary["redropped"] or summary["escalate_failed"] or summary["stale"]:
+                    log.warning("CT² reconciler 조치/이상: %s", summary)
+            except Exception as exc:                  # noqa: BLE001 — 한 주기 실패가 폴러를 못 죽임
+                try:
+                    if conn is not None:
+                        conn.rollback()
+                except Exception:                     # noqa: BLE001
+                    conn = None                       # 죽은 커넥션 — 다음 주기 재접속
+                log.warning("CT² reconciler 주기 실패(다음 주기 재시도): %s", exc)
+
+    threading.Thread(target=_loop, daemon=True, name="ct2-reconciler").start()
+    log.info("✅ CT² reconciler 폴러 기동 — %ss 주기 · stale %s분", sec, stale_min)
+
+
+@app.on_event("startup")
 def _start_prediction_feed() -> None:
     """fdc.prediction 소비 스레드 기동 — Kafka 미가용이어도 gateway는 산다 (백오프 재시도)."""
     try:
