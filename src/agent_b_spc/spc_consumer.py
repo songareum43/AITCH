@@ -277,6 +277,12 @@ _STALL_REWARN_SEC = 300.0          # D16 — 커밋 정체 재경고 간격(초)
 _PERIODIC_ENABLED_ENV = "SPC_PERIODIC_RECALC_ENABLED"   # Step7 §4 kill switch (기본 on)
 _GATE_STALE_WARN_SEC = 3 * 86400.0   # Step7 D2 — G2/G3 장기 봉쇄 경고 임계(관측 전용·판정 미개입·튜닝 대상)
 _GATE_STALE_RECHECK_SEC = 600.0   # D2 — 봉쇄 경과 DB 재조회 최소 간격(매 wafer 조회 방지·관측 전용)
+_GATE_REWARN_SEC = 86400.0        # D2 — 봉쇄 경고 재알림 간격(초). 챔버당 1회면 자동 해소가 없는
+                                  #   영구 봉쇄가 시간이 지나며 조용해진다(#128 지적 4 와 같은 성질).
+                                  #   ⚠️ `_STALL_REWARN_SEC`(300s)보다 훨씬 긴 이유: 커밋 정체는
+                                  #   **지금 적재가 유실 중**이라 분 단위지만, 봉쇄는 임계 자체가
+                                  #   3일(`_GATE_STALE_WARN_SEC`)이라 5분마다 울리면 알람 피로다.
+                                  #   24h 면 3일 봉쇄 동안 2~3회 뜬다. (#137 회신 · PM 확정)
 _SHADOW_MIN_POINTS = 10   # Step7b D1 — shadow 채점 최소 표본(미만=None/미채점, 경계선상·실측 후 params 이관 검토)
 
 # B5-2b — 활성 스냅샷 id(loader는 stats만 반환·id 미노출) + Qual A 지표 read(결정5, best-effort)
@@ -367,7 +373,8 @@ class SpcConsumer:
         self._resolutions: dict = {}                 # main 주입 — σ-단위 자 분해능(load_resolutions)
         self._recalc_cfg = None                      # main 주입 — RecalcConfig(재산정 산식)
         self._gate_blocked_since: dict[str, float] = {}  # Step7 D2 — G2/G3 최초 봉쇄 시각(**DB 조회 불가 시 폴백 전용**)
-        self._gate_warned: set = set()               # Step7 D2 — 챔버당 WARNING 1회 throttle
+        self._gate_warned: dict[str, float] = {}     # Step7 D2 — 챔버별 마지막 봉쇄 경고 시각
+                                                     #   (구 set = 1회 throttle → `_GATE_REWARN_SEC` 주기 재경고)
         self._gate_checked_at: dict[str, float] = {}  # D2 — 봉쇄 경과 DB 재조회 시각(_GATE_STALE_RECHECK_SEC)
         # B5-2b — Qual 판정·적재 라이브 배선. 인메모리 수집 버퍼(chamber→{pm_count,date,wafer_ids,values})·
         #   config(신규 키 0 — 기존 qual 절 소비, 헌법 6-1). `_qual_cfg`(QualConfig)는 lazy 1회 로드.
@@ -1104,19 +1111,30 @@ class SpcConsumer:
     def _note_gate_block(self, chamber: str, blocked: bool) -> None:
         """G2/G3 장기 봉쇄 방치 가드 (Step7 D2·관측 전용·판정 미개입).
 
-        봉쇄가 `_GATE_STALE_WARN_SEC` 초과 지속되면 WARNING 1회(챔버당 throttle). **자동 해소는
-        하지 않는다**(헌법 1-1 — 승인 없이 관리선 못 바꿈). 봉쇄 풀리면 추적·경고를 리셋한다.
+        봉쇄가 `_GATE_STALE_WARN_SEC` 초과 지속되면 WARNING. **자동 해소는 하지 않는다**
+        (헌법 1-1 — 승인 없이 관리선 못 바꿈). 봉쇄 풀리면 추적·경고를 리셋한다.
         경고 목적: PROPOSED 미승인(X5)·미종결 incident로 챔버가 리캘리를 오래 못 받으면 관리선이
         노후되므로, 엔지니어가 조기 포착·조사하게 한다.
+
+        **재알림 (2026-08-09 · #137 회신 → PM 확정)**: 구 동작은 **챔버당 1회 throttle** 이었다.
+        그러면 자동 해소가 없는 **영구 봉쇄가 시간이 지나며 조용해진다** — `#128` 지적 4 에서
+        커밋 정체에 대해 지적받은 것과 같은 성질이다. `_GATE_REWARN_SEC`(24h) 마다 재경고한다.
+        간격이 `_STALL_REWARN_SEC`(300s)보다 훨씬 긴 것은 의도다(상수 주석 참조).
+
+        **throttle 2단 구조** — 순서가 중요하다:
+          ① 재알림 게이트(`_gate_warned`) — 최근 경고했으면 **DB 재조회까지 생략**
+          ② 재조회 게이트(`_gate_checked_at` · `_GATE_STALE_RECHECK_SEC`) — 매 wafer 조회 방지
+        ①이 앞이라 **재경고를 넣어도 DB 조회 빈도는 늘지 않는다**(로그만 다시 찍힌다).
         """
         if not blocked:
             self._gate_blocked_since.pop(chamber, None)
             self._gate_checked_at.pop(chamber, None)
-            self._gate_warned.discard(chamber)
-            return
-        if chamber in self._gate_warned:          # 이미 경고함 — 재조회도 하지 않는다(챔버당 1회)
+            self._gate_warned.pop(chamber, None)
             return
         now = self.clock()
+        warned_at = self._gate_warned.get(chamber)
+        if warned_at is not None and (now - warned_at) < _GATE_REWARN_SEC:
+            return                                # 최근 경고함 — 재알림 간격 미달(재조회도 생략)
         last = self._gate_checked_at.get(chamber)
         if last is not None and (now - last) < _GATE_STALE_RECHECK_SEC:
             return                                # 재조회 간격 미달 — 매 wafer DB 조회 방지
@@ -1126,7 +1144,7 @@ class SpcConsumer:
             since = self._gate_blocked_since.setdefault(chamber, now)
             elapsed = now - since
         if elapsed >= _GATE_STALE_WARN_SEC:
-            self._gate_warned.add(chamber)
+            self._gate_warned[chamber] = now       # 재알림 기준 시각(구 set → 주기 재경고)
             # 메시지 앞 ASCII 토큰(`gate_stale`)은 의도적이다 — 한글만 있으면 콘솔 인코딩이
             #   깨진 파이프에서 grep 이 조용히 0건을 돌려준다(헌법 7장 · #133 선례).
             logger.warning("gate_stale — 정기 리캘리 장기 봉쇄 %.1f일째 방치"

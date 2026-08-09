@@ -2057,6 +2057,7 @@ def test_c_trigger_noop_when_engine_none(monkeypatch):
 
 # ── Step7 D2: 장기 봉쇄 방치 경고 (_note_gate_block·관측 전용) ──────
 
+from src.agent_b_spc.spc_consumer import _GATE_REWARN_SEC as _REWARN
 from src.agent_b_spc.spc_consumer import _GATE_STALE_WARN_SEC as _STALE
 
 
@@ -2083,23 +2084,61 @@ def test_c_gate_stale_warns_after_threshold(caplog):
     assert any("장기 봉쇄" in r.getMessage() for r in caplog.records)
 
 
-def test_c_gate_stale_warns_only_once(caplog):
-    """챔버당 1회 throttle — 반복 봉쇄에도 경고 1건."""
+def test_c_gate_stale_throttled_within_rewarn_window(caplog):
+    """재알림 간격 안에서는 경고 1건 — 매 wafer 도배 방지."""
     clk = _Clk(0.0)
     c, _ = _make([], clock=clk)
     c._note_gate_block("SIM_CH_1", True)
     clk.t = _STALE + 10
     with caplog.at_level("WARNING"):
         c._note_gate_block("SIM_CH_1", True)
-        c._note_gate_block("SIM_CH_1", True)
+        c._note_gate_block("SIM_CH_1", True)     # 같은 시각 — 재알림 간격 미달
     assert sum("장기 봉쇄" in r.getMessage() for r in caplog.records) == 1
+
+
+def test_c_gate_stale_rewarns_after_interval(caplog):
+    """#137 회신 — 재알림 간격이 지나면 **다시** 경고한다.
+
+    구 동작(챔버당 1회 throttle)은 자동 해소가 없는 **영구 봉쇄를 조용하게** 만들었다.
+    장기 상주 프로세스에서 한 번만 뜨고 마는데, 그때가 정확히 경고가 필요한 상황이다.
+    """
+    clk = _Clk(0.0)
+    c, _ = _make([], clock=clk)
+    c._note_gate_block("SIM_CH_1", True)
+    clk.t = _STALE + 10
+    with caplog.at_level("WARNING"):
+        c._note_gate_block("SIM_CH_1", True)          # 1회차
+        clk.t += _REWARN - 1
+        c._note_gate_block("SIM_CH_1", True)          # 간격 미달 — 안 뜸
+        clk.t += 2                                    # 간격 초과
+        c._note_gate_block("SIM_CH_1", True)          # 2회차
+    assert sum("장기 봉쇄" in r.getMessage() for r in caplog.records) == 2
+
+
+def test_c_gate_stale_rewarn_does_not_add_db_queries(caplog):
+    """재알림을 넣어도 **DB 재조회 빈도는 안 늘어난다** (#137 회신에서 확인한 전제).
+
+    재알림 게이트가 재조회 게이트보다 **앞**이라, 최근 경고한 챔버는 조회 자체를 건너뛴다.
+    """
+    clk = _Clk(0.0)
+    c, _ = _make([], clock=clk)
+    calls = []
+    c._gate_block_elapsed_sec = lambda ch: (calls.append(ch), _STALE + 10)[1]
+    c._note_gate_block("SIM_CH_1", True)
+    clk.t = _STALE + 10
+    c._note_gate_block("SIM_CH_1", True)              # 조회 1회 + 경고
+    n_after_first = len(calls)
+    for _ in range(5):                                # 재알림 간격 안에서 반복 호출
+        clk.t += 1
+        c._note_gate_block("SIM_CH_1", True)
+    assert len(calls) == n_after_first                # 조회 증가 없음
 
 
 def test_c_gate_block_cleared_on_progress():
     """봉쇄 풀림(진행) → 추적·경고 리셋."""
     c, _ = _make([], clock=_Clk(5.0))
     c._note_gate_block("SIM_CH_1", True)
-    c._gate_warned.add("SIM_CH_1")
+    c._gate_warned["SIM_CH_1"] = 5.0
     assert "SIM_CH_1" in c._gate_blocked_since
     c._note_gate_block("SIM_CH_1", False)
     assert "SIM_CH_1" not in c._gate_blocked_since and "SIM_CH_1" not in c._gate_warned
