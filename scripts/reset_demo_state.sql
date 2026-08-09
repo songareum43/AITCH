@@ -38,8 +38,22 @@ DELETE FROM limit_corrections WHERE trigger_type IS DISTINCT FROM 'initial';
 
 -- ── 3. 예측·시뮬 계열 ────────────────────────────────────────────────────
 TRUNCATE TABLE wafer_predictions, sim_events RESTART IDENTITY;
+-- ⚠️ qual_snapshots 는 **지우고 재시딩한다** (2026-08-09 재개정 — #150 리뷰 ③, B).
+--   8/8 정정("보존")은 절반만 맞았다: 판정의 기준선인 건 맞지만, **런타임에도 써진다** —
+--   요란 PM 후 Phase 2 재수립이 새 스냅샷을 활성화한다(spc_consumer `regime-reestablish`).
+--   보존하면 리허설을 돌릴수록 활성 기준선이 이동해 **회차 간 결과 비교가 불가능**해진다
+--   (출발점이 다르면 개입 효과인지 출발점 차이인지 못 가린다). control_limits 도 보존이
+--   아니라 spc-seed **재시딩**이므로, 같은 성격 = 같은 취급이 맞다.
+--   재시딩 = 런북 A-2 의 seed_qual_snapshots 1줄 (#117 부트스트랩 · 재실행 멱등).
+--   기준선 공백에도 거짓 PASS 는 없다 — qual_engine 이 UNKNOWN 을 낸다(qual_engine.py:76).
 TRUNCATE TABLE qual_snapshots RESTART IDENTITY;
 TRUNCATE TABLE quals RESTART IDENTITY CASCADE;
+
+-- ※ 보존 대상 (의도적으로 지우지 않는 것) — 리셋은 "이번 회차의 판정·사건"만 지운다:
+--     control_limits = 판정의 기준선 — 재시딩 주체는 compose spc-seed (여기서 지우지 않는다)
+--     prior_transitions · prior_markers = 누적 원장 (A26) — 회차마다 지우면 전이가 영원히 n=1 이라
+--                                        마커 재캘리가 원리적으로 불가능해진다. 같은 시나리오
+--                                        재주입은 원장이 자연키로 막으므로 중복도 안 쌓인다.
 
 -- ── 4. LangGraph 체크포인터 ──────────────────────────────────────────────
 -- 승인 thread 상태. 안 지우면 옛 thread 가 남아 같은 incident_id 재사용 시
