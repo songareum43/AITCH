@@ -428,9 +428,15 @@ export const copilot = {
   ],
 };
 
+// 2026-08-03 정직화 (PM 상황판 §3 ① · ⑦).
+// cycle: "CYCLE 424" — 어디서도 산출되지 않는 상수였다. SideNav 가 이걸 실 LAG 옆에
+//   나란히 그려서 "라이브 카운터" 처럼 보였다. 산출 근거가 없으므로 삭제한다.
+// versions: "AE v3" — models/anomaly_ae/ 에는 ae_v1 뿐이다(2026-08-03 실측).
+//   같은 화면 SettingsScreen 의 "AE v1" 과 정면 모순이었고, 없는 모델을 광고하고 있었다.
+//   XGB v2 는 실재한다 — models/c65_predictor/v2_lean85/lean85_20260720_163040_initial.
 export const site = {
-  fab: "FAB A", org: "SK HYNIX", cycle: "CYCLE 424", tool: "ETCH-01",
-  versions: "XGB v2 · AE v3",
+  fab: "FAB A", org: "SK HYNIX", tool: "ETCH-01",
+  versions: "XGBoost v2 (lean-85) · AE v1",
 };
 
 export const fmtAge = (m: number): string =>

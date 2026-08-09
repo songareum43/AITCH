@@ -223,7 +223,10 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
               <span className={"qtick " + (i.sev === "critical" ? "crit" : "warn")} />
               <span className="tt">{i.title}</span>
               <span className="ss num">{i.chamber} · score {i.score}
-                {(i as LiveInc).live ? " · ● LIVE" : ""}{i.regime ? " · REGIME" : ""}
+                {/* 2026-08-03 §3-1: else 가지가 비어 있어 목업 카드가 무표식이었다.
+                    PENDING 0건이면 첫 화면이 CASE-0912 목업으로 채워지는데 청중은 구분할 수 없다. */}
+                {(i as LiveInc).live ? " · ● LIVE" : " · ○ MOCK"}{i.regime ? " · REGIME" : ""}
+                {/* 누적 표류 배지 (#124, dev) — 두 표식은 서로 독립이라 둘 다 남긴다. */}
                 {(i as LiveInc).cum?.warned ? ` · ⚠ 누적 ${(i as LiveInc).cum!.sigma}σ` : ""}</span>
             </button>
           ))}
