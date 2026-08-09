@@ -27,6 +27,7 @@ def _cfg(**over) -> ContextScoreConfig:
         rule_base={"N1": 10.0, "N2": 12.0, "N3": 15.0, "N4": 12.0,
                    "N5": 12.0, "N6": 12.0, "N7": 12.0, "N8": 12.0},
         size_per_sigma=5.0,
+        stream_damping=0.0,              # T14 — 0.0 = 현행 max (기본값)
         persistence_bonus=10.0,          # v0 미사용(선등재 키) — score_spc는 안 씀
         tttm_warning=2.0,
         tttm_critical=3.0,
@@ -112,6 +113,34 @@ def test_score_spc_cross_stream_max_no_modifier_mixing():
     C11: N1 초과10(σ3.333→3σ→e3 15)+e1 10 = 25. C15: N3 밴드내 = e1 15. → max(25,15)=25."""
     vs = [_v("N1", 120.0, sensor_id="C11"), _v("N3", 100.0, sensor_id="C15")]
     assert score_spc(vs, _cfg()) == pytest.approx(25.0)
+
+
+def test_score_spc_stream_damping_zero_is_identical_to_max():
+    """T14 — `stream_damping=0.0`(기본)은 **현행 max 와 완전히 동일**하다.
+
+    이 키를 도입해도 **거동이 안 바뀐다**는 것을 고정한다(기본값 회귀 가드).
+    """
+    vs = [_v("N1", 120.0, sensor_id="C11"), _v("N3", 100.0, sensor_id="C15")]
+    assert score_spc(vs, _cfg(stream_damping=0.0)) == pytest.approx(25.0)   # 위 max 테스트와 같은 값
+
+
+def test_score_spc_stream_damping_adds_convergence_evidence():
+    """T14 — 감쇠를 켜면 **나머지 스트림이 감쇠 합으로** 실린다.
+
+    C11: e1 10 + e3 15 = 25 (최대) · C15: e1 15 (밴드 내) → 25 + 15×0.2 = 28.0
+    """
+    vs = [_v("N1", 120.0, sensor_id="C11"), _v("N3", 100.0, sensor_id="C15")]
+    assert score_spc(vs, _cfg(stream_damping=0.2)) == pytest.approx(28.0)
+
+
+def test_score_spc_stream_damping_single_stream_unchanged():
+    """T14 — 스트림이 1개면 감쇠와 무관하게 같다 (더할 '나머지'가 없다).
+
+    단일 센서 사건에서 점수가 안 오르는 것은 **의도**다 — 수렴 증거가 없는 곳을
+    올리면 그건 그냥 오탐이다(T14 §2-a).
+    """
+    vs = [_v("N1", 120.0, sensor_id="C11")]
+    assert score_spc(vs, _cfg(stream_damping=0.0)) == score_spc(vs, _cfg(stream_damping=0.5))
 
 
 def test_score_spc_sigma_guard_degenerate_band():
