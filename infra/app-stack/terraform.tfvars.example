@@ -1,0 +1,36 @@
+# 복사해서 쓴다:  copy terraform.tfvars.example terraform.tfvars
+#
+# ⚠️ terraform.tfvars 는 .gitignore 대상이다 — IP 가 들어가고, 사람마다 다르다.
+
+# 화면(nginx 80)·SSH 를 열어줄 IP. 반드시 /32 로 좁힌다.
+#   내 IP 확인:  (Invoke-RestMethod https://checkip.amazonaws.com).Trim()
+#   발표 당일 발표장 IP 를 여기에 **추가**한다 (런북 §0).
+allowed_cidrs = [
+  "1.2.3.4/32", # 본인
+  # "5.6.7.8/32",  # 같이 붙는 팀원
+]
+
+# SSH 키페어(선택). null 이면 SSM Session Manager 로만 접속 — 그쪽이 정상 경로다.
+# key_pair_name = "aitch-app"
+
+# ---- 자주 건드리는 것 --------------------------------------------------------
+# 스모크 실측 뒤 다운사이즈는 이 한 줄. (기본 c7i.2xlarge = 8vCPU/16GB, 설계 §7 A1)
+# app_instance_type = "c7i.xlarge"
+
+# 인프라의 날 디버깅에서 nginx 를 건너뛰고 게이트웨이(8000)·Vite(5173)에 직접 붙어야 할 때.
+# 끝나면 false 로 되돌린다.
+# expose_direct_ports = true
+
+# ---- 비용에 직결되는 것 ------------------------------------------------------
+# RDS 를 끄면 PG 도 노드 안 컨테이너로 간다(로컬과 동일 구성). 스모크를 짧게 반복할 때 유용.
+# enable_rds = false
+
+# 스모크 반복처럼 **버려도 되는 회차**에서만. 기본(false)은 destroy 때 최종 스냅샷을 뜬다.
+# db_skip_final_snapshot = true
+
+# ---- 인증 (여유 있을 때) -----------------------------------------------------
+# enable_auth = true
+# auth_demo_users = [
+#   { username = "engineer1", role = "engineer" },
+#   { username = "pm1",       role = "pm" },
+# ]

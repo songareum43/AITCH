@@ -1,0 +1,193 @@
+#!/bin/bash
+# AITCH 앱 노드 부트스트랩 (Amazon Linux 2023)
+#
+# 하는 일: docker 설치 → hf_cache 볼륨 채우기 → S3 tar 풀기 → SSM 에서 .env 생성.
+# **하지 않는 일: docker compose up.** 기동은 사람이 스텝 4(인프라의 날)에 순서대로 한다 —
+# 부팅이 알아서 띄우면 LAG·기동 순서 사고(설계 §4 ⑤)를 부팅 로그 뒤에 숨기게 된다.
+#
+# 진행 확인:  aws ssm start-session --target <id> ;  sudo tail -f /var/log/aitch-bootstrap.log
+set -uo pipefail
+exec > >(tee -a /var/log/aitch-bootstrap.log) 2>&1
+echo "=== AITCH bootstrap start: $(date -Is) ==="
+
+REGION="${region}"
+SSM_PREFIX="${ssm_prefix}"
+BUNDLE_S3_URI="${bundle_s3_uri}"
+HF_CACHE_S3_URI="${hf_cache_s3_uri}"
+APP_DIR=/opt/aitch
+
+# ---------------------------------------------------------------------------
+# 1) docker + compose 플러그인
+# ---------------------------------------------------------------------------
+dnf -y update
+dnf -y install docker tar gzip
+
+# psql — DB 시딩(init.sql + migrations)이 이걸로 돈다. AL2023 기본 이미지에는 **없다.**
+# 없으면 시딩 단계에서야 "command not found" 로 드러나는데, 그 시점이 인프라의 날이다.
+# 배포판마다 패키지 이름이 달라 후보를 순서대로 시도하고, 다 실패하면 컨테이너로 폴백한다
+# (docker 는 위에서 이미 깔았으므로 폴백은 항상 성립한다 — 아래 8) 참조).
+for pkg in postgresql16 postgresql15 postgresql; do
+  if dnf -y install "$${pkg}" 2>/dev/null; then
+    echo "psql 설치: $${pkg}"
+    break
+  fi
+done
+command -v psql >/dev/null || echo "!! WARN: psql 미설치 — 시딩은 docker 폴백(seed_db.sh)으로 한다"
+
+systemctl enable --now docker
+usermod -aG docker ec2-user
+
+# AL2023 에는 compose v2 플러그인 패키지가 없다 — 바이너리를 직접 놓는다.
+COMPOSE_DIR=/usr/local/lib/docker/cli-plugins
+mkdir -p "$${COMPOSE_DIR}"
+curl -fsSL -o "$${COMPOSE_DIR}/docker-compose" \
+  "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-x86_64"
+chmod +x "$${COMPOSE_DIR}/docker-compose"
+docker compose version || echo "!! WARN: docker compose plugin 설치 실패 — 수동 설치 필요"
+
+# ---------------------------------------------------------------------------
+# 2) 임베딩 가중치(bge-m3) — 볼륨 aitch_hf_cache 채우기
+#
+# ⚠️ 여기가 **조용히 비는 자리**다 (설계 §4 ⑩ · C 리뷰 8/07). 가중치는 리포에 없어서
+#    아래 3)의 S3 tar 에 안 들어간다. 비어 있어도 컨테이너는 정상 기동하고 예외도 안 나며
+#    **근거 0장 Brief 가 무중단으로 생성**된다 — 그래서 실패를 로그로 크게 남기고,
+#    스텝 4 의 KB 왕복(`kb_hits != 0`)으로 다시 확인한다.
+# ---------------------------------------------------------------------------
+docker volume create aitch_hf_cache
+
+# ONNX 2.1GB 는 FlagEmbedding 이 안 쓴다(우리는 pytorch_model.bin) → 6.9GB에서 4.7GB로.
+if docker run --rm -v aitch_hf_cache:/models public.ecr.aws/aws-cli/aws-cli \
+     s3 sync "$${HF_CACHE_S3_URI}" /models/hub/ --region "$${REGION}" --exclude "*model.onnx*"; then
+  HF_FILES=$(docker run --rm -v aitch_hf_cache:/models --entrypoint sh public.ecr.aws/aws-cli/aws-cli \
+               -c 'find /models/hub -type f 2>/dev/null | wc -l')
+  echo "hf_cache 파일 수: $${HF_FILES}"
+  if [ "$${HF_FILES}" -lt 2 ]; then
+    echo "!! ERROR: hf_cache 가 비었다 — KB 검색이 근거 0장으로 조용히 성공한다. 스텝 4 전에 반드시 채울 것"
+  fi
+else
+  echo "!! ERROR: hf_cache S3 sync 실패 ($${HF_CACHE_S3_URI}) — 인스턴스 롤의 S3 read 권한 확인"
+fi
+
+# ---------------------------------------------------------------------------
+# 3) 리포+데이터+모델 tar (설계 §7 A2 — git 이 아니라 S3 경유)
+#    리포에 100MB 넘는 데이터가 커밋돼 있어 git push 경로가 막힐 수 있고,
+#    rehearsal 브랜치는 push 대상도 아니다. 그래서 통짜 아카이브로 옮긴다.
+# ---------------------------------------------------------------------------
+mkdir -p "$${APP_DIR}"
+if [ -n "$${BUNDLE_S3_URI}" ]; then
+  if aws s3 cp "$${BUNDLE_S3_URI}" /tmp/aitch-bundle.tar.gz --region "$${REGION}"; then
+    tar -xzf /tmp/aitch-bundle.tar.gz -C "$${APP_DIR}" && rm -f /tmp/aitch-bundle.tar.gz
+    echo "번들 전개 완료: $${APP_DIR}"
+  else
+    echo "!! ERROR: 번들 다운로드 실패 ($${BUNDLE_S3_URI}) — 아직 안 올렸다면 정상. 스텝 4 에서 올린다"
+  fi
+else
+  echo "번들 키가 비어 있어 건너뜀 (bundle_s3_key='')"
+fi
+chown -R ec2-user:ec2-user "$${APP_DIR}"
+
+# ---------------------------------------------------------------------------
+# 4) .env — 시크릿은 tfstate 가 아니라 SSM 에서 온다 (설계 §7 A3)
+#
+# ⚠️ DSN 환경변수가 **둘**이다. 하나만 주면 나머지가 조용히 localhost 로 붙는다
+#    (2026-07-29 실측) — compose 주석과 같은 함정이라 여기서도 둘 다 쓴다.
+# ---------------------------------------------------------------------------
+ENV_FILE="$${APP_DIR}/.env"
+: > "$${ENV_FILE}"
+chmod 600 "$${ENV_FILE}"
+
+ssm_get() {  # $1=파라미터 이름(접두 제외). 없으면 빈 문자열.
+  aws ssm get-parameter --with-decryption --region "$${REGION}" \
+    --name "$${SSM_PREFIX}/$1" --query 'Parameter.Value' --output text 2>/dev/null || true
+}
+
+DB_URL=$(ssm_get database_url)
+if [ -n "$${DB_URL}" ] && [ "$${DB_URL}" != "None" ]; then
+  {
+    echo "AGENT_PG_DSN=$${DB_URL}"
+    echo "DATABASE_URL=$${DB_URL}"
+  } >> "$${ENV_FILE}"
+  echo ".env: DSN 2종 기입 완료"
+else
+  echo "!! WARN: database_url 파라미터 없음 — enable_rds=false 면 정상(노드 안 PG 를 쓴다)"
+fi
+
+COGNITO_POOL=$(ssm_get cognito_user_pool_id)
+COGNITO_CLIENT=$(ssm_get cognito_client_id)
+if [ -n "$${COGNITO_POOL}" ] && [ "$${COGNITO_POOL}" != "None" ]; then
+  {
+    echo "COGNITO_USER_POOL_ID=$${COGNITO_POOL}"
+    echo "COGNITO_CLIENT_ID=$${COGNITO_CLIENT}"
+    echo "COGNITO_REGION=$${REGION}"
+    # ⚠️ 리소스가 있는 것과 앱이 그걸 쓰는 것은 별개다. 켜는 것은 사람이 스텝 4 에서.
+    echo "AUTH_ENABLED=false"
+  } >> "$${ENV_FILE}"
+  echo ".env: Cognito 3종 기입 (AUTH_ENABLED=false 로 시작)"
+fi
+
+chown ec2-user:ec2-user "$${ENV_FILE}"
+
+# ---------------------------------------------------------------------------
+# 5) 시딩 도우미 — /usr/local/bin/aitch-seed-db
+#
+# 손으로 `psql "$AGENT_PG_DSN" -f db/init.sql` 을 치면 **두 군데서 깨진다**:
+#   ⓐ AGENT_PG_DSN 은 .env **파일 안**이라 셸에서는 빈 문자열로 확장된다
+#   ⓑ psql 이 없을 수 있다(위 설치가 실패한 경우)
+# 둘 다 "command not found" 나 조용한 실패로 나타나므로, 한 줄로 감싸 둔다.
+# /opt/aitch **밖**에 두는 이유 = `-Sync` 의 tar 덮어쓰기에 안 지워지게.
+# ---------------------------------------------------------------------------
+cat > /usr/local/bin/aitch-seed-db <<'SEEDEOF'
+#!/bin/bash
+# AITCH DB 시딩 — init.sql(신규 설치 경로) + migrations(기존 DB 경로), 헌법 3-2.
+set -euo pipefail
+APP_DIR=/opt/aitch
+ENV_FILE="$${APP_DIR}/.env"
+[ -f "$${ENV_FILE}" ] || { echo "no $${ENV_FILE} — 부팅이 SSM 조회에 실패했을 수 있다"; exit 1; }
+set -a; . "$${ENV_FILE}"; set +a
+DSN="$${AGENT_PG_DSN:-}"
+[ -n "$${DSN}" ] || { echo "AGENT_PG_DSN 이 비었다 (enable_rds=false 면 정상 — 노드 안 PG 를 쓴다)"; exit 1; }
+cd "$${APP_DIR}"
+
+run_sql() {
+  if command -v psql >/dev/null 2>&1; then
+    psql "$${DSN}" -v ON_ERROR_STOP=1 -f "$1"
+  else
+    # 폴백: 클라이언트를 컨테이너로 빌려 쓴다. docker 는 부팅이 이미 깔았다.
+    docker run --rm -v "$${APP_DIR}":/w -w /w postgres:16-alpine \
+      psql "$${DSN}" -v ON_ERROR_STOP=1 -f "$1"
+  fi
+}
+
+echo "== db/init.sql (전 테이블 CREATE IF NOT EXISTS) =="
+run_sql db/init.sql
+echo "== db/migrations/*.sql (번호 순) =="
+for f in db/migrations/0*.sql; do
+  echo "-- $${f}"
+  run_sql "$${f}"
+done
+echo "시딩 완료. 다음: docker compose up -d"
+SEEDEOF
+chmod +x /usr/local/bin/aitch-seed-db
+
+# ---------------------------------------------------------------------------
+echo "=== AITCH bootstrap done: $(date -Is) ==="
+cat <<'NEXT'
+
+다음은 사람이 한다 (스텝 4 · 인프라의 날).
+
+⚠️ 먼저:  sudo su - ec2-user
+   SSM 은 ssm-user 로 붙는다 — docker 그룹도 아니고 /opt/aitch 소유자도 아니라
+   그대로 치면 docker 가 permission denied 를 낸다.
+
+  1. .env 에 LLM 값 추가        vi /opt/aitch/.env
+                                 AGENT_LLM_BASE_URL(GPU 노드 **사설 IP**) · AGENT_LLM_MAX_MODEL_LEN
+                                 ⚠️ 12288 미만으로 내리지 말 것 (설계 §4 ⑬ — 8192 로 전건 폴백 사고 3건)
+  2. DB 시딩                     sudo aitch-seed-db
+                                 (.env 를 알아서 읽고 init.sql → migrations 순서로 돈다.
+                                  psql 이 없으면 컨테이너로 폴백한다)
+                                 그다음 관리선·Qual 스냅샷 · Qdrant KB 적재
+  3. 기동                        cd /opt/aitch && docker compose up -d
+  4. 파일 채널 왕복 3종           promote(control/ct2) · inhibit(control/inhibit) · KB(kb_hits != 0)
+  5. 배속 부하 스모크             재생 한 바퀴의 Incident 수 + Brief 지연 → agent.incident_max_parallel 결정
+  6. python scripts/measure_prompt_budget.py    (초과 시 exit 1)
+NEXT

@@ -16,6 +16,10 @@
 venv/
 
 # --- 인프라 (terraform 플러그인 686MB · 상태파일에 자격 정보 가능) ---
+# ⚠️ 줄 끝 주석은 패턴의 일부로 먹힌다(.gitignore 와 같다) — 주석은 반드시 별도 줄에.
+# 앱 스택 (2026-08-09 레포 루트로 이관 — 팀 공용이라)
+infra/
+# GPU 노드 (llm-ec2-experiment) — 이관은 시연 후
 src/agent_service/infra/
 **/.terraform/
 **/*.tfstate*
