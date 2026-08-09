@@ -97,7 +97,7 @@ aws ssm start-session --target (terraform output -raw instance_id) --region ap-n
 | **`.env` 의 `AGENT_LLM_MAX_MODEL_LEN` 과 서버값 일치** | 어긋나면 프롬프트 예산을 오인해 재시도가 붙는다(2026-07-29 실측 max 43.8→27.0초). 확인: `curl -s "$($env:AGENT_LLM_BASE_URL)/v1/models"` 의 `max_model_len` ↔ `.env` 값 ↔ tfvars `vllm_max_model_len`(기본 **12288**) |
 | **스팟은 언제든 회수** | 측정 중 끊기면 그 때문이다. **기본이 온디맨드로 바뀌었으니**(2026-07-31) 굳이 `-var use_spot=true` 를 주지 말 것 |
 | **stop/start 재개는 `-On` 으로만** | 재시작하면 IP 가 바뀌는데 `terraform output` 은 부팅 시점 값에 멈춰 있다. `sync_llm_endpoint.ps1` 대신 `.\scripts\llm_power.ps1 -On` (.env 갱신 + 기동 보장 + READY 대기) — 「소등」 절 |
-| **동시 apply 금지** | tfstate 는 S3 백엔드 공유인데 **잠금이 없다**. 두 머신이 동시에 만지면 장부가 갈라진다 — 시연 기간 apply/destroy 는 PM 단독 |
+| **동시 apply 금지** | tfstate 는 S3 백엔드 공유인데 **잠금이 없다**. 두 머신이 동시에 만지면 장부가 갈라진다 — 규칙은 **state key 단위**(2026-08-09 개정)이고, **이 디렉토리(GPU 노드)의 apply/destroy 는 종전대로 시연 기간 PM 단독** |
 
 ---
 
@@ -112,7 +112,22 @@ apply/destroy 할 수 있고 장부는 한 곳이다.
 - **신규 참여자**: `terraform init` → `terraform.tfvars` 작성(example 참고). 현 운영값:
   `instance_type="g6e.xlarge"` · `serving_engine="vllm"` · `root_volume_size=200` ·
   `allowed_cidrs=[본인 IP/32, 같이 쓰는 팀원 IP/32]`.
-- ⚠️ **잠금(lock) 없음** — 동시 apply 금지. 시연 기간(~8/13) apply/destroy 는 PM 단독 원칙.
+- ⚠️ **잠금(lock) 없음** — 지켜야 할 성질은 *"같은 장부를 두 사람이 동시에 만지지 않는 것"* 이라,
+  규칙을 **state key 단위**로 건다 *(2026-08-09 개정 · 인프라 스텝 2 — 상세는 `backend.tf` 머리말)*.
+  key 가 다르면 장부가 달라 교차 위험 자체가 없고, key 당 applier 를 한 명으로 묶으면 끝이다.
+
+  | state key | applier | 대상 |
+  |---|---|---|
+  | `tfstate/llm-ec2-experiment.tfstate` | **PM 단독** (시연 기간 ~8/13) | 이 디렉토리 (GPU 노드 · vLLM) |
+  | `tfstate/app-stack.tfstate` | **C 단독** | 레포 루트 `infra/app-stack` (앱 인프라) |
+
+  즉 **이 디렉토리의 apply/destroy 는 종전과 똑같이 PM 단독**이다 — 바뀐 것은 "앱 인프라가
+  이 규칙에 딸려 오지 않는다"는 것뿐.
+
+  > 앱 스택이 **레포 루트**에 있는 이유 = RDS 에 정본(승인 이력·감사)이 들어가고 VPC·EC2 에
+  > 전 파트 서비스가 뜨는 **팀 공용 자원**이라 한 사람 디렉토리 밑에 두지 않는다
+  > (2026-08-09 이관 · #143). **이 GPU 스택도 시연 후 `infra/` 로 합칠 예정**이다 —
+  > 지금 옮기지 않는 이유는 리허설이 매일 쓰는 도구고 경로가 ~15곳에 물려 있어서다.
 - 보유자의 이사가 끝나기 전에 다른 머신에서 `terraform apply`/`-Up`/`-Down` 금지(장부 두 개 → 유령 리소스).
 
 ## 구성
