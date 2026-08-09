@@ -205,6 +205,48 @@ services:
   #     C:/Program Files/Git/models 로 치환돼 볼륨이 아닌 컨테이너 내부에 받고 사라진다
   #     (2026-07-29 실측). PowerShell·cmd 는 그대로.
   #   비워둬도 기동은 된다 — FlagEmbedding 이 HuggingFace 에서 자동으로 받는다(느릴 뿐).
+  # 6-0. 원샷 시더 — 임베딩 모델(bge-m3)을 hf_cache 볼륨에 복원 후 종료 (spc-seed 선례).
+  #
+  # 🔴 **왜 필요한가.** `agent-service` 는 `HF_HUB_OFFLINE=1` 이라 볼륨이 비면 **명시적으로
+  #    실패**한다(조용히 4GB 를 받는 것보다 낫다는 판단 — 6번 블록 주석). 그런데 그 실패를
+  #    파이프라인의 6-2 무중단 가드가 삼켜 **근거 0장 Brief 가 정상처럼 나간다.** 볼륨을
+  #    채우는 절차가 사람 기억에만 있어서, 새 PC·새 EC2 에서 그대로 재발했다(PM 실측 8/7).
+  #
+  # 소스는 S3 다 — `stage_bge_m3_to_s3.sh` 가 올려둔 것과 **같은 레이아웃**을 쓴다
+  #   (`hf_cache/models--BAAI--bge-m3/` → 볼륨의 `hub/` 밑). 2026-08-08 확인: 41객체·6.9GB.
+  #   HF 에서 직접 받지 않는 이유 = 버전이 움직이면 라운드 간 비교가 깨진다(가중치 고정).
+  #
+  # 멱등: `aws s3 sync` 는 없는·바뀐 것만 받는다. 이미 채워져 있으면 수 초에 끝난다.
+  #
+  # ⚠️ 자격증명 — 로컬은 `~/.aws` 를 읽기전용 마운트, EC2 는 **인스턴스 롤**(마운트가 빈
+  #    디렉토리여도 SDK 가 IMDS 로 폴백하므로 같은 정의로 양쪽이 돈다).
+  hf-seed:
+    image: amazon/aws-cli:2.17.0
+    container_name: fdc-hf-seed
+    environment:
+      AWS_REGION: ${AWS_REGION:-ap-northeast-2}
+      HF_S3_URI: ${HF_S3_URI:-s3://aitch-agent-service/hf_cache/}
+    volumes:
+      - hf_cache:/models
+      # 로컬 자격증명. Windows=USERPROFILE / Linux·macOS=HOME 으로 갈린다.
+      # ⚠️ 자동 리뷰가 2회 제기한 건 — *"`${VAR:-기본}` 의 기본값 부분은 재귀 보간되지 않아
+      #    Linux 에서 `$HOME` 이 리터럴로 남는다"*. **실측으로 재현되지 않았다**(compose 5.0.2):
+      #      `${NOPE:-$HOME}` 와 `${NOPE:-${HOME}}` 가 **동일하게** `/home/…` 로 확장된다.
+      # ⚠️ 그리고 어느 쪽이든 **EC2 동작에는 영향이 없다** — 경로가 없으면 docker 가 빈
+      #    디렉토리를 만들고, 자격증명 파일이 없으면 aws CLI 가 **IMDS(인스턴스 롤)로 폴백**한다.
+      #    이 마운트는 로컬 개발 편의용이지 EC2 의 동작 조건이 아니다.
+      - ${USERPROFILE:-$HOME}/.aws:/root/.aws:ro
+    entrypoint: ["/bin/sh", "-c"]
+    # `hub/` 밑으로 받는다 — HF_HOME=/models 이므로 캐시 규칙상 /models/hub/models--BAAI--bge-m3.
+    # ⚠️ **리스트의 원소 하나**로 둔다. 문자열로 쓰면 compose 가 공백으로 쪼개 `sh -c` 에
+    #    여러 인자로 들어가고, 그러면 첫 단어(`aws`)만 스크립트로 실행된다(2026-08-08 실측).
+    # ⚠️ `$$` 는 compose 의 이스케이프다 — 컨테이너 셸에 `$HF_S3_URI` 로 전달된다.
+    command:
+      - >-
+        aws s3 sync "$$HF_S3_URI" /models/hub/ --only-show-errors
+        && du -sh /models/hub/models--BAAI--bge-m3
+    restart: "no"
+
   agent-service:
     build:
       context: .                                  # ⚠ repo 루트 — config/params.yaml 을 루트 기준으로 찾는다
@@ -214,7 +256,22 @@ services:
     environment:
       # --- 스위치 3종 (RUN_MODES.md) ---
       AGENT_SOURCE_MODE: kafka                    # fdc.alert 실구독 (replay 로 바꾸면 fixtures 재생)
-      AGENT_API_MODE: mock                        # B 정량 API 미대조 구간 — 스텁 유지
+      # 2026-08-08 `mock` → `real` (#142). 구 주석은 "B 정량 API 미대조 구간 — 스텁 유지"
+      #   였으나 B5-4 실엔진은 #109 로 배선을 마쳤고 평가 라운드도 `real` 로 잰다. `mock` 이면
+      #   `pipeline.py:161` 이 `_stub_tuning()` 으로 빠져 **recipe 옵션 수치가 전부 스텁**이라,
+      #   호스트를 컨테이너로 바꾸는 순간 다른 것을 재게 된다.
+      # ⚠️ **재료 3종이 이미지에 함께 들어가야 성립한다** — 없이 켜면 ImportError 가
+      #    `except Exception`(pipeline.py:187)에 삼켜져 경고 한 줄만 남기고 스텁으로 빠진다
+      #    ("real 인데 스텁"). 같은 PR 에서 동반한 것: `.dockerignore` 부정 3줄(B 모듈)·
+      #    Dockerfile `COPY src/common/`·requirements `sqlalchemy`.
+      AGENT_API_MODE: real
+      # ⚠️ 아래 둘은 **호스트 `stack.services` c-agent 와 반드시 같은 값**이어야 한다 (2026-08-08).
+      #   빠져 있으면 코드 기본값(`consumer-group-agent-service` · earliest)으로 붙는데,
+      #   호스트는 `-demo`·latest 라 **그룹이 갈려 둘 다 전 알람을 처리**한다(#132 PM 주석).
+      #   같은 그룹이면 하나가 놀 뿐이지만, 그룹이 다르면 **중복 Brief 가 실제로 생성**된다.
+      #   `-demo` 인 사유(구 그룹 백로그 커밋 때문에 latest 가 무시됨)는 params.yaml 주석 참조.
+      KAFKA_CONSUMER_GROUP: consumer-group-agent-service-demo
+      AGENT_KAFKA_OFFSET_RESET: latest
       AGENT_LLM_MODE: api                         # ⚠️ LlmMode 는 ollama|api 뿐이다. vLLM 은 api(D13 guided_json)
       # ⚠️ 두 키 모두 **기본값·필수표시(`:-` / `:?`)를 두지 않는다** (PM 리뷰 #70, 2026-07-30):
       #   · `:?` 는 **파일 로드 시점**에 평가돼, 키가 없으면 `docker compose up postgres` 같은
@@ -253,6 +310,9 @@ services:
         condition: service_healthy
       qdrant:
         condition: service_healthy
+      hf-seed:
+        condition: service_completed_successfully  # 시드 exit 0 을 기다린다 (spc-consumer 선례).
+                                                   #   여기가 없으면 빈 볼륨으로 기동해 근거 0장.
     restart: unless-stopped
 
   # ---------------------------------------------------------------------------

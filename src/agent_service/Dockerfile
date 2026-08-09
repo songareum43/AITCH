@@ -68,11 +68,17 @@ COPY config/ /app/config/
 #   incident_grouper 는 무거운 의존을 전부 지연 import 하고, confluent_kafka 는 events.py,
 #   langgraph 는 approval_graph.py 쪽이라 `IncidentGrouper`+`load_params` 만 쓰는 우리는
 #   requirements.txt 만으로 충분하다. → 이미지에 그 둘을 넣지 않는다.
-# ※ `src/common/` 은 넣지 않는다 — B 가 config_util 을 그쪽으로 옮겼으나(2026-07-28)
-#   agent_service·orchestrator 어느 쪽도 참조하지 않는다(전수 grep 확인). 생기면 그때 추가.
+# ※ 구 주석: "`src/common/` 은 넣지 않는다 — 어느 쪽도 참조하지 않는다(전수 grep 확인)".
+#   **2026-08-08 그 전제가 깨졌다** — `recipe_engine.py:22` 가 `src.common.config_util` 을 쓰고,
+#   그 모듈을 `app/pipeline.py:164` 가 `AGENT_API_MODE=real` 에서 지연 import 한다(#109).
+#   *"생기면 그때 추가"* 라고 적어둔 그때가 왔다.
 COPY src/__init__.py /app/src/__init__.py
 COPY src/orchestrator/ /app/src/orchestrator/
 COPY src/agent_service/ /app/src/agent_service/
+COPY src/common/ /app/src/common/
+# recipe 정량 엔진 조달 (#142) — `.dockerignore` 가 이 3개만 통과시킨다. 디렉토리째 COPY 해도
+#   컨텍스트에 그 셋뿐이라 나머지 B 코드는 들어오지 않는다.
+COPY src/agent_b_spc/ /app/src/agent_b_spc/
 
 # 볼륨 마운트 지점 — 비어 있어도 기동은 된다(HF 자동 다운로드로 폴백).
 VOLUME ["/models"]

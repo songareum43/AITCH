@@ -528,21 +528,12 @@ stack:
     #   호스트로도 띄우면 하나만 일하고 하나는 **조용히 논다**(둘 다 정상 로그 — 구분 불가).
     #   특히 grouper 는 컨테이너/호스트가 control/inhibit 가시성이 달라(#130 리뷰 ⛔)
     #   누가 파티션을 잡느냐에 따라 RTD 정지가 되기도 안 되기도 한다.
-    # c-agent 는 **잔류** — 컨테이너 경로(agent-service)는 hf_cache 볼륨 미충전으로 근거
-    #   0장 Brief 라 8/7 컨테이너·볼륨을 내렸다(로컬 정본 = 호스트). C 컨테이너화에서
-    #   볼륨 충전·검증 후 이관하면 그때 이 항목을 뺀다. ⚠️ 그동안 compose 로 agent-service
-    #   를 다시 올리지 말 것 — 호스트와 **그룹이 달라**(-demo 분리) 둘 다 전 알람을 처리한다.
-    - name: c-agent
-      cmd: "python -m src.agent_service.app.run"
-      new_console: true                # TSR-0001 — KB 검색(vectordb.py:125 FlagEmbedding→torch)이
-                                       #   파이프 자식에서 막히면 근거 0장 Brief 가 조용히 생성된다
-                                       #   (지연 import + 6-2 무중단이라 기동·응답 모두 정상으로 보인다).
-      # kafka = fdc.alert 실구독(그루퍼→Brief→agent_reports). 미설정 기본 replay 는
-      # 픽스처 30건 재생 후 종료라 대시보드에 아무것도 안 남는다 (2026-07-30 리허설 실측).
-      # OFFSET_RESET=latest — 새 그룹이 earliest 로 붙으면 토픽 맨 앞 백로그(수만 건 × ~16s)
-      # 부터 갈아 실시간 도달 불가. 데모 스택은 현재부터.
-      # CONSUMER_GROUP 을 -demo 로 분리 — 구 그룹(consumer-group-agent-service)에 백로그
-      # 커밋이 남아 있어 OFFSET_RESET=latest 가 무시된다(리셋 정책은 신규 그룹에만 적용).
-      # 실운영 복귀 시 이 키만 지우면 원 그룹 + earliest(at-least-once)로 돌아간다.
-      env: { AGENT_SOURCE_MODE: kafka, AGENT_KAFKA_OFFSET_RESET: latest,
-             KAFKA_CONSUMER_GROUP: consumer-group-agent-service-demo }
+    # c-agent 도 **제거** (2026-08-08 · #142 — 구 "잔류" 사유 해소).
+    #   잔류 사유였던 *"컨테이너는 hf_cache 미충전이라 근거 0장 Brief"* 는 `hf-seed` 원샷
+    #   서비스로 닫혔다(compose 6-0 · S3 에서 bge-m3 복원 → `agent-service` 가
+    #   `service_completed_successfully` 로 대기). 컨테이너에서 임베딩 로드·Qdrant 검색·
+    #   B5-4 실엔진 조달까지 실측 확인했다.
+    #   같은 PR 에서 컨테이너 env 를 호스트와 맞췄다 — `KAFKA_CONSUMER_GROUP`(-demo)·
+    #   `AGENT_KAFKA_OFFSET_RESET`(latest)·`AGENT_API_MODE`(real, 재료 3종 동반).
+    #   ⚠️ 되돌릴 일이 생기면 **셋을 세트로** 되돌린다 — 하나만 어긋나면 호스트와 그룹이
+    #   갈려 둘 다 전 알람을 처리하고 **중복 Brief 가 실제로 생성**된다(#132 PM 주석).
