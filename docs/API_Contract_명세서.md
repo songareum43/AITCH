@@ -193,7 +193,7 @@ Dashboard(GW): consumer-group-dashboard-actual → fdc.actual  (읽기 전용 �
       "sensor_name": "DC_Bias",
       "window": "settled",
       "severity": "WARNING",
-      "description": "6 points continuously increasing",
+      "description": "N3: 6점 창 (W0..W5)",
       "current_value": -302.0,
       "limit_version": "v1",
       "control_limit_upper": -280.0,

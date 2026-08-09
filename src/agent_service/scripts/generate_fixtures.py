@@ -76,6 +76,49 @@ _TTTM_BY_TRIGGER = {
 }
 _ALIGN_TTTM = False   # --align-tttm 으로 켠다
 
+# --- description 현실화 (W9 · 2026-08-08 · `--realistic-desc`) -----------------------
+#
+# 🔴 **fixture 의 description 이 정답을 자연어로 적고 있었다** (round26 실측으로 발견).
+#    trigger 종류마다 다른 문장이 들어가 4종이 1:1 로 갈린다:
+#        baseline_aging  "6 points continuously increasing"
+#        process_shift   "gradual level shift (process drift)"
+#        equipment_fault "single point beyond 3sigma (spike)"
+#        escalate        "regime drift (C12 동반 — 레짐 도장)"
+#    셋 다 같은 N3 인데 문구가 다르다. 즉 SHAP·TTTM·관리선을 안 봐도 이 한 줄로 4지선다가
+#    풀린다 — verdict 는 LLM 이 payload 를 읽고 내므로(`eval_supervisor.py:341`) 실제 단서가 된다.
+#
+# **왜 이렇게 됐나 (아무도 실수하지 않았다).** 이 생성기는 2026-07-13(C4-1 뼈대), B 의
+#    Nelson 엔진은 2026-07-22 다. 만들 당시엔 참고할 구현이 없어 계약서 예시
+#    (`docs/API_Contract_명세서.md:190` = `"6 points continuously increasing"`)를 따랐고,
+#    나머지 종류는 같은 결로 창작했다. 그 창작이 하필 정답과 1:1 이 됐다.
+#
+# **실제 B 가 넣는 값**은 룰 기준 템플릿이다 — `nelson_engine.py:242`:
+#        f"{spec.id}: {spec.window}점 창 ({w_range})"      예: "N3: 6점 창 (W0..W5)"
+#    Nelson 엔진은 "6점이 연속 상승했다" 까지만 알고 **그것이 노후인지 공정 이탈인지는 모른다**
+#    — 그걸 가리는 것이 Supervisor 의 존재 이유다(헌법 1-4 4지선다). 그래서 실제 알람에서는
+#    N3 세 종류가 **전부 같은 문자열**이 된다.
+#
+# 이 플래그는 그 형식을 재현해 **실전과 같은 조건**으로 만든다. 창 크기는 매직넘버로 두지 않고
+# B 의 레지스트리(`nelson_rules.RULES`)를 단일 소스로 읽는다 (6-1).
+_REALISTIC_DESC = False   # --realistic-desc 으로 켠다
+
+
+def _rule_windows() -> dict[str, int]:
+    """룰 → 창 크기. 단일 소스 = B `nelson_rules.RULES` (하드코딩 금지)."""
+    from src.agent_b_spc.nelson_rules import RULES  # noqa: PLC0415
+    return {r.id: r.window for r in RULES}
+
+
+def _realistic_description(rule_id: str) -> str:
+    """B 실제 형식 재현 — `nelson_engine.py:242` 와 같은 조립.
+
+    wafer 범위는 `W0..W{n-1}` 로 둔다(B 테스트가 못박은 형태 —
+    `test_nelson_engine.py:127` 이 `".." in desc and "W0" in desc` 를 단언한다).
+    **같은 룰이면 trigger 종류와 무관하게 같은 문자열**이 되는 것이 이 함수의 요점이다.
+    """
+    n = _rule_windows()[rule_id]
+    return f"{rule_id}: {n}점 창 (W0..W{n - 1})"
+
 
 def _tttm(trigger: str, sensor: str) -> dict:
     """trigger 별 tttm 블록 — `--align-tttm` 이면 정합값을 쓴다."""
@@ -149,7 +192,10 @@ def make_violation(
         "sensor_name": a["name"],
         "window": window,
         "severity": severity,
-        "description": description,
+        # --realistic-desc 이면 호출자가 넘긴 문구를 버리고 B 형식으로 덮는다.
+        #   호출부 9곳을 고치지 않는 이유 = 두 세트를 **같은 코드로** 내야 나머지 필드가
+        #   바이트 동일해지고, 그래야 description 하나만 바뀐 대조가 성립한다.
+        "description": _realistic_description(rule_id) if _REALISTIC_DESC else description,
         "current_value": _round(current),
         "limit_version": "v1",
         "control_limit_upper": _round(upper),
@@ -433,8 +479,12 @@ def build_edges(start_idx: int) -> list[tuple[dict, dict, str]]:
 
 
 def main() -> None:
-    global _anchors, _k_sigma, _chamber_count, OUT_DIR, _ALIGN_TTTM
+    global _anchors, _k_sigma, _chamber_count, OUT_DIR, _ALIGN_TTTM, _REALISTIC_DESC
     ap = argparse.ArgumentParser(description="fdc.alert fixture 생성 (결정적)")
+    ap.add_argument("--realistic-desc", action="store_true",
+                    help="violations[].description 을 B 실제 형식(룰 기준 템플릿)으로 낸다. "
+                         "기본 세트의 문구는 trigger 종류마다 달라 정답이 노출된다 — "
+                         "실전 조건으로 재려면 이 플래그를 쓴다 (상세는 파일 상단 주석)")
     ap.add_argument("--align-tttm", action="store_true",
                     help="TTTM 갭을 판정 규칙과 정합시킨다 (W9). ③은 낮게·②는 높게 — "
                          "원본은 정반대라 규칙대로 판정하면 틀린다. 기본 세트에는 쓰지 말 것")
@@ -445,6 +495,12 @@ def main() -> None:
     args = ap.parse_args()
     if args.out:
         OUT_DIR = Path(args.out).expanduser().resolve()
+    _REALISTIC_DESC = bool(args.realistic_desc)
+    if _REALISTIC_DESC:
+        w = _rule_windows()
+        print("[generate_fixtures] --realistic-desc — description 을 B 형식으로 낸다 "
+              f"(예: {_realistic_description('N3')}). 룰 창 크기 출처 = nelson_rules.RULES "
+              f"({', '.join(f'{k}={v}' for k, v in sorted(w.items()))})")
     _ALIGN_TTTM = bool(args.align_tttm)
     if _ALIGN_TTTM:
         print("[generate_fixtures] --align-tttm — TTTM 갭을 판정 규칙과 정합시킨다 "
