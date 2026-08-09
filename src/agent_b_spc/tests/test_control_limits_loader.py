@@ -5,11 +5,19 @@
 NelsonEngine이 바로 소비 가능한 `(limits, whitelist)` 형태로 되돌아오는지, 챔버별 오프셋
 분리(shift)와 quantile(KEEP*) 그룹의 σ-존 룰 제외 계약(헌법 1-1 예외 2)이 왕복 후에도
 유지되는지를 검증한다.
+
+**격리 (TSR-0003)**: 이 파일은 `seed()`를 *실제로 커밋 실행*한다. `seed()`의 DELETE 범위는
+챔버가 아니라 `trigger_type + limit_version` **전역**이고(설계 의도 — 재생성으로 사라진
+그룹의 옛 행까지 정리), `rows` fixture는 실 CSV·실 offsets에서 만든 **라이브와 동일한 180행**
+이다. 따라서 public 스키마에서 돌리면 **운영 중인 관리선 기준선이 통째로 지워진다**(실측:
+2026-08-09 활성 0 · 컨슈머 재시작 시 탐지 전멸). 그래서 전용 스키마에 `control_limits`
+사본을 만들고 `search_path`로 그쪽만 보게 한다 — 프로덕션 코드는 스키마를 모르는 채 그대로 돈다.
 """
 
 from __future__ import annotations
 
 import os
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import pandas as pd
 import pytest
@@ -30,6 +38,19 @@ from src.agent_b_spc.seed_control_limits import (
 )
 
 _PROBE_TIMEOUT_SEC = 2  # 헌법 6-1: 매직넘버 금지 — DB 미기동 시 오래 매달리지 않게 짧게 바운드
+_TEST_SCHEMA = "b_spc_test"  # 이 파일 전용 격리 스키마 (모듈 종료 시 DROP CASCADE — TSR-0003)
+
+
+def _with_search_path(url: str, schema: str = _TEST_SCHEMA) -> str:
+    """DB URL에 psycopg2 `options=-csearch_path=<schema>,public`을 덧붙인다(기존 쿼리 보존).
+
+    `public`을 뒤에 두는 이유: 사본 테이블의 id DEFAULT가 public 시퀀스를 참조하므로
+    그쪽도 해석 가능해야 한다. `control_limits`는 사본이 앞서므로 전용 스키마로 해석된다.
+    """
+    parts = urlsplit(url)
+    query = dict(parse_qsl(parts.query))
+    query["options"] = f"-csearch_path={schema},public"
+    return urlunsplit(parts._replace(query=urlencode(query)))
 
 
 def _count_initial_rows(conn, chamber_id: str | None = None) -> int:
@@ -44,6 +65,15 @@ def _count_initial_rows(conn, chamber_id: str | None = None) -> int:
         sql += " AND chamber_id = :c"
         params["c"] = chamber_id
     return conn.execute(text(sql), params).scalar_one()
+
+
+def _database_url() -> str:
+    """`.env`/환경의 `DATABASE_URL`. `_db_available()` 통과 후에만 호출되므로 존재가 보장된다."""
+    load_dotenv()
+    url = os.environ.get("DATABASE_URL")
+    if not url:                                   # 방어 — skipif를 우회해 직접 호출된 경우
+        raise RuntimeError("DATABASE_URL이 없습니다 — 통합테스트는 skip되어야 합니다.")
+    return url
 
 
 def _db_available() -> bool:
@@ -86,17 +116,58 @@ def rows() -> list[dict]:
 
 @pytest.fixture(scope="module")
 def engine():
-    """모듈 내 전체 테스트가 공유하는 SQLAlchemy 엔진."""
-    return make_engine()
+    """전용 스키마에 격리된 엔진 — **라이브 `public.control_limits`를 건드리지 않는다**(TSR-0003).
+
+    ① 관리 엔진으로 `b_spc_test` 스키마를 만들고 `LIKE public.control_limits INCLUDING ALL`로
+       사본을 생성한다. DDL 단일 소스는 여전히 `db/init.sql`이며(복제이므로 컬럼·인덱스가
+       자동 추종), 특히 부분 UNIQUE `idx_control_limits_active_one`(활성 1개)까지 함께 와야
+       가드 계약이 진짜로 검증된다.
+    ② 테스트용 엔진은 `search_path`로 그 스키마를 먼저 보게 한다 → `seed()`·`load()`는
+       테이블 이름만 쓰므로 **프로덕션 코드 무수정**으로 격리된다.
+    ③ **격리를 가정하지 않고 확인한다** — `control_limits`가 실제로 어느 스키마로 해석되는지
+       조회해 전용 스키마가 아니면 즉시 실패시킨다. 여기서 조용히 public이면 라이브가
+       지워지므로, 이 확인이 이 fixture의 존재 이유다(헌법 7장 — 왕복으로 확인).
+    """
+    admin = make_engine()
+    with admin.begin() as conn:
+        conn.execute(text(f'DROP SCHEMA IF EXISTS "{_TEST_SCHEMA}" CASCADE'))
+        conn.execute(text(f'CREATE SCHEMA "{_TEST_SCHEMA}"'))
+        conn.execute(text(
+            f'CREATE TABLE "{_TEST_SCHEMA}".control_limits '
+            f"(LIKE public.control_limits INCLUDING ALL)"
+        ))
+
+    test_engine = make_engine(database_url=_with_search_path(_database_url()))
+    with test_engine.connect() as conn:
+        resolved = conn.execute(text(
+            "SELECT n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE c.oid = 'control_limits'::regclass"
+        )).scalar_one()
+    if resolved != _TEST_SCHEMA:
+        test_engine.dispose()
+        admin.dispose()
+        raise RuntimeError(                       # assert 금지(헌법 7장) — -O로 사라지면 안 되는 방어선
+            f"격리 실패: control_limits가 '{resolved}' 스키마로 해석됩니다 "
+            f"(기대 '{_TEST_SCHEMA}'). 이대로 진행하면 seed()의 전역 DELETE가 "
+            f"라이브 관리선을 지웁니다 — TSR-0003."
+        )
+
+    yield test_engine
+
+    test_engine.dispose()
+    with admin.begin() as conn:
+        conn.execute(text(f'DROP SCHEMA IF EXISTS "{_TEST_SCHEMA}" CASCADE'))
+    admin.dispose()
 
 
 @pytest.fixture
 def seeded_engine(engine, rows):
-    """`rows`를 `seed()`로 적재하고, 테스트 종료 후 이번 시딩분을 정리한다.
+    """`rows`를 `seed()`로 적재하고, 테스트 간 간섭이 없게 시딩분을 정리한다.
 
-    teardown 필수 — `seed()`는 `engine.begin()`으로 커밋하므로 공유 dev DB를 오염시킨다.
     delete 기준은 `trigger_type=TRIGGER_INITIAL`이라 테스트 도중 subset으로 재시딩해도
-    (stale 그룹 제거 케이스) 남은 행까지 통째로 정리된다.
+    (stale 그룹 제거 케이스) 남은 행까지 통째로 정리된다. **이 DELETE가 안전한 이유는
+    `engine`이 전용 스키마에 격리돼 있기 때문**이며(위 fixture), public에서 돌면 라이브
+    기준선을 지운다 — 그 사고가 TSR-0003이다.
     """
     seed(engine, rows)
     yield engine
