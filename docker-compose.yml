@@ -453,6 +453,15 @@ services:
       #   (consumer.py:67). 두 서비스가 서로 다른 이름을 쓰므로 복붙 시 주의.
       KAFKA_BOOTSTRAP_SERVERS: kafka:9093          # 내부 리스너 (호스트 실행 시는 localhost:9092)
       LEAN85_AE_MODE: live                         # dummy|live — stack.services 기본값과 일치(A3-3 실연동)
+      # ⚠️ AE 번들은 **반드시 명시**한다 (2026-08-08 추가 — PM 승인 항목, 헌법 3-1 인프라 루트 파일).
+      #   비워 두면 consumer 가 params.yaml `anomaly_ae.bundle_search_glob` 의 `sorted()[-1]` 을
+      #   고르는데, **이름순이라 항상 `ae_v1` 이 이긴다** (`ae_cand_...` < `ae_v1`, 'c'<'v').
+      #   실측: 후보 15개 → 선택 `ae_v1`. 주석의 "최신 자동 선택"과 달리 e4 는 절대 안 잡힌다.
+      #   그래서 8/6 라이브 전환 때 운영자가 세션 환경변수로 덮어써야 했고, 창을 닫으면
+      #   **에러 없이 구 번들로 되돌아갔다**. 값은 리포 루트 `.env` 에서 주입하고 여기 기본값은
+      #   현 배포분(e4)이다 — .env 유실 시에도 서빙 대상이 흔들리지 않게.
+      #   ※ 근본 수정(이름순 → mtime/명시)은 consumer._resolve_ae_bundle 손질 = A 후속.
+      AE_BUNDLE_DIR: ${AE_BUNDLE_DIR:-models/anomaly_ae/ae_cand_seg1pre_e4_20260806}
       # 나머지(LEAN85_MODEL_DIR·LEAN85_PM_LOG·LEAN85_CT2_PROMOTE_DIR)는 비워 둔다 —
       #   코드가 리포 루트 기준으로 탐색하고(lp.find_file / REPO_ROOT/control), 리포를 통째로
       #   마운트했으므로 그 탐색이 그대로 맞는다. 값을 적으면 이원화 지점만 늘어난다.

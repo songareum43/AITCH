@@ -339,7 +339,10 @@ ct:
   ct2_gate_calib_mean_tol: 0.02         # B: calib ① 허용 편차 (±)
   ct2_gate_val_p95_max: 0.2             # B: calib ② P95 상한 (= qual 임계)
   ct2_gate_min_val_wafers: 100          # D: calib·scorer 적합 표본 하한
-  ct2_gate_min_gate_wafers: 100         # D: 홀드아웃 하한 — l5_max 0.02를 측정 가능하게 하는 값 (100장=1건 1%)
+  ct2_gate_min_gate_wafers: 100         # D: 홀드아웃 하한 — l5_max를 **측정 가능**하게 하는 값 (100장=1건 1%)
+                                        #   ※ 2026-08-08 주석 현행화: 구 "l5_max 0.02를" 표기는 기준 개정 v1(PR #119)로
+                                        #     상한이 0.04가 된 뒤 남은 잔재다. 현 조합(100장 · 상한 0.04)은 해상도 1%p
+                                        #     < 임계 4%p 라 성립한다. 상한을 다시 낮추면 이 값도 함께 봐야 한다(WP-D 스윕).
   ct2_gate_anchor_gap_min_ratio: 0.01   # D: 인접 앵커 간격/전체 폭 하한 (뭉침 차단)
   ct2_gate_probe_sigma: 4.0             # C: 프로브 채점 σ 배수 (판정 기준점)
   ct2_gate_probe_min_detect: 0.875       # C: probe_sigma 에서 요구 검출률
@@ -378,7 +381,15 @@ lean85:
 
 # --- C-3. anomaly AE (A 김민지) — ae_v3 실연동 (AE_실연동_구현계획_v1 · 헌법 4-1·6-4) ---
 anomaly_ae:
-  bundle_search_glob: "models/anomaly_ae/ae_*"   # 최신 버전 폴더 자동 선택 (models/ 버전 디렉토리 규칙·헌법 4-1). 경로 하드코딩 금지 — consumer가 이 glob으로 번들 로드.
+  bundle_search_glob: "models/anomaly_ae/ae_*"   # consumer 기동 시 **폴백** 번들 탐색 (헌법 4-1 버전 디렉토리 규칙 · 경로 하드코딩 금지).
+                                                 # ⚠️ 2026-08-08 주석 정정 — 구 표기 "최신 버전 폴더 자동 선택"은 **사실이 아니다**.
+                                                 #   consumer._resolve_ae_bundle 은 `sorted(glob)[-1]`, 즉 **이름순 마지막**을 고른다.
+                                                 #   그래서 후보가 늘어도 `ae_v1` 이 항상 이긴다 ('ae_cand_...' < 'ae_v1' — 'c' < 'v').
+                                                 #   실측 2026-08-08: 후보 15개 → 선택 `ae_v1`. e4 는 원리적으로 선택되지 않는다.
+                                                 #   → 서빙 대상은 이 glob 이 아니라 **`AE_BUNDLE_DIR` 명시 지정**이 정본이다
+                                                 #     (docker-compose.yml a-pred.environment ← 리포 루트 .env). 이 오해가
+                                                 #     8/6 라이브 전환을 세션 환경변수 의존으로 만들었고, 창을 닫으면 **에러 없이**
+                                                 #     구 번들로 되돌아갔다. 근본 수정(이름순 → mtime 또는 명시 강제)은 A 후속.
 
 # --- D. Agent / LLM (C 신은비) --------------------------------------------------
 agent:

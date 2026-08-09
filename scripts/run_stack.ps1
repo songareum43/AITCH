@@ -42,6 +42,11 @@ $procs = @(
     @{ T = "FRONTEND"; C = "npm run dev"; D = "frontend" }
 )
 
+# NOTE (2026-08-08): do NOT add AE_BUNDLE_DIR to the $env: block below. a-pred is a compose
+#   service since #130, so these settings never reach the AE consumer - they only apply to the
+#   GATEWAY / FRONTEND windows started here. AE knobs (LEAN85_AE_MODE, AE_BUNDLE_DIR) live in
+#   docker-compose.yml -> a-pred.environment, fed from the repo-root .env.
+#   The LEAN85_AE_MODE line below is likewise inert for AE; left untouched (PM-owned file).
 Write-Host "[2/3] launching app windows..."
 foreach ($p in $procs) {
     $wd = if ($p.D) { Join-Path $root $p.D } else { $root }
