@@ -238,36 +238,78 @@ export const briefs: Record<string, Brief> = {
   },
 };
 
-/** S4 시스템 제안 — 프라이어 자기 개선 루프 (마커 개정, 모델 갱신 원칙 4호 준용)
- *  전이 원장(BL2)이 임계(N건 + 오차 개선률) 충족 시 자동 생성 — 승인 경유(자동 개정 금지).
- *  시뮬 세계 시연: 전이 전부 주입 생성 → "메커니즘 검증" 지위 (주입 공개 원칙, counter에 명시) */
+/** S4 시스템 제안 ① — 마커 개정 트랙 (모델 갱신 원칙 4호 준용 · 자동 개정 금지)
+ *  값 = 2026-08-09 `prior_ledger.py refit/propose` 실측 (블록 61): 자(basis) 규율이
+ *  scenario_def 5건을 refit 에서 격리 → 자 일치 0/3건으로 **개정 정직 보류**.
+ *  메커니즘 적합(1.23%)은 회로 검증 전용 — v1 재캘리에 쓰면 8/8 "72%→1.23%" 사고 재발. */
 export interface MarkerProposal {
   id: string;
   kind: "prior_marker";
   title: string;
-  ledgerN: number;                 // 전이 원장 축적 건수
+  ledgerN: number;                 // 전이 원장 축적 건수 (자 불일치 포함 전체)
+  ledgerMatched: number;           // 자 일치 건수 — 개정 자격은 이 숫자만 (임계 3)
   current: string;
   proposed: string;
   candidates: { marker: string; errPct: number; note?: string }[];
-  /** 프라이어 오차 |추정−실측|/실측 (%) — 회차별 추이 (수렴 곡선) */
+  /** 프라이어 오차 |추정−실측|/실측 (%) — 회차별 추이. 자 일치 0건이라 산출 불가 = [] */
   errTrend: number[];
   counter: string;
   guard: string;
 }
 export const markerProposal: MarkerProposal = {
-  id: "PRI-20260720-SIM-001", kind: "prior_marker",
-  title: "프라이어 마커 개정 — C17 단독 → C17+C11(wf_min) 조합",
-  ledgerN: 12,
-  current: "v1 · C17 델타 × 앵커 기울기 (실측 전이 1건 기반 — '추정' 플래그)",
-  proposed: "v2 후보 · C17 + C11 wf_min 2축 회귀 (원장 12건)",
+  id: "PRIOR-REVISE-TRACK", kind: "prior_marker",
+  title: "프라이어 마커 개정 — 보류 (자 일치 원장 0/3건)",
+  ledgerN: 5, ledgerMatched: 0,
+  current: "v1 · C17 slope −6.96 · 자 qual5-seg1→last1000_mean (실측 전이 1건 앵커)",
+  proposed: "개정 없음 — scenario_def 5건은 자 불일치로 refit 제외 (메커니즘 검증 전용)",
   candidates: [
-    { marker: "C17 단독 (현행 v1)", errPct: 18.2 },
-    { marker: "C11 wf_min 단독", errPct: 12.4 },
-    { marker: "C17 + C11 조합 (제안 v2)", errPct: 9.1, note: "원장 12건 회귀 — 오차 절반" },
+    { marker: "C17 재캘리 (v1 채널 유지)", errPct: 1.23, note: "자 불일치 — v1 재캘리 사용 금지" },
+    { marker: "C11_min 단독 (전기 축)", errPct: 1.24, note: "자 불일치 — 동상" },
   ],
-  errTrend: [31, 24, 19, 15, 12, 9],
-  counter: "원장 12건 전부 시뮬 주입 전이 — 실운전 전이 재검증 전까지 '메커니즘 검증' 지위 (주입 공개 원칙)",
-  guard: "개정 시 prior_marker v1→v2 · models/CHANGELOG 기록 · 롤백 = v1 재지정 (물리 미개입 — correction 미발행)",
+  errTrend: [],
+  counter: "원장 5건 전부 시뮬 세계(scenario_def) — 자 일치 그룹이 비어 개정 불가. C17+C11 조합은 공선(조건수 16,596>30) 기각. 시뮬 세계는 결정론적 직선이라 2건에 수렴 — 낮은 오차가 곧 근거가 아니다 (주입 공개 원칙)",
+  guard: "개정은 자 일치(qual5-seg1→last1000) 실전이 ≥3건 축적 후 — prior_markers 새 버전 INSERT·승인 경유·롤백 = 직전 버전 재활성화 (물리 미개입 — correction 미발행)",
+};
+
+/** S4 시스템 제안 ② — 프라이어 시드 (R9 "신규 기준선 수립" · 승인 1회 경유 — clamp 예외)
+ *  값 = 2026-08-09 `GET /prior/proposal?chamber=SIM_CH_4` 실측 (블록 62). 승인 시
+ *  POST /prior/seed → approval_records 기록 + bias_<chamber>.json 원자 쓰기 (#152 계약 동형).
+ *  mode=off 고정 — active 전환은 P2 Scorecard 게이트 실증 뒤 (CT⓪ §13). */
+export interface SeedProposal {
+  id: string;                      // = 원장 전이 ID (알림 ref 딥링크와 동일)
+  kind: "prior_seed";
+  title: string;
+  chamber: string;                 // 표시 챔버 (월드 매핑)
+  chamberRef: string;              // 원장 chamber_id — bias 파일명이 이 값을 쓴다
+  transitionId: string;
+  marker: string;
+  delta: number;
+  deltaBasis: string;
+  basisMismatch: boolean;
+  basisNote: string;
+  seedBias: number;                // 점근 상수 — bias_<chamber>.json 의 `bias` (서빙 가산 후보)
+  template: { tauDays: number; amplitude: number; note: string };
+  ledger: { n: number; injected: number };
+  refActual: number | null;        // 직전 유사 전이 실측 점근 (대조용)
+  estimate: true;                  // '추정' 딱지 (신규 결정 9 — 필수)
+  guard: string;
+}
+export const seedProposal: SeedProposal = {
+  id: "PRI-20260629-SIMCH4-116",
+  kind: "prior_seed",
+  title: "프라이어 시드 — CH4 요란 D+0 기준선 (+157.4 '추정')",
+  chamber: "CH4", chamberRef: "SIM_CH_4",
+  transitionId: "PRI-20260629-SIMCH4-116",
+  marker: "v1 · slope -6.96",
+  delta: -22.62, deltaBasis: "scenario_def",
+  basisMismatch: true,
+  basisNote: "시뮬 전이(scenario_def)에 실자 마커 적용 — 메커니즘 시연 지위 (주입 공개 원칙)",
+  seedBias: 157.4,
+  template: { tauDays: 12.5, amplitude: 491.0, note: "온셋 과도 몫 — 서빙 계약(상수 1개)에는 미반영, 표시·가한계 폭 용" },
+  ledger: { n: 5, injected: 1 },
+  refActual: 553.0,
+  estimate: true,
+  guard: "적용은 승인 1회 경유(R9 — clamp 예외) · mode=active 는 P2 Scorecard 게이트 뒤 · 요란 리셋 시 updater 가 재계산으로 인수(D+60)",
 };
 
 /** S6 Disposition — HOLD wafer */
@@ -351,7 +393,7 @@ export interface NotifItem {
 }
 export const notifications: NotifItem[] = [
   { at: "방금", kind: "qual", text: "CH4 Qual 판정 — 요란 (4지표 FAIL)", sub: "레짐 전환 Incident 개설 · 가한계 진입", ref: "INC-20260714-CH4-001" },
-  { at: "12m", kind: "system", text: "SYSTEM 제안 — 프라이어 마커 개정 (v1→v2 후보)", sub: "전이 원장 12건 · 오차 18.2→9.1% · 승인 대기", ref: "PRI-20260720-SIM-001" },
+  { at: "12m", kind: "system", text: "SYSTEM 제안 — 프라이어 시드 (+157.4 '추정')", sub: "요란 전이 D+0 · 원장 5건(주입 1) · R9 승인 1회 경유 · mode=off", ref: "PRI-20260629-SIMCH4-116" },
   { at: "3m", kind: "sla", text: "CRITICAL SLA 초과 — C11 기준선 노후", sub: "REOPEN 후 30분 경과 · 재승인 대기", ref: "INC-20260713-CH3-001" },
   { at: "8m", kind: "incident", text: "신규 Incident — RF 반사파 급등 (CH3)", sub: "critical 즉시 게이트 · 리포트 수합 중", ref: "INC-20260714-CH3-002" },
   { at: "23m", kind: "reopen", text: "REOPEN — 실력치 재설정 권고", sub: "반려 → 재분석 완료", ref: "INC-20260713-CH3-001" },
