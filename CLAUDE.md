@@ -20,6 +20,8 @@
 > - 2026-07-31 — 소유권·스키마 운영 정비 (PR #70·#73 리뷰 지적 반영, PM 확정): 3-1에 **`src/gateway/`·`frontend/`·인프라 루트 파일**(docker-compose·Dockerfile·.dockerignore·.github) 등재 — 그동안 미등재라 소유가 불명했다. 3-2에 **마이그레이션 동반 의무** 신설 (`db/migrations/NNNN_*.sql` — init.sql은 신규 설치 전용이라 기존 DB에 컬럼이 안 붙던 문제를 세 파트가 각자 겪음). 규약 정본 = `db/migrations/README.md`.
 > - 2026-08-06 — 멘토 8/5 확정 반영 (PM 승인): 1-1에 **예외 4 신설 — 챔버 inhibit(안전 정지) 자동 허용** (CRITICAL+suspect 한정 · `chamber_inhibits` 기록 · 해제는 requal 승인 하류만 · 오발동 1건 시 제안 모드 회귀). RTD 서사 "제안 단계 → 자동 승격" 확정 실행분. ※ 번호 정정: 7/30 신설된 "예외 3(CT² 모델 게이트 promote)"과의 충돌을 머지에서 발견해 본 조항을 **예외 4**로 재번호.
 > - 2026-08-08 — 7장 2건 추가 (PM · 당사자 1인 승인 조항): **감시 장치의 경과 시간을 프로세스 메모리에 두지 말 것**(#137 — 3일 봉쇄 경고가 재시작마다 리셋돼 4챔버 영구 봉쇄에도 0건이었다) · **"금지"로 기억하는 조항을 원문 확인 없이 넓혀 적용하지 말 것**(A24 — 없어도 될 코드를 새로 쓸 뻔했고, 그 코드는 헌법 1-1 위반이었다).
+> - 2026-08-08 — CT① 배포 근거 정비 (PM 확정 — #123 리뷰 PM 인수분·A22): 1-1에 **예외 5 신설**(CT① champion 자동 배포 — ⓐ게이트 PASS 선행 ⓑ`ct_decisions`+CHANGELOG ⓒ개통 조건 ⓓ미탐 회귀 · 예외 3 CT² 선례), 3-3 ①에 상호참조(수동 배포 경로도 게이트 PASS 판독 필수). 2-1 표 `fdc.alert` 구독자 **A(sink) 등재**(#123 선등재), 3-1 표 **`config/params.yaml`·`.gitignore` 등재**.
+> - 2026-08-09 — 3-1 표 **`infra/`·`scripts/` 등재** (#156 은비님 요청, PM 확정): 인프라 스텝 2 로 레포 루트에 `infra/` 가 생기며 미등재 소유 불명 자리가 둘 늘어난 것을 등재. applier 규칙은 #155(state key 단위)와 세트.
 
 ---
 
@@ -37,6 +39,7 @@
   - 상태머신 구현: **LangGraph `interrupt()` + Postgres 체크포인터** (interrupt 중단 상태 = Pending, `Command(resume)` 재개 = Approve/Reject).
   - 단, `approval_records` 테이블 기록은 체크포인터로 대체할 수 없다. interrupt 시 Pending row 생성, resume 시 결과·사유 업데이트 필수 (감사 추적 + RAG 학습 자산).
   - **예외 3 (2026-07-30, PM 확정 — CT² 배포)**: AE 모델 번들 교체는 물리 세계(장비·wafer·Recipe)를 건드리지 않는 **모델 출력 경로 변경**이므로, 다음 4조건을 **전부** 만족할 때 엔지니어 승인 없는 자동 배포(Pending 미경유 `APPROVED` 직행 기록)를 허용한다. ⓐ `ct.ct2_auto_promote: true` ⓑ 자동 검증 게이트 전 항목 PASS (리포트 `gate_source` 발급자·`bundle_name` 대조 포함) ⓒ **상류 R9(`request_type='requalify'`) 승인 실존** — 자동 배포에서 인간 개입의 근거는 이 승인이며, R9 Brief에 "생성 + 자동 배포" 동의와 게이트 항목이 열거돼 있어야 한다 ⓓ 같은 Incident에 `ct2_deploy` **거부·대기 이력 부재** (거부 위의 자동 배포 금지). **감사는 면제되지 않는다** — `approval_records`에 `status='APPROVED'`·`approver='ct2_auto_gate'`·`decision_reason`에 게이트 리포트 경로를 남기고, `ct_decisions`(`AUTO_PROMOTED`)·`models/CHANGELOG.md`도 함께 기록한다. **이 예외는 모델 게이트에만 적용되며 물리 조치(Recipe·실력치·정비·wafer 판정)에는 확대할 수 없다.** `approval_records.status`는 스키마 정의값(**대문자** `PENDING`/`APPROVED`/`MODIFIED`/`REJECTED`/`ESCALATED`)을 쓴다 — 혼합 케이싱은 감사 조회 누락 원인.
+  - **예외 5 (2026-08-08 신설, PM 확정 — CT① 배포 · #123 리뷰 PM 인수분)**: 예측 모델(XGBoost) champion 교체도 물리 세계(장비·wafer·Recipe)를 건드리지 않는 **모델 출력 경로 변경**이므로(예외 3과 동일 논거), 다음 조건을 **전부** 만족할 때 엔지니어 승인 없는 자동 배포를 허용한다. ⓐ **champion–challenger 평가 게이트 전 항목 PASS 선행** — 게이트 산출물(`validation.json`) 부재 또는 FAIL 상태에서 배포하는 코드는 PR 즉시 차단하며, **수동 배포 경로(`--manual-promote` 류)도 같은 PASS 판정을 읽어 FAIL 번들을 거부**해야 한다(사람 손을 빌린 게이트 우회 금지 — 1-4의 FAIL 승인 자동 개설 금지와 동일 취지). 게이트 항목·임계는 본 헌법에 기재하지 않는다 — 단일 소스는 CT① 파이프라인 검증 산출물과 `config/params.yaml`의 해당 `ct.*` 키다 (3-3 ③ ⓑ 위임 서술 선례). ⓑ 매 배포 **`ct_decisions` + `models/CHANGELOG.md` 기록**(버전·게이트 산출물 경로·사유 — 4-1 정합). ⓒ **개통 조건**: 자동 배포 스위치는 게이트 차단(FAIL 번들 거부) 실증 전 `true` 금지 — 실증 전에는 재학습·게이트 산출까지만 자동이고 배포는 수동이다. ⓓ **미탐·성능 회귀 1건 실증 시 즉시 수동 게이트로 회귀**하고 원인 규명 전 재전환 금지 (예외 2·3·4의 회귀 선례). **이 예외는 예측 모델 게이트에만 적용되며 물리 조치(Recipe·실력치·정비·wafer 판정)에는 확대할 수 없다.**
 - 위반 시: PR 즉시 차단.
 
 ### 1-2. fdc.alert 단일 토픽 원칙
@@ -69,7 +72,7 @@
 |---|---|---|---|
 | `fdc.raw` | 시뮬레이터 | A, B | `wafer_id`, `chamber_id`, `step`, `timestamp` |
 | `fdc.prediction` | 팀원 A | Dashboard | `wafer_id`, `predicted_c65`, `drift_score`, `shap_top3` |
-| `fdc.alert` | 팀원 B | C, D (병렬) | `wafer_id`, `chamber_id`, `rule_id`, `severity`, `context_score` |
+| `fdc.alert` | 팀원 B | C, D (병렬) · A(sink) *(2026-08-08 등재 — #123 CT①)* | `wafer_id`, `chamber_id`, `rule_id`, `severity`, `context_score` |
 | `fdc.correction` | C(권고) / 승인워크플로(적용) | **B(limit 한계 갱신)**, **시뮬레이터(recipe 적용)**, Dashboard | `incident_id`, `correction_type`(limit/recipe), `sensor`, `limit_version`, `effective_from` |
 
 ### 2-2. 스키마 변경 규칙
@@ -92,7 +95,10 @@
 | `src/gateway/` | PM/PO | PM 승인 필수 — *표 등재 (2026-07-31, PR #70·#73 지적): REST/SSE 게이트웨이·피드·스택 러너. 그동안 미등재라 소유가 불명했다* |
 | `frontend/` | PM/PO | PM 승인 필수 — *표 등재 (2026-07-31): 화면 정의서 S1~S11 구현. 화면은 전 파트의 산출물이 모이는 자리라 소유를 명시한다* |
 | `db/init.sql` · `db/migrations/` | PM/PO | PM 승인 필수 — *마이그레이션 규약은 `db/migrations/README.md` (2026-07-31 신설)* |
-| 인프라 루트 파일 (`docker-compose.yml` · `Dockerfile*` · `.dockerignore` · `.github/`) | PM/PO | PM 승인 필수 — *표 등재 (2026-07-31, PR #70 리뷰 제안): 서비스 블록 **추가**는 각 파트가 하되 PM 확인, 기존 서비스 정의 변경은 승인 필수* |
+| 인프라 루트 파일 (`docker-compose.yml` · `Dockerfile*` · `.dockerignore` · `.gitignore` · `.github/`) | PM/PO | PM 승인 필수 — *표 등재 (2026-07-31, PR #70 리뷰 제안): 서비스 블록 **추가**는 각 파트가 하되 PM 확인, 기존 서비스 정의 변경은 승인 필수* |
+| `config/params.yaml` | PM/PO | **키 신설은 해당 파트가 직접**(6-1 매직 넘버 → params 원칙), **타 파트 소유 키 변경은 그 파트 리뷰 필수** — *표 등재 (2026-08-08, A22): 전 파트 공용인데 미등재라 소유 불명이었다* |
+| `infra/` | 팀원 C (신은비) | **작성·운용 C / PM 리뷰 필수** — *표 등재 (2026-08-09, #156 요청): 앱·GPU 스택 Terraform. 파일은 C 가 쓰지만 AWS 자원(RDS 정본·전 파트 서비스)이 팀 공용이라 apply 전 PM 리뷰. applier 는 state key 단위 (#155 — 앱 스택 C 단독 · GPU `llm-ec2-experiment` PM 단독)* |
+| `scripts/` | PM/PO | **각 파트 기여 가능, PM 확인** — *표 등재 (2026-08-09, #156 요청): 리허설·운용 스크립트(run_stack·rehearsal_check·app_stack 등)가 미등재라 소유 불명이었다. 스택 러너 계열(`*_stack.ps1`)은 작성 파트가 유지보수 주체* |
 | `docs/` | PM/PO | PM 승인 필수 |
 
 ### 3-2. DB 테이블 규칙
@@ -105,7 +111,7 @@
 - 팀원 A는 `models/` 디렉토리의 모델 파일을 로드하여 추론한다 — **예측(XGBoost) = 프레임워크 네이티브 포맷(`.json`/`.ubj`, `xgb.Booster().load_model()`) / AE = `.pth`(torch.load) / v1 레거시 = `.joblib`(joblib.load, 보존용)**. **단일 부스터 모델은 네이티브 포맷을 우선**한다 — pickle(joblib)은 xgboost·python 버전에 결박되어 장기 보존(4-1)에 부적합 (실증: 원 제작 py3.12.10 → 인수 py3.14.3 무사고 로드). *(2026-07-21 A 개정 + 2026-07-22 XGBoost 확정 현행화 — 병합 2026-07-23)*
 - 모델을 직접 학습(fit)하는 코드는 `src/agent_a_mlops/` 내에서 **CT 재학습 플래그 조건 하에서만** 허용한다.
 - 모델 재학습 시 반드시 `models/CHANGELOG.md`에 버전, RMSE, 변경 사유를 기록한다.
-- **모델 갱신 3종 원칙 (v4.5 / 학습기·캐던스 현행화 2026-07-22)**: ⓪ Model R2R(bias)은 자동이되 상한+`ct_decisions` 기록 필수 (1-1). ① **XGBoost**(예측 — 구 LightGBM) 재학습은 **일간 슬라이딩**(창 365일 + 완결 요란 레짐 조항 — 멘토 7/21 재확정, 구 "PM Cycle 종료 트리거")으로 자동이되 **champion–challenger 평가 통과 전 배포(모델 교체) 금지**. ② Autoencoder 재학습(CT²)은 **2단 분리한다 (2026-07-29 개정)**: **생성(challenger 섀도 재학습)은 자동 허용** — 단 ⓐ 트리거는 `ChamberRequalified`(요란 Incident R9 승인 하류) 한정 + **R9 Brief에 CT² 생성 동의 명시**(동의 부재·converged=False(미수렴 폴백)는 생성 금지·에스컬레이션), ⓑ 학습셋은 firm 관리선 **소급 필터** 통과분만 + 최소 표본 게이트(`ct.ct2_min_train_wafers`) — 미달 시 전방 연장 적재하되 **다음 요란 PM 도래 시 폐기**, ⓒ 매 실행 `ct_decisions` 기록, ⓓ 배포 부작용 없음(운영 번들·consumer 무변경), ⓔ 챔버별 번들 스코프 해결 전 자동 생성 발동 금지(dry-run만). **배포(번들 교체·consumer 반영)는 자동 검증 게이트 전 항목 PASS 없이 금지**한다 (아래 ③) — 게이트를 통과하지 못한 challenger는 보존·미배포하고 `ct_decisions`(BLOCKED) + 에스컬레이션(현 수준 = 로그 + `ct_decisions`, 알림 채널은 WP-C)으로 종결한다. 입력 드리프트(PSI·AE)는 재학습 트리거가 아니라 서빙 보호·에스컬레이션 (유지).
+- **모델 갱신 3종 원칙 (v4.5 / 학습기·캐던스 현행화 2026-07-22)**: ⓪ Model R2R(bias)은 자동이되 상한+`ct_decisions` 기록 필수 (1-1). ① **XGBoost**(예측 — 구 LightGBM) 재학습은 **일간 슬라이딩**(창 365일 + 완결 요란 레짐 조항 — 멘토 7/21 재확정, 구 "PM Cycle 종료 트리거")으로 자동이되 **champion–challenger 평가 통과 전 배포(모델 교체) 금지** — 통과 후 자동 배포의 승인 예외·조건은 **1-1 예외 5**를 따른다 *(2026-08-08 — 수동 배포 경로도 게이트 PASS 판독 필수, FAIL 번들 배포 금지)*. ② Autoencoder 재학습(CT²)은 **2단 분리한다 (2026-07-29 개정)**: **생성(challenger 섀도 재학습)은 자동 허용** — 단 ⓐ 트리거는 `ChamberRequalified`(요란 Incident R9 승인 하류) 한정 + **R9 Brief에 CT² 생성 동의 명시**(동의 부재·converged=False(미수렴 폴백)는 생성 금지·에스컬레이션), ⓑ 학습셋은 firm 관리선 **소급 필터** 통과분만 + 최소 표본 게이트(`ct.ct2_min_train_wafers`) — 미달 시 전방 연장 적재하되 **다음 요란 PM 도래 시 폐기**, ⓒ 매 실행 `ct_decisions` 기록, ⓓ 배포 부작용 없음(운영 번들·consumer 무변경), ⓔ 챔버별 번들 스코프 해결 전 자동 생성 발동 금지(dry-run만). **배포(번들 교체·consumer 반영)는 자동 검증 게이트 전 항목 PASS 없이 금지**한다 (아래 ③) — 게이트를 통과하지 못한 challenger는 보존·미배포하고 `ct_decisions`(BLOCKED) + 에스컬레이션(현 수준 = 로그 + `ct_decisions`, 알림 채널은 WP-C)으로 종결한다. 입력 드리프트(PSI·AE)는 재학습 트리거가 아니라 서빙 보호·에스컬레이션 (유지).
 - **③ CT²(AE) 배포 게이트 (2026-07-30 신설 — 구 ② 말미 "배포 승인 존치"·"전환 조항" 대체)**: CT² challenger 번들의 배포(운영 번들 교체·consumer 반영)는 **자동 검증 게이트 전 항목 PASS를 선행 조건**으로 한다. ⓐ 게이트 실행 없이(리포트 부재) 배포하는 코드는 PR 즉시 차단. ⓑ **게이트 항목·임계는 본 헌법에 기재하지 않는다** — 단일 소스는 `src/agent_a_mlops/Autoencoder/ae_pipeline/validate_bundle.py`이고 임계는 `config/params.yaml` `ct.ct2_gate_*`다 (선례: "테이블 개수는 init.sql이 단일 소스"·"매직 넘버는 전부 params.yaml"). 항목 **추가·임계 강화**는 config·모듈 변경만으로 가능하되, **항목 삭제·완화는 PM 승인 + PR 사유 명시 필수**. ⓒ 게이트 PASS 후의 자동 배포는 1-1 예외 3의 조건을 전부 만족해야 하며, 매 배포 `ct_decisions`·`approval_records`·`models/CHANGELOG.md` 3중 기록을 남긴다. ⓓ **개통 조건**: 배포 후 감시·자동 롤백 구현 + 시뮬 Scorecard 프로브 미탐 0건 실증 전 `ct.ct2_auto_promote: true` 금지. **미탐 1건 발생 시 즉시 사람 게이트로 회귀**하고 원인 규명 전 재전환 금지 (1-1 예외 2의 '가드 걸고 허용, 위반 시 회귀' 선례). ⓔ **배포 후 감시·자동 롤백**의 신호·임계 단일 소스는 `src/agent_a_mlops/ct2_deploy_monitor.py`(`WATCH_DEFAULTS`) + `ct.ct2_watch_*`다 (ⓑ와 동일 위임 서술). 롤백은 직전 정상 번들로 promote 신호 재드롭(§8-E)이며 `ct_decisions(ROLLED_BACK)`·`approval_records(ct2_rollback)`·CHANGELOG 3중 기록. 감시·롤백 스위치(`ct2_watch_enabled`·`ct2_watch_auto_rollback`)도 실증 전 false.
 - **SHAP 독립 채널 원칙 (v4.4)**: 룰 기반 로직이 SHAP 기여도 순위를 수정·재정렬하는 코드는 금지한다. Nelson 위반 센서는 별도 `spc_flags` 필드로 병렬 제공한다.
 
