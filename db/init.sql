@@ -55,10 +55,14 @@ CREATE TABLE IF NOT EXISTS wafer_predictions (
     spc_flags       JSONB,
     is_qual         BOOLEAN       NOT NULL DEFAULT FALSE,
     model_version   VARCHAR(32),
+    bias_applied    FLOAT,                              -- CT⓪ Model R2R (2026-08-07, 마이그레이션 0012): 발행 예측에 가산된 bias. raw = predicted_c65 − bias_applied 로 보정 전 값 복원 (설계 D1 — 개루프 잔차 추정의 전제). NULL=보정 경로 없던 시기
+    pm_count        INTEGER,                            -- CT⓪ (0012): fdc.actual 이 실어온 PM 카운트 — 창 편입 자격 필터 축 (설계 §5·§7 재계산). NULL=미도착·구행
     created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_wafer_predictions_wafer   ON wafer_predictions (wafer_id);
 CREATE INDEX IF NOT EXISTS idx_wafer_predictions_chamber ON wafer_predictions (chamber_id, created_at);
+-- CT⓪ 부트스트랩(§7) 조회 축 — 라벨 도착분만 (전체의 일부라 부분 인덱스가 선택도를 준다)
+CREATE INDEX IF NOT EXISTS idx_wafer_predictions_label   ON wafer_predictions (chamber_id, measured_at DESC) WHERE actual_c65 IS NOT NULL;
 
 -- 2. Pipeline C(SPC): Nelson Rule 위반 (판정·기록) ---------------------------
 CREATE TABLE IF NOT EXISTS spc_violations (

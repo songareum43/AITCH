@@ -109,6 +109,7 @@ RETRY_BACKOFF_SEC_DEFAULT = 30.0
 LOCK_STALE_SEC = 6 * 3600                          # 이 시간 넘은 락은 유령으로 보고 회수
 EVENT_PM_MEMORY = 50                               # 이벤트 디듀프 기억 상한 (무한 성장 방지)
 ZERO_SAMPLE_SKIP_ALERT = 3                         # 연속 0표본 SKIP 이 이 횟수를 넘으면 경보
+MAX_DAILY_FAILURES_DEFAULT = 3                     # 코드 폴백 — 당일 연속 FAILED 상한 (H2)
 # D13 (설계 v2 §4-7) — champion 절대 상한 연속 초과 에스컬레이션 임계. params
 # `ct.ct1_abs_guard_champion_streak` 로 override. **코드 기본값은 config 와 같은 3** 이다:
 # 이 값은 가드를 여는 스위치가 아니라 **경보를 늦추는 값**이라, params 로드 실패 시
@@ -690,6 +691,70 @@ def _reset_zero_sample() -> None:
     """0표본이 아닌 실행이 나오면 연속 카운터를 되돌린다."""
     if _state().get("zero_sample_streak"):
         _mark_state(zero_sample_streak=0)
+
+
+# ── 정기 실행 결과 처리 (H2 — 재시도 폭주 차단) ────────────────────────────
+def _bump_daily_failure(day: str) -> int:
+    """당일 연속 FAILED 카운터 증가. 날짜가 바뀌면 1부터 (하루 단위로 자연 리셋).
+
+    상태 파일이 수기 편집·손상으로 비수치를 담고 있어도 **여기서 던지면 안 된다** — main
+    루프의 `except` 가 받아 `last_scheduled_day` 마킹에 도달하지 못하고, H2 가 막으려던
+    재시도 루프로 그대로 되돌아간다. 판독 불가는 0으로 보고 다시 세기 시작한다.
+    """
+    s = _state()
+    try:
+        prev = int(s.get("failed_streak") or 0)
+    except (TypeError, ValueError):
+        log.warning("상태 파일의 failed_streak 판독 불가(%r) → 0부터 다시 센다",
+                    s.get("failed_streak"))
+        prev = 0
+    n = (prev + 1) if str(s.get("failed_day") or "") == day else 1
+    _mark_state(failed_day=day, failed_streak=n)
+    return n
+
+
+def _reset_daily_failure() -> None:
+    """완주한 실행이 나오면 카운터를 되돌린다 (일시 장애였다는 뜻)."""
+    if _state().get("failed_streak"):
+        _mark_state(failed_streak=0)
+
+
+def after_scheduled(p: dict, status: str, day: str) -> str:
+    """정기 실행 결과 → 다음 행동. `"consume"` / `"retry"` / `"give_up"` (리뷰 H2).
+
+    기존 규율은 "FAILED·LOCKED 면 그날을 소비하지 않고 backoff 후 재시도"였다. **일시
+    장애**(DB 다운·락 경합)에는 맞지만 **결정론적 실패**(데이터 glob 오경로·스키마 불일치·
+    재학습 코드 결함)를 구분하지 못해, fast-fail 이면 하루에 수백 번 재시도한다 —
+    매 시도가 새 SEQ 의 `ct_decisions` 행(RUNNING→FAILED) + subprocess 를 남기므로
+    **감사 테이블 오염 + CPU 낭비 + 진짜 원인 로그가 홍수에 묻힘**이 된다.
+
+    그래서 당일 연속 FAILED 가 `ct.ct1_max_daily_failures` 에 도달하면 **오늘을 소비하고**
+    ★에스컬레이션 1건으로 종결한다. 익일 정기가 자연 재시도하므로 영구 정지가 아니다
+    (D10 노화 경보와 같은 규율 — 사람이 볼 신호를 남기고 루프는 조용해진다).
+
+      · `LOCKED` 는 **세지 않는다** — 다른 프로세스가 도는 중이라 실패가 아니다 (현행 유지).
+      · 완주(SKIP·BLOCKED·PROMOTED…)는 카운터를 리셋한다.
+      · 상한 0·음수면 기능 해제(무한 재시도 = 구 동작).
+    """
+    if status not in ("FAILED", "LOCKED"):
+        _reset_daily_failure()
+        return "consume"
+    if status == "LOCKED":
+        return "retry"
+
+    n = _bump_daily_failure(day)
+    try:
+        cap = int(p.get("ct1_max_daily_failures", MAX_DAILY_FAILURES_DEFAULT))
+    except (TypeError, ValueError):
+        cap = MAX_DAILY_FAILURES_DEFAULT
+    if cap > 0 and n >= cap:
+        log.error("★에스컬레이션: 오늘(%s) 정기 실행이 연속 %d회 FAILED (상한 %d) — 일시 장애가 "
+                  "아니라 **결정론적 실패**로 보고 오늘을 소비한다. 익일 정기가 자연 재시도하며, "
+                  "그 전에 원인을 보려면 ct_decisions(ct_type='%s', retrain_status='FAILED') 의 "
+                  "trigger_reason 과 직전 실행 로그를 볼 것 — 데이터 glob 오경로·스키마 불일치·"
+                  "재학습 코드 결함이 흔한 원인이다", day, n, cap, CT_TYPE)
+        return "give_up"
+    return "retry"
 
 
 def _update_champion_cap_streak(p: dict, report: dict, status: str = "",
@@ -1278,7 +1343,7 @@ def main(argv=None) -> int:
     signal.signal(signal.SIGINT, _shutdown)
     signal.signal(signal.SIGTERM, _shutdown)
     log.info("CT① 기동 — auto_generate=%s · auto_promote=%s · run_at_utc=%s(=KST 07:00 기준) "
-             "· champion=%s",
+             "· champion=%s (기동 시점 값 — 상주 루프는 매 반복 재로드한다, M-1)",
              p.get("ct1_auto_generate", False), p.get("ct1_auto_promote", False),
              p.get("ct1_run_at_utc", "22:00"), _champion_name())
 
@@ -1295,22 +1360,41 @@ def main(argv=None) -> int:
         _mark_state(last_manual_run=now.strftime("%Y%m%d %H:%M:%S"))
         return EXIT_STATUS.get(status, 0)
 
-    poll = float(p.get("ct1_poll_sec", POLL_SEC_DEFAULT))
-    backoff = float(p.get("ct1_retry_backoff_sec", RETRY_BACKOFF_SEC_DEFAULT))
+    poll, backoff = POLL_SEC_DEFAULT, RETRY_BACKOFF_SEC_DEFAULT
     while running:
         try:
+            # ★config 는 **매 반복 재로드**한다 (코드리뷰 3차 M-1, 2026-08-08) — 기동 시
+            # 1회 로드면 차단기 강하(`ct1_auto_promote: false` — 설계 §5 ⓓ 비상 정지)와
+            # S1 개통(`ct1_auto_generate: true`)·상한류 변경이 재기동 전까지 미반영이라,
+            # 유일한 비상 정지 수단이 "플립+재기동"인데 그 사실이 어디에도 없었다.
+            # 재로드 실패는 `_params()` 계약대로 `{}` = **전 가드 잠금** (리뷰 B4 극성
+            # 유지 — "설정을 못 읽었으니 무인 배포" 금지. 정기 시각과 겹치면 그날이
+            # DRYRUN 으로 소비될 수 있으나, 잠금이 캐던스보다 우선한다는 것이 계약의
+            # 방향이다). 게이트 임계는 원래 무관 — validate 가 subprocess 로 매 실행
+            # fresh 로드한다. 비용 = 반복당 yaml 1회(≈60초당 1회).
+            p = _params()
+            try:
+                poll = float(p.get("ct1_poll_sec", POLL_SEC_DEFAULT))
+                backoff = float(p.get("ct1_retry_backoff_sec", RETRY_BACKOFF_SEC_DEFAULT))
+            except (TypeError, ValueError):                  # 비수치 오설정 — 직전 값 유지
+                log.warning("ct1_poll_sec/ct1_retry_backoff_sec 판독 불가 — 직전 값 유지 "
+                            "(poll=%s, backoff=%s)", poll, backoff)
             now = _now()
             if due_scheduled(p, now):
+                day = now.strftime("%Y%m%d")
                 st = handle_trigger(p, now=now, trigger="daily_sliding", tag=a.tag or "daily")
                 # ★DB 다운·락 충돌로 못 돌았으면 **그날을 소비하지 않는다** — 02:00 의
                 #  일시 장애 한 번이 하루치 재학습을 통째로 건너뛰게 두면 안 된다
                 #  (그 사실이 로그 한 줄로만 남는다면 조용한 기능 정지다 — 리뷰 S2).
-                if st in ("FAILED", "LOCKED"):
+                #  단 **연속 FAILED 상한**을 넘으면 결정론적 실패로 보고 오늘을 소비한다
+                #  (재시도 폭주 = 감사 오염 + 로그 홍수 — 리뷰 H2, `after_scheduled`).
+                action = after_scheduled(p, st, day)
+                if action == "retry":
                     log.warning("정기 실행 미완(%s) — 오늘을 소비하지 않고 %ss 후 재시도",
                                 st, backoff)
                     time.sleep(backoff)
-                else:
-                    _mark_state(last_scheduled_day=now.strftime("%Y%m%d"))
+                else:                                    # consume | give_up (에스컬레이션 완료)
+                    _mark_state(last_scheduled_day=day)
             else:
                 hit, new_pm = due_event(p)
                 if hit:

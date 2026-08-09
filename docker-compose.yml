@@ -150,6 +150,42 @@ services:
     restart: unless-stopped
 
   # ---------------------------------------------------------------------------
+  # 5b. CT⓪ bias updater (팀원 A — fdc.actual·fdc.agent → ct_decisions + control/ct0)  [2026-08-07]
+  # ---------------------------------------------------------------------------
+  # ⚠ docker-compose 는 PM/인프라 소유(헌법 3-1) — 본 서비스 등재는 PM 리뷰 대상.
+  #   설계 정본 = docs/CT0_ModelR2R_설계방향_v1.md (D3: 예측 consumer 와 분리 프로세스).
+  #   sink 와 같은 이유로 분리한다 — 보정 경로의 DB 장애가 예측 지연을 만들면 안 된다.
+  #
+  #   **profile 로 묶어 기본 기동에서 뺀다**: `ct.model_r2r.mode` 가 `off` 인 동안 이 프로세스는
+  #   기동 즉시 종료하는데(무인 적용 금지 규율), `restart: unless-stopped` 와 만나면 재기동
+  #   루프가 된다. shadow 리허설 때만 켠다:  docker compose --profile ct0 up -d ct0-bias-updater
+  #
+  #   volumes 가 sink 와 다른 점: `control/` 은 **쓰기**가 필요하다 (bias 파일 원자 교체 채널).
+  #   나머지 소스는 ro 로 두어 이 프로세스가 리포를 건드리지 않게 한다.
+  ct0-bias-updater:
+    image: python:3.12-slim
+    container_name: fdc-ct0-bias-updater
+    profiles: ["ct0"]
+    working_dir: /app
+    volumes:
+      - ./:/app:ro
+      - ./control:/app/control            # bias 파일 쓰기 (updater → consumer 단방향 채널)
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9093       # 내부 리스너 (호스트 실행 시는 localhost:9092)
+      DATABASE_URL: postgresql://fdc_admin:fdc_pass_2026@postgres:5432/fdc_platform
+      PYTHONPATH: /app/src/agent_a_mlops
+      # CT0_TRAIN_RMSE: "99.84"                 # (선택) clamp 분모 override — 기본은 champion 메타
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    command: >
+      sh -c "pip install --no-cache-dir confluent-kafka psycopg2-binary pyyaml &&
+             python -m ct0_bias.updater"
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
   # 6. Agent Service (팀원 C — fdc.alert → 조수 3종 → Supervisor → Brief)  [2026-07-29 추가·C6-2]
   # ---------------------------------------------------------------------------
   # ⚠ docker-compose 는 PM/인프라 소유(헌법 3-1) — 본 서비스 등재는 **PM 리뷰 대상**.

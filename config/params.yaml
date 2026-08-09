@@ -261,6 +261,16 @@ ct:
   ct1_gate_min_eval_wafers: 100         # C군 평가 표본 하한(온셋 제외 후) — 미달 시 SKIP(판정 불가, PASS 아님)
   ct1_retrain_timeout_sec: 3600         # 재학습 subprocess 상한
   ct1_retry_backoff_sec: 30             # 루프 실패 후 재시도 대기(초) — 바쁜 루프 방지
+  ct1_max_daily_failures: 3             # H2 (2026-08-07 코드리뷰) — 당일 **연속 FAILED** 상한.
+                                        #   도달하면 그날을 소비하고 ★에스컬레이션 1건으로 종결한다
+                                        #   (익일 정기가 자연 재시도 — D10 노화 경보와 같은 규율).
+                                        #   왜: FAILED 는 그날을 소비하지 않고 backoff 재시도인데,
+                                        #   결정론적 실패(데이터 glob 오경로·스키마 불일치·코드 결함)면
+                                        #   fast-fail 이라 하루 수백 회 = ct_decisions 오염 + 로그 홍수다.
+                                        #   3인 근거: 일시 장애(DB 재기동·락 경합)는 30s×3=90s 안에 대개
+                                        #   풀리고, 그 이상 반복되면 사람이 봐야 하는 신호다. LOCKED 는
+                                        #   세지 않는다(다른 프로세스가 도는 중 = 실패 아님).
+                                        #   0·음수 = 기능 해제(무한 재시도 — 구 동작). 코드 폴백도 3.
   ct1_gc_keep_unpromoted_days: 14       # D8 미승격 challenger 보존 기간 (승격 계보·직전 champion 은 무조건 보존)
   ct1_max_stale_champion_days: 7        # D10 연속 미승격 에스컬레이션(경보만 — 게이트 우회 교체 금지). 나이 6일=+6.41 RMSE 실증
   # --- D13 절대 열화 가드 (설계 v2 §4-7 · WP-9). 단일 소스 validate_lean85.DEFAULTS — 여기서 override ---
@@ -291,6 +301,21 @@ ct:
     reset_on: loud_pm_verdict           # C8 요란 판정 PM에서만 bias=0 리셋, 소정비·조용 PM은 bias 연속 (신규 결정 5)
                                         #    ※ 구 placeholder 'reset_on_pm: bool'은 全PM 리셋 의미 — 신규 결정 5와 모순이라 키 교체
     min_labels_for_auto: 50             # 자동 적용 최소 표본 (SE≈σ/√50≈10.7 — 사이클_정의 §4). ✅ 회의 확정 (2026-07-11, C3478와 함께)
+    # --- CT⓪ 실배선 (설계 정본 docs/CT0_ModelR2R_설계방향_v1.md §12-6. 신설 키 2개만) ---
+    mode: "off"                         # off(기본) | shadow | active — 보정 경로의 단일 스위치.
+                                        #   ⚠ **따옴표 필수**: YAML 1.1 은 따옴표 없는 off/on/yes/no 를
+                                        #     불리언으로 읽는다 (PyYAML safe_load → False). 문자열 축을 고정한다.
+                                        #   off    = updater 미기동 · 서빙 무가산 · `bias_applied` 미발행(현행 페이로드와 동일)
+                                        #   shadow = 계산·ct_decisions(SHADOW) 기록만. 적용·발행 0 (설계 §13 P1)
+                                        #   active = 실적용 — **Scorecard 프로브에서 무보정 대비 개선 실증 전 금지** (P2 게이트)
+                                        #   ※ **코드 기본값도 off** 다 (core.BiasConfig). params 로드 실패 시 `{}` 인데
+                                        #     그때 보정이 켜지면 "설정을 못 읽었으니 무인 적용"이 된다 (ct1_auto_promote 와 같은 규율).
+                                        #   ※ 롤백 = 이 값 플립 1개. 모델·물리 자산 무접촉이라 초 단위 (설계 §13 회귀 조항).
+    min_update_delta: 1.0               # D4 δ — |신규 bias − 현재| 가 이만큼은 움직여야 갱신·기록한다.
+                                        #   왜 필요한가: 라벨마다 ε 변동을 전부 기록하면 231행/일/챔버 노이즈가 된다.
+                                        #   왜 1.0 인가: 눈금은 C65 개수이고 최소 표본 50의 SE≈10.7 이라, 그 1/10 수준은
+                                        #   추정 잡음보다 확실히 작으면서 기록량을 O(변경)로 묶는다. 스윕 대상(P1 리허설).
+                                        #   0 이면 D4 양자화가 무력화된다 — 기동 시 경고 (core.BiasConfig.validate).
   # --- CT²(AE) 자동 생성 (헌법 3-3 ②. 설계 정본 docs/CT2_배선_설계_v2.md. 개정 승인 전 발동 금지) ---
   ct2_auto_generate: false              # 자동 생성 스위치 — 개정 승인 + 챔버 스코프 선결 + AE 재보정 착지 후 true
   ct2_min_train_wafers: 1000            # 최소 표본 게이트 (원 학습 VAL ~980 실증 하한 — 설계 D5·D7)

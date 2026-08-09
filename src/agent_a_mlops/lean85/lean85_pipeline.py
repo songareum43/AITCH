@@ -205,13 +205,22 @@ def parse_pm_log(pm_log):
 
 
 def _parse_pm_entries(entries):
-    """pm_log 엔트리 리스트 → 시간순 [(Timestamp, type)]."""
+    """pm_log 엔트리 리스트 → 시간순 [(Timestamp, type)].
+
+    시각은 **naive UTC 로 정규화**한다 (계약 §8-B-1 · 코드리뷰 3차 M-2, 2026-08-08):
+    aware 엔트리가 1건이라도 섞이면 아래 `sorted` 가 naive/aware 비교 TypeError 로
+    죽는다 — 헌법 7장 등재 사고("pm_log tz-aware 기입 → A 추론 전체 다운")의 재발
+    경로이고, 이 함수는 `due_event`(오케스트레이터 상주 60초 폴링)·`_meta_features`
+    (조립·재학습·게이트·**consumer 서빙**)가 공유하는 핫패스다. 같은 파일의
+    `parse_pm_entries_full` 은 이미 같은 방어를 갖고 있었다 — 비대칭 해소.
+    규약 준수 데이터(전량 naive)에는 동작 불변이다 (`naive_utc` 는 naive 를 그대로 둔다).
+    """
     out = []
     for e in entries:
         if isinstance(e, dict):
-            out.append((pd.Timestamp(e["date"]), e.get("type", "major")))
+            out.append((naive_utc(e["date"]), e.get("type", "major")))
         else:
-            out.append((pd.Timestamp(e), "major"))
+            out.append((naive_utc(e), "major"))
     return sorted(out, key=lambda x: x[0])
 
 

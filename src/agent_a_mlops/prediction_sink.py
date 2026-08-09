@@ -20,7 +20,16 @@
     · AE-only 메시지 = 기존 행의 drift/anomaly 만 UPDATE (행 없으면 skip — C65 선행 가정)
   COALESCE 로 갱신 → 늦게 온 부분 메시지가 기존 값을 NULL 로 덮지 않는다.
 
-라벨 지연: `fdc.actual` 도착 시 `actual_c65`·`measured_at` UPDATE (계약 §1-B).
+라벨 지연: `fdc.actual` 도착 시 `actual_c65`·`measured_at`·`pm_count` UPDATE (계약 §1-B).
+
+🆕 **CT⓪ Model R2R 접점 (설계 `docs/CT0_ModelR2R_설계방향_v1.md` §4)**: 이 sink 가
+  `wafer_predictions` 의 **유일한 쓰기 주체**라는 원칙을 유지한 채 2컬럼을 더 적재한다.
+    · `bias_applied` (fdc.prediction) — 보정 전 예측 복원용. `raw = predicted − bias_applied`
+      가 되어야 bias updater 가 **개루프**로 잔차를 계산한다 (설계 D1). 이 값이 없으면
+      보정된 예측 대비 잔차로 갱신돼 60일 지연 하의 되먹임 루프가 된다.
+    · `pm_count` (fdc.actual) — 레짐 자격 필터 축 (설계 §5). 재기동 시 창 재계산이
+      이 값으로 구레짐 라벨을 걸러낸다.
+  `ct0_bias.updater` 는 이 테이블을 **읽기만** 한다 (테이블당 쓰기 주체 1개).
 
 ⚠ 유실 방지 설계 (2026-07-28 코드리뷰 §1-1·1-2·1-3 대응):
   ① **비-dict 페이로드 방어** — `json.loads` 는 `"문자열"`·`[1,2]`·`null` 도 성공시킨다.
@@ -86,7 +95,8 @@ PENDING_ACTUAL_TTL_SEC = float(os.environ.get("SINK_PENDING_ACTUAL_TTL_SEC", str
 
 running = True
 
-# wafer_id → (actual_c65, measured_at, stored_at) — prediction 선행 도착 대기 라벨 (A안).
+# wafer_id → (actual_c65, measured_at, pm_count, stored_at) — prediction 선행 도착 대기 라벨 (A안).
+#   ※ stored_at 은 **항상 마지막 원소**다 (`_evict_pending` 이 item[-1] 로 TTL 을 본다).
 # OrderedDict = 삽입 순서 유지 → 상한 초과 시 가장 오래된 것부터 evict.
 PENDING_ACTUALS: "OrderedDict[str, tuple]" = OrderedDict()
 # wafer_id → (spc_flags, stored_at) — **alert 선행 도착** 대기 (M1, 2026-08-05).
@@ -183,8 +193,13 @@ def _evict_pending(now: float | None = None) -> int:
 
 
 def stash_pending_actual(wid: str, m: dict) -> None:
-    """대상 행이 아직 없는 actual 라벨을 보관 (prediction 도착 시 반영)."""
-    PENDING_ACTUALS[wid] = (m.get("actual_c65"), m.get("measured_at"), time.time())
+    """대상 행이 아직 없는 actual 라벨을 보관 (prediction 도착 시 반영).
+
+    `pm_count` 도 함께 보관한다 — CT⓪ 부트스트랩이 **레짐 자격 필터**로 쓰는 값이라
+    (설계 §5·§7) 여기서 빠지면 재계산이 구레짐 라벨을 창에 넣는다.
+    """
+    PENDING_ACTUALS[wid] = (m.get("actual_c65"), m.get("measured_at"),
+                            m.get("pm_count"), time.time())
     PENDING_ACTUALS.move_to_end(wid)
     _evict_pending()
 
@@ -199,12 +214,12 @@ def flush_pending_actual(cur, wid: str) -> bool:
     item = PENDING_ACTUALS.get(wid)
     if item is None:
         return False
-    actual_c65, measured_at, _ = item
+    actual_c65, measured_at, pm_count, _ = item
     cur.execute(
         """UPDATE wafer_predictions
-             SET actual_c65=%s, measured_at=%s
+             SET actual_c65=%s, measured_at=%s, pm_count=COALESCE(%s, pm_count)
            WHERE id=(SELECT id FROM wafer_predictions WHERE wafer_id=%s ORDER BY id DESC LIMIT 1)""",
-        (actual_c65, measured_at, wid))
+        (actual_c65, measured_at, pm_count, wid))
     if not cur.rowcount:
         return False
     PENDING_ACTUALS.pop(wid, None)          # 반영이 확정된 뒤에만 제거
@@ -232,12 +247,12 @@ def upsert_prediction(cur, m: dict) -> str:
         cur.execute(
             """INSERT INTO wafer_predictions
                (wafer_id, chamber_id, predicted_c65, drift_score, anomaly_score,
-                shap_top3, spc_flags, is_qual, model_version)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                shap_top3, spc_flags, is_qual, model_version, bias_applied)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
             (wid, m.get("chamber_id"), pc65, m.get("drift_score"), m.get("anomaly_score"),
              Json(shap) if shap is not None else None,
              Json(spc) if spc is not None else None,
-             bool(m.get("is_qual", False)), m.get("model_version")))
+             bool(m.get("is_qual", False)), m.get("model_version"), m.get("bias_applied")))
         return _post_insert_flush(cur, wid, "insert")
 
     # 기존 행 → 부분 필드 병합 (COALESCE: 새 값이 None 이면 기존 유지)
@@ -249,12 +264,13 @@ def upsert_prediction(cur, m: dict) -> str:
              shap_top3     = COALESCE(%s, shap_top3),
              spc_flags     = COALESCE(%s, spc_flags),
              is_qual       = COALESCE(%s, is_qual),
-             model_version = COALESCE(%s, model_version)
+             model_version = COALESCE(%s, model_version),
+             bias_applied  = COALESCE(%s, bias_applied)
            WHERE id=%s""",
         (pc65, m.get("drift_score"), m.get("anomaly_score"),
          Json(shap) if shap is not None else None,
          Json(spc) if spc is not None else None,
-         m.get("is_qual"), m.get("model_version"), row[0]))
+         m.get("is_qual"), m.get("model_version"), m.get("bias_applied"), row[0]))
     return _post_insert_flush(cur, wid, "merge")
 
 
@@ -329,18 +345,22 @@ def flush_pending_spc(cur, wid: str) -> bool:
 
 
 def update_actual(cur, m: dict) -> str:
-    """fdc.actual 1건 → actual_c65·measured_at UPDATE (계약 §1-B).
+    """fdc.actual 1건 → actual_c65·measured_at·pm_count UPDATE (계약 §1-B).
 
     대상 행이 없으면(= actual 선행 도착) 라벨을 버리지 않고 보관한다(A안 — 모듈 docstring).
+
+    `pm_count` 는 CT⓪ 이 쓰는 **레짐 자격 축**이다 (설계 §5). `COALESCE(%s, pm_count)` 인
+    이유: 구 페이로드·수기 주입으로 값이 없을 때 이미 들어있던 값을 지우지 않기 위해서다
+    (`spc_flags` 를 빈 배열이 덮어썼던 M1 사고의 반대 방향 가드 — 헌법 7장).
     """
     wid = wafer_id_of(m)
     if wid is None:                           # 계약 위반 페이로드 → 스킵 (헌법 6-2)
         return "skip_bad_payload"
     cur.execute(
         """UPDATE wafer_predictions
-             SET actual_c65=%s, measured_at=%s
+             SET actual_c65=%s, measured_at=%s, pm_count=COALESCE(%s, pm_count)
            WHERE id=(SELECT id FROM wafer_predictions WHERE wafer_id=%s ORDER BY id DESC LIMIT 1)""",
-        (m.get("actual_c65"), m.get("measured_at"), wid))
+        (m.get("actual_c65"), m.get("measured_at"), m.get("pm_count"), wid))
     if cur.rowcount:
         return "actual"
     stash_pending_actual(wid, m)              # prediction 선행 도착 대기

@@ -56,6 +56,7 @@ SELECT 하는 서비스가 전부 죽는다 — 팀 전체 로컬에서 동시�
 | `0009_chamber_inhibits_scope.sql` | `chamber_inhibits.scope`·`equipment_id` — 정지 스코프 2단화(챔버/장비. 멘토 8/6 "장비 단위로도 정지한다"). 장비 정지도 행은 챔버별 + `scope='equipment'` 로 묶어 신호·해제 로직 무변경 재사용 | PM · 2026-08-06 |
 | `0010_quals_confirmed_verdict.sql` | `quals.confirmed_verdict`·`confirmed_at` — **P6-1(7/28) 소급분**. 컬럼·쓰기(`qual_recorder`)·테스트는 그때 전부 들어갔는데 **3-2 규약(7/31)보다 사흘 앞선 작업이라 마이그레이션만 빠졌다**. 구 볼륨 DB 는 Qual 확정 UPDATE 가 실패한다(테스트는 skip 가드로 피하지만 **라이브는 못 피한다**). 소비처 = 재시작 복구(계약 §8-B 갭)·CT⓪ 부트스트랩 경계 조회 | PM · 2026-08-07 |
 | `0011_limit_corrections_modified_cols.sql` | `limit_corrections.center_modified`·`ucl_modified`·`lcl_modified` — B5-1(07-23) 소급. **수정 승인(MODIFIED) 경로 전체**가 이 셋에 걸린다(gateway 쓰기·orchestrator 매핑·B `approval_apply` 읽기). 🔴 셋 중 가장 무겁다 — 읽는 쪽(`_SELECT_PROPOSED`)이 컬럼을 명시 나열하고 try/except 가 없어 **MODIFIED 만이 아니라 평범한 APPROVE 까지 적용이 막힌다** | C · 2026-08-07 |
+| `0012_wafer_predictions_ct0_bias.sql` | `wafer_predictions.bias_applied`·`pm_count` + 라벨 부분 인덱스 (CT⓪ Model R2R — raw 예측 복원·레짐 자격 축) | A · 2026-08-07 |
 
 > **컬럼 표류 3형제 (`0007`·`0010`·`0011`)** — 2026-08-07 C 가 컨테이너화 중 `init.sql` 전수
 > 대조로 발굴한 6건의 나머지 전부다. **셋 다 3-2 규약(7/31) 이전 변경**이라 아무도 규칙을
@@ -76,6 +77,12 @@ SELECT 하는 서비스가 전부 죽는다 — 팀 전체 로컬에서 동시�
 > P6-1 이 init.sql 에만 넣고 마이그레이션을 빠뜨린 `incidents.incident_type` 의 소급분.
 > 3-2 규약(7/31 신설)보다 사흘 앞선 변경이라 생긴 구멍으로, 구 볼륨 환경에서 **Incident
 > 적재가 7/29에 조용히 멈춰 있던** 원인. 다음 번호는 **0010부터**.)
+>
+> **후속 (2026-08-08, dev 머지)**: CT⓪ 브랜치(`feat/ct0-model-r2r`)가 08-07 에 `0007` 로
+> 딴 `wafer_predictions` 컬럼 추가분을 **`0012` 로 재번호**했다 — 위 철회로 `0007` 이
+> C 컨테이너화 브랜치(incidents.incident_type) 실사용분으로 확정된 뒤 dev 를 받아
+> 충돌이 드러난 건이다. 파일은 멱등이라 `0007` 로 이미 적용한 로컬 DB 는 그대로 두면 되고,
+> 재적용도 무해하다. 다음 번호는 **0013부터**.
 
 `0001` 은 적용 전 **중복 PENDING 0건**을 확인하는 가드를 포함한다. 적용 선행 조건인
 23505 흡수는 **두 함수 모두** 반영됐다 — `approval_graph.open_pending` (선행) ·
@@ -95,6 +102,7 @@ SELECT 하는 서비스가 전부 죽는다 — 팀 전체 로컬에서 동시�
 | `0007` | **머지 직후 각자 1회 적용 필수** (#130 — 미적용이면 그루퍼가 Incident 를 하나도 못 만든다. 프로세스는 살아 있고 로그만 남아 **밖에서는 정상으로 보인다**) |
 | `0008`·`0009` | PM 로컬 적용됨 (08-06) — RTD 자동 정지 계열 |
 | `0011` | **머지 직후 각자 1회 적용 필수** — 미적용이면 수정 승인(MODIFIED)이 저장되지 않고 원안으로 폴백한다. **예외도 에러 로그도 없다** — 화면은 이미 "조치 나감" 이라 엔지니어는 자기가 고친 값이 걸렸다고 믿는다 |
+| `0012` | A 로컬 적용됨 (08-07 — 당시 파일명 `0007`). **머지 직후 각자 1회 적용 필수** — `prediction_sink` 가 두 컬럼에 쓰므로 미적용이면 라이브 적재가 UndefinedColumn 으로 끊긴다 |
 
 > ⚠️ **적용 상태는 각자 로컬 DB 기준이다.** 위 표는 PM 로컬에서 확인한 값이고,
 > 팀원 DB 에 자동으로 반영되지 않는다 — `git pull` 후 각자 1회 적용해야 한다.

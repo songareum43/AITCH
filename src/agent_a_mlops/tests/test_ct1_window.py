@@ -194,6 +194,24 @@ def test_aware_pm_events_and_offset_conversion():
     assert len(regimes) == 1
 
 
+def test_parse_pm_log_mixed_tz_does_not_raise():
+    """naive·aware 혼재 pm_log 도 naive UTC 로 정규화된다 (코드리뷰 3차 M-2, 2026-08-08).
+
+    회귀 방지: 정규화 전에는 `_parse_pm_entries` 의 `sorted` 가 naive/aware 비교
+    TypeError 를 던져 — aware 엔트리 **1건**에 due_event(상주 60초 폴링)·
+    `_meta_features`(조립·재학습·게이트·consumer 서빙)가 전부 죽었다
+    (헌법 7장 "pm_log tz-aware 기입" 계열. full 판만 방어가 있던 비대칭의 해소).
+    """
+    mixed = [{"date": "2026-01-01 00:00:00"},
+             {"date": "2026-02-01T00:00:00+09:00", "type": "minor"}]
+    events = lp.parse_pm_log(mixed)
+    assert [t.tz for t, _ in events] == [None, None]
+    # KST 자정 = 전날 15:00 UTC — full 판(parse_pm_entries_full)과 같은 축
+    assert events[1][0] == pd.Timestamp("2026-01-31 15:00:00")
+    assert events[0][0] < events[1][0]
+    assert [k for _, k in events] == ["major", "minor"]
+
+
 def test_naive_utc_helper():
     """naive_utc 는 aware 를 UTC 로 변환해 벗기고, naive 는 그대로 둔다."""
     assert lp.naive_utc("2026-08-04T09:00:00+09:00") == pd.Timestamp("2026-08-04 00:00:00")
