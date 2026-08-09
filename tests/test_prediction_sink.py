@@ -54,8 +54,10 @@ class FakeCursor:
 def _clear_pending():
     """테스트 간 전역 pending 버퍼 격리."""
     ps.PENDING_ACTUALS.clear()
+    ps.PENDING_SPC.clear()
     yield
     ps.PENDING_ACTUALS.clear()
+    ps.PENDING_SPC.clear()
 
 
 # ── ① 비-dict 페이로드 방어 (§1-1) ─────────────────────────────────────────
@@ -150,3 +152,120 @@ def test_pending_buffer_evicts_expired(monkeypatch):
     monkeypatch.setattr(ps, "PENDING_ACTUAL_TTL_SEC", -1.0)   # 즉시 만료 판정
     ps._evict_pending()
     assert "W9" not in ps.PENDING_ACTUALS
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# M1 — `fdc.alert` → spc_flags 적재 (감시① 개통, 2026-08-05)
+# ══════════════════════════════════════════════════════════════════════════
+
+def _alert(wafer="C64_1", flags=(("C11", "N1"),)):
+    """`fdc.alert` 봉투 — wafer 키는 계약상 `prediction_context.wafer_id` 다.
+
+    최상위 `wafer_id` 는 **없다**(C 파서가 조용히 드롭하므로 B 가 싣지 않는다). 그래서
+    sink 도 거기서 찾으면 안 된다.
+    """
+    return {"alert_id": "ALERT-20260805-SIMCH1-0001", "chamber_id": "SIM_CH_1",
+            "violations": [{"sensor": s, "rule_id": r} for s, r in flags],
+            "prediction_context": {"wafer_id": wafer, "predicted_c65": 1200.0,
+                                   "shap_top3": ["C11"],
+                                   "spc_flags": [{"sensor": s, "rule": r} for s, r in flags]}}
+
+
+def test_alert_updates_spc_flags_only():
+    """★alert 은 `spc_flags` **한 컬럼만** 만진다 — 예측값을 B 값으로 덮지 않는다."""
+    cur = FakeCursor(select_row=(7,))
+    assert ps.update_spc_flags(cur, _alert()) == "spc_flags"
+    sql, params = cur.statements[-1]
+    assert sql.startswith("UPDATE wafer_predictions SET spc_flags=")
+    assert "predicted_c65" not in sql and "anomaly_score" not in sql
+    assert params[1] == "C64_1"
+
+
+def test_alert_before_prediction_is_buffered_not_lost():
+    """★alert 선행 도착 — `fdc.alert`·`fdc.prediction` 은 다른 토픽이라 순서 보장이 없다.
+
+    대상 행이 없다고 버리면 그 wafer 의 Nelson 플래그가 영구 유실되고, 감시①이 다시
+    `n_spc=0` 을 본다. actual 라벨과 같은 A안 버퍼로 보관했다가 prediction 도착 시 반영한다.
+    (`predicted_c65 NOT NULL` 이라 placeholder 행은 못 만든다 — B안은 스키마 변경 = PM 승인.)
+    """
+    cur = FakeCursor(select_row=None, update_rowcount=0)
+    assert ps.update_spc_flags(cur, _alert(wafer="C64_9")) == "spc_flags_pending"
+    assert "C64_9" in ps.PENDING_SPC
+
+    # 이후 예측이 도착하면 즉시 반영된다
+    cur2 = FakeCursor(select_row=None, update_rowcount=1)
+    act = ps.upsert_prediction(cur2, {"wafer_id": "C64_9", "predicted_c65": 1000.0})
+    assert "pending_spc" in act and "C64_9" not in ps.PENDING_SPC
+
+
+def test_pending_spc_survives_failed_update():
+    """UPDATE 가 0행이면 **보관분을 지우지 않는다** (먼저 지우면 영구 유실 — actual 과 같은 규율)."""
+    ps.stash_pending_spc("C64_9", [{"sensor": "C11", "rule": "N1"}])
+    cur = FakeCursor(select_row=(1,), update_rowcount=0)
+    assert ps.flush_pending_spc(cur, "C64_9") is False
+    assert "C64_9" in ps.PENDING_SPC
+
+
+def test_pending_spc_evicted_by_ttl():
+    """TTL 만료분은 폐기 — 무한 성장 차단 (actual 버퍼와 공용 정리)."""
+    ps.PENDING_SPC["old"] = ([{"sensor": "C11"}], 0.0)      # epoch = 아주 오래됨
+    assert ps._evict_pending() >= 1 and "old" not in ps.PENDING_SPC
+
+
+def test_alert_bad_payload_is_skipped():
+    """계약 위반 봉투는 예외 없이 스킵 (헌법 6-2 — 한 건이 sink 를 죽이지 않는다)."""
+    cur = FakeCursor(select_row=(1,))
+    assert ps.update_spc_flags(cur, {}) == "skip_no_context"
+    assert ps.update_spc_flags(cur, {"prediction_context": "nope"}) == "skip_no_context"
+    assert ps.update_spc_flags(cur, {"prediction_context": {}}) == "skip_bad_payload"
+    assert ps.update_spc_flags(cur, {"prediction_context": {"wafer_id": "W", "spc_flags": 1}}) \
+        == "skip_no_flags"
+    assert cur.statements == [], "스킵인데 UPDATE 를 실행했다"
+
+
+def test_prediction_does_not_erase_spc_flags():
+    """★핵심 회귀 — 예측 메시지가 기존 `spc_flags` 를 지우면 안 된다.
+
+    `COALESCE(%s, spc_flags)` 에서 `[]` 는 **NULL 이 아닌 값**이라 그대로 통과했다. A consumer
+    가 빈 배열을 싣던 동안, B 가 채운 Nelson 플래그는 **다음 예측이 도착하는 순간** 사라졌고
+    감시①(SPC↑/AE 침묵 교차)이 표본 0으로 영구 유예됐다. 발행(consumer)과 적재(여기) 양쪽에서 막는다.
+    """
+    cur = FakeCursor(select_row=(3,))
+    ps.upsert_prediction(cur, {"wafer_id": "C64_1", "predicted_c65": 1000.0, "spc_flags": []})
+    _sql, params = cur.statements[-1]
+    assert params[4] is None, f"빈 spc_flags 가 그대로 실렸다: {params[4]}"
+
+
+def test_prediction_carries_nonempty_spc_flags():
+    """비지 않은 값은 정상 반영 (가드가 유효값까지 막지 않는다)."""
+    cur = FakeCursor(select_row=(3,))
+    ps.upsert_prediction(cur, {"wafer_id": "C64_1", "predicted_c65": 1000.0,
+                               "spc_flags": [{"sensor": "C11", "rule": "N1"}]})
+    assert cur.statements[-1][1][4] is not None
+
+
+def test_nonempty_spc_helper():
+    assert ps._nonempty_spc([]) is None
+    assert ps._nonempty_spc(None) is None
+    assert ps._nonempty_spc("nope") is None
+    assert ps._nonempty_spc([{"sensor": "C11"}]) == [{"sensor": "C11"}]
+
+
+def test_sink_subscribes_alert_topic():
+    """토픽 상수 등재 — 구독 목록에서 빠지면 적재 경로가 통째로 죽는다."""
+    import inspect
+    assert ps.TOPIC_ALERT == "fdc.alert"
+    src = inspect.getsource(ps.main)
+    assert "TOPIC_ALERT" in src and "update_spc_flags" in src
+
+
+def test_consumer_no_longer_publishes_empty_spc_flags():
+    """★발행 측 — `build_message` 가 `spc_flags` 키를 더는 싣지 않는다 (M1).
+
+    consumer 모듈 import 는 환경 의존이라, 소스 텍스트로 회귀를 고정한다(값싼 가드).
+    """
+    src = (REPO_ROOT / "src" / "agent_a_mlops" / "consumer.py").read_text(encoding="utf-8")
+    # 주석은 뺀다 — 그 줄들은 **왜 뺐는지**를 설명하려고 옛 코드를 인용하고 있다.
+    code = [ln for ln in src.splitlines() if not ln.lstrip().startswith("#")]
+    hits = [ln.strip() for ln in code if '"spc_flags"' in ln]
+    assert not hits, f"빈 배열 발행이 되살아났다 (감시① 재사망): {hits}"

@@ -164,6 +164,11 @@ src/agent_a_mlops/lean85/v13_fdc_pool_wf_oof.csv.gz
 scripts/_arm_brief.json
 /control/
 /sim_events_chain.jsonl
+
+# CT 조립 산출물 (학습·평가셋 CSV·창 메타) — git 미추적
+#   CT①은 **일간** 캐던스라 방치하면 연 365쌍의 대용량 CSV가 쌓인다 (조립기 산출물은
+#   재생성 가능한 파생물이고, 감사 정본은 ct_decisions + <stamp>/manifest.json 이다).
+/Data/ct1/
 PM_할일_*.md
 
 # 리포 **안쪽**에 만든 git worktree (2026-08-08)

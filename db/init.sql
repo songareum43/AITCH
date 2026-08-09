@@ -324,7 +324,7 @@ CREATE TABLE IF NOT EXISTS rag_documents (
 CREATE TABLE IF NOT EXISTS ct_decisions (
     id              BIGSERIAL PRIMARY KEY,
     ct_id           VARCHAR(64)   NOT NULL UNIQUE,
-    ct_type         VARCHAR(16)   NOT NULL,               -- ct0_bias(Model R2R) / ct1_lgbm / ct2_ae (v4.5)
+    ct_type         VARCHAR(16)   NOT NULL,               -- ct0_bias(Model R2R) / ct1_xgb / ct2_ae (구 ct1_lgbm — XGBoost 확정 2026-07-22, 헌법 3-3)
     trigger_reason  VARCHAR(64)   NOT NULL,               -- cycle_end / residual_bias / qual_approved 등
     residual        FLOAT,                                -- ct0: 실측-예측 격차 (v4.5)
     bias_applied    FLOAT,                                -- ct0: 적용 bias, 상한 clamp 후 (v4.5)

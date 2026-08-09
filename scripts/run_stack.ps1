@@ -28,6 +28,10 @@ $procs = @(
     # C-AGENT stays commented - container path exists but hf_cache volume is empty (no KB),
     #   so the host process with local HF cache remains the working path until C wires it.
     @{ T = "GATEWAY";  C = "uvicorn src.gateway.main:app --port 8000" },
+    # CT1 daily sliding retrain orchestrator (constitution 3-3 (1); design CT1_wiring_v1 D1).
+    # Resident, not a Kafka consumer. Runs dry-run only until ct.ct1_auto_generate is true (S1).
+    # Must run in an interactive console window - WDAC blocks native DLLs in detached procs (TSR-0001).
+    @{ T = "CT1-ORCH"; C = "python ct1_orchestrator.py"; D = "src/agent_a_mlops/lean85" },
     # @{ T = "C-AGENT"; C = "python -m src.agent_service.app.run" },   # enable after AGENT_* env ready
     @{ T = "FRONTEND"; C = "npm run dev"; D = "frontend" }
 )

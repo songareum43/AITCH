@@ -240,7 +240,49 @@ ct:
                                         #   (생성만, 배포는 게이트 통과 시만 — 아래 ct1_promote_min_rmse_gain_pct)
   ct1_window_days: 365                  # C4 ✅재확정 (2026-07-22) 학습 창 1년 (현업 대PM 3~4개월 × 최악 3사이클). 구 ct1_window_cycles:3 대체
   ct1_require_complete_loud_regime: true  # C4 창 내 완결 요란 레짐(loud PM~다음 PM) <1이면 직전 완결 요란 레짐까지 임시 확장 (희소 전환 표본 보장), 충족 시 365 복귀
-  ct1_promote_min_rmse_gain_pct: 3.0    # C5 champion–challenger 승격 기준
+  ct1_promote_min_rmse_gain_pct: 3.0    # C5 champion–challenger 승격 기준 (게이트 D군 — validate_lean85.DEFAULTS 가 단일 소스, 여기서 override)
+  # --- CT①(lean85) 실배선 (설계 정본 src/agent_a_mlops/lean85/CT1_배선_설계_v2.md) ---
+  #   D3 배포 정책 = **① 완전 자동** (2026-08-04 PM 확정). 차단기 키는 §5 ⓓ 절충대로
+  #   비상 정지용으로 남기되 기본 true. 게이트 전 항목 PASS 없이 배포하는 경로는 없다(헌법 3-3 ①).
+  ct1_auto_generate: false              # 생성 스위치 — S1 개통 전 dry-run (CT² 대칭). 개통 시 true
+  ct1_auto_promote: true                # D3 ①안 — 게이트 PASS 즉시 자동 promote. false = 비상 정지(PASS를 SHADOW 기록만, 교체는 사람이 신호 드롭)
+                                        #   ※ **코드 기본값은 false** 다 (ct1_orchestrator). params.yaml 로드 실패 시 `{}`가 되는데
+                                        #     그때 자동 배포가 켜지면 "설정을 못 읽었으니 무인 배포"가 된다 — _params()의 잠금 계약과 모순.
+                                        #   ⚠ 배포 후 감시·자동 롤백(WP-7/S3)은 **설계 v2에서 폐지**됐다(개정 ③ — S3 결번). 대가로
+                                        #     D13(절대 열화 가드)·D14(리로드 스모크)가 확정됐다 → **S1 개통(ct1_auto_generate: true) 전에
+                                        #     WP-9 구현 + WP-8 리허설 + §7-3 ④ PM 확인을 선행**할 것 (설계 v2 §9). 자동 롤백은 없다 —
+                                        #     롤백 = 직전 champion 으로 promote 신호 수동 재드롭(같은 채널, D14 동일 적용).
+  ct1_now_override: ""                  # (선택) 압축시간 데모용 기준 시각 d — 실제로는 env LEAN85_SIM_NOW 를 쓴다. 빈값 = 실시각(naive UTC)
+  ct1_run_at_utc: "22:00"               # = KST 오전 7시 (naive UTC 전일 22:00 — 계약 §8-B-1 시각 규율. 2026-08-05 PM 확정, 구 제안 02:00 대체)
+                                        #   ⚠ ct_id·last_scheduled_day 날짜는 UTC 기준 — KST 아침 실행분의 ID가 전일자로 찍힌다 (설계 §3-1, 표시층만 KST 변환)
+  ct1_poll_sec: 60                      # 트리거 폴링 주기(초)
+  ct1_gate_eval_days: 1                 # D4 공통 버퍼 H — champion·challenger 공통 학습 상한 = d−H. 리허설 스윕 대상(1~7)
+  ct1_gate_min_train_wafers: 1000       # C군 학습 표본 하한 (실험 하네스 하한 100의 운영 상향 — 스윕 대상)
+  ct1_gate_min_eval_wafers: 100         # C군 평가 표본 하한(온셋 제외 후) — 미달 시 SKIP(판정 불가, PASS 아님)
+  ct1_retrain_timeout_sec: 3600         # 재학습 subprocess 상한
+  ct1_retry_backoff_sec: 30             # 루프 실패 후 재시도 대기(초) — 바쁜 루프 방지
+  ct1_gc_keep_unpromoted_days: 14       # D8 미승격 challenger 보존 기간 (승격 계보·직전 champion 은 무조건 보존)
+  ct1_max_stale_champion_days: 7        # D10 연속 미승격 에스컬레이션(경보만 — 게이트 우회 교체 금지). 나이 6일=+6.41 RMSE 실증
+  # --- D13 절대 열화 가드 (설계 v2 §4-7 · WP-9). 단일 소스 validate_lean85.DEFAULTS — 여기서 override ---
+  #   왜: D1(champion–challenger)은 **상대** 비교라 둘이 같은 오염을 학습하면 무력하다
+  #   (AE 라벨 오염 38장이 상대 지표·게이트·PM 보고를 전부 통과한 실증 — 헌법 7장).
+  ct1_gate_abs_rmse_max_ratio: 1.5      # challenger 상한 = BENCH_POOLED(99.84) × 이 배수. 일간 실측 pooled 54.80과
+                                        #   무재학습 발산 334.24 사이의 판별 앵커. 초과 시 개선율과 무관하게 SKIP(승격 불가, FAIL 아님).
+                                        #   ⚠ 잠정치 — WP-8 리허설 스윕 확정 대상 (설계 §10-10)
+  ct1_abs_guard_champion_streak: 3      # champion rmse_before 가 같은 상한을 **연속** 이 횟수 초과하면 ★에스컬레이션(경보만).
+                                        #   단일값 발화 금지 이유: H=1일 pooled RMSE 는 일 변동성이 커서 어려운 wafer 몇 장이 하루를 민다
+  # --- D14 리로드 스모크 (설계 v2 §4-8 · WP-9) — consumer 서빙 보호(헌법 6-2 확장), 게이트 아님 ---
+  #   스왑 직전 최근 wafer 피처로 1회 예측해 ⓐ전량 유한 ⓑ분산>0 ⓒ절대범위를 확인한다.
+  #   ⓒ의 범위값은 **config 키를 늘리지 않고** validate_lean85.DEFAULTS 에 둔다 (설계 §6 — 키 남발 방지).
+  ct1_smoke_buffer_wafers: 50           # 최근 wafer 피처 링버퍼 크기 (predict_wafer 가 빌드한 table 재사용 = 서빙 부하 0)
+  ct1_smoke_min_wafers: 20              # 미달 시 스모크 생략 + 경고 (차단 아님 — 기동 직후 promote 의 영구 교착 방지)
+  ct1_cmd_cwd: "src/agent_a_mlops/lean85"        # retrain·validate·assemble subprocess cwd
+  ct1_data_glob: "Data/synthetic_1y/full_year_*.csv.gz"  # D9 시뮬 단계 raw 원천 (실운영 전환 시 적재기 경로로 교체)
+  # 명령 템플릿 — **미등재 시 실행 금지 가드**(게이트 없이 배포 불가). {placeholder} 는 오케스트레이터가 치환.
+  ct1_assemble_cmd: "python ct1_assemble_trainset.py --data {data} --pm-log {pm_log} --now {now} --out {out} --stamp {stamp}"
+  ct1_retrain_cmd: "python retrain_lean85.py --data {data} --pm-log {pm_log} --tag {tag} --window-meta {window_meta} --result-json {result}"
+  ct1_validate_cmd: "python validate_lean85.py --challenger {challenger} --champion {champion} --eval-data {eval_data} --window-meta {window_meta} --pm-log {pm_log} --out {out}"
+
   ae_anomaly_threshold: 0.2             # C6 (Qual 기준과 동일값 출발) — 눈금 = ae_score([0,1]).
                                         #   D1 확정(변경점검 v2): anomaly_score도 같은 눈금이라 정합.
   model_r2r:                            # C7·C8 ✅멘토 확정 (7/11 — 데이터 검증: 무보정 513 / 당레짐 rolling 85)

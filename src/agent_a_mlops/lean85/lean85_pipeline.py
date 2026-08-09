@@ -13,9 +13,10 @@ lean85_pipeline.py — lean-85 최종 운영 파이프라인 (handoff 단일 소
     무재학습: 254.9 (배포 불가 → 재학습은 선택이 아니라 필수)
 
 규율 승계:
-    R2  누수 금지: C64/C20/fold 등 식별자는 피처에 절대 미포함 (assert)
+    R2  누수 금지: C64/C20/fold 등 식별자는 피처에 절대 미포함 (**명시적 raise** — `assert`
+        는 `python -O` 하나로 사라져 금지. 헌법 7장·리뷰 §2-2)
     R6  공식 판정 = 사용자 로컬 venv. 미러/타 환경 수치는 상대비교 전용
-    R10 floor: 필수 5센서(C17·C11·C31·C15·C16) 각 ≥1 (assert)
+    R10 floor: 필수 5센서(C17·C11·C31·C15·C16) 각 ≥1 (동일하게 raise)
     인과: 모든 피처는 웨이퍼 시점 기지값(집계·시각·pm_log 과거 이벤트)만 사용
 
 사용 (요약 — 자세한 건 handoff_lean85_README.md):
@@ -214,6 +215,79 @@ def _parse_pm_entries(entries):
     return sorted(out, key=lambda x: x[0])
 
 
+def naive_utc(ts) -> pd.Timestamp:
+    """tz-aware 시각 → **naive UTC** 로 정규화 (계약 §8-B-1 시각 규율).
+
+    왜 필요한가: wafer 시각(`C40`)·pm_log 는 전부 naive 인데 오케스트레이터는
+    `datetime.now(timezone.utc)`(aware)로 돈다. 둘을 그대로 비교하면 pandas 가
+    `TypeError: Cannot compare tz-naive and tz-aware timestamps` 를 낸다 — 헌법 7장에
+    이미 등재된 사고(`pm_log` aware 기입 → `sorted` TypeError → A 추론 전체 다운)와
+    같은 계열이다. 경계에서 한 번 정규화해 시간축을 단일화한다.
+    """
+    t = pd.Timestamp(ts)
+    return t.tz_convert(None) if t.tz is not None else t
+
+
+def parse_pm_entries_full(pm_log) -> list[dict]:
+    """pm_log → 시간순 `[{"date": Timestamp, "type": str, "verdict": str}]`.
+
+    `parse_pm_log` 이 (date, type) 2-튜플만 돌려주는 것과 달리 **verdict(요란/조용)까지**
+    보존한다 — CT① 학습창의 '완결 요란 레짐' 판정(설계 D2)이 verdict 를 필요로 한다.
+    기존 호출부를 건드리지 않으려고 별도 함수로 뽑았다 (parse_pm_log 는 wafer 마다
+    호출되는 뜨거운 경로라 반환 형태를 바꾸면 파급이 크다).
+
+    verdict 기본값 = `"loud"` — 계약 §8-B-1 상 `pm_log.json` 은 **요란 PM만 기입**하는
+    규약이므로, 필드가 없는 레거시 엔트리는 요란으로 본다 (누락 시 창 확장을 과소
+    발동시켜 희소 전환 표본을 놓치는 쪽보다, 있는 그대로 요란으로 세는 쪽이 안전).
+
+    Args:
+        pm_log: 경로(str|Path) 또는 엔트리 리스트.
+
+    Returns:
+        date 오름차순 dict 리스트. CT 실행당 1회만 부르므로 캐시하지 않는다.
+    """
+    entries = _read_json(pm_log) if isinstance(pm_log, (str, Path)) else pm_log
+    out = []
+    for e in entries:
+        if isinstance(e, dict):
+            out.append({"date": naive_utc(e["date"]),           # tz 혼재 방어 (헌법 7장)
+                        "type": e.get("type", "major"),
+                        "verdict": str(e.get("verdict", "loud")).lower()})
+        else:
+            out.append({"date": naive_utc(e), "type": "major", "verdict": "loud"})
+    return sorted(out, key=lambda x: x["date"])
+
+
+def complete_loud_regimes(entries, *, until=None) -> list[tuple]:
+    """완결된 요란 레짐 목록 → `[(레짐 시작, 레짐 종료)]` (시간순).
+
+    레짐 = **요란 PM ~ 다음 PM**. '완결'은 다음 PM 이 실재하고(진행 중이 아님) 그 시각이
+    `until` 이하라는 뜻이다. 판정 소스는 **pm_log 의 물리 PM 이벤트뿐** — 모델 출력·정착
+    판정을 창 결정에 쓰지 않는다 (설계 D2: 순환 참조 차단).
+
+    ⚠️ 한계(명시): pm_log 규약상 조용 PM 은 기입되지 않으므로 '다음 PM' 은 실질적으로
+    **다음 요란 PM**이다. 조용 PM 이 기입되기 시작하면 이 함수는 자동으로 그 값을 쓴다
+    (엔트리를 종류 구분 없이 경계로 쓰기 때문).
+
+    Args:
+        entries: `parse_pm_entries_full` 산출.
+        until: 이 시각 이후에 끝나는 레짐은 미완결로 본다 (기본: 제한 없음).
+
+    Returns:
+        (t0, t1) 튜플 리스트. 요란 PM 이 없거나 전부 진행 중이면 빈 리스트.
+    """
+    out = []
+    lim = naive_utc(until) if until is not None else None     # tz 혼재 방어 (헌법 7장)
+    for i, e in enumerate(entries):
+        if e["verdict"] != "loud" or i + 1 >= len(entries):
+            continue                                   # 조용 PM 또는 진행 중(다음 PM 없음)
+        t0, t1 = naive_utc(e["date"]), naive_utc(entries[i + 1]["date"])
+        if lim is not None and t1 > lim:
+            continue
+        out.append((t0, t1))
+    return out
+
+
 # ──────────────────────────────────────────────────────────────────────
 # 피처 빌드 (raw 트레이스 → 웨이퍼 1행)  — v13 build_fdc_pool / v12 메타와 동일 스킴
 # ──────────────────────────────────────────────────────────────────────
@@ -353,6 +427,204 @@ def evaluate_rmse(model, table: pd.DataFrame, lean):
 
 
 # ──────────────────────────────────────────────────────────────────────
+# CT① 일간 슬라이딩 학습창 (설계 CT1_배선_설계_v2 D2 / WP-1 · 헌법 3-3 ①)
+# ──────────────────────────────────────────────────────────────────────
+# 산출물 폴더명은 `ct_decisions.model_version_after`·`approval_records.selected_option`
+# (둘 다 VARCHAR(32), db/init.sql)에 그대로 들어간다. 초과분을 절단하면 서로 다른 후보가
+# 같은 값으로 뭉개져 **어느 모델이 배포됐는지 감사에서 구분 불가**가 된다 (헌법 7장 —
+# CT² 에서 실제로 발생한 사고). 이름을 짓는 시점에 센다.
+STAMP_NAME_MAX = 32
+# tag 고정 어휘 (설계 D7) — stamp 최장 = "lean85_"(7) + "YYYYmmdd_HHMMSS"(15) + "_"(1)
+# + "manual"(6) = 29자 ≤ 32. 어휘를 열어두면 길이 상한이 무너진다.
+CT1_TAGS = ("daily", "evtpm", "manual")
+
+_CT1_DEFAULTS = {
+    "ct1_window_days": 365,
+    "ct1_require_complete_loud_regime": True,
+    "ct1_gate_eval_days": 1,
+    "ct1_promote_min_rmse_gain_pct": 3.0,
+    "ct1_gate_min_train_wafers": 1000,
+    "ct1_gate_min_eval_wafers": 100,
+    "ct1_gc_keep_unpromoted_days": 14,     # 조립 산출물·미승격 challenger 공통 보존 기간
+}
+
+
+def ct1_config() -> dict:
+    """`config/params.yaml` `ct:` 절의 CT① 키 로드 (정본 — 헌법 6-1·설계 §6 WP-6).
+
+    창·주기의 **정본은 `ct.ct1_*`** 이다. `lean85.retrain_window_*` 는 참조용 잔재이며
+    (설계 G10), 값이 어긋나면 `ct1_window_mismatch()` 가 경고한다.
+
+    Returns:
+        `_CT1_DEFAULTS` 를 params.yaml 값으로 덮어쓴 dict. 로드 실패 시 기본값(+경고).
+    """
+    cfg = dict(_CT1_DEFAULTS)
+    try:
+        import yaml
+        with open(REPO_ROOT / "config" / "params.yaml", encoding="utf-8") as f:
+            section = (yaml.safe_load(f) or {}).get("ct") or {}
+        cfg.update({k: section[k] for k in cfg if k in section})
+    except Exception as e:
+        logger.warning("params.yaml[ct] 로드 실패 → CT① 기본값 사용: %s", e)
+    return cfg
+
+
+def ct1_window_mismatch() -> list[str]:
+    """`ct.ct1_*`(정본)와 `lean85.retrain_*`(잔재) 값 불일치 목록 (설계 G10).
+
+    오케스트레이터가 기동 시 호출해 경고한다. 두 절이 어긋난 채로 운영되면 "설정은
+    365인데 코드는 240" 류의 조용한 오작동이 난다.
+
+    Returns:
+        불일치 설명 문자열 리스트 (없으면 빈 리스트).
+    """
+    out = []
+    try:
+        import yaml
+        with open(REPO_ROOT / "config" / "params.yaml", encoding="utf-8") as f:
+            doc = yaml.safe_load(f) or {}
+        ct, ln = doc.get("ct") or {}, doc.get("lean85") or {}
+        pairs = [("ct1_window_days", "retrain_window_days"),
+                 ("ct1_require_complete_loud_regime", "retrain_window_extend_until_high_regime")]
+        for a, b in pairs:
+            if a in ct and b in ln and ct[a] != ln[b]:
+                out.append(f"ct.{a}={ct[a]!r} ≠ lean85.{b}={ln[b]!r}")
+        if ct.get("ct1_trigger") == "daily" and ln.get("retrain_days") not in (None, 1):
+            out.append(f"ct.ct1_trigger=daily ≠ lean85.retrain_days={ln.get('retrain_days')!r}")
+    except Exception as e:
+        out.append(f"params.yaml 교차 검사 실패: {e}")
+    return out
+
+
+def wafer_times(raw: pd.DataFrame) -> pd.DataFrame:
+    """raw 트레이스 → `[C64, wf_ts]` (웨이퍼 최초 row 시각) — 창 절단 전용 경량 테이블.
+
+    `build_wafer_table` 과 **같은 정의**(`_meta_features` 의 `wf_ts = groupby(C64)._ts.min()`)
+    를 쓰되 센서 집계를 하지 않는다. 창 절단은 1년치 raw 를 훑으므로, 잘라내기 전에
+    85피처 집계를 도는 것은 낭비다.
+    """
+    ts = pd.to_datetime(raw[TIME_COL], format=FMT)      # 엄격 파싱 (동결본과 동일)
+    out = (pd.DataFrame({ID_COL: raw[ID_COL].to_numpy(), "wf_ts": ts.to_numpy()})
+           .groupby(ID_COL, as_index=False)["wf_ts"].min())
+    return out
+
+
+def slice_train_window(table: pd.DataFrame, now, *, window_days, pm_events,
+                       buffer_days=0, require_complete_loud_regime=True):
+    """CT① 학습창 절단 → `(mask, window_meta)` (설계 D2 — 헌법 3-3 ①).
+
+    창 = `(now − buffer − window_days, now − buffer]`. 좌측 개구간·우측 폐구간이며,
+    상한 `cutoff = now − buffer` 는 champion·challenger **공통 학습 상한**이다 (D4 —
+    평가창 `(cutoff, now]` 은 양쪽 모두 학습한 적이 없어야 비교가 공정하다).
+
+    창 안의 **완결 요란 레짐**(요란 PM ~ 다음 PM)이 1개 미만이면 직전 완결 레짐 시작까지
+    좌측으로 **임시 확장**한다 (요란은 대PM 의 30% — 1년 창도 34% 확률로 미포함).
+    확장은 상태가 아니라 매 실행의 계산 결과다: 다음 실행에서 창이 충족되면 자동으로
+    `window_days` 로 복귀한다.
+
+    Args:
+        table: `wf_ts` 컬럼을 가진 DataFrame (`wafer_times` 또는 `build_wafer_table` 산출).
+        now: 실행 기준 시각 (d).
+        window_days: 슬라이딩 창 길이(일) — 정본 `ct.ct1_window_days`.
+        pm_events: `parse_pm_entries_full` 산출 (물리 PM 이벤트만 — 모델 출력 무관).
+        buffer_days: 게이트 평가 버퍼 H (`ct.ct1_gate_eval_days`).
+        require_complete_loud_regime: 확장 조항 적용 여부 (`ct.ct1_require_complete_loud_regime`).
+
+    Returns:
+        (mask, window_meta) — mask 는 `table` 인덱스에 정렬된 bool Series.
+        window_meta 는 manifest·`ct_decisions.trigger_reason`·게이트 대조용 dict.
+
+    Raises:
+        ValueError: `wf_ts` 컬럼 부재 · window_days ≤ 0 · buffer_days < 0.
+    """
+    if "wf_ts" not in table.columns:
+        raise ValueError("slice_train_window: 'wf_ts' 컬럼이 필요합니다 (wafer_times 산출 사용)")
+    window_days, buffer_days = float(window_days), float(buffer_days)
+    if window_days <= 0:
+        raise ValueError(f"window_days 는 양수여야 합니다: {window_days}")
+    if buffer_days < 0:
+        raise ValueError(f"buffer_days 는 음수일 수 없습니다: {buffer_days}")
+
+    # 시간축 단일화: wafer 시각·pm_log 는 naive 인데 호출자(오케스트레이터)는 aware UTC 로
+    # 돈다 — 경계에서 정규화하지 않으면 아래 비교가 통째로 TypeError 다 (헌법 7장).
+    now = naive_utc(now)
+    cutoff = now - pd.Timedelta(days=buffer_days)
+    start_base = cutoff - pd.Timedelta(days=window_days)
+
+    regimes_all = complete_loud_regimes(pm_events, until=cutoff)
+    in_window = [r for r in regimes_all if r[0] >= start_base]
+    start, extended, regime_used, extend_failed = start_base, False, None, False
+    if require_complete_loud_regime and len(in_window) < 1:
+        if regimes_all:                                  # 가장 최근 완결 레짐까지 좌측 확장
+            regime_used = regimes_all[-1]
+            start = min(start_base, regime_used[0])
+            extended = start < start_base
+        else:
+            extend_failed = True                         # 완결 레짐 자체가 없음 = 워밍업 구간
+
+    ts = pd.to_datetime(table["wf_ts"])
+    if getattr(ts.dt, "tz", None) is not None:
+        ts = ts.dt.tz_convert(None)                          # 원천이 aware 여도 정규화
+    mask = (ts > start) & (ts <= cutoff)
+    meta = {
+        "now": now.isoformat(),
+        "cutoff": cutoff.isoformat(),
+        "start": pd.Timestamp(start).isoformat(),
+        "start_base": start_base.isoformat(),
+        "window_days": window_days,
+        "buffer_days": buffer_days,
+        "effective_window_days": round((cutoff - pd.Timestamp(start)) / pd.Timedelta(days=1), 3),
+        "require_complete_loud_regime": bool(require_complete_loud_regime),
+        "extended": bool(extended),
+        "extended_days": round((start_base - pd.Timestamp(start)) / pd.Timedelta(days=1), 3),
+        "extend_failed": bool(extend_failed),
+        "complete_loud_regimes_in_window": len(in_window),
+        "regime_used": [str(regime_used[0]), str(regime_used[1])] if regime_used else None,
+        "pm_events_n": len(pm_events),
+        "n_wafers": int(mask.sum()),
+    }
+    return mask, meta
+
+
+def assert_window_no_leakage(train_ts, cutoff) -> None:
+    """학습셋 최대 시각 ≤ 컷오프 검증 (헌법 1-3 — 미래 정보 차단).
+
+    ⚠️ `assert` 가 아니라 명시적 `raise` 다 — 누수 방어선이 `python -O` 플래그 하나로
+    사라지면 안 된다 (헌법 7장).
+
+    Raises:
+        ValueError: 컷오프 이후 시각의 학습 wafer 가 1장이라도 존재할 때.
+    """
+    ts = pd.to_datetime(pd.Series(list(train_ts)))
+    if ts.empty:
+        return
+    if getattr(ts.dt, "tz", None) is not None:
+        ts = ts.dt.tz_convert(None)
+    cutoff = naive_utc(cutoff)
+    over = ts[ts > cutoff]
+    if len(over):
+        raise ValueError(
+            f"헌법 1-3 위반(창 누수): 학습셋에 컷오프({cutoff}) 이후 wafer {len(over)}장 "
+            f"— 최대 {over.max()}")
+
+
+def assert_disjoint_wafers(train_ids, eval_ids) -> None:
+    """학습·평가 wafer 교집합 0 검증 (헌법 1-3 — C64 그룹 분할 강제).
+
+    시간 경계로 가르면 한 wafer 가 양쪽에 걸칠 수 없지만, 조립 경로가 바뀌어도 그
+    불변식이 유지되는지를 **코드로** 확인한다.
+
+    Raises:
+        ValueError: 교집합이 1장이라도 있을 때.
+    """
+    dup = set(map(str, train_ids)) & set(map(str, eval_ids))
+    if dup:
+        sample = sorted(dup)[:5]
+        raise ValueError(
+            f"헌법 1-3 위반(그룹 분할): 학습·평가 wafer 교집합 {len(dup)}장 — 예: {sample}")
+
+
+# ──────────────────────────────────────────────────────────────────────
 # 재학습 (핵심 SOP) — 전체 누적 데이터로 재적합 → 버전 폴더에 저장
 # ──────────────────────────────────────────────────────────────────────
 def _default_store_dir() -> Path:
@@ -369,8 +641,14 @@ def _default_store_dir() -> Path:
     return REPO_ROOT / rel
 
 
+def default_store_dir() -> Path:
+    """재학습 산출물 기본 저장 위치 (공개 접근자 — 타 모듈은 `_default_store_dir` 대신 이것)."""
+    return _default_store_dir()
+
+
 def retrain(raw_all: pd.DataFrame, pm_log, out_dir=None, tag: str | None = None,
-            lean=None, params=None, rounds=None, return_table: bool = False):
+            lean=None, params=None, rounds=None, return_table: bool = False,
+            window_meta: dict | None = None):
     """누적 raw 전체 + 최신 pm_log 로 lean-85 재적합 후 버전 저장.
 
     저장 위치: out_dir=None → config canonical(`models/c65_predictor/v2_lean85`, 4-1).
@@ -381,6 +659,9 @@ def retrain(raw_all: pd.DataFrame, pm_log, out_dir=None, tag: str | None = None,
             처럼 같은 raw 로 다시 `build_wafer_table` 을 부르는 호출자가 **누적 raw 전체
             집계를 두 번** 하지 않게 하려는 것 (리뷰 §3-4). 기본 False = 기존 3-튜플 유지
             (노트북 등 기존 호출부 호환).
+        window_meta: CT① 조립기가 낸 `slice_train_window` 메타. manifest 에 그대로 실어
+            게이트(B군 창 검증)와 `ct_decisions` 가 **같은 창 근거**를 보게 한다.
+            None(수동 재학습)이면 manifest 에 기록하지 않는다.
 
     반환: (버전 폴더 Path, 학습된 모델, manifest dict) — `return_table=True` 면 + table
     산출: lean85_model.json (XGB 네이티브 포맷) + manifest.json (재현 메타)
@@ -397,8 +678,29 @@ def retrain(raw_all: pd.DataFrame, pm_log, out_dir=None, tag: str | None = None,
         base = Path(out_dir)
     else:                                     # 명시적 상대경로(노트북 "models") = PKG_DIR 스크래치 보존
         base = PKG_DIR / out_dir
-    vdir = base / (f"lean85_{stamp}" + (f"_{tag}" if tag else ""))
-    vdir.mkdir(parents=True, exist_ok=True)
+    name = f"lean85_{stamp}" + (f"_{tag}" if tag else "")
+    if len(name) > STAMP_NAME_MAX:                 # 감사 컬럼 폭 선제 검사 (설계 D7·헌법 7장)
+        raise ValueError(
+            f"stamp 폴더명 {len(name)}자 > {STAMP_NAME_MAX}: '{name}'. "
+            f"`ct_decisions.model_version_after`·`approval_records.selected_option` 이 "
+            f"VARCHAR(32) 라 절단되면 후보 구분이 감사에서 불가능해진다. "
+            f"tag 를 줄이세요 (CT① 고정 어휘: {CT1_TAGS})")
+    vdir = base / name
+    # 헌법 4-1 "덮어쓰지 않는다": stamp 는 초 단위라 같은 초의 두 실행이 한 폴더를
+    # 공유할 수 있다. exist_ok=False 로 충돌을 드러내고 접미로 회피한다.
+    base.mkdir(parents=True, exist_ok=True)
+    for suffix in ("", "b", "c", "d"):
+        try:
+            cand = base / (name + suffix)
+            if len(cand.name) > STAMP_NAME_MAX:
+                raise ValueError(f"충돌 회피 접미로 {STAMP_NAME_MAX}자 초과: '{cand.name}'")
+            cand.mkdir(parents=False, exist_ok=False)
+            vdir = cand
+            break
+        except FileExistsError:
+            logger.warning("stamp 폴더 충돌 — 접미 회피 시도: %s", cand.name)
+    else:
+        raise FileExistsError(f"stamp 폴더 충돌 회피 실패: {vdir} (같은 초에 4회 재학습?)")
     model.save_model(str(vdir / "lean85_model.json"))
 
     events = parse_pm_log(pm_log)
@@ -421,6 +723,8 @@ def retrain(raw_all: pd.DataFrame, pm_log, out_dir=None, tag: str | None = None,
                       "lot_cv_seed_mean": 66.956,
                       "note": "시간축 수치만 현업 인용 (REPORT_01 §5)"},
     }
+    if window_meta:                                    # CT① 창 근거 (게이트 B군 대조 소스)
+        manifest["ct1_window_meta"] = window_meta
     _write_json(manifest, vdir / "manifest.json")      # with-open (리뷰 §2-4)
     return (vdir, model, manifest, table) if return_table else (vdir, model, manifest)
 

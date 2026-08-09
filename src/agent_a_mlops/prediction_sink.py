@@ -1,7 +1,15 @@
 """
 [Team A - MLOps] 예측 결과 DB sink (실배선 A안 — 2026-07-23)
 
-역할: `fdc.prediction`·`fdc.actual` 을 구독해 `wafer_predictions` 테이블에 영속화.
+역할: `fdc.prediction`·`fdc.actual`·`fdc.alert` 를 구독해 `wafer_predictions` 에 영속화.
+
+🆕 **`fdc.alert` → `spc_flags` 적재 (M1, 2026-08-05)**: Nelson 판정은 B 소유이고 이미
+  `prediction_context.spc_flags` 로 발행 중인데, `wafer_predictions.spc_flags` 는 늘 `[]`
+  였다. 원인은 두 겹이었다 — ⓐ A consumer 가 빈 배열을 실었고 ⓑ 이 sink 의
+  `COALESCE(%s, spc_flags)` 에서 `[]` 가 NULL 이 아니라 그대로 통과했다. 그래서 다른
+  writer 가 채워도 다음 예측이 지웠다. 결과적으로 `ct2_deploy_monitor` 의 감시①
+  (SPC↑/AE 침묵 교차)이 표본 0으로 **구조적 비활성**이었다. ⓐ는 consumer 에서, ⓑ는
+  `_nonempty_spc` 로 막고, 여기에 alert 전용 UPDATE 경로를 추가한다.
   - 모델 consumer(consumer.py)와 **분리된 독립 프로세스** (DB 장애가 예측을 안 흔들게).
   - Kafka = 정본, 이 sink 는 그 복제본을 DB 에 적재 (별도 consumer group).
 
@@ -64,6 +72,10 @@ DATABASE_URL = os.environ.get(
 CONSUMER_GROUP = "consumer-group-db-sink"
 TOPIC_PRED = "fdc.prediction"
 TOPIC_ACTUAL = "fdc.actual"
+# 🆕 M1 (2026-08-05) — Nelson 판정(`spc_flags`)의 유일한 생산자는 **B** 이고 이미 `fdc.alert`
+#   의 `prediction_context.spc_flags` 로 발행 중이다. A 는 **운반·적재만** 한다 (헌법 1-2:
+#   alert 채널 경유 · 3-3: SHAP 독립 채널 — A 가 Nelson 을 자체 계산하는 것은 소유권 침범).
+TOPIC_ALERT = "fdc.alert"
 
 DB_RETRY_SEC = 3                      # DB 재연결 간격(초) — 실패 반복 시 선형 증가
 DB_RETRY_MAX_SEC = 60                 # 재시도 백오프 상한(초). DB 오류는 스킵하지 않고 계속 재시도
@@ -77,6 +89,11 @@ running = True
 # wafer_id → (actual_c65, measured_at, stored_at) — prediction 선행 도착 대기 라벨 (A안).
 # OrderedDict = 삽입 순서 유지 → 상한 초과 시 가장 오래된 것부터 evict.
 PENDING_ACTUALS: "OrderedDict[str, tuple]" = OrderedDict()
+# wafer_id → (spc_flags, stored_at) — **alert 선행 도착** 대기 (M1, 2026-08-05).
+# `fdc.alert` 와 `fdc.prediction` 은 다른 토픽이라 상호 순서 보장이 없다. 대상 행이 없다고
+# 버리면 그 wafer 의 Nelson 플래그가 영구 유실되고, 감시①이 다시 `n_spc=0` 을 본다 —
+# 데이터 부재로 감시가 죽는 상태를 되살리지 않으려고 actual 과 같은 A안 버퍼를 쓴다.
+PENDING_SPC: "OrderedDict[str, tuple]" = OrderedDict()
 
 
 def _shutdown(signum, frame):
@@ -134,21 +151,34 @@ def wafer_id_of(m) -> str | None:
     return str(wid) if wid is not None else None
 
 
+def _nonempty_spc(flags):
+    """빈 `spc_flags` 는 **None 으로 낮춘다** (M1 회귀 방어, 2026-08-05).
+
+    `COALESCE(%s, spc_flags)` 에서 `[]` 는 **NULL 이 아닌 값**이라 그대로 통과한다. 그래서
+    누가 빈 배열을 실으면, `fdc.alert` 가 채워 넣은 Nelson 플래그를 **다음 예측이 도착하는
+    순간 지워버린다** — 감시①(SPC↑/AE 침묵 교차)이 영구 "표본 부족"으로 죽는 경로다.
+    발행 측(consumer)에서 키를 뺐지만, 적재 측에서도 한 겹 막는다(경합에서 지지 않게).
+    """
+    return flags if isinstance(flags, list) and flags else None
+
+
 # ── pending actual 버퍼 (A안) ──────────────────────────────────────────────
 def _evict_pending(now: float | None = None) -> int:
-    """TTL 만료·상한 초과 pending 라벨 정리. 반환: 버려진 건수."""
+    """TTL 만료·상한 초과 pending 항목 정리 (actual·spc 공용). 반환: 버려진 건수."""
     now = time.time() if now is None else now
     dropped = 0
-    for wid in [w for w, (_, _, ts) in PENDING_ACTUALS.items()
-                if now - ts > PENDING_ACTUAL_TTL_SEC]:
-        PENDING_ACTUALS.pop(wid, None)
-        dropped += 1
-    while len(PENDING_ACTUALS) > PENDING_ACTUAL_MAX:
-        PENDING_ACTUALS.popitem(last=False)          # 가장 오래된 것부터
-        dropped += 1
-    if dropped:
-        log.warning("pending actual %d건 폐기 (TTL %.0fs · 상한 %d) — 라벨 유실",
-                    dropped, PENDING_ACTUAL_TTL_SEC, PENDING_ACTUAL_MAX)
+    for buf, label in ((PENDING_ACTUALS, "actual"), (PENDING_SPC, "spc_flags")):
+        n = 0
+        for wid in [w for w, item in buf.items() if now - item[-1] > PENDING_ACTUAL_TTL_SEC]:
+            buf.pop(wid, None)
+            n += 1
+        while len(buf) > PENDING_ACTUAL_MAX:
+            buf.popitem(last=False)                  # 가장 오래된 것부터
+            n += 1
+        if n:
+            log.warning("pending %s %d건 폐기 (TTL %.0fs · 상한 %d) — 유실",
+                        label, n, PENDING_ACTUAL_TTL_SEC, PENDING_ACTUAL_MAX)
+        dropped += n
     return dropped
 
 
@@ -192,7 +222,7 @@ def upsert_prediction(cur, m: dict) -> str:
         return "skip_bad_payload"
     pc65 = m.get("predicted_c65")
     shap = m.get("shap_top3")
-    spc = m.get("spc_flags")
+    spc = _nonempty_spc(m.get("spc_flags"))
     cur.execute("SELECT id FROM wafer_predictions WHERE wafer_id=%s ORDER BY id DESC LIMIT 1", (wid,))
     row = cur.fetchone()
 
@@ -208,7 +238,7 @@ def upsert_prediction(cur, m: dict) -> str:
              Json(shap) if shap is not None else None,
              Json(spc) if spc is not None else None,
              bool(m.get("is_qual", False)), m.get("model_version")))
-        return "insert+pending_actual" if flush_pending_actual(cur, wid) else "insert"
+        return _post_insert_flush(cur, wid, "insert")
 
     # 기존 행 → 부분 필드 병합 (COALESCE: 새 값이 None 이면 기존 유지)
     cur.execute(
@@ -225,7 +255,77 @@ def upsert_prediction(cur, m: dict) -> str:
          Json(shap) if shap is not None else None,
          Json(spc) if spc is not None else None,
          m.get("is_qual"), m.get("model_version"), row[0]))
-    return "merge+pending_actual" if flush_pending_actual(cur, wid) else "merge"
+    return _post_insert_flush(cur, wid, "merge")
+
+
+def _post_insert_flush(cur, wid: str, base: str) -> str:
+    """행이 생기거나 갱신된 뒤 보관 중이던 선행 도착분(actual·spc_flags)을 반영."""
+    parts = [base]
+    if flush_pending_actual(cur, wid):
+        parts.append("pending_actual")
+    if flush_pending_spc(cur, wid):
+        parts.append("pending_spc")
+    return "+".join(parts)
+
+
+def update_spc_flags(cur, m: dict) -> str:
+    """fdc.alert 1건 → `wafer_predictions.spc_flags` **만** UPDATE (M1, 2026-08-05).
+
+    `upsert_prediction` 과 **분리된 함수**인 이유: 같은 UPDATE 문에 얹으면 alert 이 예측
+    컬럼(predicted_c65·anomaly_score…)을 건드릴 여지가 생기고, 그건 A 가 B 의 값으로 자기
+    예측을 덮어쓰는 경로가 된다. 여기서는 한 컬럼만 만진다.
+
+    wafer 키는 계약상 **`prediction_context.wafer_id`** 다 (alert 최상위에는 wafer_id 가
+    없다 — C 파서가 조용히 드롭하므로 B 가 싣지 않는다). 대상 행이 없으면 skip 한다:
+    예측이 아직 안 왔다는 뜻이고, `spc_flags` 만으로 placeholder 행을 만들면
+    `predicted_c65 NOT NULL` 에 걸린다.
+
+    Returns: 동작 유형 문자열 (`spc_flags` / `skip_*`).
+    """
+    ctx = m.get("prediction_context")
+    if not isinstance(ctx, dict):
+        return "skip_no_context"
+    wid = wafer_id_of(ctx)
+    if wid is None:
+        return "skip_bad_payload"
+    flags = ctx.get("spc_flags")
+    if not isinstance(flags, list):           # 계약: [{sensor, rule}] — 아니면 손대지 않는다
+        return "skip_no_flags"
+    if _write_spc_flags(cur, wid, flags):
+        return "spc_flags"
+    stash_pending_spc(wid, flags)             # alert 선행 도착 — 버리지 않고 보관
+    return "spc_flags_pending"
+
+
+def _write_spc_flags(cur, wid: str, flags: list) -> bool:
+    """`spc_flags` 단일 컬럼 UPDATE. 대상 행이 있었으면 True."""
+    cur.execute(
+        """UPDATE wafer_predictions SET spc_flags=%s
+           WHERE id=(SELECT id FROM wafer_predictions WHERE wafer_id=%s ORDER BY id DESC LIMIT 1)""",
+        (Json(flags), wid))
+    return bool(cur.rowcount)
+
+
+def stash_pending_spc(wid: str, flags: list) -> None:
+    """대상 행이 아직 없는 Nelson 플래그를 보관 (prediction 도착 시 반영)."""
+    PENDING_SPC[wid] = (flags, time.time())
+    PENDING_SPC.move_to_end(wid)
+    _evict_pending()
+
+
+def flush_pending_spc(cur, wid: str) -> bool:
+    """보관 중인 플래그가 있으면 방금 적재된 행에 반영. 반환: 반영 여부.
+
+    `flush_pending_actual` 과 같은 규율 — **UPDATE 성공 뒤에 pop** 한다. 먼저 지우면
+    UPDATE 실패 시 재소비 경로에서 보관분이 사라진 뒤라 플래그가 영구 유실된다.
+    """
+    item = PENDING_SPC.get(wid)
+    if item is None:
+        return False
+    if not _write_spc_flags(cur, wid, item[0]):
+        return False
+    PENDING_SPC.pop(wid, None)
+    return True
 
 
 def update_actual(cur, m: dict) -> str:
@@ -256,10 +356,11 @@ def main():
     # enable.auto.commit=False: 적재 성공 후에만 커밋 → DB 실패분 유실 방지 (리뷰 §1-2)
     consumer = Consumer({"bootstrap.servers": KAFKA_BOOTSTRAP, "group.id": CONSUMER_GROUP,
                          "auto.offset.reset": "earliest", "enable.auto.commit": False})
-    consumer.subscribe([TOPIC_PRED, TOPIC_ACTUAL])
-    log.info("🎧 구독 시작: %s + %s (그룹 %s · 수동 커밋)", TOPIC_PRED, TOPIC_ACTUAL, CONSUMER_GROUP)
+    consumer.subscribe([TOPIC_PRED, TOPIC_ACTUAL, TOPIC_ALERT])
+    log.info("🎧 구독 시작: %s + %s + %s (그룹 %s · 수동 커밋)",
+             TOPIC_PRED, TOPIC_ACTUAL, TOPIC_ALERT, CONSUMER_GROUP)
 
-    n_pred = n_actual = n_skip = 0
+    n_pred = n_actual = n_skip = n_spc = 0
     db_fail = (None, 0)          # (topic, partition, offset) → 연속 DB 실패 횟수
     try:
         while running:
@@ -291,6 +392,15 @@ def main():
                                 or "pending_actual" in act:
                             log.info("💾 prediction %s (%s) | 누적 %d",
                                      data.get("wafer_id"), act, n_pred)
+                    elif msg.topic() == TOPIC_ALERT:       # 🆕 M1 — spc_flags 만 갱신
+                        act = update_spc_flags(cur, data)
+                        wid_ = (data.get("prediction_context") or {}).get("wafer_id")
+                        if act == "spc_flags":
+                            n_spc += 1                     # 실제 적재된 건만 센다
+                            log.info("🚩 spc_flags %s (누적 %d)", wid_, n_spc)
+                        elif act == "spc_flags_pending":
+                            log.warning("🚩 alert %s 선행 도착 — prediction 대기열 보관 (대기 %d건)",
+                                        wid_, len(PENDING_SPC))
                     elif msg.topic() == TOPIC_ACTUAL:
                         act = update_actual(cur, data)
                         n_actual += 1
@@ -332,11 +442,13 @@ def main():
         consumer.close()
         if conn:
             conn.close()
-        log.info("종료 완료 — prediction %d · actual %d · 스킵 %d 적재 "
-                 "(미반영 pending actual %d건)", n_pred, n_actual, n_skip, len(PENDING_ACTUALS))
-        if PENDING_ACTUALS:
-            log.warning("prediction 미도착으로 반영되지 않은 라벨 %d건 — 재시작 시 소실됩니다 "
-                        "(A안 한계 · B안 승격은 모듈 docstring 참조)", len(PENDING_ACTUALS))
+        log.info("종료 완료 — prediction %d · actual %d · spc_flags %d · 스킵 %d 적재 "
+                 "(미반영 pending actual %d · spc %d건)",
+                 n_pred, n_actual, n_spc, n_skip, len(PENDING_ACTUALS), len(PENDING_SPC))
+        if PENDING_ACTUALS or PENDING_SPC:
+            log.warning("prediction 미도착으로 반영되지 않은 actual %d건 · spc_flags %d건 — "
+                        "재시작 시 소실됩니다 (A안 한계 · B안 승격은 모듈 docstring 참조)",
+                        len(PENDING_ACTUALS), len(PENDING_SPC))
 
 
 if __name__ == "__main__":
