@@ -99,10 +99,33 @@ def violation_sensor_count(alert: dict) -> int:
     return len(out)
 
 
+def alert_severity(alert: dict) -> Optional[str]:
+    """이 알람의 severity — `violations[].severity` 의 최댓값 (계약 §3).
+
+    **정본을 둘로 만들지 않으려고** `incident_grouper.alert_max_severity` 를 재사용한다.
+    import 가 `incident_grouper → chamber_inhibit` 단방향이라 모듈 최상단에서 역참조하면
+    순환이 된다 — 그래서 **함수 안에서 지연 import** 한다(모듈 캐시라 매 호출 비용은 dict 조회).
+
+    ⚠️ 최상위 `alert["severity"]` 를 **폴백으로도 보지 않는다.** 계약에 없는 자리라 값이
+    있으면 그게 오히려 규약 위반 신호이고, 폴백을 두면 이번 같은 어긋남이 다시 조용해진다.
+    """
+    from .incident_grouper import alert_max_severity  # 지연 — 순환 import 회피
+    return alert_max_severity(alert.get("violations") or [])
+
+
 def should_inhibit(alert: dict, params: Optional[dict] = None) -> bool:
     """**사전 필터** (알람 단건·순수 — 예외 4 ⓐ 1단. 본 판정은 `persistent_breach`).
 
-    ① `severity=CRITICAL` (대소문자 무관)
+    ① `severity=CRITICAL` (대소문자 무관) — **재료는 `violations[].severity` 의 최댓값**이다.
+       🔴 **2026-08-10 수정**: 구 코드는 `alert.get("severity")` 로 **알람 최상위**를 읽었는데
+       계약 §3 은 `severity` 를 **`violations[]` 안에** 싣는다. 최상위에는 그 필드가 없어
+       `None` → `"NONE" != "CRITICAL"` → **이 필터가 항상 False** 였다. 즉 RTD 자동 정지가
+       **한 번도 발동한 적이 없고 발동할 수도 없었다**(헌법 1-1 예외 4 전체가 사문).
+       실패가 조용한 것이 문제였다 — False 를 돌려주면 `record_trigger` 가 로그 없이 `None` 을
+       반환하고 끝나서, **스위치를 켜고 지켜봐도 "아무 일도 안 일어남"과 구별되지 않는다**
+       (실측: grouper 로그 1,112줄에 `RTD`·`inhibit` 문자열 0건).
+       바로 옆 `incident_grouper.alert_max_severity` 가 같은 계약을 정확히 읽고 있었고
+       (grouper 로그의 `sev=CRITICAL` 이 그 함수 결과다) **RTD 만 그걸 안 썼다.**
     ② **동시 위반 센서 수** ≥ `rtd.min_violation_sensors` (기본 2 — 단일 센서 노이즈 배제).
        재료는 `alert["violations"][].sensor` 의 distinct 개수 = 그 챔버 고유 이상의 폭.
        *(2026-08-06 B 리뷰 정정 — 초판은 `tttm.suspect_sensors` 개수를 썼으나 그 필드는
@@ -122,7 +145,7 @@ def should_inhibit(alert: dict, params: Optional[dict] = None) -> bool:
     """
     if not isinstance(alert, dict):
         return False
-    if str(alert.get("severity", "")).upper() != _CRITICAL:
+    if str(alert_severity(alert)).upper() != _CRITICAL:
         return False
 
     cfg = _rtd_cfg(params)
