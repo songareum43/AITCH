@@ -27,7 +27,7 @@ _CRAZY = CrazyVerdict(pred_hit=True, an_hit=False, predicted_c65=1600.0,
 _CRAZY_PRED = {"predicted_c65": 1600.0, "anomaly_score": 0.15, "shap_top3": ["C11", "C62"]}
 
 # 하류 파서 규약 (mock_alert_publisher.py:52) — 언더스코어 불허
-ALERT_ID_RE = r"^ALERT-\d{8}-[A-Z0-9]+-\d{4}$"
+ALERT_ID_RE = r"^ALERT-\d{8}-[A-Z0-9]+-\d{4,}$"  # A33: SEQ 는 4자리 최소폭 — 8/06 실측 11,311 (5자리)
 
 _DDL = """
 CREATE TABLE spc_violations (
@@ -199,9 +199,21 @@ def test_alert_id_format_and_chamber_underscore_stripped():
 
 
 def test_alert_id_seq_is_zero_padded_4():
-    """SEQ 4자리 제로패딩 — `-\\d{4}` 충족."""
+    """SEQ 4자리 **최소폭** 제로패딩 — 4자리까지 pad, 초과분은 자리 그대로 (A33).
+
+    `:04d` 는 상한이 아니다: 8/06 실측에서 챔버당 seq 가 11,311 까지 갔고
+    5자리 id 4,339건이 정상 유통됐다(그룹화율 98.7%). 계약 정규식도 `\\d{4,}`.
+    """
     assert next_alert_id(_FakeConn(7), "SIM_CH_2", date="20260728").endswith("-0007")
     assert next_alert_id(_FakeConn(1234), "SIM_CH_2", date="20260728").endswith("-1234")
+
+
+def test_alert_id_seq_over_9999_not_truncated_or_wrapped():
+    """A33 — 9999 초과 시 감기·절단 없이 5자리로 계속 (8/06 SIMCH1 11,311 실측 재현)."""
+    import re
+    aid = next_alert_id(_FakeConn(11311), "SIM_CH_1", date="20260806")
+    assert aid == "ALERT-20260806-SIMCH1-11311"
+    assert re.match(ALERT_ID_RE, aid)
 
 
 def test_alert_id_query_filters_by_chamber_column_and_date_prefix():

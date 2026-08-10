@@ -261,7 +261,59 @@ ct:
                                         #   (생성만, 배포는 게이트 통과 시만 — 아래 ct1_promote_min_rmse_gain_pct)
   ct1_window_days: 365                  # C4 ✅재확정 (2026-07-22) 학습 창 1년 (현업 대PM 3~4개월 × 최악 3사이클). 구 ct1_window_cycles:3 대체
   ct1_require_complete_loud_regime: true  # C4 창 내 완결 요란 레짐(loud PM~다음 PM) <1이면 직전 완결 요란 레짐까지 임시 확장 (희소 전환 표본 보장), 충족 시 365 복귀
-  ct1_promote_min_rmse_gain_pct: 3.0    # C5 champion–challenger 승격 기준
+  ct1_promote_min_rmse_gain_pct: 3.0    # C5 champion–challenger 승격 기준 (게이트 D군 — validate_lean85.DEFAULTS 가 단일 소스, 여기서 override)
+  # --- CT①(lean85) 실배선 (설계 정본 src/agent_a_mlops/lean85/CT1_배선_설계_v2.md) ---
+  #   D3 배포 정책 = **① 완전 자동** (2026-08-04 PM 확정). 차단기 키는 §5 ⓓ 절충대로
+  #   비상 정지용으로 남기되 기본 true. 게이트 전 항목 PASS 없이 배포하는 경로는 없다(헌법 3-3 ①).
+  ct1_auto_generate: false              # 생성 스위치 — S1 개통 전 dry-run (CT² 대칭). 개통 시 true
+  ct1_auto_promote: true                # D3 ①안 — 게이트 PASS 즉시 자동 promote. false = 비상 정지(PASS를 SHADOW 기록만, 교체는 사람이 신호 드롭)
+                                        #   ※ **코드 기본값은 false** 다 (ct1_orchestrator). params.yaml 로드 실패 시 `{}`가 되는데
+                                        #     그때 자동 배포가 켜지면 "설정을 못 읽었으니 무인 배포"가 된다 — _params()의 잠금 계약과 모순.
+                                        #   ⚠ 배포 후 감시·자동 롤백(WP-7/S3)은 **설계 v2에서 폐지**됐다(개정 ③ — S3 결번). 대가로
+                                        #     D13(절대 열화 가드)·D14(리로드 스모크)가 확정됐다 → **S1 개통(ct1_auto_generate: true) 전에
+                                        #     WP-9 구현 + WP-8 리허설 + §7-3 ④ PM 확인을 선행**할 것 (설계 v2 §9). 자동 롤백은 없다 —
+                                        #     롤백 = 직전 champion 으로 promote 신호 수동 재드롭(같은 채널, D14 동일 적용).
+  ct1_now_override: ""                  # (선택) 압축시간 데모용 기준 시각 d — 실제로는 env LEAN85_SIM_NOW 를 쓴다. 빈값 = 실시각(naive UTC)
+  ct1_run_at_utc: "22:00"               # = KST 오전 7시 (naive UTC 전일 22:00 — 계약 §8-B-1 시각 규율. 2026-08-05 PM 확정, 구 제안 02:00 대체)
+                                        #   ⚠ ct_id·last_scheduled_day 날짜는 UTC 기준 — KST 아침 실행분의 ID가 전일자로 찍힌다 (설계 §3-1, 표시층만 KST 변환)
+  ct1_poll_sec: 60                      # 트리거 폴링 주기(초)
+  ct1_gate_eval_days: 1                 # D4 공통 버퍼 H — champion·challenger 공통 학습 상한 = d−H. 리허설 스윕 대상(1~7)
+  ct1_gate_min_train_wafers: 1000       # C군 학습 표본 하한 (실험 하네스 하한 100의 운영 상향 — 스윕 대상)
+  ct1_gate_min_eval_wafers: 100         # C군 평가 표본 하한(온셋 제외 후) — 미달 시 SKIP(판정 불가, PASS 아님)
+  ct1_retrain_timeout_sec: 3600         # 재학습 subprocess 상한
+  ct1_retry_backoff_sec: 30             # 루프 실패 후 재시도 대기(초) — 바쁜 루프 방지
+  ct1_max_daily_failures: 3             # H2 (2026-08-07 코드리뷰) — 당일 **연속 FAILED** 상한.
+                                        #   도달하면 그날을 소비하고 ★에스컬레이션 1건으로 종결한다
+                                        #   (익일 정기가 자연 재시도 — D10 노화 경보와 같은 규율).
+                                        #   왜: FAILED 는 그날을 소비하지 않고 backoff 재시도인데,
+                                        #   결정론적 실패(데이터 glob 오경로·스키마 불일치·코드 결함)면
+                                        #   fast-fail 이라 하루 수백 회 = ct_decisions 오염 + 로그 홍수다.
+                                        #   3인 근거: 일시 장애(DB 재기동·락 경합)는 30s×3=90s 안에 대개
+                                        #   풀리고, 그 이상 반복되면 사람이 봐야 하는 신호다. LOCKED 는
+                                        #   세지 않는다(다른 프로세스가 도는 중 = 실패 아님).
+                                        #   0·음수 = 기능 해제(무한 재시도 — 구 동작). 코드 폴백도 3.
+  ct1_gc_keep_unpromoted_days: 14       # D8 미승격 challenger 보존 기간 (승격 계보·직전 champion 은 무조건 보존)
+  ct1_max_stale_champion_days: 7        # D10 연속 미승격 에스컬레이션(경보만 — 게이트 우회 교체 금지). 나이 6일=+6.41 RMSE 실증
+  # --- D13 절대 열화 가드 (설계 v2 §4-7 · WP-9). 단일 소스 validate_lean85.DEFAULTS — 여기서 override ---
+  #   왜: D1(champion–challenger)은 **상대** 비교라 둘이 같은 오염을 학습하면 무력하다
+  #   (AE 라벨 오염 38장이 상대 지표·게이트·PM 보고를 전부 통과한 실증 — 헌법 7장).
+  ct1_gate_abs_rmse_max_ratio: 1.5      # challenger 상한 = BENCH_POOLED(99.84) × 이 배수. 일간 실측 pooled 54.80과
+                                        #   무재학습 발산 334.24 사이의 판별 앵커. 초과 시 개선율과 무관하게 SKIP(승격 불가, FAIL 아님).
+                                        #   ⚠ 잠정치 — WP-8 리허설 스윕 확정 대상 (설계 §10-10)
+  ct1_abs_guard_champion_streak: 3      # champion rmse_before 가 같은 상한을 **연속** 이 횟수 초과하면 ★에스컬레이션(경보만).
+                                        #   단일값 발화 금지 이유: H=1일 pooled RMSE 는 일 변동성이 커서 어려운 wafer 몇 장이 하루를 민다
+  # --- D14 리로드 스모크 (설계 v2 §4-8 · WP-9) — consumer 서빙 보호(헌법 6-2 확장), 게이트 아님 ---
+  #   스왑 직전 최근 wafer 피처로 1회 예측해 ⓐ전량 유한 ⓑ분산>0 ⓒ절대범위를 확인한다.
+  #   ⓒ의 범위값은 **config 키를 늘리지 않고** validate_lean85.DEFAULTS 에 둔다 (설계 §6 — 키 남발 방지).
+  ct1_smoke_buffer_wafers: 50           # 최근 wafer 피처 링버퍼 크기 (predict_wafer 가 빌드한 table 재사용 = 서빙 부하 0)
+  ct1_smoke_min_wafers: 20              # 미달 시 스모크 생략 + 경고 (차단 아님 — 기동 직후 promote 의 영구 교착 방지)
+  ct1_cmd_cwd: "src/agent_a_mlops/lean85"        # retrain·validate·assemble subprocess cwd
+  ct1_data_glob: "Data/synthetic_1y/full_year_*.csv.gz"  # D9 시뮬 단계 raw 원천 (실운영 전환 시 적재기 경로로 교체)
+  # 명령 템플릿 — **미등재 시 실행 금지 가드**(게이트 없이 배포 불가). {placeholder} 는 오케스트레이터가 치환.
+  ct1_assemble_cmd: "python ct1_assemble_trainset.py --data {data} --pm-log {pm_log} --now {now} --out {out} --stamp {stamp}"
+  ct1_retrain_cmd: "python retrain_lean85.py --data {data} --pm-log {pm_log} --tag {tag} --window-meta {window_meta} --result-json {result}"
+  ct1_validate_cmd: "python validate_lean85.py --challenger {challenger} --champion {champion} --eval-data {eval_data} --window-meta {window_meta} --pm-log {pm_log} --out {out}"
+
   ae_anomaly_threshold: 0.2             # C6 (Qual 기준과 동일값 출발) — 눈금 = ae_score([0,1]).
                                         #   D1 확정(변경점검 v2): anomaly_score도 같은 눈금이라 정합.
   model_r2r:                            # C7·C8 ✅멘토 확정 (7/11 — 데이터 검증: 무보정 513 / 당레짐 rolling 85)
@@ -270,6 +322,21 @@ ct:
     reset_on: loud_pm_verdict           # C8 요란 판정 PM에서만 bias=0 리셋, 소정비·조용 PM은 bias 연속 (신규 결정 5)
                                         #    ※ 구 placeholder 'reset_on_pm: bool'은 全PM 리셋 의미 — 신규 결정 5와 모순이라 키 교체
     min_labels_for_auto: 50             # 자동 적용 최소 표본 (SE≈σ/√50≈10.7 — 사이클_정의 §4). ✅ 회의 확정 (2026-07-11, C3478와 함께)
+    # --- CT⓪ 실배선 (설계 정본 docs/CT0_ModelR2R_설계방향_v1.md §12-6. 신설 키 2개만) ---
+    mode: "off"                         # off(기본) | shadow | active — 보정 경로의 단일 스위치.
+                                        #   ⚠ **따옴표 필수**: YAML 1.1 은 따옴표 없는 off/on/yes/no 를
+                                        #     불리언으로 읽는다 (PyYAML safe_load → False). 문자열 축을 고정한다.
+                                        #   off    = updater 미기동 · 서빙 무가산 · `bias_applied` 미발행(현행 페이로드와 동일)
+                                        #   shadow = 계산·ct_decisions(SHADOW) 기록만. 적용·발행 0 (설계 §13 P1)
+                                        #   active = 실적용 — **Scorecard 프로브에서 무보정 대비 개선 실증 전 금지** (P2 게이트)
+                                        #   ※ **코드 기본값도 off** 다 (core.BiasConfig). params 로드 실패 시 `{}` 인데
+                                        #     그때 보정이 켜지면 "설정을 못 읽었으니 무인 적용"이 된다 (ct1_auto_promote 와 같은 규율).
+                                        #   ※ 롤백 = 이 값 플립 1개. 모델·물리 자산 무접촉이라 초 단위 (설계 §13 회귀 조항).
+    min_update_delta: 1.0               # D4 δ — |신규 bias − 현재| 가 이만큼은 움직여야 갱신·기록한다.
+                                        #   왜 필요한가: 라벨마다 ε 변동을 전부 기록하면 231행/일/챔버 노이즈가 된다.
+                                        #   왜 1.0 인가: 눈금은 C65 개수이고 최소 표본 50의 SE≈10.7 이라, 그 1/10 수준은
+                                        #   추정 잡음보다 확실히 작으면서 기록량을 O(변경)로 묶는다. 스윕 대상(P1 리허설).
+                                        #   0 이면 D4 양자화가 무력화된다 — 기동 시 경고 (core.BiasConfig.validate).
   # --- CT²(AE) 자동 생성 (헌법 3-3 ②. 설계 정본 docs/CT2_배선_설계_v2.md. 개정 승인 전 발동 금지) ---
   ct2_auto_generate: false              # 자동 생성 스위치 — 개정 승인 + 챔버 스코프 선결 + AE 재보정 착지 후 true
   ct2_min_train_wafers: 1000            # 최소 표본 게이트 (원 학습 VAL ~980 실증 하한 — 설계 D5·D7)
@@ -281,6 +348,14 @@ ct:
   ct2_auto_promote: false               # 자동 배포 스위치 (구 auto_deploy 키 대체 — 코드 정본과 정합).
                                         #   false = 차단기 모드: FAIL은 봉인, PASS는 파생 thread 승인으로 회귀 (D13)
                                         #   true 금지 조건: 배포 후 감시·롤백 미구현 (WP-C) — 헌법 3-3 ③ 개통 조건 ②
+  reconciler_poll_sec: 0                # A14 — CT² promote 이중 쓰기 정합 폴러 주기(초). 0/미설정 = **비활성 (기본 off)**.
+                                        #   ①②(DB 승인·ct_decisions) 커밋 후 ③(신호 드롭) 전에 죽은 배포를 승인 경로
+                                        #   **밖**에서 복구 (#100 리뷰 ② ⓑ — _promote_recovery_needed 의 "주기 점검" 배선).
+                                        #   판정: 무흔적→재드롭(실행당 1건 상한) / 원본 방치→ERROR 로그 / failed/→
+                                        #   에스컬레이션(재드롭 금지) / processed·롤백→무동작. 신호 파일은 옮기지 않는다.
+                                        #   개통 절차: 컨테이너화(B4) 후 실환경 검증 → 값 설정 (ct2_auto_promote 와 같은 패턴).
+                                        #   수동 1회 대역: python -m src.orchestrator.ct2_reconciler --once
+  reconciler_stale_min: 10              # A14 — 원본 자리 신호 방치 판정(분). consumer 신호 폴링 주기의 여유 배수.
   ct2_cmd_cwd: "src/agent_a_mlops/Autoencoder"   # retrain·validate subprocess 실행 cwd (ae_pipeline 패키지 루트)
   ct2_retry_backoff_sec: 30             # handle_event 실패 후 seek 되감기 재시도 대기(초) — DB 다운 등 일시 장애의 바쁜 루프 방지 (H1)
   ct2_retrain_cmd: "python -m ae_pipeline.retrain --data {data} --out {out} --input-schema ct2 --model-version z16_rev3_ct2 --calib-version calib_v2"
@@ -293,7 +368,10 @@ ct:
   ct2_gate_calib_mean_tol: 0.02         # B: calib ① 허용 편차 (±)
   ct2_gate_val_p95_max: 0.2             # B: calib ② P95 상한 (= qual 임계)
   ct2_gate_min_val_wafers: 100          # D: calib·scorer 적합 표본 하한
-  ct2_gate_min_gate_wafers: 100         # D: 홀드아웃 하한 — l5_max 0.02를 측정 가능하게 하는 값 (100장=1건 1%)
+  ct2_gate_min_gate_wafers: 100         # D: 홀드아웃 하한 — l5_max를 **측정 가능**하게 하는 값 (100장=1건 1%)
+                                        #   ※ 2026-08-08 주석 현행화: 구 "l5_max 0.02를" 표기는 기준 개정 v1(PR #119)로
+                                        #     상한이 0.04가 된 뒤 남은 잔재다. 현 조합(100장 · 상한 0.04)은 해상도 1%p
+                                        #     < 임계 4%p 라 성립한다. 상한을 다시 낮추면 이 값도 함께 봐야 한다(WP-D 스윕).
   ct2_gate_anchor_gap_min_ratio: 0.01   # D: 인접 앵커 간격/전체 폭 하한 (뭉침 차단)
   ct2_gate_probe_sigma: 4.0             # C: 프로브 채점 σ 배수 (판정 기준점)
   ct2_gate_probe_min_detect: 0.875       # C: probe_sigma 에서 요구 검출률
@@ -332,7 +410,15 @@ lean85:
 
 # --- C-3. anomaly AE (A 김민지) — ae_v3 실연동 (AE_실연동_구현계획_v1 · 헌법 4-1·6-4) ---
 anomaly_ae:
-  bundle_search_glob: "models/anomaly_ae/ae_*"   # 최신 버전 폴더 자동 선택 (models/ 버전 디렉토리 규칙·헌법 4-1). 경로 하드코딩 금지 — consumer가 이 glob으로 번들 로드.
+  bundle_search_glob: "models/anomaly_ae/ae_*"   # consumer 기동 시 **폴백** 번들 탐색 (헌법 4-1 버전 디렉토리 규칙 · 경로 하드코딩 금지).
+                                                 # ⚠️ 2026-08-08 주석 정정 — 구 표기 "최신 버전 폴더 자동 선택"은 **사실이 아니다**.
+                                                 #   consumer._resolve_ae_bundle 은 `sorted(glob)[-1]`, 즉 **이름순 마지막**을 고른다.
+                                                 #   그래서 후보가 늘어도 `ae_v1` 이 항상 이긴다 ('ae_cand_...' < 'ae_v1' — 'c' < 'v').
+                                                 #   실측 2026-08-08: 후보 15개 → 선택 `ae_v1`. e4 는 원리적으로 선택되지 않는다.
+                                                 #   → 서빙 대상은 이 glob 이 아니라 **`AE_BUNDLE_DIR` 명시 지정**이 정본이다
+                                                 #     (docker-compose.yml a-pred.environment ← 리포 루트 .env). 이 오해가
+                                                 #     8/6 라이브 전환을 세션 환경변수 의존으로 만들었고, 창을 닫으면 **에러 없이**
+                                                 #     구 번들로 되돌아갔다. 근본 수정(이름순 → mtime 또는 명시 강제)은 A 후속.
 
 # --- D. Agent / LLM (C 신은비) --------------------------------------------------
 agent:
@@ -440,6 +526,15 @@ simulator:
     enabled: true
     dir: control/inject         # ROOT 상대 — 드롭된 yaml을 producer 루프가 폴링
     min_interval_sec: 1.0       # 디렉토리 스캔 최소 간격(초)
+  single_instance:              # 2026-08-07 — producer 중복 기동 차단 (OS 레벨 뮤텍스)
+    enabled: true               #   false면 가드 해제 (디버깅 전용 — 켜 두고 쓸 것)
+    port: 47651                 #   127.0.0.1 전용 **락 포트**(서비스 포트 아님).
+                                #   무관한 프로그램이 점유하면 오탐이 나므로 그때만 변경.
+                                #   근거: producer 2개 → 파티션 도착 순서 역전 →
+                                #   SPC 단조성 가드 전량 드롭 → 적재 42분 무기록 정지
+                                #   (2026-08-06 실측). 상세 = src/simulator/single_instance.py
+                                #   ⚠️ 컨테이너 간 중복은 못 잡는다 (loopback 이 컨테이너마다 별도 —
+                                #   B 리뷰 #129). producer 컨테이너화 시 host network 나 다른 뮤텍스 필요.
   persistent_run:               # 상시프로세스 baseline 기본값 (S11 최초 기동 시)
     delay_sec: 0.01
     limit_wafers: 2000000       # 2026-08-03 정정. 구 주석 '사실상 무제한' 은 틀렸다 —
@@ -468,25 +563,17 @@ stack:
     # b-spc 제거: docker-compose `spc-consumer` 컨테이너로 이관(B6-2 #88). 버튼 스택이
     #   호스트 프로세스로도 띄우면 같은 consumer group에 컨슈머 2개 → 이중 기동/파티션 꼬임.
     #   #80(버튼 스택)이 #88(컨테이너) 뒤가 아니라 앞서 머지되며 이 항목이 남았다(#88 리뷰 ①).
-    - name: a-pred
-      cmd: "python -m src.agent_a_mlops.consumer"
-      env: { LEAN85_AE_MODE: live }
-      new_console: true                # TSR-0001 — AE(torch)가 파이프 자식에서 WDAC에 막히면 예측 0건.
-                                       #   StackRunner 경로는 실기동 미검증(7/30 리허설은 run_stack.ps1 실콘솔)
-                                       #   이라 켠 채로 둔다. 로그는 S11 패널이 아니라 별도 창에 뜬다.
-    - name: grouper
-      cmd: "python -m src.orchestrator.incident_grouper"
-    - name: c-agent
-      cmd: "python -m src.agent_service.app.run"
-      new_console: true                # TSR-0001 — KB 검색(vectordb.py:125 FlagEmbedding→torch)이
-                                       #   파이프 자식에서 막히면 근거 0장 Brief 가 조용히 생성된다
-                                       #   (지연 import + 6-2 무중단이라 기동·응답 모두 정상으로 보인다).
-      # kafka = fdc.alert 실구독(그루퍼→Brief→agent_reports). 미설정 기본 replay 는
-      # 픽스처 30건 재생 후 종료라 대시보드에 아무것도 안 남는다 (2026-07-30 리허설 실측).
-      # OFFSET_RESET=latest — 새 그룹이 earliest 로 붙으면 토픽 맨 앞 백로그(수만 건 × ~16s)
-      # 부터 갈아 실시간 도달 불가. 데모 스택은 현재부터.
-      # CONSUMER_GROUP 을 -demo 로 분리 — 구 그룹(consumer-group-agent-service)에 백로그
-      # 커밋이 남아 있어 OFFSET_RESET=latest 가 무시된다(리셋 정책은 신규 그룹에만 적용).
-      # 실운영 복귀 시 이 키만 지우면 원 그룹 + earliest(at-least-once)로 돌아간다.
-      env: { AGENT_SOURCE_MODE: kafka, AGENT_KAFKA_OFFSET_RESET: latest,
-             KAFKA_CONSUMER_GROUP: consumer-group-agent-service-demo }
+    # a-pred·grouper 제거 (2026-08-07, #130 후속): 둘 다 compose 서비스로 이관(#130 —
+    #   `a-pred`·`grouper`). b-spc 와 같은 이유·같은 처리 — fdc.alert 는 파티션 1개라
+    #   호스트로도 띄우면 하나만 일하고 하나는 **조용히 논다**(둘 다 정상 로그 — 구분 불가).
+    #   특히 grouper 는 컨테이너/호스트가 control/inhibit 가시성이 달라(#130 리뷰 ⛔)
+    #   누가 파티션을 잡느냐에 따라 RTD 정지가 되기도 안 되기도 한다.
+    # c-agent 도 **제거** (2026-08-08 · #142 — 구 "잔류" 사유 해소).
+    #   잔류 사유였던 *"컨테이너는 hf_cache 미충전이라 근거 0장 Brief"* 는 `hf-seed` 원샷
+    #   서비스로 닫혔다(compose 6-0 · S3 에서 bge-m3 복원 → `agent-service` 가
+    #   `service_completed_successfully` 로 대기). 컨테이너에서 임베딩 로드·Qdrant 검색·
+    #   B5-4 실엔진 조달까지 실측 확인했다.
+    #   같은 PR 에서 컨테이너 env 를 호스트와 맞췄다 — `KAFKA_CONSUMER_GROUP`(-demo)·
+    #   `AGENT_KAFKA_OFFSET_RESET`(latest)·`AGENT_API_MODE`(real, 재료 3종 동반).
+    #   ⚠️ 되돌릴 일이 생기면 **셋을 세트로** 되돌린다 — 하나만 어긋나면 호스트와 그룹이
+    #   갈려 둘 다 전 알람을 처리하고 **중복 Brief 가 실제로 생성**된다(#132 PM 주석).

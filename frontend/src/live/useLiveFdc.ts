@@ -143,7 +143,9 @@ export interface LiveState {
   views: LiveChamberView[];
   incidents: (Incident & { age: string; ageM: number })[];
   pulse: (PulseItem & { fresh: boolean })[];
-  lag: string;
+  /** 마지막 실 이벤트로부터의 실제 경과. **실피드가 한 번도 안 붙었으면 null** —
+   *  숫자를 지어내지 않는다 (2026-08-03, 구 `tick % 4` 카운터 제거). */
+  lag: string | null;
   worst: string;
 }
 
@@ -178,6 +180,8 @@ export function useLiveFdc(): LiveState {
   const appendCntRef = useRef<Record<string, number>>({});   // 챔버별 raw append 수 (마커 x 계산)
   const waferNo = useRef(pulseNextNo);
   const freshRef = useRef(false);
+  // 마지막 **실** 이벤트 수신 시각(ms). null = 실피드 미연결. LAG 배지의 유일한 근거다.
+  const lastLiveMsRef = useRef<number | null>(null);
 
   // 센서 지터 — 2s (측정 진행 중인 현재값만 흔들림)
   useEffect(() => {
@@ -205,6 +209,7 @@ export function useLiveFdc(): LiveState {
       const ch = chOf(d.chamber_id);
       const n = waferNo.current++;
       freshRef.current = true;
+      lastLiveMsRef.current = Date.now();
       setPulse((prev) => [toPulse(d), ...prev.slice(0, 7)]);
       setLastC65((m) => ({ ...m, [ch]: Math.round(Number(d.predicted_c65 ?? 0)) }));
       if (!rawLiveRef.current) {                     // raw 라이브면 실곡선이 시리즈 담당
@@ -270,6 +275,7 @@ export function useLiveFdc(): LiveState {
         }
         return { ...prev, [ch]: cur };
       });
+      lastLiveMsRef.current = Date.now();      // raw 실피드 수신 = LAG 근거 갱신
       setWaferTick((v) => v + 1);
     };
     const init = async () => {
@@ -539,7 +545,15 @@ export function useLiveFdc(): LiveState {
   }, [pulse]);
 
   const ch3 = views.find((v) => v.ch.id === "CH3");
-  const lag = tick % 4 === 1 ? "1s" : "0s";
+  // 2026-08-03 정직화 (PM 상황판 §3 ①). 옛 코드: `tick % 4 === 1 ? "1s" : "0s"`.
+  // 실 피드와 아무 관계 없는 로컬 2초 카운터였다 — 스택이 통째로 죽어도 배지는 "0s/1s" 를
+  // 계속 번갈아 찍었다. 8/13 에 데이터가 끊겨도 화면은 끝까지 건강해 보였을 자리다.
+  // 지금은 마지막 실 이벤트(SSE wafer · raw append) 와의 실제 간격이고,
+  // 실피드가 한 번도 안 붙었으면 null 을 낸다. (재계산 클럭 = 2초 tick 리렌더)
+  const lastLiveMs = lastLiveMsRef.current;
+  const lag = lastLiveMs == null
+    ? null
+    : `${Math.max(0, Math.round((Date.now() - lastLiveMs) / 1000))}s`;
 
   return {
     views,

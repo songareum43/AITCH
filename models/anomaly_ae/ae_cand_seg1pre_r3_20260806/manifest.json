@@ -1,0 +1,78 @@
+{
+ "package_version": "1.0.0",
+ "ae_model_version": "z16_rev6_seg1pre_r3",
+ "ae_calib_version": "calib_v6_seg1",
+ "arch": "MLP-AE D→64→32→z16→32→64→D (GELU·LayerNorm·dropout 0.05)",
+ "score_contract": "conditioned residual Mahalanobis (단일 ae_raw, 불가침 12)",
+ "train_config": {
+  "z": 16,
+  "p": 0.05,
+  "lr": 0.001,
+  "denoise": 0.1,
+  "max_ep": 400,
+  "patience": 30
+ },
+ "seed": 42,
+ "device": "cpu",
+ "n_features": 83,
+ "set_sizes": {
+  "train": 2168,
+  "val": 604,
+  "gate": 600,
+  "dedup_removed": 1157
+ },
+ "set_hashes": {
+  "train": "689aed4f",
+  "val": "84bef6fc",
+  "gate": "2fe6178c"
+ },
+ "selection": {
+  "regime": null,
+  "normal_col": null,
+  "normal_value": null,
+  "explicit_wafers": true,
+  "val_frac": 0.356,
+  "gate_holdout_frac": 0.5,
+  "split_mode": "chamber"
+ },
+ "input_adaptation": {
+  "schema": "merged",
+  "mapped": [],
+  "synthesized": [],
+  "notes": []
+ },
+ "data_path": "C:\\Users\\HP\\Downloads\\SK하이닉스\\Data\\ae_repro\\ae_input_sim_postguard_full.csv",
+ "metrics": {
+  "val_loss": 0.136091,
+  "n_epoch": 400,
+  "recon_rmse_val": 0.3689,
+  "L5_false_alarm": 0.0166,
+  "val_score_mean": 0.0463,
+  "val_score_p95": 0.1439,
+  "scorer_eff_rank": 25.869,
+  "scorer_cond_used": 100.0,
+  "drift_baseline_B0": 0.0828
+ },
+ "retrain_seconds": 32.7,
+ "runtime": {
+  "python": "3.14.5"
+ },
+ "note": "재학습 = 세트 교체. model/scaler/scorer/calib/drift 버전 동기(불가침 12).",
+ "artifacts": {
+  "model": "model_seed42.pt",
+  "scaler": "scaler.pkl",
+  "scorer": "scorer.npz",
+  "calib": "calib.json",
+  "drift": "drift.json",
+  "feature_spec": "feature_spec.json",
+  "manifest": "manifest.json"
+ },
+ "sha256": {
+  "model_seed42.pt": "a89db1be661a36052d33d7e7acb59baa54bcf1fdb2288004fb611e9f2672a08a",
+  "scaler.pkl": "cf98edbf3fc49037411f2eee708aea763d5ba7f13458f9d5f39dc842e47ab854",
+  "scorer.npz": "8133821d50237d011e3f1779631cdfe40803aef40c7a0679e8465cf65ef05880",
+  "calib.json": "246c6aa8d2440a2be031d8d6452245937f8e131012e8336923a3c83cab43534b",
+  "drift.json": "2ad27880d50a80c7964a9cd3f6c9f1e7b57fdee9edda73a211b8b81c5383b905",
+  "feature_spec.json": "03b584ae96fba1b08ad6fbaa941b5da777568bb95b0ab050448bdf53debb3fe6"
+ }
+}

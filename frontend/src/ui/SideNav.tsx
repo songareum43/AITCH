@@ -16,7 +16,7 @@ function Item({
 
 export default function SideNav({
   lag, active, onNav,
-}: { lag: string; active: string; onNav: (k: string) => void }) {
+}: { lag: string | null; active: string; onNav: (k: string) => void }) {
   return (
     <aside className="sidebar">
       <div className="nav-section">
@@ -62,9 +62,11 @@ export default function SideNav({
         <div className="cap">{site.org}</div>
         <div className="amt">{site.fab}</div>
         <div className="chg" style={{ color: "var(--label)", display: "flex", alignItems: "center", gap: 8 }}>
-          {/* 라이브 링크 표시 — 속 빈 원 점멸, 전역 시계(--blinkO) 구독 = nav adot·센서 점과 위상 동기 */}
-          <span className="syncdot" />
-          <span className="num">{site.cycle} · LAG {lag}</span>
+          {/* 라이브 링크 표시 — 속 빈 원 점멸, 전역 시계(--blinkO) 구독 = nav adot·센서 점과 위상 동기.
+              2026-08-03: 점멸도 lag != null 일 때만 — 목업인데 살아있는 척하지 않는다.
+              옆의 "CYCLE 424" 는 산출 근거가 없는 상수여서 제거했다(§3 ①). */}
+          {lag != null && <span className="syncdot" />}
+          <span className="num">{lag == null ? "○ MOCK · LAG —" : `● LIVE · LAG ${lag}`}</span>
         </div>
         <div className="chg num" style={{ color: "var(--faint)", marginTop: 2 }}>{site.versions}</div>
       </div>

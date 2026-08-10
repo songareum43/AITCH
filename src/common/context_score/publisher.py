@@ -267,7 +267,7 @@ _NEXT_ALERT_SEQ = (
 def _chamber_segment(chamber_id: str) -> str:
     """alert_id 챔버 세그먼트 — 언더스코어 제거(`SIM_CH_1` → `SIMCH1`).
 
-    ⚠️ 하류 정규식 `ALERT_ID_RE = ^ALERT-\\d{8}-[A-Z0-9]+-\\d{4}$`(mock_alert_publisher:52)가
+    ⚠️ 하류 정규식 `ALERT_ID_RE = ^ALERT-\\d{8}-[A-Z0-9]+-\\d{4,}$`(mock_alert_publisher:52)가
     언더스코어를 불허한다. 제거를 빠뜨리면 6-4 업무 ID 포맷·하류 파서 양쪽에서 탈락한다.
     """
     return chamber_id.replace("_", "")
@@ -278,6 +278,12 @@ def next_alert_id(conn, chamber_id: str, date: Optional[str] = None) -> str:
 
     SEQ = `spc_violations` 의 (날짜, 챔버) 범위 내 max+1 — DB 조회라 **재시작 안전**
     (인메모리 카운터 금지: 재시작 시 1부터 다시 시작해 중복 채번).
+
+    **SEQ 는 4자리를 넘을 수 있다 (A33 · 2026-08-08 실측).** `:04d` 는 zero-pad 최소폭이지
+    상한이 아니다 — 8/06 SIMCH1 이 11,311 까지 발급했고(5자리 4,339건 정상 유통·그룹화율
+    98.7%), `_NEXT_ALERT_SEQ` 도 `SUBSTRING '[0-9]+$'` 숫자 캐스팅이라 자릿수 증가에 안전.
+    하류 검증 정규식은 `\\d{4,}` 로 정합(mock_alert_publisher·test_publisher — 본 PR).
+    alert_id 를 **문자열로 정렬·범위 비교하지 말 것**: `-10000` < `-9999` (사전순 역전).
 
     ⚠️ **단일 컨슈머 전제.** `spc_violations.alert_id` 는 UNIQUE 가 아니라(설계 의도 —
     1 알람 = N 위반 행이 같은 id 공유) 중복 채번돼도 IntegrityError 가 안 난다. 즉

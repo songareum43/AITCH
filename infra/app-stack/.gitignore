@@ -1,0 +1,14 @@
+# Terraform 작업 산출물 — 커밋 금지
+.terraform/
+*.tfstate
+*.tfstate.*
+tfplan
+*.tfplan
+
+# 개인 값(IP·키페어 이름)이 들어간다. example 만 커밋한다.
+terraform.tfvars
+*.auto.tfvars
+
+# crash log
+crash.log
+crash.*.log

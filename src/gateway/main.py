@@ -433,6 +433,56 @@ def _start_approval_autostart() -> None:
 
 
 @app.on_event("startup")
+def _start_ct2_reconciler() -> None:
+    """CT² promote 이중 쓰기 정합 폴러 (A14) — **기본 off**.
+
+    `ct.reconciler_poll_sec` 미설정/0 = 비활성 (수동 대역:
+    `python -m src.orchestrator.ct2_reconciler --once`). 판정·조치는
+    `ct2_reconciler.reconcile_once` — 쓰기 조치는 「APPROVED·드롭 이력 0곳 → 재드롭」
+    하나뿐이고 실행당 1건 상한. 신호 파일을 옮기거나 지우지 않는다(소유 = consumer).
+    approval-autostart 폴러와 동형: **자기 전용 커넥션** (psycopg2 커넥션은 스레드
+    비안전 — _gate["conn"] 공유 금지).
+    """
+    import os as _os
+    import threading
+    import time as _time
+    try:
+        _ct = (load_params().get("ct", {}) or {})
+        sec = _ct.get("reconciler_poll_sec")
+    except Exception:                                # noqa: BLE001
+        _ct, sec = {}, None
+    if not sec:
+        log.info("CT² reconciler 폴러 비활성 — params ct.reconciler_poll_sec 미설정/0 "
+                 "(CLI --once 수동 대역)")
+        return
+    stale_min = float(_ct.get("reconciler_stale_min", 10))
+    from ..orchestrator.ct2_reconciler import reconcile_once
+
+    def _loop() -> None:
+        import psycopg2
+        conn = None
+        while True:
+            _time.sleep(float(sec))
+            try:
+                if conn is None or conn.closed:
+                    conn = psycopg2.connect(_os.environ["DATABASE_URL"])
+                summary = reconcile_once(conn, stale_min=stale_min)
+                conn.commit()                        # SELECT 트랜잭션 정리 (idle-in-tx 방지)
+                if summary["redropped"] or summary["escalate_failed"] or summary["stale"]:
+                    log.warning("CT² reconciler 조치/이상: %s", summary)
+            except Exception as exc:                  # noqa: BLE001 — 한 주기 실패가 폴러를 못 죽임
+                try:
+                    if conn is not None:
+                        conn.rollback()
+                except Exception:                     # noqa: BLE001
+                    conn = None                       # 죽은 커넥션 — 다음 주기 재접속
+                log.warning("CT² reconciler 주기 실패(다음 주기 재시도): %s", exc)
+
+    threading.Thread(target=_loop, daemon=True, name="ct2-reconciler").start()
+    log.info("✅ CT² reconciler 폴러 기동 — %ss 주기 · stale %s분", sec, stale_min)
+
+
+@app.on_event("startup")
 def _start_prediction_feed() -> None:
     """fdc.prediction 소비 스레드 기동 — Kafka 미가용이어도 gateway는 산다 (백오프 재시도)."""
     try:
@@ -1276,3 +1326,89 @@ def stack_logs(name: str, n: int = 120) -> dict:
         return {"name": name, "lines": r.logs(name, n)}
     except KeyError:
         raise HTTPException(status_code=404, detail=f"미등록 서비스: {name}")
+
+
+# ---------------------------------------------------------------------------
+# A26 — 프라이어 시드 (R9 "신규 기준선 수립" · 승인 1회 경유) — 2026-08-09
+# 코어는 gateway/prior_seed.py (fastapi 무의존) — 여기는 라우트만.
+#   GET  /prior/proposal?chamber= : 시드 제안 (S4 SYSTEM 카드 — 활성 마커 × 원장 실측 조립)
+#   POST /prior/seed              : 승인 → approval_records 기록 + control/ct0/bias_<ch>.json
+# "기록 없으면 쓰기 없음"(R9): 승인 행 INSERT 와 파일 쓰기를 한 트랜잭션 단위로 묶고,
+# 파일이 써진 뒤에만 commit 한다 — 행만 있고 파일이 없는(또는 반대) 반쪽 상태 방지.
+# 적용(mode=active)은 이 라우트 밖 — P2 게이트(Scorecard 프로브 재현) 실증 뒤에만 (CT⓪ §13).
+# 파일 포맷은 #152 ct0_bias/control_io.bias_payload 와 동형 — 민지님 모듈 무접촉 (계약 동결).
+# ---------------------------------------------------------------------------
+from . import prior_seed as _prior_seed  # noqa: E402
+
+
+@app.get("/prior/proposal")
+def prior_proposal(chamber: str) -> dict:
+    """시드 제안 — 자 불일치는 basisMismatch 로 노출한다 (주입 공개 원칙 — 숨김 금지)."""
+    try:
+        return _prior_seed.build_proposal(chamber)
+    except Exception as e:                           # noqa: BLE001 — DB 미가용 등
+        raise HTTPException(status_code=503, detail=f"프라이어 제안 조립 불가: {type(e).__name__}")
+
+
+@app.post("/prior/seed")
+def prior_seed_write(body: dict = Body(...)) -> dict:
+    """승인 1회 경유 시드 쓰기 (헌법 1-1 HITL — 자동 경로 없음. R9 상한 예외의 근거가 이 승인).
+
+    body: {chamber, approver, approver_role?, reason?, valid_from_pm_count?}
+    흐름: 제안 재조립(결정 시점 실측 — stale 카드 값으로 쓰지 않는다) → approval_records
+    INSERT(RETURNING id → ct_id) → bias_<chamber>.json 원자 쓰기 → commit.
+    파일 쓰기 실패 시 rollback — 기록도 남지 않는다 (쓰기 없으면 기록 없음, 그 역도 같다).
+    """
+    chamber = str((body or {}).get("chamber") or "").strip()
+    approver = str((body or {}).get("approver") or "").strip()
+    if not chamber or not approver:
+        raise HTTPException(status_code=400, detail="chamber·approver 필수 — 승인자 없는 시드는 없다 (R9)")
+    import os as _os
+    import psycopg2 as _pg
+    try:
+        conn = _pg.connect(_os.environ["DATABASE_URL"])  # 요청 전용 커넥션 (_gate 공유 금지 — 스레드 경합)
+    except Exception as e:                           # noqa: BLE001
+        raise HTTPException(status_code=503, detail=f"DB 연결 불가: {type(e).__name__}")
+    try:
+        prop = _prior_seed.build_proposal(chamber, conn=conn)
+        if prop.get("seedBias") is None:
+            raise HTTPException(status_code=409, detail=f"시드 산출 불가: {prop.get('reason')}")
+        with conn.cursor() as cur:
+            cur.execute(
+                """INSERT INTO approval_records
+                       (incident_id, request_type, status, selected_option, original_value,
+                        decision_reason, approver, approver_role, decided_at)
+                   VALUES (%s, 'prior_seed', 'APPROVED', 'seed', %s::jsonb, %s, %s, %s, NOW())
+                   RETURNING id""",
+                (prop.get("incidentId") or prop["transitionId"],
+                 json.dumps(prop, ensure_ascii=False, default=str),
+                 (body or {}).get("reason") or prop.get("basisNote"),
+                 approver, (body or {}).get("approver_role")))
+            approval_id = f"APR-PRS-{cur.fetchone()[0]}"
+        payload = _prior_seed.seed_payload(
+            chamber, bias=prop["seedBias"], approval_id=approval_id,
+            marker_version=prop["marker"], basis=prop["basis"], delta=prop["delta"],
+            valid_from_pm_count=int((body or {}).get("valid_from_pm_count") or 0),
+            tau_days=prop["template"]["tauDays"], amplitude=prop["template"]["amplitude"],
+            ledger_ref=prop.get("sourceRef"), note=prop.get("basisNote"))
+        path = _prior_seed.write_seed(payload)
+        conn.commit()                                # 파일이 써진 뒤에만 기록 확정
+    except HTTPException:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+    except Exception as e:                           # noqa: BLE001
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise HTTPException(status_code=500, detail=f"시드 쓰기 실패: {type(e).__name__}")
+    finally:
+        conn.close()
+    log.info("🌱 프라이어 시드 승인·쓰기 — %s bias=%s %s (승인 %s)",
+             chamber, payload["bias"], approval_id, approver)
+    return {"chamber": chamber, "approval_id": approval_id, "bias": payload["bias"],
+            "file": str(path), "status": "SEED", "mode": "off", "estimate": True,
+            "basisMismatch": prop.get("basisMismatch"), "guard": prop.get("guard")}

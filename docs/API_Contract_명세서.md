@@ -1,6 +1,6 @@
 # 능동형 제조 AI 플랫폼 v4 — 시스템 간 데이터 통신 규약 (API & Event Contract)
 
-**버전**: v4.5 (Recipe R2R 부활 + Model R2R + Cycle 기반 CT — 2026-07-06 개정) / **v4.6 초안 (2026-07-10 확장)**: ① `fdc.actual`(실측 C65 지연 피드백) 신설 ② `QualVerdictConfirmed` 이벤트(§8-B — 레짐 스위치 단일 소스) ③ CorrectionApplied recipe형 예시(§6) ④ §0 C54·C56 Window 정정 — **소비자 A·B 리뷰 대기 (7/15, 헌법 2-2)** + §0은 C 확인 1건 / **v4.6-b (2026-07-22)**: ⑤ **§8-C `ChamberRequalified` 스키마 신설** + §0 B 구독 필터 갱신 + §8-B quals 복구 갭 각주 (B6-3-c 요청 — 소비자 = 요청자 B라 리뷰 충족) / **v4.6-c (2026-07-28)**: ⑥ **§8-B-1 `pm_log.json` 기입 계약 신설** (B6-3-f — 작성자 = B 1곳·A 읽기 전용, 스키마·naive UTC 시간축·멱등 키). **소비자 A 리뷰 승인 필요**(헌법 2-2) + PM 승인(docs/ 소유권) / **v4.6-d (2026-07-30)**: ⑦ **§8-E 배포 자동화 개정** — 자동 검증 게이트를 문지기로, `ct2_auto_promote` 2모드 · `retrain_status` 값 목록 · 게이트 리포트/exit code 규약 명문화 (헌법 3-3 ③·1-1 예외 3 연동). 소비자 = A consumer·게이트웨이 — promote 신호 채널·resume 규약 **무변경**이라 하위 호환 / ⑧ **§8-E 배포 후 감시·자동 롤백 (WP-C)** — 롤백 promote 신호(`promote_*-rollback.json`) + 신규 `request_type='ct2_rollback'` 감사 행. promote 채널 재사용이라 consumer 무변경
+**버전**: v4.5 (Recipe R2R 부활 + Model R2R + Cycle 기반 CT — 2026-07-06 개정) / **v4.6 초안 (2026-07-10 확장)**: ① `fdc.actual`(실측 C65 지연 피드백) 신설 ② `QualVerdictConfirmed` 이벤트(§8-B — 레짐 스위치 단일 소스) ③ CorrectionApplied recipe형 예시(§6) ④ §0 C54·C56 Window 정정 — **소비자 A·B 리뷰 대기 (7/15, 헌법 2-2)** + §0은 C 확인 1건 / **v4.6-b (2026-07-22)**: ⑤ **§8-C `ChamberRequalified` 스키마 신설** + §0 B 구독 필터 갱신 + §8-B quals 복구 갭 각주 (B6-3-c 요청 — 소비자 = 요청자 B라 리뷰 충족) / **v4.6-c (2026-07-28)**: ⑥ **§8-B-1 `pm_log.json` 기입 계약 신설** (B6-3-f — 작성자 = B 1곳·A 읽기 전용, 스키마·naive UTC 시간축·멱등 키). **소비자 A 리뷰 승인 필요**(헌법 2-2) + PM 승인(docs/ 소유권) / **v4.6-d (2026-07-30)**: ⑦ **§8-E 배포 자동화 개정** — 자동 검증 게이트를 문지기로, `ct2_auto_promote` 2모드 · `retrain_status` 값 목록 · 게이트 리포트/exit code 규약 명문화 (헌법 3-3 ③·1-1 예외 3 연동). 소비자 = A consumer·게이트웨이 — promote 신호 채널·resume 규약 **무변경**이라 하위 호환 / ⑧ **§8-E 배포 후 감시·자동 롤백 (WP-C)** — 롤백 promote 신호(`promote_*-rollback.json`) + 신규 `request_type='ct2_rollback'` 감사 행. promote 채널 재사용이라 consumer 무변경 / **v4.6-e (2026-08-07 — CT① 일간 재학습 루프 PR, PM 조건부 승인 후속 4건)**: ⑨ **§7 `fdc.mlops` payload 전 필드 등재** (구 1줄 요약 → `event_type`·`challenger`·`window_meta`·`model_version_before/after`·`retrain_status` 값 목록·발행/미발행 경계. 발행 코드 `ct1_orchestrator.publish_mlops` 기준, 소비자 0곳이라 파급 없음) / ⑩ **`ct_type` 현행화 `ct1_lgbm` → `ct1_xgb`** (XGBoost 확정 2026-07-22 — 코드는 처음부터 `ct1_xgb`, 문서 3곳만 뒤처져 있었다: 본 문서 §7 · `db/init.sql` 주석 · `DB_네이밍_컨벤션_v1.md`) / **v4.6-f (2026-08-07 — CT⓪ Model R2R 구현 PR)**: ⑫ **§2 `bias_applied` 필드 신설** (float·round 2 — `ct.model_r2r.mode ≠ off` 일 때만 발행. `predicted_c65` 의미 = "보정 후 최선 추정", 보정 전 = `predicted_c65 − bias_applied`. **소비자 B·Dashboard 리뷰 필요** — 헌법 2-2) / ⑬ **§0 Consumer Group `consumer-group-bias` 신설** (A CT⓪ updater — `fdc.actual` + `fdc.agent`) / ⑭ **§1-B 소비 배선 등재**(A·sink·GW 3곳 + `pm_count` 영속화)·파티션 키 `wafer_id`→`chamber_id` 제안 **유예** / ⑮ **§7-5 `ModelBiasCapExceeded` 이벤트 신설** (소비자 0곳, 알림 합류는 B 협의 대상) / ⑯ **§8-B quals 복구 갭 해소 확인 + CT⓪ 소비 등재** (P6-1 은 컬럼·쓰기·테스트까지 이미 구현돼 있었고 마이그레이션 `0010` 으로 보강 — CT⓪ 이 `qual_id` SEQ 를 요란 PM 경계로 읽는다는 **실질 인터페이스**를 명문화) — 이하 v4.6-e / ⑪ **§0 구독자 정본 목록에 A(sink) → `fdc.alert` 등재** (2026-08-05 M1 배선의 산문 각주 2곳만 갱신돼 있던 것을 토픽 목록·Consumer Group·§3 헤더까지 반영 — 헌법 2-2. 구독자 추가만이라 하위 호환)
 **목적**: 팀원 A, B, C가 서로의 코드 완성을 기다리지 않고, 이 문서의 JSON 포맷만 믿고 즉시 병렬 개발을 시작할 수 있도록 한다.
 **v4.2 → v4.4 주요 변경**: ① `fdc.r2r` → **`fdc.correction`** (Recipe 보정 폐기 → 실력치 재설정), ② `fdc.raw`에 **`is_qual`** 필드 추가, ③ prediction에 **`spc_flags`** 독립 채널 추가, ④ **`incident_id`** 도입 (승인은 Incident당 1건), ⑤ 컬럼 의미를 데이터 사전 v3 기준으로 정정 (C11=Vdc 등), ⑥ chamber_id는 **시뮬레이터가 부여하는 가상 챔버**(SIM_CH_1~4 — *2026-07-20 6→4 정정, 장비 1대=4PM 멘토 확정·시뮬 스펙 v1.3*).
 **v4.4 → v4.5 변경**: ⑦ `fdc.correction`에 **`correction_type`**(limit/recipe) 추가 — recipe면 **시뮬레이터가 구독해 setpoint 반영**, ⑧ Agent 리포트 옵션 3종(Recipe/실력치/정비) + Supervisor 4지선다, ⑨ CT① 트리거 = ~~PM Cycle 종료~~ **일간 슬라이딩·창 365일 (2026-07-22 재확정, 멘토 7/21 — CT① 캐던스는 계약 필드가 아닌 A 내부 동작)**, Model R2R(bias)은 ct_type='ct0_bias'로 기록, ⑩ C33 = **RF time**(리셋=PM).
@@ -60,18 +60,19 @@
 ```
 fdc.raw           ← 시뮬레이터(PM/PO) 발행 · A, B, GW(대시보드 표시 전용) 구독  [is_qual 필드 추가 — v4.4]
 fdc.prediction    ← 팀원 A 발행 · B, Dashboard, A-sink(DB 적재 — #37) 구독
-fdc.alert         ← 팀원 B 발행 (단일 경보 채널) · C(통합 Agent), PM(Incident 그룹핑) 구독
+fdc.alert         ← 팀원 B 발행 (단일 경보 채널) · C(통합 Agent), PM(Incident 그룹핑), A-sink(spc_flags 적재 전용 — M1) 구독
 fdc.correction    ← C(권고) / 승인워크플로(적용) 발행 · B(limit 한계 갱신), 시뮬레이터(recipe 적용), Dashboard 구독   [v4.5: correction_type=limit|recipe]
 fdc.agent         ← 승인 워크플로(PM 인프라 + C의 Supervisor) 발행 · Dashboard 구독
 fdc.mlops         ← 팀원 A 발행 (CT 트리거·결과)
-fdc.actual        ← 시뮬레이터 발행 (label_delay 경과 후) · A, A-sink(actual_c65 UPDATE) 구독 (Model R2R bias·CT① 채점)   [v4.6 초안 — A 소비 구현 개시(#37 sink), 발행측(시뮬) 구현 시 최종화]
+fdc.actual        ← 시뮬레이터 발행 (label_delay 경과 후) · A(CT⓪ updater), A-sink(actual_c65·pm_count UPDATE), GW 구독 (Model R2R bias·CT① 채점)   [v4.6 초안 — A 소비 구현(#37 sink + CT⓪ updater 2026-08-07), 발행측(시뮬) 활성화 시 최종화]
 ```
 
 ### Consumer Group 규칙 (4인 체제)
 
 ```
 팀원 A: consumer-group-prediction   → fdc.raw + fdc.actual(v4.6 초안 — Model R2R·CT 채점용) + fdc.agent(QualVerdictConfirmed만 — is_post_loud_pm·bias 리셋, v4.6. ※pm_log.json 기입은 B 단독 — A는 읽기 전용, §8-B-1)
-팀원 A(sink): consumer-group-db-sink → fdc.prediction + fdc.actual — wafer_predictions UPSERT 적재 (모델 consumer 와 분리 프로세스, DB 장애 격리 — #37 등재, 2026-07-23)
+팀원 A(sink): consumer-group-db-sink → fdc.prediction + fdc.actual + fdc.alert — wafer_predictions UPSERT 적재 (모델 consumer 와 분리 프로세스, DB 장애 격리 — #37 등재, 2026-07-23. fdc.alert 는 spc_flags 한 컬럼 UPDATE 전용 — 2026-08-05 M1 등재. 🆕 2026-08-07 CT⓪: prediction 의 `bias_applied`·actual 의 `pm_count` 도 적재 — 이 테이블의 쓰기 주체는 여전히 sink 1곳)
+팀원 A(CT⓪): consumer-group-bias    → fdc.actual + fdc.agent(QualVerdictConfirmed·loud 만) — Model R2R bias 추정 전용 분리 프로세스 (`ct0_bias.updater`, 2026-08-07 신설). 쓰기는 `ct_decisions`(감사) + `control/ct0/bias_*.json`(서빙 전달) 두 곳뿐이고 `wafer_predictions` 는 읽기 전용. 예측 consumer 와 분리한 이유는 sink(#37)와 같다 — 보정 경로의 DB 장애가 예측 지연을 만들면 안 된다 (설계 D3)
 팀원 B: consumer-group-spc          → fdc.raw + fdc.prediction + fdc.correction(limit만 처리) + fdc.agent(QualVerdictConfirmed + ChamberRequalified — 가한계 Phase 전환 / verify 30장 경계·Y-임계 1회 write. §8-C, 2026-07-22 추가)
 시뮬레이터: consumer-group-simulator → fdc.correction(recipe만 처리 — 승인된 튜닝을 챔버 setpoint에 반영, v4.5)
 팀원 C: consumer-group-agent        → fdc.alert  (통합 Agent Service 1개 — 내부에서 tool 3종 병렬 실행, v4.5)
@@ -128,6 +129,8 @@ Dashboard(GW): consumer-group-dashboard-actual → fdc.actual  (읽기 전용 �
 }
 ```
 
+> **소비 배선 (2026-08-07 — CT⓪ 구현 시 등재)**: 소비자는 3곳이다 — **A(CT⓪ updater, `consumer-group-bias`)** = 잔차 창 갱신 / **A-sink** = `actual_c65`·`measured_at`·`pm_count` UPDATE / **GW** = 대시보드 릴레이. `pm_count` 는 **자격 필터 축**이라 소비 측에서 버리면 안 된다(설계 §5) — sink 가 `wafer_predictions.pm_count` 로 영속화하고, CT⓪ 재기동 시 창 재계산이 그 값으로 구레짐 라벨을 걸러낸다.
+> **파티션 키 제안 (설계 §12-1, 미확정)**: 현재 키는 `wafer_id` 인데, CT⓪ 의 상태 키는 `chamber_id` 단독이다. 파티션을 1개 이상으로 늘리는 시점에는 **키를 `chamber_id` 로 바꿔야** 한 챔버의 라벨이 여러 파티션에 흩어져 단일 소유가 깨지는 일을 막는다. 파티션 1개인 현 구성에서는 무영향이라 **컷오버 전까지 결정을 유예**한다 (소비자 A·sink·GW 합의 필요).
 > **설계 근거**: fail bit(C65)는 fab out(WT) 후에만 확보 — 실시간 스트림(`fdc.raw`)에 C65 미포함 원칙은 유지하고, 지연 도착만 이 채널로 모사한다. 용도는 ① A의 **Model R2R** rolling residual 갱신 (`ct_type='ct0_bias'`, `ct_decisions` 기록, 상한 = config C7), ② **CT① 재학습** 채점·학습 라벨.
 > ⚠️ **누수 가드 (헌법 1-3)**: `actual_c65`를 예측 Feature로 사용 금지 — bias 보정·채점·재학습 라벨로만 사용. 도착 시점에 이미 처리 완료된 과거 wafer의 라벨이므로 시간 순서상 누수 없음.
 > **변경 금지 필드**: wafer_id, actual_c65, measured_at
@@ -157,8 +160,23 @@ Dashboard(GW): consumer-group-dashboard-actual → fdc.actual  (읽기 전용 �
 ```
 
 > **`spc_flags`는 SHAP과 독립 채널** — SHAP 순위에 룰 개입 금지 (헌법 3-3). 변경 금지 필드: wafer_id, predicted_c65, drift_score, shap_top3
+>
+> ⚠️ **`spc_flags` 는 `fdc.prediction` 에서 발행되지 않는다 (2026-08-05 M1)**. 필드 삭제가 아니라 **발행 중단**이다 — Nelson 판정은 B 소유이고 이 토픽의 발행자(A)는 그 값을 계산하지 않는다. A 는 계약 준수를 위해 `[]` 를 실어 왔는데, 그 빈 배열이 `prediction_sink` 의 `COALESCE(%s, spc_flags)` 를 **NULL 이 아닌 값**으로 통과해 B 가 채워 넣은 플래그를 매번 덮어썼다(감시① 구조적 사망). 정본 경로는 **`fdc.alert.prediction_context.spc_flags`**(아래 §2 alert 예시)이며 `prediction_sink` 가 그것을 `wafer_predictions.spc_flags` 로 적재한다. 위 예시의 `spc_flags` 줄은 **스키마 참고용**으로 남긴다 — 소비자는 이 토픽에서 해당 키의 부재를 정상으로 다뤄야 한다(B·대시보드 모두 이 필드를 읽지 않음을 확인).
 
 > **`drift_score`·`anomaly_score` 산출 (2026-07-24 실값 전환 — A3-3)**: `LEAN85_AE_MODE=live` 시 AE 번들(`models/anomaly_ae/ae_v1` · z16_rev3_seg1/calib_v1)의 실추론값으로 발행한다. `anomaly_score` = `ae_score` [0,1] (**0.2 = Qual/알람 참조 임계** — `qual.pass_ae_max`·`ct.ae_anomaly_threshold`와 동일값). `drift_score` = `ae_drift_score` [0,1] (per-chamber EWMA · 0.2 알람선 정규화). ⚠ **1단계는 스키마 불변·의미 변경**(더미 난수 → 실분포) — 소비자 B·Dashboard 공지 필수. AE 미가동/실패 시 더미 난수 폴백(안전망 — 파이프라인 생존, 헌법 6-2). 확장필드(`ae_raw`·`ae_top_channels`·`ae_model_version`·`ae_calib_version`·`transient_context`)는 2단계 — 계약 §2-2 승인 후 `AE_PUBLISH_EXT=1`로만 발행.
+
+> **`AE_OFFSET_CORRECT` — AE 입력 챔버 기준선 보정 (2026-08-08 등재, L8)**: `AE_OFFSET_CORRECT=1` 이면 A 는 AE 스코어링 **직전** 입력 trace 에서 `config/chamber_offsets.json` 의 챔버별 기지 오프셋을 차감한다(8/4 밤 리허설의 챔버 캘리 최소형 — B 7/10 전달분). **기본값 0 이라 현행 발행은 무영향**이다. ⚠ **스키마는 불변이고 `drift_score`·`anomaly_score` 의 의미가 바뀐다** — 위 "1단계 의미 변경"과 같은 종류의 변경이다. 켠 뒤의 두 값은 *절대 센서값 기준 이상도*가 아니라 **챔버 간 기준선 차를 제거한 뒤의 이상도**이며, 챔버별 상수 오프셋이 걷히므로 챔버 간 비교 가능성이 올라가는 대신 **오프셋 자체가 실이상인 경우(기준선 이동)를 흡수**할 수 있다. 보정은 **입력 전처리일 뿐 발행 필드·판정 경로를 추가하지 않는다**. 설정 로드 실패·미등재 챔버·차감 실패 컬럼은 **보정 없이 AE 실추론만** 진행하며(부정 캐시 + ★경고 1회 — 리뷰 M5·H3), 실제 차감 여부는 consumer 로그 `ae_mode` 로 구분한다: `live-decal`(차감됨) vs `live`(미차감).
+>
+> ⚠️ **켜기 전 통지 대상 = `anomaly_score`·`drift_score` 를 절대 임계와 비교하는 하류 전부**(헌법 7장 *"필드를 신설하고 그 값을 읽는 하류를 안 따라감"*). "B·Dashboard"만으로는 부족하다 — 실측 확인된 소비처는 아래 4곳이며, 이 점수들은 **눈금이 config 임계와 직접 맞물려 있어**(0.2 = Qual/알람 참조) 분포가 이동하면 임계가 같이 움직여야 한다:
+>
+> | 소비처 | 임계 | 켰을 때 위험 |
+> |---|---|---|
+> | `src/common/context_score/publisher.py` (B9 crazy anomaly arm) | `spc.crazy_wafer.anomaly_score_multiplier` × `ct.ae_anomaly_threshold` | `fdc.alert` → wafer 처분 경로 (헌법 1-1 물리 판정) |
+> | `src/agent_b_spc/qual_recorder.py` | `qual.pass_ae_max` | Qual FAIL 제안 (현재 `qual.use_ae_axis: false` 로 비활성이나 `ae_anomaly_mean` 은 계속 적재) |
+> | `src/agent_a_mlops/ct2_deploy_monitor.py` | 배포 전 P95 대비 `p95_drop_ratio` | **CT② 자동 롤백** — 스위치 플립과 배포 감시 창이 겹치면 분포가 계단식으로 바뀌어 **정상 번들이 롤백**된다 (헌법 3-3 ③ⓔ) |
+> | Dashboard / `wafer_predictions` 적재 | 표시·이력 | 플립 전후 구간이 같은 축으로 그려진다 |
+>
+> 영향 없음 확인: **RTD 자동 챔버 정지**는 `rtd.exclude_ae_arm` 기본 true 로 AE 단독 근거를 배제한다(헌법 1-1 예외 4 경로 — 무영향). `db/init.sql` 은 FLOAT 컬럼이라 스키마 무영향. **플립은 CT② 배포 감시 창 밖에서** 하고, 플립 시각을 `models/CHANGELOG.md` 에 남겨 전후 구간을 가를 것.
 
 #### 신규 필드 (2026-07-23 추가 — 헌법 2-2, 소비자 B·Dashboard 리뷰 대상)
 
@@ -166,14 +184,20 @@ Dashboard(GW): consumer-group-dashboard-actual → fdc.actual  (읽기 전용 �
 |---|---|---|---|
 | `model_version` | string | **항상** | 예측 출처 추적. 값 = lean-85 재학습 stamp 폴더명(`lean85_<stamp>_<tag>`) = 모델 버전 단위(헌법 4-1). 더미 폴백 시 `"dummy"` — 실모델 예측과 구분해야 채점·Model R2R에서 오염되지 않음. `wafer_predictions` 적재 시 함께 저장 |
 | `low_confidence` | int (0/1) | **`LEAN85_PUBLISH_LOW_CONFIDENCE=1`일 때만** (기본 0 = 미발행) | 요란 PM 직후 레짐-온셋 구간(`params.yaml` `lean85.onset_days`) 예측의 신뢰도 저하 표시. **참고용 신호이며 판정 근거 아님** — B의 SPC 판정·알람 로직 변경 불필요 |
+| `bias_applied` | float (round 2) | **`ct.model_r2r.mode ≠ off` 일 때 항상** (off = 미발행 = 현행 페이로드와 동일) | 🆕 **CT⓪ Model R2R** (2026-08-07 — 설계 §12-2). 이 wafer 의 예측에 실제로 가산된 bias. `shadow` 구간에는 항상 `0`. **`predicted_c65` 의 의미 = "보정 후 최선 추정"** 이며, 보정 전 값은 `predicted_c65 − bias_applied` 로 복원한다. Qual wafer(`is_qual=true`)는 보정 대상이 아니라 항상 `0` (설계 D7) |
 
-> **하위 호환**: 두 필드 모두 **추가**이며 기존 필드의 이름 변경·삭제 없음(헌법 2-2). `low_confidence`는 소비자 승인 전까지 env 플래그로 **발행 차단**되어 있어 기존 소비자에 영향 없음 — 승인 후 플래그를 1로 전환한다.
+> **`bias_applied` 를 소비자가 알아야 하는 이유 (B·Dashboard)**: ⓐ **SHAP 항등식이 바뀐다** — 기존 `contribs 합 = predicted_c65` 가 `contribs 합 = predicted_c65 − bias_applied` 가 된다(가산은 SHAP 산출 **뒤**에 일어나며, 룰·SHAP 순위에는 개입하지 않는다 — 헌법 3-3). ⓑ 무보정 값과 비교하는 화면·채점 로직은 이 필드로 되돌려 계산해야 한다. ⓒ 발행 스위치는 env 가 아니라 `params.yaml` `ct.model_r2r.mode` 단일 소스이며, **`active` 전환은 Scorecard 실증 후**다 (설계 §13 P2).
+> **하위 호환**: 세 필드 모두 **추가**이며 기존 필드의 이름 변경·삭제 없음(헌법 2-2). `low_confidence`는 소비자 승인 전까지 env 플래그로 **발행 차단**되어 있어 기존 소비자에 영향 없음 — 승인 후 플래그를 1로 전환한다. `bias_applied` 도 같은 규율로 `mode: off` 동안 발행되지 않는다.
 > **변경 금지 필드에는 미포함** — 신규 필드이므로 소비자 승인 후 재평가.
 > `lot_id`·`recipe_id`는 `wafer_id` 종속이라 이벤트에 싣지 않고 wafer 마스터 조인으로 해석한다(정규화 — 2026-07-23 A 결정).
 
-## 3. 🚨 [B → C, PM] SPC 경보 — `fdc.alert` (단일 경보 채널)
+## 3. 🚨 [B → C, PM, A-sink] SPC 경보 — `fdc.alert` (단일 경보 채널)
 
 - 전송 단위: 위반 즉시 / 키: `chamber_id` / DB: `spc_violations`
+
+> **구독자 A(sink) 등재 (2026-08-05 M1 — 구독자 정본 목록 반영 2026-08-07, 헌법 2-2)**: `prediction_sink`(`consumer-group-db-sink`)가 본 토픽을 추가 구독해 `prediction_context.spc_flags` 를 `wafer_predictions.spc_flags` **한 컬럼만** UPDATE 한다 (§8-E 감시① 교차 침묵의 데이터 소스). wafer 키 = **`prediction_context.wafer_id`** — alert 최상위에는 `wafer_id` 가 없다. 대상 행이 아직 없으면(토픽 간 순서 무보장) 무해 no-op 후 재도달에 의존한다.
+> ⚠️ **헌법 1-2 무저촉**: A-sink 는 **적재 전용 소비자**로 Nelson 판정·Agent 트리거를 하지 않는다. 1-2 가 금지하는 것은 "`fdc.alert` 를 **우회한** Agent 직접 호출"이며, 본 구독은 우회가 아니라 경유다. A 가 Nelson 을 자체 계산하는 것은 금지(판정 소유 = B, 헌법 3-3 SHAP 독립 채널).
+> **발행자 B 무영향**: 신규 필드·형식 변경 없이 **구독자만 추가**된 건이라 하위 호환이다.
 
 ```json
 {
@@ -187,7 +211,7 @@ Dashboard(GW): consumer-group-dashboard-actual → fdc.actual  (읽기 전용 �
       "sensor_name": "DC_Bias",
       "window": "settled",
       "severity": "WARNING",
-      "description": "6 points continuously increasing",
+      "description": "N3: 6점 창 (W0..W5)",
       "current_value": -302.0,
       "limit_version": "v1",
       "control_limit_upper": -280.0,
@@ -351,7 +375,132 @@ Dashboard(GW): consumer-group-dashboard-actual → fdc.actual  (읽기 전용 �
 
 ## 7. 🔄 [A → 워크플로] CT 트리거·결과 — `fdc.mlops`
 
-v4.2 포맷 유지 + 추가: `ct_type: "ct1_lgbm" | "ct2_ae"`, CT①은 `champion_challenger_result` 필드(승격/탈락), CT②는 `qual_id` 연동 (승인 후에만 실행 — 헌법 3-3).
+> **v4.6-e 개정 (2026-08-07 — CT① 일간 재학습 루프 PR)**: 그동안 본 절은 한 줄 요약뿐이라 **실제 발행 payload 를 문서에서 알 수 없었다.** 발행 코드(`src/agent_a_mlops/lean85/ct1_orchestrator.publish_mlops`) 기준으로 전 필드를 등재한다. 아울러 `ct_type` 값을 **`ct1_lgbm` → `ct1_xgb`** 로 현행화한다 (XGBoost 확정 2026-07-22, 헌법 3-3 — 코드 정본은 이미 `ct1_xgb`. 문서만 뒤처져 있었다).
+
+- 전송 단위: **CT 사이클 1건 종결 시 1메시지** / 키: 없음(단일 파티션) / 발행자: **A** (`ct1_orchestrator`) / 구독자: **현재 없음**
+- **감사 정본은 이 토픽이 아니라 `ct_decisions` 테이블이다.** 발행은 실패해도 흐름을 막지 않는다(warning 로그 후 계속) — 브로커 미가동 시에도 CT 사이클은 정상 종결되어야 하기 때문. 따라서 **소비자는 이 토픽을 유실 가능한 알림으로 다뤄야 하며, 정합이 필요한 조회는 `ct_decisions` 를 봐야 한다.**
+- ⚠️ **CT②(AE)는 현재 이 토픽을 발행하지 않는다** — `ct2_orchestrator` 의 감사 경로는 `ct_decisions` + `approval_records` + `models/CHANGELOG.md` 3중 기록(헌법 3-3 ③)이다. 아래 `ct_type: "ct2_ae"` 는 **예약값**이며, CT② 발행을 추가할 때 본 절을 동시 갱신한다(헌법 4-3).
+
+```json
+{
+  "event_type": "CtDecision",
+  "ct_id": "CT-20260807-ALL-001-XGB",
+  "ct_type": "ct1_xgb",
+  "trigger_reason": "daily_sliding",
+  "retrain_status": "AUTO_PROMOTED",
+  "model_version_before": "lean85_20260806_220310_daily",
+  "model_version_after": "lean85_20260807_220412_daily",
+  "rmse_before": 54.80,
+  "rmse_after": 51.93,
+  "champion_challenger_result": "PROMOTED",
+  "challenger": "lean85_20260807_220412_daily",
+  "window_meta": {
+    "now": "2026-08-07T22:00:00",
+    "cutoff": "2026-08-06T22:00:00",
+    "start": "2025-08-06T22:00:00",
+    "start_base": "2025-08-06T22:00:00",
+    "window_days": 365.0,
+    "buffer_days": 1.0,
+    "effective_window_days": 365.0,
+    "require_complete_loud_regime": true,
+    "extended": false,
+    "extended_days": 0.0,
+    "extend_failed": false,
+    "complete_loud_regimes_in_window": 2,
+    "regime_used": null,
+    "pm_events_n": 7,
+    "n_wafers": 84210,
+    "n_train_wafers": 84210,
+    "n_eval_wafers": 231,
+    "gated": null,
+    "trainset": "/…/ct1_trainset_20260807_220000.csv.gz"
+  },
+  "created_at": "2026-08-07T22:41:07+00:00"
+}
+```
+
+### 7-1. 필드 명세
+
+| 필드 | 타입 | 발행 조건 | 의미 |
+|---|---|---|---|
+| `event_type` | string | **항상** | 고정값 `"CtDecision"`. `fdc.agent` 의 필터 관례(§8-B)와 동일 패턴 — 향후 본 토픽에 타 이벤트가 추가돼도 소비자가 `event_type` 으로 분기할 수 있게 선등재 |
+| `ct_id` | string | **항상** | `CT-<YYYYMMDD>-<CHAMBER>-<SEQ>-XGB` (헌법 6-4 · CT②의 `-AE` 접미와 대칭). `CHAMBER` 는 **`ALL` 고정** — lean-85 는 단일 전역 모델이다(ADR-0001). `ct_decisions.ct_id` 와 동일 값 = **조인 키** |
+| `ct_type` | string | **항상** | `"ct1_xgb"` (구 `ct1_lgbm`) \| `"ct0_bias"`(Model R2R) \| `"ct2_ae"`(예약 — 위 각주) |
+| `trigger_reason` | string | **항상** | `daily_sliding`(정기 일간) \| `loud_pm_event`(요란 PM 이벤트) \| `manual_once`(수동 1회) \| `manual`(수동 promote·롤백). ⚠️ **`ct_decisions.trigger_reason` 컬럼과 값이 다를 수 있다** — DB 컬럼에는 `<trigger>/<status>/<challenger>/<warn>` 형태의 접미가 붙지만(예: `daily_sliding/shadow/lean85_…`), 이 필드는 **접미 없는 트리거 원인만** 싣는다 |
+| `retrain_status` | string | **항상** | 종결 상태. 값 목록은 7-2 |
+| `model_version_before` | string \| null | **항상** | 교체 **전** champion 폴더명. 최초 학습이면 `null` |
+| `model_version_after` | string \| null | **항상** | **지금 서빙 중인 모델**. 배포되지 않은 상태(`SHADOW`·`BLOCKED`·`SKIP`·`FAILED`)에서는 **`null`** — 여기에 challenger 명을 넣으면 "무엇이 배포됐나"를 쿼리로 답할 수 없다(리뷰 S12). 미배포 후보 이름은 아래 `challenger` 로 따로 운반한다 |
+| `challenger` | string \| null | 자동 사이클만 | 이번 사이클이 만든 후보 번들명. **배포 여부와 무관하게** 채워지므로 SHADOW·BLOCKED 후보의 추적이 가능하다. 수동 promote·롤백 payload에는 **키 자체가 없다**(후보를 만들지 않는 경로) |
+| `window_meta` | object \| null | 자동 사이클만 | 학습창 근거. 하위 스키마는 7-3. 게이트 리포트·`manifest.ct1_window_meta` 와 **같은 dict** — 누수 가드(헌법 1-3)의 창 경계를 외부에서 재검증할 수 있는 유일한 채널 |
+| `rmse_before` / `rmse_after` | float \| null | 자동 사이클만 | champion / challenger 의 게이트 평가 RMSE. 게이트가 비교를 생략하면(`NO_CHAMPION`·표본 미달) `null` |
+| `champion_challenger_result` | string \| null | 자동 사이클만 | `PROMOTED` \| `SKIP` \| `BLOCKED` \| `NO_CHAMPION`. 게이트 리포트 `metrics` 에서 그대로 승계 |
+| `created_at` | string | **항상** | 발행 시각 — **tz-aware UTC ISO8601**(`+00:00`, 초 단위). ⚠️ `window_meta.now`·`cutoff` 는 **naive UTC** 다(§8-B-1 시간축 규율 — pm_log 축과 맞춘 것). 두 축을 같은 비교식에 넣지 말 것 |
+
+> **NaN/Inf 금지**: 발행 길목에서 `json.dumps(..., allow_nan=False)` 로 막는다 — NaN 은 표준 JSON 이 아니라 대시보드 `JSON.parse` 와 DB 를 동시에 깨뜨린다(헌법 7장). `rmse_*` 가 산출 불가면 `NaN` 이 아니라 `null` 이다.
+
+### 7-2. `retrain_status` 값 — 발행되는 것과 안 되는 것
+
+| 값 | 발행 | 의미 |
+|---|---|---|
+| `AUTO_PROMOTED` | ✅ | 게이트 PASS + `ct1_auto_promote: true` → 자동 배포 완료 |
+| `SHADOW` | ✅ | 게이트 PASS 이지만 차단기 강하(`ct1_auto_promote: false`) → 기록만, 미배포 |
+| `BLOCKED` | ✅ | 게이트 **FAIL** → challenger 보존·배포 봉인. 재요청 발의 주체는 **사람**(헌법 1-4) |
+| `SKIP` | ✅ | 게이트 SKIP(표본 미달 등 — **판정 불가이며 PASS 아님**) → champion 유지 |
+| `IFACE_WAIT` | ✅ | 명령 템플릿 미등재 → 게이트 없이 배포 금지 |
+| `FAILED` | ✅ | 조립·재학습·게이트 실행 오류 |
+| `PROMOTED` / `ROLLED_BACK` | ✅ | **수동** 경로(`manual_promote`). 축소 payload — `challenger`·`window_meta`·`rmse_*`·`champion_challenger_result` **키 없음** |
+| `DRYRUN` | ❌ | `ct1_auto_generate: false` 구간. `ct_decisions` 에만 기록 |
+| `LOCKED` / `SKIPPED` | ❌ | 중복 실행 배제(g2) · 멱등 skip(g3). 사이클을 돌지 않았으므로 결과 이벤트도 없다 |
+| `RUNNING` | ❌ | 선점 중간 상태(`ct_decisions` 전용) |
+
+> 즉 **`ct_decisions` ⊃ `fdc.mlops`** — 토픽만 집계하면 dry-run·락 skip 이 통째로 빠진다. "CT 가 몇 번 돌았나"는 DB 로 답해야 한다.
+
+### 7-3. `window_meta` 하위 스키마
+
+단일 소스는 `lean85_pipeline.slice_train_window` 반환값 + 조립기(`ct1_assemble_trainset`) 보강분이다. 창 = `(now − buffer − window_days, now − buffer]` — 좌측 개구간·우측 폐구간.
+
+| 키 | 타입 | 의미 |
+|---|---|---|
+| `now` / `cutoff` / `start` / `start_base` | string (**naive** ISO) | 실행 기준 시각 / 공통 학습 상한(`now − buffer`) / 실제 창 시작 / 확장 전 창 시작 |
+| `window_days` / `buffer_days` / `effective_window_days` | float | 정본 `ct.ct1_window_days`(365) / `ct.ct1_gate_eval_days` / 확장 반영 실효 창 |
+| `require_complete_loud_regime` / `extended` / `extended_days` / `extend_failed` | bool·float | **완결 요란 레짐 조항**(멘토 7/21) — 창 안에 완결 요란 레짐이 1개 미만이면 직전 완결 레짐까지 좌측 임시 확장. 확장은 상태가 아니라 매 실행의 계산 결과이며, 충족되면 자동으로 365 로 복귀 |
+| `complete_loud_regimes_in_window` / `regime_used` / `pm_events_n` | int·array\|null | 창 내 완결 요란 레짐 수 / 확장에 쓴 레짐 `[시작, 끝]` / 참조한 물리 PM 이벤트 수 (`pm_log.json` — §8-B-1) |
+| `n_wafers` / `n_train_wafers` / `n_eval_wafers` / `n_labelled_wafers` / `n_wafers_total` | int | 창 내 wafer / 학습 / 평가(온셋 제외·라벨 보유) / 라벨 보유 전체 / 원천 전체 |
+| `gated` | string \| null | 표본 게이트 미달 사유. `null` = 통과 |
+| `trainset` / `evalset` / `assembled_at` / `pm_log` / `sources` / `raw_period` | string·array | 산출물 절대경로 · 조립 시각 · 참조 pm_log · 원천 파일 목록 · 원천 기간 |
+
+> ⚠️ **평가창 `(cutoff, now]` 는 champion·challenger 양쪽 모두 학습한 적이 없어야 한다**(D4) — `cutoff` 를 공통 학습 상한으로 두는 이유이며, 게이트가 `assert_window_no_leakage` 로 독립 재검증한다(헌법 1-3 2중 가드).
+
+### 7-4. 하위 호환
+
+- 본 절은 **문서화 공백의 해소**다. 기존 소비자가 **0곳**이고(위 각주) 발행 코드는 변경되지 않았으므로 파급이 없다 — 필드 이름 변경·삭제도 없다(헌법 2-2).
+- `ct_type` 의 `ct1_lgbm` → `ct1_xgb` 는 **문서 현행화**다. 코드(`ct1_orchestrator.CT_TYPE`)·`ct_id` 접미(`-XGB`)는 처음부터 `xgb` 였고, 뒤처진 표기는 본 절·`db/init.sql` 주석·`DB_네이밍_컨벤션_v1.md` 3곳뿐이었다(같은 PR 에서 동시 정리).
+- **향후 필드 추가 시**: 소비자가 생기기 전까지는 A 단독 판단으로 추가 가능하되 **본 절을 같은 PR 에서 갱신**한다(헌법 4-3). 소비자가 등재되는 순간부터 헌법 2-2(소비자 리뷰 승인)가 적용된다.
+
+### 7-5. `ModelBiasCapExceeded` — CT⓪ 상한 초과 에스컬레이션 *(2026-08-07 신설 — 설계 D5)*
+
+`fdc.mlops` 의 두 번째 이벤트 타입이다. 7-1 에서 `event_type` 분기를 선등재해 둔 이유가 이것이다.
+
+```json
+{
+  "event_type": "ModelBiasCapExceeded",
+  "ct_id": "CT-20260907-SIMCH3-482913-R2R",
+  "chamber_id": "SIM_CH_3",
+  "raw_bias": 148.32,
+  "bias_applied": 99.84,
+  "cap": 99.84,
+  "n_samples": 231,
+  "note": "상한 초과분은 적용하지 않는다 — Incident 신호 (헌법 1-1 ⓒ)",
+  "timestamp": "2026-09-07T04:12:00.000Z"
+}
+```
+
+- **발행 시점**: rolling bias 가 clamp 상한(`|bias| ≤ ct.model_r2r.bias_max_rmse_ratio × train RMSE`)을 넘은 **상태 진입 시 1회 + 지속되면 일 1회**. 해제되면 로그만 남기고 이벤트는 내지 않는다.
+- **`bias_applied` ≠ `raw_bias`**: 서빙은 **clamp 값으로 계속**되고 초과분만 버려진다. 헌법 1-1 ⓒ("상한 초과 격차는 적용하지 말고 Incident 신호로 전환")의 구현이며, 감사 정본은 `ct_decisions(retrain_status='CAP_EXCEEDED')` 다.
+- ⚠️ **`fdc.alert` 로 직접 발행하지 않는다 (헌법 1-2)**. 이상 경보 채널의 발행자는 B 단일이다. 알림 합류가 필요하면 **B 가 `fdc.mlops` 를 구독해 자기 룰로 alert 를 여는** 안을 협의한다 (설계 D5 — WP-C 정합, **미합의**). 그 전까지 본 이벤트의 실효 소비자는 **0곳**이며 발행 실패는 흐름을 막지 않는다(감사는 DB 에 이미 남았다).
+- `ct_id` 접미는 `-R2R` (헌법 6-4 — CT①의 `-XGB`·CT②의 `-AE` 와 대칭). SEQ 는 순번이 아니라 **트리거 라벨 wafer_id 의 결정론 다이제스트**다 — 같은 메시지 재처리가 같은 ID 를 만들어야 `ct_decisions` 의 UNIQUE 가 중복 전달을 무해화한다(설계 §7).
+- `ct_type` 은 payload 에 싣지 않는다 — 이 이벤트는 사이클 종결(`CtDecision`)이 아니라 **상태 경보**다. CT⓪ 의 사이클 기록은 전부 `ct_decisions(ct_type='ct0_bias')` 로만 남는다.
+- **CT⓪ 의 `retrain_status` 어휘** (7-2 는 CT① 값 목록이다): `APPLIED`(서빙 bias 변경) · `SHADOW`(계산·미적용) · `RESET`(요란 판정 PM → bias=0 + 이전 라벨 차단) · `CAP_EXCEEDED`(상한 초과 — clamp 값으로 서빙 유지) · `DISABLED`(표본 미달·clamp 분모 결손으로 보정 해제). 기록 조건은 **서빙값 변경 또는 상태 전이** — 값이 같아도 `APPLIED → CAP_EXCEEDED` 같은 전이는 행을 남긴다(그래야 위 `ct_id` 가 실재한다).
 
 ## 8. 🧪 Qual 판정 데이터 (A 취합 → S7 화면)
 
@@ -395,7 +544,8 @@ S7 판정(조용/요란)이 엔지니어 승인으로 확정되는 순간, 승�
 - **소비 3곳**: **A** = `is_post_loud_pm` 갱신(gain 1·2위 피처 합 77% — BL5)·Model R2R **bias=0 리셋·이전 라벨 차단**(신규 결정 5) / **B** = 가한계 Phase 0→1 진입·TTTM 유예·median 제외(신규 결정 3·8) / **Dashboard** = S7 상태
 - 필터 관례: `fdc.agent`의 타 메시지(Brief)는 `event_type`으로 skip — `fdc.correction`의 type 필터와 동일 패턴
 - **부트스트랩·재시작 복구 = `quals` 테이블 조회** (이벤트 유실 대비 멱등 — 헌법 6-2). 신규 토픽·기존 필드 변경 없음(추가만 — 하위 호환)
-  - ⚠ **갭 인정 (2026-07-22, B 지적)**: 현 `quals`는 판정 후보(PASS/FAIL)만 보유 — **확정 verdict의 영속 소스가 없음**. P6-1에서 `quals`에 `confirmed_verdict`·`confirmed_at`·`approved_by` 컬럼 추가(ALTER — 헌법 3-2 허용, PM 소유)로 복구 원칙을 실체화한다. 그 전까지 verdict의 유일 소스 = 본 이벤트.
+  - ~~⚠ **갭 인정 (2026-07-22, B 지적)**: 현 `quals`는 판정 후보(PASS/FAIL)만 보유 — **확정 verdict의 영속 소스가 없음**.~~ → **갭 해소 확인 (2026-08-07)**: P6-1은 **컬럼**(`confirmed_verdict`·`confirmed_at` — `db/init.sql` 12b, 7/28)·**쓰기**(B `qual_recorder.update_qual_confirmed` — loud/quiet 둘 다 확정, `approval_status='APPROVED'`·`approved_by`·`decided_at` 동반)·**테스트**까지 이미 구현돼 있었다. 빠져 있던 것은 마이그레이션 파일뿐이며(헌법 3-2 마이그레이션 동반 의무 **신설 이전** 작업분 — 같은 계열의 `0007`과 동일 사유) `db/migrations/0010`으로 보강했다. **재시작 복구 원칙이 이제 문자 그대로 성립한다.**
+  - **CT⓪ 소비 (2026-08-07 등재)**: `ct0_bias.updater`가 재기동·리밸런스 때 이 테이블을 **요란 PM 경계(`valid_from_pm_count`)의 권위 소스**로 읽는다 — `confirmed_verdict='loud'` 최신 행. ⚠ 경계 **정수**는 `qual_id`의 SEQ에서 뽑는다 (`quals`에 `pm_count` 컬럼이 없고, B가 `QUAL-<YYYYMMDD>-<CHAMBER>-<pm_count>`로 채번하기 때문 — `spc_consumer._judge_qual` 결정7). **이 채번 규칙이 바뀌면 CT⓪이 경계를 잃으므로** 변경 시 A 리뷰 필요(헌법 2-2 정신 — Kafka 필드는 아니지만 실질 인터페이스다). 항구 해소는 `quals.pm_count` 컬럼 신설.
 
 #### 8-B-1. B 소비 효과 — `pm_log.json` 기입 *(B6-3-f 신설 2026-07-28 — 소비자 A 리뷰 필요, 헌법 2-2)*
 
@@ -498,7 +648,9 @@ S7 판정(조용/요란)이 엔지니어 승인으로 확정되는 순간, 승�
   - **신규 `request_type='ct2_rollback'`** (VARCHAR(32)) — 자동 롤백 감사 전용 행. `ct2_deploy`의 pending-1 로직과 무간섭(다른 타입). 소비자 = 대시보드(이력 표시)·감사.
   - **감시 데이터 소스 규약** *(2026-07-30 H3 정합 — `db/init.sql` 정본 대조)*: 감시는 **`wafer_predictions` 단일 테이블**을 읽는다. 점수 = **`anomaly_score`**(계약 §2 `fdc.prediction` 필드명 — consumer가 AE의 `ae_score`를 이 이름으로 발행·적재. `ae_score` 컬럼은 **없다**), SPC 플래그 = **같은 행 `spc_flags`(JSONB)**. `spc_violations`에는 `wafer_id`가 없어(alert 단위) wafer 조인은 성립하지 않는다 — 조인 금지.
     - **더미 폴백 배제**: AE 미가동·번들 로드 실패 구간의 `anomaly_score`는 난수 더미다. 감시는 기본적으로 `model_version='dummy'` 행을 제외하고 `--since`(배포 시각)로 창을 제한하며, 잔여 혼입은 `dummy_suspect_rate`로 리포트한다. **행 단위 AE 더미 식별에는 스키마 확장이 필요**(AE 버전/실값 여부 컬럼 — 2-2 + 헌법 3-2 PM 승인, 후속).
-    - ⚠️ **감시 ①(교차 침묵)은 `spc_flags` 실발행에 의존**한다. 현재 consumer가 빈 배열로 발행(TODO A3-2 — Nelson 병렬 채널 미구현)하므로 ①은 판정 유예로 **비활성**이고 ②(분포 붕괴)만 유효하다. S3 개통 조건의 "감시 2종 실증"은 **A3-2 착지 후 완결**된다.
+    - ✅ **감시 ①(교차 침묵) 배선 완료 (2026-08-05 M1 — 구 "A3-2 미구현" 각주 해제)**: Nelson 판정은 **B 소유**이고 이미 `fdc.alert.prediction_context.spc_flags`(`[{sensor, rule}]`)로 발행 중이다. A 는 **운반·적재만** 한다 — `prediction_sink` 가 `fdc.alert` 를 추가 구독해 `wafer_predictions.spc_flags` **한 컬럼만** UPDATE 한다(wafer 키 = `prediction_context.wafer_id`. alert 최상위에는 `wafer_id` 가 없다). A 가 Nelson 을 자체 계산하는 것은 금지다(헌법 1-2 alert 채널 · 3-3 SHAP 독립 채널).
+      - 구 상태의 원인은 **두 겹**이었다: ⓐ `consumer.build_message` 가 `spc_flags: []` 를 실었고 ⓑ sink 의 `COALESCE(%s, spc_flags)` 에서 `[]` 가 **NULL 이 아닌 값**이라 통과했다. 그래서 다른 writer 가 채워도 다음 예측이 지웠다. ⓐ는 **키 제거**로, ⓑ는 빈 배열을 `NULL` 로 낮추는 가드로 막는다. `fdc.prediction` 은 이제 `spc_flags` 를 **싣지 않는다** (필드 삭제 아님 — A 가 채운 적이 없던 필드의 발행 중단. 소비자 B·대시보드는 이 필드를 읽지 않는다).
+      - ⚠️ 개통 조건의 "감시 2종 **실증**"은 배선이 아니라 실측이다 — 실브로커·DB 환경에서 창 내 `spc_flags` 발화 > 0 을 확인해야 완결된다.
 
 
 ---

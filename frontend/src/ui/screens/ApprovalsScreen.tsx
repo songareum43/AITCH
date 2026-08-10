@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { briefs, incidentsAll, markerProposal, type Brief, type Incident } from "../../mock/fdc";
+import { briefs, incidentsAll, markerProposal, seedProposal, type Brief, type Incident } from "../../mock/fdc";
 import { APPROVER, fetchEvidence, fetchPending, modifyGuard, postDecision, requestReanalysis,
          type DecisionPayload, type GateResult, type IncidentEvidence } from "../../live/api";
 
@@ -172,9 +172,11 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
     };
   }, [inc]);
   const brief = liveBrief ?? briefs[selId];
-  // SYSTEM 제안 트랙 (프라이어 마커 개정 — 모델 갱신 원칙 4호 준용, 승인 경유)
+  // SYSTEM 제안 트랙 ①② (프라이어 — 모델 갱신 원칙 4호 준용, 승인 경유. 값 = 8/9 실측)
   const isProposal = selId === markerProposal.id;
   const P = markerProposal;
+  const isSeed = selId === seedProposal.id;      // R9 시드 — 승인 시 POST /prior/seed 경로
+  const S = seedProposal;
   const [opt, setOpt] = useState<string | null>(null);
   const [decision, setDecision] = useState<"" | "approve" | "modify" | "reject" | "escalate">("");
   const [reason, setReason] = useState("");
@@ -184,7 +186,7 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
   const [busy, setBusy] = useState(false);
   const [gate, setGate] = useState<GateResult | null>(null);
   const pick = (id: string) => { setSelId(id); setOpt(null); setDecision(""); setDone(false); setReason(""); setGate(null); };
-  const chosen = opt ?? (isProposal ? "revise" : brief?.recommended ?? null);
+  const chosen = opt ?? (isSeed ? "seed" : isProposal ? "hold" : brief?.recommended ?? null);
   const canConfirm =
     decision === "approve" || decision === "escalate" ||
     (decision === "modify" && modVal.trim() !== "") ||
@@ -223,16 +225,24 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
               <span className={"qtick " + (i.sev === "critical" ? "crit" : "warn")} />
               <span className="tt">{i.title}</span>
               <span className="ss num">{i.chamber} · score {i.score}
-                {(i as LiveInc).live ? " · ● LIVE" : ""}{i.regime ? " · REGIME" : ""}
+                {/* 2026-08-03 §3-1: else 가지가 비어 있어 목업 카드가 무표식이었다.
+                    PENDING 0건이면 첫 화면이 CASE-0912 목업으로 채워지는데 청중은 구분할 수 없다. */}
+                {(i as LiveInc).live ? " · ● LIVE" : " · ○ MOCK"}{i.regime ? " · REGIME" : ""}
+                {/* 누적 표류 배지 (#124, dev) — 두 표식은 서로 독립이라 둘 다 남긴다. */}
                 {(i as LiveInc).cum?.warned ? ` · ⚠ 누적 ${(i as LiveInc).cum!.sigma}σ` : ""}</span>
             </button>
           ))}
-          {/* SYSTEM 제안 — 자동 개정 금지, 승인 경유 (원칙 4호). 원장 임계 충족 시 자동 생성 */}
+          {/* SYSTEM 제안 — 자동 경로 없음, 승인 경유 (원칙 4호). 값 = 8/9 원장·게이트웨이 실측 */}
           <div className="cnh num" style={{ marginTop: 10 }}>SYSTEM · 자기 개선 제안</div>
-          <button className={"cinc" + (isProposal ? " on" : "")} onClick={() => pick(P.id)}>
+          <button className={"cinc" + (isSeed ? " on" : "")} onClick={() => pick(S.id)}>
             <span className="qtick" style={{ background: "var(--mint)" }} />
+            <span className="tt">{S.title}</span>
+            <span className="ss num">{S.transitionId} · 원장 {S.ledger.n}건 · '추정' · SEED</span>
+          </button>
+          <button className={"cinc" + (isProposal ? " on" : "")} onClick={() => pick(P.id)}>
+            <span className="qtick" style={{ background: "var(--faint)" }} />
             <span className="tt">{P.title}</span>
-            <span className="ss num">{P.id} · 원장 {P.ledgerN}건 · PROPOSAL</span>
+            <span className="ss num">원장 {P.ledgerN}건 · 자 일치 {P.ledgerMatched}/3 · 보류</span>
           </button>
         </div>
         <div className="carrow">→</div>
@@ -252,12 +262,34 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
               {" — 개별 승인은 매번 상한 안이었어도 누적은 이만큼입니다."}
             </div>
           )}
-          {isProposal ? (
+          {isSeed ? (
             <>
               <div className="verdict">
                 <span className="vp" style={{ background: "var(--mint)" }} />
-                <b>프라이어 자기 개선 — 마커 개정 제안</b>
-                <span className="num" style={{ color: "var(--faint)" }}>원장 {P.ledgerN}건</span>
+                <b>프라이어 시드 — 요란 전이 D+0 기준선 (R9 신규 수립)</b>
+                <span className="num" style={{ color: "var(--faint)" }}>원장 {S.ledger.n}건 · 주입 {S.ledger.injected}</span>
+              </div>
+              <div className="vreason">
+                Δ {S.delta} ({S.deltaBasis}) × {S.marker} → 시드 <b>+{S.seedBias}</b> — 점근 상수 · '추정'.
+                라벨 D+60 도착 전 2달의 다리 — rolling(r2r)이 인수하면 소멸.
+              </div>
+              <div className="ev"><i className="num">E1</i>
+                bias_{S.chamberRef}.json — #152 계약 동형 · status=SEED · ct_id=승인 기록 · <b>mode=off</b> (active 는 P2 Scorecard 게이트 뒤)
+              </div>
+              <div className="ev"><i className="num">E2</i>
+                감쇠 템플릿 τ {S.template.tauDays}일 · A {S.template.amplitude} — {S.template.note}
+              </div>
+              <div className="ev"><i className="num">E3</i>
+                직전 유사 전이 실측 점근 +{S.refActual} 대조 — 시드와의 간극이 자 불일치(scenario_def × 실자 마커)의 크기다 (숨기지 않고 노출)
+              </div>
+              <div className="ev counter"><i className="num">반증</i>{S.basisNote} — {S.guard}</div>
+            </>
+          ) : isProposal ? (
+            <>
+              <div className="verdict">
+                <span className="vp" style={{ background: "var(--mint)" }} />
+                <b>프라이어 자기 개선 — 마커 개정 트랙</b>
+                <span className="num" style={{ color: "var(--faint)" }}>원장 {P.ledgerN}건 · 자 일치 {P.ledgerMatched}</span>
               </div>
               <div className="vreason">{P.current} → {P.proposed}</div>
               {P.candidates.map((c, i) => (
@@ -266,20 +298,22 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
                   {c.marker} — 프라이어 오차 <b>{c.errPct}%</b>{c.note ? ` (${c.note})` : ""}
                 </div>
               ))}
-              <div style={{ padding: "6px 2px 2px" }}>
-                <div className="num" style={{ fontSize: 9.5, color: "var(--faint)", marginBottom: 8 }}>
-                  프라이어 오차 추이 (%) — 전이 회차별 · 수렴 곡선
+              {P.errTrend.length > 0 && (
+                <div style={{ padding: "6px 2px 2px" }}>
+                  <div className="num" style={{ fontSize: 9.5, color: "var(--faint)", marginBottom: 8 }}>
+                    프라이어 오차 추이 (%) — 전이 회차별 · 수렴 곡선
+                  </div>
+                  {/* 셀 = [바(위로 성장) + 라벨] 세로 스택, 고정 높이 제거 — 겹침 방지 (2026-07-20) */}
+                  <div style={{ display: "flex", gap: 5, alignItems: "flex-end" }}>
+                    {P.errTrend.map((v, i) => (
+                      <span key={i} className="num" style={{ display: "grid", justifyItems: "center", gap: 3 }}>
+                        <span style={{ width: 14, height: Math.max(3, Math.round(v * 0.7)), background: "var(--mint)", opacity: .8, borderRadius: 2 }} />
+                        <span style={{ fontSize: 8, color: "var(--faint)" }}>{v}</span>
+                      </span>
+                    ))}
+                  </div>
                 </div>
-                {/* 셀 = [바(위로 성장) + 라벨] 세로 스택, 고정 높이 제거 — 겹침 방지 (2026-07-20) */}
-                <div style={{ display: "flex", gap: 5, alignItems: "flex-end" }}>
-                  {P.errTrend.map((v, i) => (
-                    <span key={i} className="num" style={{ display: "grid", justifyItems: "center", gap: 3 }}>
-                      <span style={{ width: 14, height: Math.max(3, Math.round(v * 0.7)), background: "var(--mint)", opacity: .8, borderRadius: 2 }} />
-                      <span style={{ fontSize: 8, color: "var(--faint)" }}>{v}</span>
-                    </span>
-                  ))}
-                </div>
-              </div>
+              )}
               <div className="ev counter"><i className="num">반증</i>{P.counter}</div>
             </>
           ) : brief ? (
@@ -348,11 +382,23 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
 
         {/* ③ 옵션 3종 */}
         <div className="cnode wide">
-          <div className="cnh num">03 · {isProposal ? "옵션 (마커 결정)" : "옵션 (병렬 리포트 3종)"}</div>
-          {isProposal ? ([
-            { k: "revise", t: "개정 — v2 조합 마커", d: `오차 18.2% → 9.1% · ${P.guard}`, rec: true },
-            { k: "keep", t: "유지 — v1 (C17 단독)", d: "실측 전이 1건 기반 보수 유지 — 실운전 원장 축적 대기", rec: false },
-            { k: "hold", t: "보류 — 원장 추가 축적", d: "N 상향 후 재평가 (제안 재생성 조건 유지)", rec: false },
+          <div className="cnh num">03 · {isSeed ? "옵션 (시드 결정)" : isProposal ? "옵션 (마커 결정)" : "옵션 (병렬 리포트 3종)"}</div>
+          {isSeed ? ([
+            { k: "seed", t: "시드 쓰기 — bias 파일 (mode=off)", d: "approval_records 기록 → bias_" + S.chamberRef + ".json 원자 쓰기 · active 는 P2 게이트 실증 뒤", rec: true },
+            { k: "keep", t: "미적용 — 가한계 폭만 사용", d: "시드 없이 표시·가한계 유지 — D+60 rolling 인수 대기 (2달 무보정)", rec: false },
+            { k: "hold", t: "보류 — 전이 재검증", d: "Qual 판독 재확인 후 재제안 (원장 행은 유지)", rec: false },
+          ] as const).map((o) => (
+            <button key={o.k} className={"opt" + (chosen === o.k ? " on" : "")} onClick={() => setOpt(o.k)}>
+              <div className="oh">
+                <span className="atype lim">PRI</span>
+                <b>{o.t}</b>
+                {o.rec && <span className="rec num">추천 1위</span>}
+              </div>
+              <div className="oa">{o.d}</div>
+            </button>
+          )) : isProposal ? ([
+            { k: "hold", t: "보류 — 자 일치 원장 축적", d: "자 일치 " + P.ledgerMatched + "/3건 — 개정 불가 · scenario_def 5건은 메커니즘 검증 전용 (v1 재캘리 사용 금지)", rec: true },
+            { k: "keep", t: "유지 — v1 (C17 단독)", d: "실측 전이 1건 앵커 · Qual 읽기 자(qual5-seg1→last1000) 캘리브레이션", rec: false },
           ] as const).map((o) => (
             <button key={o.k} className={"opt" + (chosen === o.k ? " on" : "")} onClick={() => setOpt(o.k)}>
               <div className="oh">
@@ -436,9 +482,13 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
             <div className="cdone">
               <div className="num" style={{ color: "var(--mint-deep)", fontWeight: 700 }}>✓ {decision === "approve" ? "APPROVED" : decision === "modify" ? "APPROVED (MODIFIED)" : decision === "reject" ? (reanalyze ? "REJECTED → 재분석" : "REJECTED → 종료") : "ESCALATED"}</div>
               <div className="num" style={{ color: "var(--faint)", fontSize: 10 }}>
-                {isProposal
+                {isSeed
                   ? (decision === "approve" || decision === "modify"
-                    ? "prior_marker v1→v2 반영 · models/CHANGELOG 기록 · correction 미발행 (물리 미개입)"
+                    ? "approval_records 기록(APR-PRS) → bias 파일 원자 쓰기 (SEED · mode=off) — active 는 P2 게이트 뒤"
+                    : "approval_records 기록 · 시드 미쓰기 (가한계 폭만 유지)")
+                  : isProposal
+                  ? (decision === "approve" || decision === "modify"
+                    ? "개정 요건 미충족 — 자 일치 원장 3건 축적 후 재평가 (마커 v1 유지 · 기록만 남음)"
                     : "approval_records 기록 · 마커 v1 유지")
                   : <>approval_records 기록 · {decision === "approve" || decision === "modify" ? `fdc.correction 발행 (${chosen ?? "—"})` : "correction 미발행"}</>}
               </div>

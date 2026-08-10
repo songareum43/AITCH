@@ -31,6 +31,14 @@
 #   .\src\agent_service\scripts\run_round.ps1 -Tag round12-realengine -Resume        # 중단분 이어서
 #   .\src\agent_service\scripts\run_round.ps1 -Tag round10 -Concurrency 4
 #
+#   # 픽스처 교체 (W9 대조 — alerts_v2 47건)
+#   .\src\agent_service\scripts\run_round.ps1 -Tag round20-v2 -Fixtures alerts_v2
+#
+#   ⚠️ `-Fixtures` 없이 돌리면 기본 `fixtures/alerts` 다 (2026-08-08 신설). 그 전에는
+#      alerts_v2 를 재려면 `eval_supervisor` 를 직접 불러야 했는데, 그러면 위 1·2단계
+#      (Qdrant 기동 확인 · LLM 엔드포인트 실제 타진)를 통째로 건너뛴다 — 라운드 7·7b 를
+#      날린 그 경로다. 재는 대상을 바꾸려고 가드를 버리는 일이 없도록 인자로 받는다.
+#
 #   # ③ 끄기 (반드시 · g6e.xlarge 는 시간당 $2 안팎)
 #   .\scripts\llm_power.ps1 -Off
 #
@@ -43,7 +51,10 @@
 param(
   [Parameter(Mandatory)][string]$Tag,
   [switch]$Resume,
-  [int]$Concurrency = 2
+  [int]$Concurrency = 2,
+  # 픽스처 세트 — 이름만("alerts_v2") 주면 `src/agent_service/fixtures/` 밑으로 해석하고,
+  # 경로를 주면 그대로 쓴다. 미지정이면 eval_supervisor 기본값(`fixtures/alerts`).
+  [string]$Fixtures
 )
 
 $ErrorActionPreference = "Stop"
@@ -98,6 +109,20 @@ Push-Location $RepoRoot
 $env:PYTHONIOENCODING = "utf-8"
 $evalArgs = @("-m", "src.agent_service.eval_supervisor", "--real", "--tag", $Tag, "--concurrency", $Concurrency)
 if ($Resume) { $evalArgs += "--resume" }
+
+# 픽스처 교체 — **여기서 존재를 확인하고 죽는다.** eval_supervisor 도 검사하지만, 그쪽은
+#   LLM 을 이미 켜둔 뒤라(시간당 $2) 오타 하나로 전원을 켠 채 실패하는 게 아깝다.
+if ($Fixtures) {
+  $fx = if (Test-Path $Fixtures) { (Resolve-Path $Fixtures).Path }
+        else { Join-Path $RepoRoot "src\agent_service\fixtures\$Fixtures" }
+  if (-not (Test-Path $fx -PathType Container)) { Pop-Location; Die "픽스처 디렉토리가 없다: $fx" }
+  $n = (Get-ChildItem -Path $fx -Filter *.json -File).Count
+  if ($n -eq 0) { Pop-Location; Die "픽스처에 *.json 이 없다: $fx" }
+  $evalArgs += @("--fixtures", $fx)
+  Ok "픽스처 $Fixtures — $n 건"
+} else {
+  Ok "픽스처 기본값 (fixtures/alerts) — 교체하려면 -Fixtures alerts_v2"
+}
 python @evalArgs      # eval 자체 preflight(LLM+Qdrant+PG)가 한 번 더 검문한다
 $evalExit = $LASTEXITCODE
 Pop-Location

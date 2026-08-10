@@ -4,6 +4,10 @@ import { sigOf } from "../../live/useLiveFdc";
 import SpcFlow from "../SpcFlow";
 
 /** S2 SPC/TTTM — 센서 상세 + 챔버간 비교(현업 Box Plot 방식 — 멘토 확인) */
+// ⚠️ 목업 예시다 — 실 이력이 아니다 (2026-08-03 명시).
+// control_limits 실측은 v13 까지 올라가 있는데 여기는 v1~v3 로 고정돼 있었고,
+// 카드에 아무 표식이 없어 실이력처럼 보였다. limit_corrections 조회 API 가 아직 없어
+// 배선은 못 하므로, 배선 전까지는 화면에 ○ MOCK 을 달아 정직하게 둔다.
 const LIMIT_HIST = [
   { v: "v1", at: "06/30", by: "B2-1 시딩", note: "초기 실력치 (정착 세그먼트)" },
   { v: "v2", at: "07/01·05", by: "정기 리캘리 (자동)", note: "0.5σ 이내 · trigger=periodic" },
@@ -77,7 +81,7 @@ export default function SpcScreen({
         <div className="col">
           <SpcFlow v={view} />
           <div className="card">
-            <div className="chead"><span className="t">관리선 이력</span><span className="cap num">{view.ch.id} · LIMIT {view.ch.limitVer}</span></div>
+            <div className="chead"><span className="t">관리선 이력</span><span className="cap num">{view.ch.id} · LIMIT {view.ch.limitVer} · 이력 ○ MOCK</span></div>
             {provisional && (
               <div className="lhrow" style={{ background: "var(--amber-soft, #fef3e0)" }}>
                 <span className="lv num cur" style={{ color: "var(--amber-deep, #b8720f)" }}>가한계</span>

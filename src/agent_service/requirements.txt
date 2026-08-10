@@ -35,5 +35,12 @@ FlagEmbedding>=1.2       # BAAI/bge-m3 — kb_schema.yaml mode=hybrid (dense+spa
                          #        pip install torch --index-url https://download.pytorch.org/whl/cpu
                          #      모델 가중치(약 2GB)는 이미지에 굽지 않고 볼륨으로 붙인다 (HF_HOME).
 
+# --- B 정량 엔진 조달 (AGENT_API_MODE=real) ------------------------------------
+# `app/pipeline.py:164` → `src.agent_b_spc.recipe_writer` 가 SQLAlchemy Core 로 조회하고,
+# `app/db.py` 의 sa_engine/sa_connect 도 같은 것을 쓴다. 없으면 ImportError 가
+# `except Exception`(pipeline.py:187)에 삼켜져 **경고 한 줄 남기고 스텁으로 빠진다**
+# — "real 인데 스텁" 이라 밖에서 구분이 안 된다 (2026-08-08 컨테이너 실측 · #142).
+sqlalchemy>=2.0
+
 # --- 테스트 ------------------------------------------------------------------
 pytest>=8.0
