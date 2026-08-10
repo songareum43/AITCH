@@ -23,30 +23,58 @@ def _reload_with_dir(tmp_path, monkeypatch):
 #   장비 재료 = tttm.reference_suspect / suspect_sensors (공통 이동 — 두 필드는 동치)
 #   ⚠️ 계약 키는 `sensor` (publisher._build_violation 이 엔진 sensor_id → sensor 변환).
 #      2026-08-06 실측에서 `sensor_id` 로 세면 전건 0 이 나와 확정 — 테스트도 계약 형태로 쓴다.
-_V2 = [{"rule_id": "N1", "sensor": "C32"}, {"rule_id": "N2", "sensor": "C17"}]
-_V1 = [{"rule_id": "N1", "sensor": "C32"}]
+#
+#   🔴 **`severity` 도 `violations[]` 안이다** (2026-08-10 정정). 계약 §3 이 그렇고 실제
+#      payload 도 그렇다 — 알람 최상위에는 그 필드가 **없다**. 구 fixture 가 최상위에 두는
+#      바람에 **테스트는 초록불인데 운영에서는 사전 필터가 항상 False** 였다(RTD 사문화).
+#      fixture 형태가 계약과 어긋나면 그 테스트는 **아무것도 지키지 않는다.**
+_V2 = [{"rule_id": "N1", "sensor": "C32", "severity": "CRITICAL"},
+       {"rule_id": "N2", "sensor": "C17", "severity": "WARNING"}]
+_V1 = [{"rule_id": "N1", "sensor": "C32", "severity": "CRITICAL"}]
+_V2_WARN = [{"rule_id": "N2", "sensor": "C32", "severity": "WARNING"},
+            {"rule_id": "N2", "sensor": "C17", "severity": "WARNING"}]
 _LOOSE = {"rtd": {"min_violation_sensors": 1}}
 
 
 def test_should_inhibit_requires_critical_and_multi_sensor():
     """CRITICAL + 동시 위반 센서 2종 이상이면 발동 (대소문자 무관)."""
-    assert ci.should_inhibit({"severity": "CRITICAL", "violations": _V2}) is True
-    assert ci.should_inhibit({"severity": "Critical", "violations": _V2}) is True
+    assert ci.should_inhibit({"violations": _V2}) is True
+    lower = [{**v, "severity": v["severity"].capitalize()} for v in _V2]
+    assert ci.should_inhibit({"violations": lower}) is True
 
 
 def test_should_inhibit_rejects_noncritical_or_single_sensor():
     """WARNING·단일 센서·violations 부재는 전부 미발동 — 안전 기본값."""
-    assert ci.should_inhibit({"severity": "WARNING", "violations": _V2}) is False
-    assert ci.should_inhibit({"severity": "CRITICAL", "violations": _V1}) is False   # 1종 → 차단
-    assert ci.should_inhibit({"severity": "CRITICAL", "violations": []}) is False
-    assert ci.should_inhibit({"severity": "CRITICAL"}) is False
-    assert ci.should_inhibit({"violations": _V2}) is False                            # severity 부재
-    assert ci.should_inhibit(None) is False                                           # 형상 불량
+    assert ci.should_inhibit({"violations": _V2_WARN}) is False   # 최고치가 WARNING
+    assert ci.should_inhibit({"violations": _V1}) is False        # 1종 → 차단
+    assert ci.should_inhibit({"violations": []}) is False
+    assert ci.should_inhibit({}) is False
+    assert ci.should_inhibit(None) is False                       # 형상 불량
+
+
+def test_severity_is_read_from_violations_not_alert_root():
+    """🔴 회귀 방지 — severity 는 `violations[]` 에서 읽는다 (계약 §3).
+
+    2026-08-10 실측 결함: 구 코드가 `alert.get("severity")` 로 **최상위**를 읽어
+    항상 `None` → 사전 필터가 무조건 False → **RTD 자동 정지가 한 번도 발동 못 함**.
+    실패가 로그를 안 남겨(record_trigger 가 조용히 None 반환) 켜고 봐도 안 보였다.
+
+    ⓐ 최상위에 값이 **없어도** violations 로 판정된다 (실제 payload 형태)
+    ⓑ 최상위에만 있으면 **미발동** — 계약에 없는 자리라 폴백으로도 보지 않는다.
+       폴백을 두면 같은 어긋남이 다시 조용해진다.
+    """
+    assert "severity" not in {"violations": _V2}                       # 실 payload 엔 최상위 없음
+    assert ci.alert_severity({"violations": _V2}) == "CRITICAL"        # ⓐ 최댓값을 집는다
+    assert ci.should_inhibit({"violations": _V2}) is True              # ⓐ
+
+    root_only = {"severity": "CRITICAL", "violations": _V2_WARN}       # ⓑ 최상위에만 CRITICAL
+    assert ci.alert_severity(root_only) == "WARNING"                   # violations 가 정본
+    assert ci.should_inhibit(root_only) is False
 
 
 def test_min_violation_sensors_threshold():
     """빈도 정합(§5): 단일 센서 위반은 기본 임계 2 에서 미발동 — params 로 완화 가능."""
-    one = {"severity": "CRITICAL", "violations": _V1}
+    one = {"violations": _V1}
     assert ci.should_inhibit(one) is False                                   # 기본 2 → 차단
     assert ci.should_inhibit(one, _LOOSE) is True                            # 1 로 완화 시 발동
 
@@ -69,7 +97,8 @@ def test_violation_sensor_count_contract_key_is_sensor():
     engine = [{"rule_id": "N1", "sensor_id": "C32"}, {"rule_id": "N5", "sensor_id": "C61"}]
     assert ci.violation_sensor_count({"violations": contract}) == 2      # 계약 형태 (정본)
     assert ci.violation_sensor_count({"violations": engine}) == 2        # 엔진 형태 (폴백)
-    assert ci.should_inhibit({"severity": "CRITICAL", "violations": contract}) is True
+    crit = [{**v, "severity": "CRITICAL"} for v in contract]
+    assert ci.should_inhibit({"violations": crit}) is True
 
 
 def test_tttm_suspect_sensors_is_not_chamber_material():
@@ -78,8 +107,7 @@ def test_tttm_suspect_sensors_is_not_chamber_material():
     그 필드는 reference_suspect 를 발생시킨 **공통 이동 센서** 목록이라 두 값이 동치이며,
     챔버 고유 이상의 폭이 아니다. 이것만 있고 violations 가 없으면 발동하지 않아야 한다.
     """
-    a = {"severity": "CRITICAL",
-         "tttm": {"reference": "fleet_median", "score": 3.2, "top_gap_sensor": "C62",
+    a = {"tttm": {"reference": "fleet_median", "score": 3.2, "top_gap_sensor": "C62",
                   "gap_pct": 2.1, "reference_suspect": True, "suspect_sensors": ["C62", "C17"]}}
     assert ci.should_inhibit(a) is False           # violations 부재 → 챔버 조건 미충족
 
@@ -95,28 +123,28 @@ def _tttm(suspect_ref: bool, sensors=None) -> dict:
 
 def test_equipment_scope_on_reference_suspect():
     """공통 이동(reference_suspect=True + suspect_sensors≠∅) → 장비 스코프 승격."""
-    a = {"severity": "CRITICAL", "violations": _V2, "tttm": _tttm(True)}
+    a = {"violations": _V2, "tttm": _tttm(True)}
     assert ci.should_inhibit(a) is True             # 챔버 조건은 violations 로 성립
     assert ci.should_inhibit_equipment(a) is True   # 공통 이동이므로 장비로 승격
 
 
 def test_chamber_scope_when_not_common():
     """reference_suspect=False(그 챔버만의 이상) → 챔버 단위 유지."""
-    a = {"severity": "CRITICAL", "violations": _V2, "tttm": _tttm(False)}
+    a = {"violations": _V2, "tttm": _tttm(False)}
     assert ci.should_inhibit(a) is True
     assert ci.should_inhibit_equipment(a) is False
 
 
 def test_equipment_scope_min_common_sensors():
     """min_common_sensors 로 장비 승격 문턱 조절 (기본 1)."""
-    a = {"severity": "CRITICAL", "violations": _V2, "tttm": _tttm(True, ["C62"])}
+    a = {"violations": _V2, "tttm": _tttm(True, ["C62"])}
     assert ci.should_inhibit_equipment(a) is True                                   # 1개 ≥ 기본 1
     assert ci.should_inhibit_equipment(a, {"rtd": {"min_common_sensors": 2}}) is False
 
 
 def test_equipment_scope_switch_off():
     """allow_equipment_scope=false → 공통 이동이어도 챔버 단위로만 (보수 운영)."""
-    a = {"severity": "CRITICAL", "violations": _V2, "tttm": _tttm(True)}
+    a = {"violations": _V2, "tttm": _tttm(True)}
     assert ci.should_inhibit_equipment(a, {"rtd": {"allow_equipment_scope": False}}) is False
 
 
@@ -128,8 +156,7 @@ def test_ae_only_alert_excluded_even_when_loosened():
     이미 걸러진다. 이 테스트는 **min_violation_sensors 를 1로 완화한 상황**에서도
     AE 단독이 못 서는지 — 즉 방어선이 이중인지를 고정한다 (PM 후 폭주 방지의 최후 보루).
     """
-    ae_only = {"severity": "CRITICAL",
-               "violations": [{"rule_id": "B9", "sensor_id": "C65",
+    ae_only = {"violations": [{"rule_id": "B9", "sensor_id": "C65", "severity": "CRITICAL",
                                "description": "B9 crazy: anomaly_score 1.00 > cut 0.20"}]}
     loose = {"rtd": {"min_violation_sensors": 1}}
     assert ci.should_inhibit(ae_only, loose) is False                 # AE 제외가 막는다
@@ -139,11 +166,10 @@ def test_ae_only_alert_excluded_even_when_loosened():
 
 def test_spc_or_predicted_arm_still_inhibits():
     """Nelson 위반·예측 arm 근거는 AE 제외 정책과 무관하게 발동한다."""
-    nelson = {"severity": "CRITICAL", "violations": _V2}
-    pred = {"severity": "CRITICAL",
-            "violations": [{"rule_id": "B9", "sensor_id": "C65",
+    nelson = {"violations": _V2}
+    pred = {"violations": [{"rule_id": "B9", "sensor_id": "C65", "severity": "CRITICAL",
                             "description": "B9 crazy: predicted_c65 1600.0 > P99 1572.0"},
-                           {"rule_id": "N1", "sensor_id": "C32"}]}
+                           {"rule_id": "N1", "sensor_id": "C32", "severity": "CRITICAL"}]}
     assert ci.should_inhibit(nelson) is True
     assert ci.should_inhibit(pred) is True
 
@@ -211,7 +237,7 @@ class _FakeConn:
         return self.cur
 
 
-_STORM_ALERT = {"severity": "CRITICAL", "chamber_id": "SIM_CH_2",
+_STORM_ALERT = {"chamber_id": "SIM_CH_2",
                 "alert_id": "ALERT-T-001", "violations": _V2}
 
 
@@ -267,8 +293,7 @@ def test_record_trigger_denominator_guard(caplog):
 def test_record_trigger_prefilter_skips_db():
     """사전 필터 불통과(WARNING 알람)면 **DB 조회 자체가 없다** — 비용 순서 보증."""
     conn = _FakeConn([])
-    warn = {"severity": "WARNING", "chamber_id": "SIM_CH_2",
-            "alert_id": "A", "violations": _V2}
+    warn = {"chamber_id": "SIM_CH_2", "alert_id": "A", "violations": _V2_WARN}
     assert ci.record_trigger(conn, "INC-T-4", warn, _RTD_ON) is None
     assert conn.cur.executed == []
 
@@ -300,16 +325,16 @@ def test_scenario_trace_matrix():
     ④ 공통 이동인데 그 챔버 위반 1종    → 필터 차단 (챔버 조건이 선행 게이트 — 보수적 설계)
     ⑤ B9 predicted crazy 단독(1센서)   → 필터 차단 (wafer 는 B9 HOLD 가 따로 격리 — 챔버 정지는 과잉)
     """
-    rf = [{"rule_id": "N1", "sensor_id": "C32"}, {"rule_id": "N5", "sensor_id": "C61"},
-          {"rule_id": "N5", "sensor_id": "C62"}]
+    rf = [{"rule_id": "N1", "sensor_id": "C32", "severity": "CRITICAL"},
+          {"rule_id": "N5", "sensor_id": "C61", "severity": "CRITICAL"},
+          {"rule_id": "N5", "sensor_id": "C62", "severity": "WARNING"}]
     common = _tttm(True, ["C62", "C17"])
 
-    s1 = {"severity": "CRITICAL", "violations": _V1}
-    s2 = {"severity": "CRITICAL", "violations": rf, "tttm": _tttm(False)}
-    s3 = {"severity": "CRITICAL", "violations": rf, "tttm": common}
-    s4 = {"severity": "CRITICAL", "violations": _V1, "tttm": common}
-    s5 = {"severity": "CRITICAL",
-          "violations": [{"rule_id": "B9", "sensor_id": "C65",
+    s1 = {"violations": _V1}
+    s2 = {"violations": rf, "tttm": _tttm(False)}
+    s3 = {"violations": rf, "tttm": common}
+    s4 = {"violations": _V1, "tttm": common}
+    s5 = {"violations": [{"rule_id": "B9", "sensor_id": "C65", "severity": "CRITICAL",
                           "description": "B9 crazy: predicted_c65 1600.0 > P99 1572.0"}]}
 
     assert ci.should_inhibit(s1) is False
