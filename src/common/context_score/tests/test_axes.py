@@ -153,19 +153,78 @@ def test_design_example2_b_axes_sum():
 
 # ── ContextScoreConfig.load (실 params·doc-code sync) ────────────────────────
 
+def _params() -> dict:
+    """params.yaml 원본 — 로더 매핑 검증의 **비교 대상**(리터럴 재현 금지)."""
+    import yaml
+    from src.common.context_score.config import CONFIG_PATH
+    with open(CONFIG_PATH, encoding="utf-8") as f:
+        return yaml.safe_load(f) or {}
+
+
 def test_config_load_reads_flat_params_and_reuses_keys():
-    """실 params flat 키 로드 + k_sigma·tttm 임계 기존 키 재사용 확인(스펙 §8)."""
+    """실 params flat 키 로드 + k_sigma·tttm 임계 **기존 키 재사용** 확인(스펙 §8).
+
+    ⚠️ 기대값을 리터럴로 못박지 않는다 — 여기서 검증할 계약은 "값이 얼마인가"가 아니라
+    **"어느 키에서 왔는가"** 다. 배점·감점은 튜닝 손잡이라 컷오버될 수 있고(실측: e4·e5 를
+    8/5 에 0 으로 격리), 리터럴로 두면 런타임은 멀쩡한데 CI 만 red 로 남아 다른 PR 신호까지
+    더럽힌다(헌법 7장 "config 기본값 플립 시 그 값을 못박은 테스트").
+    """
+    p = _params()
+    spc, le = p["spc"], p["limit_engine"]
+    cfg = ContextScoreConfig.load()
+
+    assert cfg.rule_base == {k: float(v) for k, v in spc["context_score_rule_base"].items()}
+    assert cfg.reference_suspect_penalty == float(spc["context_score_reference_suspect_penalty"])
+    assert cfg.size_per_sigma == float(spc["context_score_size_per_sigma"])
+    # 기존 키 재사용 — 새 키를 만들지 않았다는 것이 이 테스트의 본체다.
+    assert cfg.k_sigma == float(le["control_limit_k_sigma"])
+    assert cfg.tttm_warning == float(spc["tttm_warning"])
+    assert cfg.tttm_critical == float(spc["tttm_critical"])
+
+
+def test_config_values_are_the_agreed_set():
+    """**정책 고정(tripwire)** — 현재 합의된 배점 값. 값이 바뀌면 여기가 red 가 된다.
+
+    ⚠️ 이 테스트가 실패하면 "테스트가 낡았다"가 아니라 **"배점이 바뀌었다"** 는 신호다.
+    바꾼 PR 안에서 이 리터럴을 같이 갱신하고, 아래 이력에 한 줄 남긴다 (헌법 7장 ·
+    선례 `test_publisher.py::test_config_load_from_real_params`).
+
+    이력:
+      · 2026-08-05 — e4·e5 격리: tttm_warning_pts 15→0 · tttm_critical_pts 30→0 ·
+        reference_suspect_penalty 20→0 (C62 자 왜곡 — B 합의 8/4, 재분류 후 복원 예정)
+      · Step6 G8 확정 시 rule_base·size_per_sigma·stream_damping 갱신 예정
+    """
     cfg = ContextScoreConfig.load()
     assert cfg.rule_base["N1"] == 10.0 and cfg.rule_base["N3"] == 15.0
-    assert cfg.reference_suspect_penalty == 20.0
-    assert cfg.k_sigma == 3.0            # limit_engine.control_limit_k_sigma 재사용
-    assert cfg.tttm_warning == 2.0 and cfg.tttm_critical == 3.0   # 기존 spc 키 재사용
+    assert cfg.size_per_sigma == 5.0
+    assert cfg.k_sigma == 3.0
+    assert cfg.tttm_warning == 2.0 and cfg.tttm_critical == 3.0
+    # e4·e5 — 8/5 격리분(위 이력). 복원 시 15·30·20 으로 되돌리고 이력에 추가한다.
+    assert cfg.tttm_warning_pts == 0.0
+    assert cfg.tttm_critical_pts == 0.0
+    assert cfg.reference_suspect_penalty == 0.0
+    # e6·e7 — AE 축. 포화 격리(G8) 결정 시 여기가 먼저 red 가 된다.
+    assert cfg.ae_band_pts == (10.0, 20.0, 30.0)
+    assert cfg.ae_pts_drift_lo == 10.0 and cfg.ae_pts_drift_hi == 20.0
+    # e8 — 예측 축 비활성(T21 판정 2026-08-10). 켜면 red.
+    assert cfg.pred_weight is None
 
 
 def test_axes_run_with_loaded_config():
+    """실 params 로드 cfg 로 각 축이 **계약대로 동작**하는지 (값 고정 아님).
+
+    정확한 산식·경계는 `_cfg()` 기반 테스트들이 덮는다. 여기서는 로드된 cfg 가 축에
+    그대로 먹히는지(관통)와 **config 에서 유도되는 항등식**만 본다.
+    """
     cfg = ContextScoreConfig.load()
-    assert score_spc([_v("N1", 115.0)], cfg) == pytest.approx(17.5)
-    assert score_tttm({"score": 3.5, "reference_suspect": True}, cfg) == 10.0
+
+    # 밴드 **내부** 위반 → e3=0 이므로 스트림 점수 = e1 = rule_base[rule_id] (산식 재현 아님)
+    assert score_spc([_v("N1", 100.0)], cfg) == pytest.approx(cfg.rule_base["N1"])
+    # 밴드 초과 → e1 위로 e3 가 더해진다(양수 단조). 크기는 배점 손잡이라 고정하지 않는다.
+    assert score_spc([_v("N1", 115.0)], cfg) >= cfg.rule_base["N1"]
+
+    tttm = score_tttm({"score": 3.5, "reference_suspect": True}, cfg)
+    assert isinstance(tttm, float) and cfg.clip_min <= tttm <= cfg.clip_max
 
 
 def test_config_loads_clip_bounds():

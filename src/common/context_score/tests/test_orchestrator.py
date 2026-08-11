@@ -404,26 +404,49 @@ def test_no_leakage_actual_c65_ignored(_no_disk_log):
 # ── 실 params 정합 ───────────────────────────────────────────────────────────
 
 def test_runs_with_loaded_config(_no_disk_log):
-    """실 params.yaml 로드 cfg로 관통 — 배점 예시 재현.
+    """**정책 고정(tripwire)** — 실 params 로드 cfg 관통 점수. 배점이 바뀌면 red 다.
 
-    현행 config 값 기준: score_spc(N1 밴드 내)=10 · score_tttm(2.3)=15 · score_ae(0.5)=20
-    · score_pred(pred_weight=null)=0 → 45. (설계 §5 가안 수치와는 다름 — v0 확정값 기준)
+    분해: score_spc(N1 밴드 내)=10 · score_tttm(2.3)=**0** · score_ae(0.5)=20
+    · score_pred(pred_weight=null)=0 → **30**.
+
+    ⚠️ 실패하면 "테스트가 낡았다"가 아니라 **"배점이 바뀌었다"** 는 신호다 — 바꾼 PR 안에서
+    같이 갱신하고 이력을 남긴다 (test_axes.py::test_config_values_are_the_agreed_set 와 세트).
+
+    이력:
+      · 2026-08-05 — e4 격리(tttm_*_pts 0)로 tttm 기여 15→0, 총점 45→30
     """
     cfg = ContextScoreConfig.load()
     j = _joined(violations=[_v("N1", 100.0)], tttm={"score": 2.3},
                 prediction={"anomaly_score": 0.5, "drift_score": 0.0})
-    assert context_score(j, cfg) == pytest.approx(45.0)
+    assert context_score(j, cfg) == pytest.approx(30.0)
 
 
-def test_gate_threshold_boundary_with_loaded_config(_no_disk_log):
-    """게이트(≥31) 경계 감각 확인 — B축만으로 31 미만, AE 수렴 시 통과.
+def test_gate_threshold_boundary_scale(_no_disk_log):
+    """게이트(≥31) 경계 감각 — **명시 cfg** 기준. 배점 손잡이와 분리한다.
 
-    게이트 판정 자체는 하류 C 몫이라 여기서 하지 않는다. 점수 눈금이 게이트와
-    정합한지만 본다(계획서 §8-① "게이트 31 경계").
+    게이트 판정 자체는 하류 C 몫이고, 여기서는 "B축만으로는 못 넘고 AE 수렴이 얹히면
+    넘는다"는 **눈금 설계**만 본다(계획서 §8-① "게이트 31 경계"). 실 params 로 재면
+    배점 컷오버마다 이 의도가 깨지므로(8/5 e4 격리로 실제 깨졌다) 명시 cfg 를 쓴다.
+    """
+    cfg = _cfg()                                     # 설계 가정 배점(15/30/20 등)
+    b_only = context_score(_joined(violations=[_v("N1", 100.0)], tttm={"score": 2.3}), cfg)
+    converged = context_score(
+        _joined(violations=[_v("N1", 100.0)], tttm={"score": 2.3},
+                prediction={"anomaly_score": 0.5, "drift_score": 0.0}), cfg)
+    assert b_only < 31 <= converged
+
+
+def test_loaded_config_scale_vs_gate_is_recorded(_no_disk_log):
+    """실 params 의 현재 눈금이 게이트(31)에 대해 **어디 서 있는지** 기록한다.
+
+    단조성(B축 ≤ B+AE)은 언제나 성립해야 하는 불변식이고, 게이트 도달 여부는 지금
+    **미달**이다 — e4·e5 를 0 으로 격리한 상태라 수렴 예시가 30 에서 멈춘다. G8 에서
+    배점·게이트를 세트로 확정하면 이 테스트가 red 가 되어 재확인을 강제한다.
     """
     cfg = ContextScoreConfig.load()
     b_only = context_score(_joined(violations=[_v("N1", 100.0)], tttm={"score": 2.3}), cfg)
     converged = context_score(
         _joined(violations=[_v("N1", 100.0)], tttm={"score": 2.3},
                 prediction={"anomaly_score": 0.5, "drift_score": 0.0}), cfg)
-    assert b_only < 31 <= converged
+    assert cfg.clip_min <= b_only <= converged <= cfg.clip_max   # 불변식
+    assert converged < 31, "수렴 예시가 게이트를 넘었다 — G8 확정분이면 이 테스트를 갱신할 것"
