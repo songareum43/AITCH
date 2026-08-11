@@ -197,9 +197,16 @@ def apply_auto(conn, proposal) -> None:
     # ⑤ 밴드 폭 관측 로그 (M8 — 상한 판정 없음, W7 Scorecard 실측용). 스키마 무변경.
     sigma_before = cur["sigma"]
     band_ratio = proposal.new_sigma / sigma_before if sigma_before and sigma_before > EPS else float("nan")
-    logger.info("recalc auto: %s v%s->%s center %.4g->%.4g sigma %.4g->%.4g (x%.3g) delta_sigma %.3g",
+    # ⚠️ delta_sigma 는 %s 다 (2026-08-12 수정 — 구 %.3g): `proposal.delta_sigma` 는 설계상
+    #   `float | None`(recalc_engine.py:86 — 미산정 경로에서 None). %.3g 에 None 이 오면
+    #   logging 내부 TypeError → **이 줄이 통째로 유실**된다 ("--- Logging error ---" 실측,
+    #   TSR-0006 후속). 이 줄은 헌법 1-1 예외 1(자동 리캘리)의 관측 로그라, 자동 관리선 변경이
+    #   일어날 때마다 조용히 안 보이게 되는 셈이었다 — 감사 정본(④ limit_corrections)은 별도라
+    #   기록 유실은 아니고 관측 유실. None 은 "-" 로 찍는다 (grep 가능·정직).
+    logger.info("recalc auto: %s v%s->%s center %.4g->%.4g sigma %.4g->%.4g (x%.3g) delta_sigma %s",
                 proposal.group_key, cur["limit_version"], new_version, cur["center"],
-                proposal.new_center, sigma_before, proposal.new_sigma, band_ratio, proposal.delta_sigma)
+                proposal.new_center, sigma_before, proposal.new_sigma, band_ratio,
+                "-" if proposal.delta_sigma is None else format(proposal.delta_sigma, ".3g"))
 
 
 def record_proposed(conn, proposal, settle_converged=None,
