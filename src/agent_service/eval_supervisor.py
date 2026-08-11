@@ -688,6 +688,13 @@ async def main_async(args) -> int:
     set_ablation(args.ablate or [])
     _PROVENANCE.update(_fixture_stamp(fixtures))   # 내용 지문 (경로명만으론 못 잡는다)
     _PROVENANCE["ablate"] = ablation_tag()
+    # 동시성 — **지연 수치의 자(尺)다** (2026-08-10 신설). `lat_*` 는 동시성을 빼고 읽으면
+    # 비교가 성립하지 않는다: 실측 round25(기본) 중위 28.7s·초과 26.2% ↔ round25-conc1
+    # 중위 23.1s·초과 11.9%. 그런데 그 구분이 **태그 문자열에만** 있었다 — 이 파일 상단
+    # `append_run_history` docstring 이 `api_mode` 를 두고 적어 둔 원칙("태그는 사람이 붙이는
+    # 이름이라 틀릴 수 있다 — 모드는 코드가 적는다")이 이 축에는 적용돼 있지 않았다.
+    # PM-3(`agent.incident_max_parallel`) 상한을 이 이력에서 역산할 것이므로 반드시 남긴다.
+    _PROVENANCE["concurrency"] = int(args.concurrency)
     backend, settings = build_backend(args.real, fixtures)   # 시딩 검사가 이 경로를 본다
     targets = select_targets(args, fixtures)
     run_results.parent.mkdir(parents=True, exist_ok=True)
