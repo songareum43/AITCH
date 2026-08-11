@@ -269,6 +269,13 @@ _G2_OLDEST_PROPOSED_SEC = text(
     "SELECT EXTRACT(EPOCH FROM (NOW() - MIN(created_at))) FROM limit_corrections "
     "WHERE chamber_id = :ch AND status = 'PROPOSED'")
 
+# TSR-0005 이관 ② — 미확정 Qual 나이. Phase 는 인메모리라 "언제부터 갇혔나"의 원천이 없지만
+#   `quals.created_at` 은 DB 에 있다. 경과를 SQL 에서 계산하는 이유는 위 두 상수와 같다
+#   (헌법 7장 *"경과는 상태의 출처(DB)에서"* — #137 패턴). 행이 없으면 MIN() NULL → None.
+_QUAL_OLDEST_PENDING_SEC = text(
+    "SELECT EXTRACT(EPOCH FROM (NOW() - MIN(created_at))), count(*) FROM quals "
+    "WHERE chamber_id = :ch AND approval_status = 'PENDING'")
+
 
 _RELOAD_RETRY_MIN_SEC = 30.0    # Step7 D5 — 리로드 재시도 최소 간격(매 wafer 재시도 시 DB 다운→Kafka 리밸런스)
 _DEDUP_RESTORE_TIMEOUT_SEC = 5.0   # D14 — 재시작 시 committed() 메타데이터(high-water) 조회 브로커 타임아웃(초)
@@ -284,6 +291,13 @@ _GATE_REWARN_SEC = 86400.0        # D2 — 봉쇄 경고 재알림 간격(초). 
                                   #   3일(`_GATE_STALE_WARN_SEC`)이라 5분마다 울리면 알람 피로다.
                                   #   24h 면 3일 봉쇄 동안 2~3회 뜬다. (#137 회신 · PM 확정)
 _SHADOW_MIN_POINTS = 10   # Step7b D1 — shadow 채점 최소 표본(미만=None/미채점, 경계선상·실측 후 params 이관 검토)
+# TSR-0005 이관 ② — 미확정 Qual 방치 경고. `_GATE_*` 3종과 같은 2단 throttle 구조.
+#   임계가 봉쇄(3일)보다 훨씬 짧은 이유: 봉쇄는 관리선이 **노후**하는 것뿐이지만 Phase 0 은
+#   그 챔버 알람이 **통째로 안 나간다**. 실측 사고는 28시간 무음이었다 — 6시간이면 반나절
+#   안에 두 번 눈에 띈다. 자동 해제는 하지 않는다(헌법 1-1 HITL · TSR-0005 기각안).
+_QUAL_PENDING_WARN_SEC = 6 * 3600.0    # 미확정 Qual 경고 임계(초)
+_QUAL_PENDING_RECHECK_SEC = 600.0      # DB 재조회 최소 간격(매 wafer 조회 방지)
+_QUAL_PENDING_REWARN_SEC = 6 * 3600.0  # 재알림 간격 — 영구 방치가 조용해지는 것 방지(#128 지적 4)
 
 # B5-2b — 활성 스냅샷 id(loader는 stats만 반환·id 미노출) + Qual A 지표 read(결정5, best-effort)
 _ACTIVE_SNAP_ID = text(
@@ -376,6 +390,11 @@ class SpcConsumer:
         self._gate_warned: dict[str, float] = {}     # Step7 D2 — 챔버별 마지막 봉쇄 경고 시각
                                                      #   (구 set = 1회 throttle → `_GATE_REWARN_SEC` 주기 재경고)
         self._gate_checked_at: dict[str, float] = {}  # D2 — 봉쇄 경과 DB 재조회 시각(_GATE_STALE_RECHECK_SEC)
+        # TSR-0005 이관 ② — 미확정 Qual 방치 경고. `_gate_*` 와 같은 2단 throttle(재알림·재조회).
+        #   `_gate_blocked_since` 같은 **메모리 폴백은 두지 않는다** — 이 경고의 존재 이유가
+        #   "메모리 경과는 재시작마다 리셋된다"이므로, DB 조회 실패는 조용히 skip 이 맞다.
+        self._qual_pending_warned: dict[str, float] = {}    # 챔버별 마지막 경고 시각
+        self._qual_pending_checked_at: dict[str, float] = {}  # 챔버별 마지막 DB 재조회 시각
         # B5-2b — Qual 판정·적재 라이브 배선. 인메모리 수집 버퍼(chamber→{pm_count,date,wafer_ids,values})·
         #   config(신규 키 0 — 기존 qual 절 소비, 헌법 6-1). `_qual_cfg`(QualConfig)는 lazy 1회 로드.
         _qual = _section(_params, "qual", CONFIG_PATH)
@@ -1008,6 +1027,8 @@ class SpcConsumer:
             self._phase2_pending.add(chamber)                 # 제안 재시도 대상
         if chamber in self._phase2_pending:                   # 표본 충분해지면 제안(Review1 재시도)
             self._try_phase2_proposal(chamber)
+        if self.get_phase(chamber) is not Phase.NORMAL:       # TSR-0005 ② — 억제 중인 챔버만
+            self._note_qual_pending(chamber)                  #   방치 여부 확인(2단 throttle 내장)
         self._trigger_periodic_recalc(chamber)                # Step7 D1 — 정기 리캘리 텀블링 트리거
 
     def _trigger_periodic_recalc(self, chamber: str) -> None:
@@ -1107,6 +1128,57 @@ class SpcConsumer:
         self._note_gate_block(chamber, blocked)               # D2 — 장기 봉쇄 방치 경고(관측 전용)
         if any_auto:
             self._reload_after_commit()                       # 커밋 후 내부 리로드(baseline 재빌드 겸)
+
+    def _note_qual_pending(self, chamber: str) -> None:
+        """미확정 Qual 방치 경고 (TSR-0005 이관 ② · 관측 전용·판정 미개입).
+
+        **왜 필요한가**: PM(pm_count↑) → `PHASE_0`(알람 억제, 설계 의도) → Qual 5장 → 판정
+        `PENDING` → **엔지니어가 S7 에서 확정할 때까지 탈출 경로가 없다**(헌법 1-1 HITL 하류).
+        확정을 잊으면 그 챔버는 **무기한 무음**이 된다 — 실측 2026-08-07~09 에 전 챔버가 28시간
+        갇혔고 `quals` 208행 중 confirmed 0 이었다. 예외·ERROR 는 한 건도 없었다.
+
+        **자동 해제는 하지 않는다** — 억제는 안전장치다. 시간으로 풀면 새 레짐이 확립되지 않은
+        상태에서 알람이 재개돼 오탐이 쏟아진다(헌법 1-1 · TSR-0005 기각안 3종).
+
+        **경과는 DB 에서 잰다** — phase 는 인메모리라 재시작마다 리셋되지만 `quals.created_at`
+        은 남는다. `_gate_block_elapsed_sec` 와 같은 이유이고 같은 방식이다(#137 패턴).
+
+        throttle 2단 — 순서가 중요하다(`_note_gate_block` 과 동일):
+          ① 재알림 게이트(`_qual_pending_warned`) — 최근 경고했으면 **DB 재조회까지 생략**
+          ② 재조회 게이트(`_qual_pending_checked_at`) — 매 wafer 조회 방지
+
+        **호출 지점이 매 wafer 인 이유**: 정기 리캘리 경로(`_maybe_periodic_recalc`)에 붙이면
+        스태거 임계(수백 wafer)마다만 불려 **며칠에 한 번** 뜬다 — 28시간 무음을 잡자고 만든
+        경고가 그 주기로는 무의미하다(2026-08-10 라이브 확인에서 0건으로 드러남). 매 wafer
+        호출이어도 DB 부하는 ②가 막는다(챔버당 10분에 1회).
+        """
+        now = self.clock()
+        warned_at = self._qual_pending_warned.get(chamber)
+        if warned_at is not None and (now - warned_at) < _QUAL_PENDING_REWARN_SEC:
+            return                                # 최근 경고함 — 재알림 간격 미달(재조회도 생략)
+        last = self._qual_pending_checked_at.get(chamber)
+        if last is not None and (now - last) < _QUAL_PENDING_RECHECK_SEC:
+            return                                # 재조회 간격 미달
+        self._qual_pending_checked_at[chamber] = now
+        try:
+            with self.engine.connect() as conn:
+                row = conn.execute(_QUAL_OLDEST_PENDING_SEC, {"ch": chamber}).first()
+        except Exception:                         # noqa: BLE001 — 관측 실패가 판정을 막지 않는다
+            logger.debug("미확정 Qual 조회 실패 — skip: %s", chamber, exc_info=True)
+            return
+        if row is None or row[0] is None:         # PENDING 없음 = 방치 아님(Phase 1·2 등 다른 사유)
+            self._qual_pending_warned.pop(chamber, None)
+            return
+        elapsed, pending = float(row[0]), int(row[1])
+        if elapsed < _QUAL_PENDING_WARN_SEC:
+            return
+        self._qual_pending_warned[chamber] = now
+        # ASCII 토큰(`qual_pending`)은 의도 — 한글만이면 인코딩 깨진 파이프에서 grep 이 조용히
+        #   0건을 돌려준다(헌법 7장 · #133 선례).
+        logger.warning("qual_pending — 미확정 Qual %d건이 %.1f시간째 대기(chamber=%s). "
+                       "이 챔버는 그동안 알람을 내지 않는다(Phase %s). "
+                       "자동 해제 안 함(헌법 1-1) — S7 에서 조용/요란 확정 필요",
+                       pending, elapsed / 3600.0, chamber, self.get_phase(chamber).value)
 
     def _note_gate_block(self, chamber: str, blocked: bool) -> None:
         """G2/G3 장기 봉쇄 방치 가드 (Step7 D2·관측 전용·판정 미개입).

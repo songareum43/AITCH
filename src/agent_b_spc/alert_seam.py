@@ -28,6 +28,33 @@ from src.common.context_score.publisher import (
 logger = logging.getLogger(__name__)
 
 _JOIN_LOG_EVERY = 500       # 예측 조인 hit/miss 요약 주기(wafer) — 리허설 계측(P2·2-1)
+# TSR-0005 이관 ① — Phase 0 억제 누적 요약 주기(wafer). 조인 카운터와 동형.
+#   왜 필요한가: 억제 skip 은 DEBUG 로그뿐이고 `counters.suppressed` 는 인메모리라 밖에서
+#   안 보인다. 그래서 28시간 동안 알람 0건인데 판정·tttm·조인 카운터는 정상 INFO 를 내
+#   "돌고 있음"으로 읽혔다(실측 2026-08-07~09). **첫 억제는 즉시**, 이후 N건마다 누적을 낸다 —
+#   시작을 놓치면 "언제부터 조용했나"를 사후에 복원할 수 없기 때문이다.
+_SUPPRESS_LOG_EVERY = 500
+
+
+def _note_suppressed(chamber_id: str, counters: PublisherCounters) -> None:
+    """Phase 0 억제를 INFO 로 노출 (TSR-0005 이관 ①).
+
+    **첫 억제는 즉시** — Phase 0 진입 자체가 무로그 전이라, 이 한 줄이 "언제부터 조용해졌나"의
+    유일한 시각 기록이다. 이후는 `_SUPPRESS_LOG_EVERY` 마다 전 챔버 누적을 낸다(wafer 마다
+    찍으면 스팸 — 6-1).
+
+    메시지 앞 ASCII 토큰(`phase0_suppress`)은 의도다 — 한글만 있으면 콘솔 인코딩이 깨진
+    파이프에서 grep 이 조용히 0건을 돌려준다(헌법 7장 · #133 선례).
+    """
+    per_chamber = counters.suppressed.get(chamber_id, 0)
+    if per_chamber == 1:                                 # 이 챔버의 첫 억제 — 즉시
+        logger.info("phase0_suppress 시작 — chamber=%s (Phase 0: 적재·발행 skip). "
+                    "Qual 확정(S7) 전까지 이 챔버는 알람을 내지 않는다", chamber_id)
+        return
+    total = sum(counters.suppressed.values())
+    if total % _SUPPRESS_LOG_EVERY == 0:
+        logger.info("phase0_suppress 누적 %d건 — 챔버별 %s. 억제 해제는 Qual 확정 하류만"
+                    "(헌법 1-1) — 대기 중이면 승인 필요", total, dict(counters.suppressed))
 
 
 def make_alert_collector(consumer, engine, cs_cfg, crazy_cfg: CrazyConfig,
@@ -93,7 +120,10 @@ def make_alert_collector(consumer, engine, cs_cfg, crazy_cfg: CrazyConfig,
 
         score = int(round(context_score(joined, cs_cfg)))   # int 변환 단일 지점(D-5)
         verdict = is_crazy(pred, chamber_id, recipe_id, crazy_cfg, y_cache)
+        before = counters.suppressed.get(chamber_id, 0)  # TSR-0005 ① — 억제 발생 감지용
         process(joined, score, verdict, deps, counters)
+        if counters.suppressed.get(chamber_id, 0) > before:
+            _note_suppressed(chamber_id, counters)
 
     collect.counters = counters                          # 관측 노출(테스트·리허설 계측)
     collect.join_counter = join_counter

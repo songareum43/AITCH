@@ -3161,3 +3161,106 @@ def test_require_whitelist_raises_on_empty():
 
 def test_require_whitelist_passes_nonempty():
     sc._require_whitelist({("SIM_CH_1", "C6_0", 4, "settled", "C11")})   # no raise
+
+
+# ── TSR-0005 이관 ②: 미확정 Qual 방치 경고 (_note_qual_pending·관측 전용) ──
+# 사고 요지: PM → PHASE_0(억제) → Qual PENDING 방치 → **탈출 경로 없음**.
+#   전 챔버가 28시간 무음이었고 `quals` 208행 중 confirmed 0, 예외·ERROR 0건이었다.
+
+from src.agent_b_spc.spc_consumer import _QUAL_PENDING_REWARN_SEC as _QREWARN
+from src.agent_b_spc.spc_consumer import _QUAL_PENDING_WARN_SEC as _QWARN
+
+
+class _QualEngine:
+    """`_QUAL_OLDEST_PENDING_SEC` 만 답하는 최소 엔진 — (경과초, 건수) 또는 (None, 0)."""
+
+    def __init__(self, elapsed, pending=1):
+        self.row = (elapsed, pending)
+        self.queries = 0
+
+    def connect(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, stmt, params=None):
+        self.queries += 1
+        return self
+
+    def first(self):
+        return self.row
+
+
+def _qual_consumer(elapsed, pending=1, t=0.0):
+    clk = _Clk(t)
+    c, _ = _make([], clock=clk)
+    eng = _QualEngine(elapsed, pending)
+    c.engine = eng
+    return c, eng, clk
+
+
+def test_c_qual_pending_no_warn_before_threshold(caplog):
+    """임계 미달 → 경고 없음(정상 대기 중)."""
+    c, _, _ = _qual_consumer(_QWARN - 1)
+    with caplog.at_level("WARNING"):
+        c._note_qual_pending("SIM_CH_1")
+    assert not any("qual_pending" in r.getMessage() for r in caplog.records)
+
+
+def test_c_qual_pending_warns_after_threshold(caplog):
+    """임계 초과 → WARNING. 자동 해제는 하지 않는다(헌법 1-1)."""
+    c, _, _ = _qual_consumer(_QWARN + 60, pending=3)
+    with caplog.at_level("WARNING"):
+        c._note_qual_pending("SIM_CH_1")
+    msg = [r.getMessage() for r in caplog.records if "qual_pending" in r.getMessage()]
+    assert len(msg) == 1
+    assert "3건" in msg[0] and "SIM_CH_1" in msg[0]
+    assert "자동 해제 안 함" in msg[0]
+
+
+def test_c_qual_pending_throttled_and_skips_requery(caplog):
+    """재알림 간격 안에서는 경고도 **DB 재조회도** 생략 — throttle 순서(①→②) 확인."""
+    c, eng, _ = _qual_consumer(_QWARN + 60)
+    with caplog.at_level("WARNING"):
+        c._note_qual_pending("SIM_CH_1")
+        c._note_qual_pending("SIM_CH_1")
+    assert sum("qual_pending" in r.getMessage() for r in caplog.records) == 1
+    assert eng.queries == 1                      # 2회차는 조회조차 안 했다
+
+
+def test_c_qual_pending_rewarns_after_interval(caplog):
+    """재알림 간격이 지나면 다시 경고 — 영구 방치가 조용해지는 것 방지(#128 지적 4)."""
+    c, _, clk = _qual_consumer(_QWARN + 60)
+    with caplog.at_level("WARNING"):
+        c._note_qual_pending("SIM_CH_1")
+        clk.t += _QREWARN + 1
+        c._note_qual_pending("SIM_CH_1")
+    assert sum("qual_pending" in r.getMessage() for r in caplog.records) == 2
+
+
+def test_c_qual_pending_clears_when_no_pending(caplog):
+    """PENDING 이 없어지면(확정됨) 추적을 지운다 — 다음 방치를 처음부터 다시 센다."""
+    c, eng, clk = _qual_consumer(_QWARN + 60)
+    c._note_qual_pending("SIM_CH_1")
+    assert "SIM_CH_1" in c._qual_pending_warned
+    eng.row = (None, 0)                          # 확정 완료
+    clk.t += _QREWARN + 1
+    c._note_qual_pending("SIM_CH_1")
+    assert "SIM_CH_1" not in c._qual_pending_warned
+
+
+def test_c_qual_pending_db_failure_is_silent(caplog):
+    """조회 실패는 skip — 관측 실패가 판정을 막지 않는다(메모리 폴백도 두지 않는다)."""
+    c, eng, _ = _qual_consumer(_QWARN + 60)
+
+    def boom(*a, **k):
+        raise RuntimeError("db down")
+
+    eng.execute = boom
+    with caplog.at_level("WARNING"):
+        c._note_qual_pending("SIM_CH_1")         # 예외가 새면 안 된다
+    assert not any("qual_pending" in r.getMessage() for r in caplog.records)

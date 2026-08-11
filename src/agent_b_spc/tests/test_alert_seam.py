@@ -187,3 +187,51 @@ def test_pred_enrichment_uses_p95_not_p99(engine):
         next_id=_next_id)
     collect(_payload(violations=[_v()]))
     assert spy.p95_calls == 1                            # enrichment이 p95 조회(p99 아님)
+
+
+# ── TSR-0005 이관 ① — Phase 0 억제 가시화 ────────────────────────────────────
+# 사고 요지: 억제 skip 은 DEBUG 뿐이고 `counters.suppressed` 는 인메모리라 밖에서 안 보였다.
+#   28시간 무음인데 판정·tttm·조인 카운터는 정상 INFO 를 냈다(2026-08-07~09 실측).
+
+def test_phase0_first_suppression_logs_immediately(engine, caplog):
+    """첫 억제는 **즉시** INFO — Phase 0 진입이 무로그 전이라 이게 유일한 시각 기록이다."""
+    collect = _seam(engine, _Cache(), phase="phase_0")
+    with caplog.at_level("INFO", logger="src.agent_b_spc.alert_seam"):
+        collect(_payload())
+    msgs = [r.message for r in caplog.records]
+    assert any("phase0_suppress 시작" in m for m in msgs)
+    assert any("SIM_CH_1" in m for m in msgs)
+    assert collect.counters.suppressed == {"SIM_CH_1": 1}
+    assert _rows(engine) == []                           # 적재도 안 됐다(D-8)
+
+
+def test_phase0_suppression_does_not_log_every_wafer(engine, caplog):
+    """2건째부터는 조용 — wafer 마다 찍으면 스팸(6-1). 누적은 N건마다."""
+    collect = _seam(engine, _Cache(), phase="phase_0")
+    collect(_payload())                                  # 1건째(시작 로그)
+    with caplog.at_level("INFO", logger="src.agent_b_spc.alert_seam"):
+        for _ in range(3):
+            collect(_payload())
+    assert not [r for r in caplog.records if "phase0_suppress" in r.message]
+    assert collect.counters.suppressed == {"SIM_CH_1": 4}
+
+
+def test_phase0_suppression_summary_at_interval(engine, caplog, monkeypatch):
+    """N건마다 누적 요약 — 챔버별 내역을 함께 낸다."""
+    monkeypatch.setattr("src.agent_b_spc.alert_seam._SUPPRESS_LOG_EVERY", 3)
+    collect = _seam(engine, _Cache(), phase="phase_0")
+    with caplog.at_level("INFO", logger="src.agent_b_spc.alert_seam"):
+        for _ in range(3):
+            collect(_payload())
+    summary = [r.message for r in caplog.records if "누적" in r.message]
+    assert len(summary) == 1 and "3건" in summary[0]
+
+
+def test_normal_phase_emits_no_suppression_log(engine, caplog):
+    """억제가 없으면 로그도 카운터도 없다 — 대조군(오탐 방지)."""
+    collect = _seam(engine, _Cache(), phase=None)        # get_phase → None = 억제 없음
+    with caplog.at_level("INFO", logger="src.agent_b_spc.alert_seam"):
+        collect(_payload())
+    assert not [r for r in caplog.records if "phase0_suppress" in r.message]
+    assert collect.counters.suppressed == {}
+    assert len(_rows(engine)) == 1                       # 정상 적재
