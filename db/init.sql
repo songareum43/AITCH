@@ -445,9 +445,40 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_chamber_inhibits_open_one
 CREATE INDEX IF NOT EXISTS idx_chamber_inhibits_chamber
     ON chamber_inhibits (chamber_id, inhibited_at);
 
+-- 19. RTD 해제 근거 Brief (인프라 스텝 3 · #140 — 2026-08-08 C) -------------------
+--     "왜 섰나 / 얼마나 심했나 / 과거엔 뭘로 풀렸나" 회고 3층을 Agent 가 만들어 둔 것.
+--     R9(requalify) 승인 화면(S7)이 읽는 근거이며 **해제를 실행하지 않는다** —
+--     해제 경로는 requal 승인 하류 하나뿐이다(헌법 1-1 예외 4 ⓒ). 마이그레이션 0014 동일 정의.
+--
+--     agent_reports 를 재사용하지 않는 이유: `/incidents/recent` 의 LATERAL 이 그 테이블의
+--     **최신 1행**을 SUP 필터 없이 읽어 title/verdict 로 렌더한다(gateway/main.py:1115).
+--     여기에 다른 종류의 행을 섞으면 S3 결정 대기 큐가 조용히 오염된다.
+CREATE TABLE IF NOT EXISTS release_briefs (
+    id               BIGSERIAL PRIMARY KEY,
+    report_id        VARCHAR(64)  NOT NULL UNIQUE,   -- RLS-<YYYYMMDD>-<CHAMBER>-<SEQ> (6-4 신설)
+    incident_id      VARCHAR(64)  NOT NULL,
+    chamber_id       VARCHAR(32)  NOT NULL,          -- 대표 챔버(발동 incident 의 챔버)
+    scope            VARCHAR(16)  NOT NULL DEFAULT 'chamber',   -- chamber | equipment
+    trigger_alert_id VARCHAR(64),
+    inhibited_at     TIMESTAMPTZ,
+    readiness        VARCHAR(16)  NOT NULL,          -- ready | conditional | not_ready (권고일 뿐)
+    summary          TEXT,
+    evidence         JSONB,                          -- 근거 3층 list[str] (계약 v4.6 정합)
+    counter_evidence TEXT,
+    confidence       FLOAT,
+    precheck_items   JSONB,                          -- requal 전 확인 항목 list[str]
+    retrospect       JSONB,                          -- 회고 3층 정량 (코드가 채움 — LLM 창작 아님)
+    created_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+-- 정지 1회 = Brief 1건. 해제 후 같은 incident 로 재정지되면 inhibited_at 이 달라 새 행이 된다.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_release_briefs_inhibit
+    ON release_briefs (incident_id, inhibited_at);
+CREATE INDEX IF NOT EXISTS idx_release_briefs_chamber
+    ON release_briefs (chamber_id, created_at);
+
 DO $$
 BEGIN
-    RAISE NOTICE '✅ FDC Platform DB v4.7 초기화 완료: 18개 테이블(+y_thresholds TEMP) + langgraph 스키마';
+    RAISE NOTICE '✅ FDC Platform DB v4.7 초기화 완료: 19개 테이블(+y_thresholds TEMP) + langgraph 스키마';
 END $$;
 
 -- 18. 프라이어 전이 원장 (BL2 · 신규 결정 9) ------------------------------------

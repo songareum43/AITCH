@@ -23,6 +23,7 @@
 > - 2026-08-08 — CT① 배포 근거 정비 (PM 확정 — #123 리뷰 PM 인수분·A22): 1-1에 **예외 5 신설**(CT① champion 자동 배포 — ⓐ게이트 PASS 선행 ⓑ`ct_decisions`+CHANGELOG ⓒ개통 조건 ⓓ미탐 회귀 · 예외 3 CT² 선례), 3-3 ①에 상호참조(수동 배포 경로도 게이트 PASS 판독 필수). 2-1 표 `fdc.alert` 구독자 **A(sink) 등재**(#123 선등재), 3-1 표 **`config/params.yaml`·`.gitignore` 등재**.
 > - 2026-08-09 — TSR-0004·0005 등재 + 7장 12항 추가 (PM · 당사자 1인 승인 조항): "빈 결과" 우산 하위 3(`-SimpleMatch` 리터럴 `|` · 부분 grep "없다" 단정 · **로그 0건 ≠ 사건 없음**) + 신규 9(팬아웃 행수/개체수 비율 · 위치 기반 대리키 · CRLF 멀티라인 앵커 · 무조건 커밋 · git 한글 경로 게이트 · PS 5.1 내장 인용부 · 파생 수치의 자(尺) 세트 기록 · force-push 후 리뷰 재요청 · **조용한 상태 게이트 무노출 금지**). 배경: TSR-0005(Qual 승인 방치 → PHASE_0 고착 — 28시간 주입 무음 폐기).
 > - 2026-08-09 — 3-1 표 **`infra/`·`scripts/` 등재** (#156 은비님 요청, PM 확정): 인프라 스텝 2 로 레포 루트에 `infra/` 가 생기며 미등재 소유 불명 자리가 둘 늘어난 것을 등재. applier 규칙은 #155(state key 단위)와 세트.
+> - 2026-08-09 — **6-4 업무 ID 접두 `RLS` 신설** (C 제안 · **PM 승인 완료 — 2026-08-09 PR #154 리뷰**): RTD 해제 근거 Brief(`release_briefs.report_id`, 계약 §8-D-1). 함께 **접두 공유 규칙의 적용 범위를 명문화** — `LIM`·`RCP` 선례는 *"같은 대상을 두 각도에서"* 일 때만이고, **대상이 다르면 새 접두를 만든다**(초안이 `QUAL` 재사용이었는데 S7 한 화면에 QUAL- 이 세 개·두 뜻으로 떴다). 접두 추가 시 `supervisor._ID_RE`·접두 커버리지 테스트 동반을 조건으로 못박음.
 
 ---
 
@@ -224,8 +225,10 @@ test: SPC 단위 테스트 추가
 
 **JSON (API/이벤트 페이로드)**
 - 필드: `snake_case` (API Contract 준수 — camelCase 금지)
-- 업무 ID 포맷: `<PREFIX>-<YYYYMMDD>-<CHAMBER>-<SEQ>` — PREFIX 고정: `ALERT` `INC` `LIM` `MNT` `SUP` `QUAL` `CT` `CASE` `MAN` `RCP` *(RCP = Recipe Tuning 리포트 — 계약 §5 기사용 정합화, 2026-07-11 추가)*
+- 업무 ID 포맷: `<PREFIX>-<YYYYMMDD>-<CHAMBER>-<SEQ>` — PREFIX 고정: `ALERT` `INC` `LIM` `MNT` `SUP` `QUAL` `CT` `CASE` `MAN` `RCP` `RLS` *(RCP = Recipe Tuning 리포트 — 계약 §5 기사용 정합화, 2026-07-11 추가 / **RLS = RTD 해제 근거 Brief `release_briefs.report_id` — 2026-08-09 추가, 계약 §8-D-1**)*
   - 리포트 report_id와 correction ID는 같은 PREFIX를 공유한다 (`LIM` = 실력치 리포트 report_id · `limit_corrections.correction_id` / `RCP` = Recipe 리포트 report_id · `recipe_corrections.recipe_correction_id`). 두 ID 공간은 **필드명으로 구분**한다. correction ID의 **채번 주체는 B 엔진**이며, C 리포트·승인 워크플로는 그 값을 승계만 한다 (LLM 생성·재채번 금지). *(2026-07-21 명문화)*
+  - ⚠️ **위 공유 규칙은 「같은 대상을 두 각도에서 볼 때」로 한정한다** *(2026-08-09 명문화 — RLS 신설 사유)*. `LIM`·`RCP`는 리포트와 correction이 **같은 제안 1건**을 가리키므로 필드명 구분이 성립한다. **대상이 다른데 접두만 같은 것은 이 규칙이 아니다** — 새 접두를 만든다. 실측: RTD 해제 근거 Brief를 `QUAL`로 발번했더니 S7 승인 화면 한 곳에 `report_id`(Brief)·`qual_id`(Qual 판정)·`release_qual_id`(과거 해제) **세 개가 QUAL- 로 나란히** 떠 로그 grep으로도 구분이 안 됐다. 접두 신설은 `_ID_RE`(인용 가드)·접두 커버리지 테스트 동반이 조건이다.
+  - **접두 추가 시 반드시 함께 고칠 것**: `src/agent_service/app/supervisor.py` `_ID_RE` (빠진 접두는 인용 가드의 **무검사 통로**가 된다 — round18 `MAN-` 실측) + `src/agent_service/tests/test_observe.py` 접두 커버리지 테스트 목록.
 - 버전 표기: `v1`, `v2` ... (limit_version, 모델, Qdrant 컬렉션 공통)
 
 **센서 명칭 원칙 (중요)**

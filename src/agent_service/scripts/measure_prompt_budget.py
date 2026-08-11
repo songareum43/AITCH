@@ -130,7 +130,65 @@ def _maint_case(alert: AlertModel, kw: dict[str, Any]) -> tuple[str, str, str]:
     return maint_tool.SYSTEM_PROMPT, payload, maint_tool.SCHEMA_EXAMPLE
 
 
-TOOLS = {"recipe": _recipe_case, "limit": _limit_case, "maintenance": _maint_case}
+def _release_case(alert: AlertModel, kw: dict[str, Any]) -> tuple[str, str, str]:
+    """해제 근거 Brief 1건분 프롬프트 3조각 → (시스템, payload, 스키마 예시).
+
+    ⚠️ **다른 셋과 재료 출처가 다르다.** recipe·limit·maintenance 는 alert 에서 나오지만,
+    이쪽 재료는 `chamber_inhibits`·`spc_violations` 조회 결과(`collect_materials`)다.
+    그래서 alert fixture 를 그대로 못 쓰고 **상한을 꽉 채운 최악 재료**를 합성한다.
+
+    이 함수가 없어서 사고가 났다 (2026-08-10): #154 가 네 번째 LLM 호출을 추가했는데
+    `TOOLS` 에 등재하지 않아, 이 스크립트가 **"✅ 전 fixture 예산 내"** 초록불을 내는 동안
+    실전에서 ~11,417 토큰으로 vLLM 400 을 받았다. 헌법 7장 *"신설하고 하류를 안 따라감"*.
+
+    합성이 실측을 대신할 수 있는 근거는 **`release_trigger_violation_limit` 상한**이다.
+    상한이 생기기 전에는 ⓐ 가 무제한이라 "최악"이 정의되지 않았고, 그래서 잴 수도 없었다.
+    상한을 지우면 이 측정도 같이 무의미해진다 — 둘은 세트다.
+    """
+    from agent_service.app import release_brief as R
+
+    st = load_settings()
+    n_viol = int(st.require("agent.release_trigger_violation_limit"))
+    n_past = int(st.require("agent.release_past_limit"))
+    window_min = int(st.require("agent.release_trend_window_min"))
+    # 최악 = 상한 건수 × 각 필드가 실측에서 본 최장 길이. 짧게 잡으면 이 게이트가 과소가 된다.
+    materials = {
+        "incident_id": "INC-20260810-SIMCH9-999",
+        "chamber_id": "SIM_CH_9",
+        "chambers": [f"SIM_CH_{i}" for i in range(1, 7)],     # 장비 스코프 = 형제 전체
+        "scope": "equipment",
+        "equipment_id": "SIM_EQ_1",
+        "trigger_alert_id": "ALERT-20260810-SIMCH9-9999",
+        "inhibited_at": "2026-08-10T00:00:00+00:00",
+        "trigger_violations": [
+            {"sensor_id": f"C{60 + i}", "rule_id": "N1", "severity": "CRITICAL",
+             "current_value": 1234.5678, "control_limit_upper": 1200.0,
+             "control_limit_lower": 800.0,
+             "description": f"N{1 + i % 8}: {6 + i}점 창 (C64_{10000 + i}..C64_{10009 + i})"}
+            for i in range(n_viol)
+        ],
+        "persistent_sensors": [
+            {"sensor_id": f"C{30 + i}", "breach_ratio": 1.0, "n1_alerts": 170}
+            for i in range(8)
+        ],
+        "window_minutes": window_min,
+        "window_total_alerts": 170,
+        "past_releases": [
+            {"chamber_id": "SIM_CH_9", "incident_id": f"INC-20260801-SIMCH9-{i:03d}",
+             "inhibited_at": "2026-08-01T00:00:00+00:00",
+             "released_at": "2026-08-01T06:00:00+00:00",
+             "released_by": "engineer_hong", "release_qual_id": f"QUAL-20260801-SIMCH9-{i:04d}",
+             "scope": "equipment", "downtime_h": 6.0}
+            for i in range(n_past)
+        ],
+    }
+    materials["trigger_violations_total"] = n_viol * 3        # 잘렸다고 표시되는 최악
+    kb = {"manual_hits": kw.get("manual_hits") or [], "cases": kw.get("cases") or []}
+    return R.SYSTEM_PROMPT, R.build_payload(materials, kb), R.SCHEMA_EXAMPLE
+
+
+TOOLS = {"recipe": _recipe_case, "limit": _limit_case, "maintenance": _maint_case,
+         "release": _release_case}
 
 
 def _tool_inputs(alert: AlertModel) -> dict[str, dict[str, Any]]:
@@ -237,9 +295,17 @@ def main() -> int:
             results[name].append((path.name, total, parts))
 
     exceeded_any = False
+    unmeasured: list[str] = []          # 한 건도 못 잰 tool — 초록불로 넘기면 안 된다
     for name in targets:
         rows = results[name]
         if not rows:
+            # 🔴 조립이 전부 실패한 tool 이다. 예전엔 여기서 조용히 continue 했는데,
+            #    그러면 `exceeded_any` 가 False 로 남아 **측정을 안 하고 초록불**이 된다
+            #    (2026-08-10 실측: release 합성 재료가 Pydantic 검증에 걸려 전건 실패했는데
+            #     "✅ 전 fixture 예산 내" 가 찍혔다). 게이트가 침묵하면 없는 것과 같다 —
+            #    #162 "조용한 상태 게이트 무노출 금지".
+            unmeasured.append(name)
+            print(f"\n🔴 {name} — 측정 0건 (payload 조립이 전건 실패). 위 WARNING 확인 필요")
             continue
         totals = sorted(r[1] for r in rows)
         worst = max(rows, key=lambda r: r[1])
@@ -263,13 +329,16 @@ def main() -> int:
     if empty_count[0]:
         print(f"⚠️  재료가 빈 fixture {empty_count[0]}건 — Qdrant·Postgres 가 떠 있는지 확인할 것.")
         print("    재료가 비면 payload 가 짧아져 **초과를 놓친다**(측정 과소).")
+    if unmeasured:
+        print(f"🔴 측정 0건 tool {len(unmeasured)}종: {', '.join(unmeasured)} — "
+              "**재지 못한 것은 통과가 아니다.** 조립 실패를 먼저 고칠 것.")
     if exceeded_any:
         print("🔴 예산 초과 있음 — 이 상태로 라운드를 돌리면 해당 tool 이 400 으로 fallback 된다.")
         print("   선택: ① max_model_len 상향(VRAM 여유 확인) ② 재료 축소 ③ 프롬프트 축약")
-    else:
-        print("✅ 전 fixture 예산 내 — 400 으로 죽지 않는다.")
+    if not exceeded_any and not unmeasured:
+        print(f"✅ 전 fixture 예산 내 — 400 으로 죽지 않는다. (tool {len(targets)}종 전부 측정됨)")
     print("=" * 78)
-    return 1 if exceeded_any else 0
+    return 1 if (exceeded_any or unmeasured) else 0
 
 
 if __name__ == "__main__":

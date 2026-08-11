@@ -410,8 +410,10 @@ def enforce_verdict_option_guard(brief: SupervisorBrief) -> SupervisorBrief:
 #    통과했다. 오늘 붙인 계측(`obs_retrieval` — 그 건이 실제로 받아온 doc_id 목록)이
 #    **가드와 독립된 채널**이라 교차 검증에서 드러났다(인용 53건 중 1건).
 #    ⚠️ 헌법 6-4 에 접두가 추가되면 여기도 같이 고친다. 안 고치면 그 접두는 무검사 통로가 된다.
+#    🔴 2026-08-09 추가 — `RLS`(RTD 해제 근거 Brief). 헌법 6-4 접두 신설과 **같은 PR** 에서
+#       넣는다. 신설만 하고 여기를 안 고치면 그 접두가 곧바로 무검사 통로가 된다(위 MAN- 사례).
 _ID_RE = re.compile(
-    r"\b(?:RCP|LIM|MNT|SUP|CASE|INC|ALERT|EM|PK|MAN|QUAL|CT)-[A-Za-z0-9_-]+"
+    r"\b(?:RCP|LIM|MNT|SUP|CASE|INC|ALERT|EM|PK|MAN|QUAL|CT|RLS)-[A-Za-z0-9_-]+"
 )
 
 
@@ -448,6 +450,36 @@ def known_refs(
     return refs
 
 
+def mask_unknown_refs(
+    lines: list[str], refs: set[str], *, skip_prefixes: tuple[str, ...] = ()
+) -> tuple[list[str], list[str]]:
+    """근거 문장에서 **정답지(refs)에 없는 업무 ID** 를 `[미확인 인용: X]` 로 바꾼다.
+
+    문장을 지우지 않는 것이 요지다 — 서술 자체는 유효할 수 있고, evidence 는 개수가 고정이라
+    한 줄을 지우면 스키마가 깨진다. 바꾸는 건 **거짓 권위**(실존하는 것처럼 보이는 ID)뿐이다.
+
+    `_ID_RE` 를 한 곳에서만 쓰기 위한 분리다(2026-08-08 · #140). 해제 근거 Brief 도 같은
+    검사가 필요한데, 접두 목록이 갈라지면 **빠진 접두가 무검사 통로**가 된다 — round18 의
+    `MAN-` 구멍이 정확히 그 사고였다(위 주석).
+
+    Args:
+        skip_prefixes: 검증 근거가 없어 통과시킬 접두(예: 재료 미전달 시의 `CASE-`).
+            **"검색했는데 0장"은 여기 오지 않는다** — 그건 인용했으면 창작이다.
+
+    Returns: (치환된 문장들, 발견된 유령 ID 목록)
+    """
+    ghosts: list[str] = []
+
+    def _repl(m: re.Match) -> str:
+        token = m.group(0)
+        if token in refs or token.startswith(skip_prefixes or ()):
+            return token
+        ghosts.append(token)
+        return f"[미확인 인용: {token}]"
+
+    return [_ID_RE.sub(_repl, line) for line in lines], ghosts
+
+
 def enforce_citation_guard(
     brief: SupervisorBrief, reports: list[OptionReport], alert: AlertModel,
     cases: list[dict] | None = None,
@@ -475,22 +507,11 @@ def enforce_citation_guard(
     sources = evidence_sources if evidence_sources is not None else [cases]
     refs = known_refs(reports, alert, sources)
     check_cases = any(s is not None for s in sources)
-    ghosts: list[str] = []
-
-    def _mask(line: str) -> str:
-        def repl(m: re.Match) -> str:
-            token = m.group(0)
-            if token in refs:
-                return token
-            if token.startswith("CASE-") and not check_cases:
-                return token  # 재료 미전달(None) — 검증 근거가 없어 통과. 0장([])은 여기 안 온다
-            ghosts.append(token)
-            return f"[미확인 인용: {token}]"
-
-        return _ID_RE.sub(repl, line)
+    # 재료 미전달(None)이면 CASE- 만 통과시킨다 — 검증 근거가 없어서다. 0장([])은 여기 안 온다.
+    skip = () if check_cases else ("CASE-",)
 
     rec = brief.supervisor_recommendation
-    masked = [_mask(e) for e in rec.evidence]
+    masked, ghosts = mask_unknown_refs(list(rec.evidence), refs, skip_prefixes=skip)
     if not ghosts:
         return brief
     logger.warning("인용 가드: brief=%s 미확인 ID %s", brief.report_id, sorted(set(ghosts)))

@@ -29,6 +29,16 @@ RCP_PREFIX = "RCP"  # recipe_option
 LIM_PREFIX = "LIM"  # limit_option
 MNT_PREFIX = "MNT"  # manual_option
 INC_PREFIX = "INC"  # incident (PM 그루퍼 채번이 정본 — C 는 미주입 시 임시 채번만)
+# RLS = RTD 해제 근거 Brief (`release_briefs.report_id` — schemas/release.py · 계약 §8-D-1).
+#
+# 🔴 **`QUAL` 재사용을 폐기하고 신설한 접두다** (2026-08-09). 초안은 "재인증 축이니 QUAL,
+#    `quals.qual_id` 와는 필드명으로 구분(6-4 LIM 선례)"이었는데 **선례가 아니었다**:
+#    LIM 은 리포트와 correction 이 **같은 제안 1건**을 가리켜서 성립하는데, 이쪽은
+#    Brief 와 Qual 판정이 **완전히 다른 대상**이다(Brief 는 Qual 이 생기기 전에 만들어지고,
+#    Qual 로 이어지지 않을 수도 있다). 실제로 S7 승인 화면 한 곳에 `report_id`(Brief)·
+#    `qual_id`(Qual 판정)·`release_qual_id`(과거 해제)가 **셋 다 QUAL- 로** 떠서 로그
+#    grep 으로도 구분이 안 됐다. 헌법 6-4 에 접두 등재 + 적용 범위 명문화로 정리했다.
+RLS_PREFIX = "RLS"
 
 
 def chamber_token(chamber_id: str) -> str:

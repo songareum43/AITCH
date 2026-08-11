@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Optional
 from .db import connect
 
 if TYPE_CHECKING:
+    from .schemas.release import ReleaseBrief
     from .schemas.report import OptionReport, SupervisorBrief
 
 logger = logging.getLogger(__name__)
@@ -252,4 +253,67 @@ def save_brief(
         return False
     logger.info("agent_reports 적재: report=%s incident=%s selected=%s",
                 brief.report_id, brief.incident_id, brief.supervisor_recommendation.selected)
+    return True
+
+
+# =============================================================================
+# RTD 해제 근거 Brief 적재 (인프라 스텝 3 · #140)
+# =============================================================================
+# **agent_reports 를 쓰지 않는다.** `/incidents/recent` 의 LATERAL 이 그 테이블의 최신 1행을
+# `SUP-%` 필터 없이 읽어 S3 결정 대기 큐의 title/verdict 로 렌더하기 때문이다
+# (src/gateway/main.py:1115) — 다른 종류의 행을 섞으면 그 화면이 조용히 오염된다.
+# 사유 전문·스키마는 db/migrations/0014_release_briefs.sql 헤더.
+_INSERT_RELEASE = """
+INSERT INTO release_briefs (
+    report_id, incident_id, chamber_id, scope, trigger_alert_id, inhibited_at,
+    readiness, summary, evidence, counter_evidence, confidence,
+    precheck_items, retrospect
+) VALUES (
+    %(report_id)s, %(incident_id)s, %(chamber_id)s, %(scope)s, %(trigger_alert_id)s,
+    %(inhibited_at)s, %(readiness)s, %(summary)s, %(evidence)s, %(counter_evidence)s,
+    %(confidence)s, %(precheck_items)s, %(retrospect)s
+)
+ON CONFLICT DO NOTHING
+"""
+
+
+def release_brief_to_row(brief: "ReleaseBrief") -> dict[str, Any]:
+    """ReleaseBrief → release_briefs 행 (컬럼 매핑)."""
+    return {
+        "report_id": brief.report_id,
+        "incident_id": brief.incident_id,
+        "chamber_id": brief.chamber_id,
+        "scope": brief.scope,
+        "trigger_alert_id": brief.trigger_alert_id,
+        "inhibited_at": brief.inhibited_at,
+        "readiness": brief.readiness,
+        "summary": brief.summary,
+        "evidence": _jsonb(list(brief.evidence or [])),
+        "counter_evidence": brief.counter_evidence,
+        "confidence": brief.confidence,
+        "precheck_items": _jsonb(list(brief.precheck_items or [])),
+        "retrospect": _jsonb(brief.retrospect.model_dump(mode="json")),
+    }
+
+
+def save_release_brief(brief: "ReleaseBrief") -> bool:
+    """해제 근거 Brief 1건 적재. 성공/이미존재=True, 적재 실패=False (무중단 6-2).
+
+    멱등 (헌법 1-2 at-least-once): `report_id UNIQUE` 와 `(incident_id, inhibited_at)` UNIQUE
+    둘 다 `ON CONFLICT DO NOTHING` 이 흡수한다 — **컬럼을 지정하지 않은 `ON CONFLICT`** 라
+    제약이 무엇이든 걸린다. 앞단의 `release_brief_exists` 는 LLM 호출을 아끼는 사전 확인일
+    뿐이고(폴러 중복·재시작 경합에는 진다), 중복 방지의 최종 방어선은 여기다.
+    """
+    row = release_brief_to_row(brief)
+    try:
+        with connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(_INSERT_RELEASE, row)
+            conn.commit()
+    except Exception as exc:  # noqa: BLE001 — 폴러 생존 우선 (6-2)
+        logger.warning("release_briefs 적재 실패 (스킵·무중단): report=%s: %s",
+                       brief.report_id, exc)
+        return False
+    logger.info("release_briefs 적재: report=%s incident=%s chamber=%s readiness=%s",
+                brief.report_id, brief.incident_id, brief.chamber_id, brief.readiness)
     return True

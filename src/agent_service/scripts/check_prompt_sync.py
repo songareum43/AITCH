@@ -49,6 +49,9 @@ TARGETS = [
     ("limit",       r"^## 2\. Tool ②", "src.agent_service.app.tools.limit",       "SYSTEM_PROMPT"),
     ("maintenance", r"^## 3\. Tool ③", "src.agent_service.app.tools.maintenance", "SYSTEM_PROMPT"),
     ("supervisor",  r"^## 4\. Supervisor", "src.agent_service.app.supervisor",    "SYSTEM_PROMPT"),
+    # #140 (2026-08-08) — RTD 해제 근거 Brief. 등재하지 않으면 이 프롬프트만 검사 밖에 남아
+    # 같은 표류를 반복한다(W43 이 잡은 것이 바로 그 상태였다).
+    ("release",     r"^## 7\. RTD 해제 근거", "src.agent_service.app.release_brief", "SYSTEM_PROMPT"),
 ]
 
 

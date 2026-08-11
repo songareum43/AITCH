@@ -318,3 +318,230 @@ def fetch_predictions(
     logger.debug("wafer_predictions 조회: chamber=%s 요청=%s → %d건",
                  chamber_id, len(wafer_ids) if wafer_ids else "최근", len(out))
     return out
+
+
+# =============================================================================
+# RTD 해제 근거 Brief 재료 (인프라 스텝 3 · #140 — 읽기 전용·무중단)
+# =============================================================================
+# 회고 3층의 조달 경로. **`chamber_inhibits` 는 PM 소유 테이블이고 우리는 읽기만 한다**
+# (3-1 — 소유는 PM, 조회는 자유. `wafer_predictions`(A 소유) 선례와 같다).
+#
+# ⚠️ **정지 이후 지표는 여기 없다.** 정지 중에는 그 챔버 wafer 가 0장이라
+#    (`src/simulator/kafka_producer.py` 의 inhibit 스킵) `spc_violations` 도 더 안 쌓인다.
+#    그래서 ⓑ 는 **정지 시각 이전** 창만 본다 — 사후 개선을 재는 축은 존재하지 않는다.
+
+
+@contextmanager
+def _dict_conn() -> Iterator[Any]:
+    """dict_row psycopg 커넥션 — 아래 fetch_* 가 공유하는 짧은 수명 연결."""
+    import psycopg
+    from psycopg.rows import dict_row
+
+    conn = psycopg.connect(dsn(), row_factory=dict_row, connect_timeout=CONNECT_TIMEOUT_SEC)
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+_OPEN_INHIBIT_SQL = """
+SELECT chamber_id, incident_id, trigger_alert_id, inhibited_at,
+       COALESCE(scope, 'chamber') AS scope, equipment_id
+  FROM chamber_inhibits
+ WHERE incident_id = %s AND released_at IS NULL
+ ORDER BY (chamber_id = %s) DESC, inhibited_at ASC, id ASC
+ LIMIT 1
+"""
+
+
+def fetch_open_inhibit(incident_id: str, chamber_id: str = "") -> dict[str, Any] | None:
+    """열린 inhibit 행 1건 — `trigger_alert_id` 와 정본 `inhibited_at` 의 출처.
+
+    `/chambers/status` 는 `trigger_alert_id` 를 주지 않는데 그 값이 회고 ⓐ 의 유일한 열쇠다.
+    시각도 여기 것이 정본이다 — 응답의 `inhibited_at` 은 isoformat 문자열을 되파싱한 값이라
+    마이크로초·tz 표기에서 어긋날 수 있고, 그 값이 곧 Brief 의 UNIQUE 키가 된다.
+
+    장비 스코프면 형제 행이 여럿이다 — 대표 챔버 행을 우선하고(`chamber_id = %s` DESC),
+    없으면 가장 이른 행을 쓴다. 형제 행은 같은 트랜잭션 INSERT 라 trigger_alert_id 가 같다.
+    """
+    if not incident_id:
+        return None
+    try:
+        with _dict_conn() as conn, conn.cursor() as cur:
+            cur.execute(_OPEN_INHIBIT_SQL, (incident_id, chamber_id or ""))
+            row = cur.fetchone()
+        return dict(row) if row else None
+    except Exception as exc:  # noqa: BLE001 — 무중단
+        logger.warning("열린 inhibit 조회 실패 — ⓐ 없이 진행 (%s: %s)", type(exc).__name__, exc)
+        return None
+
+
+_TRIGGER_VIOLATION_SQL = """
+SELECT sensor_id, rule_id, severity, current_value,
+       control_limit_upper, control_limit_lower, description
+  FROM spc_violations
+ WHERE alert_id = %s
+ ORDER BY rule_id, sensor_id
+"""
+
+
+def fetch_trigger_violations(alert_id: str | None) -> list[dict[str, Any]]:
+    """ⓐ 왜 섰나 — 발동 알람의 위반 목록. 실패·미상이면 빈 리스트(무중단).
+
+    `chamber_inhibits.trigger_alert_id` 가 그대로 `spc_violations.alert_id` 다
+    (`record_trigger` 가 `alert["alert_id"]` 를 싣는다).
+    """
+    if not alert_id:
+        return []
+    try:
+        with _dict_conn() as conn, conn.cursor() as cur:
+            cur.execute(_TRIGGER_VIOLATION_SQL, (alert_id,))
+            return [dict(r) for r in cur.fetchall()]
+    except Exception as exc:  # noqa: BLE001 — 근거만 얕아지고 파이프라인은 산다 (6-2)
+        logger.warning("발동 알람 위반 조회 실패 — ⓐ 없이 진행 (%s: %s)", type(exc).__name__, exc)
+        return []
+
+
+# 분자 = 그 센서가 N1(한계 이탈)로 걸린 distinct 알람 / 분모 = 창 내 그 챔버 총 distinct 알람.
+# **RTD 본 판정(`chamber_inhibit.persistent_breach`)과 같은 정의**로 센다 — 정지시킨 근거를
+# 그 근거의 언어로 되돌려 보여주는 것이 이 층의 목적이라, 다른 식으로 세면 의미가 어긋난다.
+# 다른 점은 창의 기준점 하나뿐이다: RTD 는 `NOW()`, 여기는 **정지 시각**(그 뒤엔 데이터가 없다).
+_BREACH_TREND_SQL = """
+SELECT sensor_id, count(DISTINCT alert_id) AS n1_alerts
+  FROM spc_violations
+ WHERE chamber_id = %s AND rule_id = 'N1'
+   AND created_at >  %s - make_interval(mins => %s)
+   AND created_at <= %s
+ GROUP BY sensor_id
+"""
+_BREACH_TOTAL_SQL = """
+SELECT count(DISTINCT alert_id) AS total
+  FROM spc_violations
+ WHERE chamber_id = %s
+   AND created_at >  %s - make_interval(mins => %s)
+   AND created_at <= %s
+"""
+
+
+def fetch_breach_trend(
+    chamber_id: str, until: Any, window_minutes: int
+) -> tuple[list[dict[str, Any]], int]:
+    """ⓑ 얼마나 심했나 — 정지 직전 창의 센서별 이탈 추이.
+
+    Args:
+        until: 창의 끝 = **정지 시각**(`inhibited_at`). None 이면 조회하지 않는다 —
+            `NOW()` 로 대체하면 정지 이후의 (비어 있는) 구간이 분모에 섞여 비율이 왜곡된다.
+        window_minutes: 창 길이(분) — params `agent.release_trend_window_min`.
+
+    Returns:
+        (센서별 [{sensor_id, n1_alerts, breach_ratio}] 이탈률 내림차순, 분모 total_alerts).
+        분모 0 이면 비율을 만들지 않는다 (7장: "분모가 되는 값을 검증 없이 쓰지 말 것") —
+        빈 목록 + 0 을 돌려주고 판단은 프롬프트 규칙(재료 없음 명시)이 한다.
+    """
+    if not chamber_id or until is None:
+        return [], 0
+    try:
+        with _dict_conn() as conn, conn.cursor() as cur:
+            cur.execute(_BREACH_TOTAL_SQL, (chamber_id, until, int(window_minutes), until))
+            row = cur.fetchone()
+            total = int((row or {}).get("total") or 0)
+            if total <= 0:
+                return [], 0
+            cur.execute(_BREACH_TREND_SQL, (chamber_id, until, int(window_minutes), until))
+            rows = [dict(r) for r in cur.fetchall()]
+    except Exception as exc:  # noqa: BLE001 — 무중단
+        logger.warning("이탈 추이 조회 실패 — ⓑ 없이 진행 (%s: %s)", type(exc).__name__, exc)
+        return [], 0
+
+    out = [
+        {"sensor_id": r["sensor_id"],
+         "n1_alerts": int(r["n1_alerts"] or 0),
+         "breach_ratio": round(int(r["n1_alerts"] or 0) / total, 4)}
+        for r in rows if r.get("sensor_id")
+    ]
+    out.sort(key=lambda d: (-d["breach_ratio"], d["sensor_id"]))
+    return out, total
+
+
+# 같은 챔버의 **닫힌** inhibit — 해제가 무엇으로 이뤄졌는지(release_qual_id·released_by)가
+# 이 층의 값이다. 진행 중인 정지(released_at IS NULL)는 제외한다 — 자기 자신이 섞인다.
+_PAST_RELEASE_SQL = """
+SELECT chamber_id, incident_id, inhibited_at, released_at, released_by,
+       release_qual_id, COALESCE(scope, 'chamber') AS scope,
+       EXTRACT(EPOCH FROM (released_at - inhibited_at)) / 3600.0 AS downtime_h
+  FROM chamber_inhibits
+ WHERE chamber_id = %s AND released_at IS NOT NULL
+ ORDER BY released_at DESC
+ LIMIT %s
+"""
+
+
+def fetch_past_releases(chamber_id: str, limit: int) -> list[dict[str, Any]]:
+    """ⓒ 과거엔 뭘로 풀렸나 — 같은 챔버의 지난 정지·해제 이력 (최신순).
+
+    **회고 3층에서 가장 값이 큰 층이다** — `release_qual_id`·`released_by` 가 남아 있어
+    *"이번에도 그렇게 하면 된다"* 의 근거가 된다. 0건이 흔한 것도 정상이다(첫 정지). 그때는
+    창작하지 말고 "선례 없음"으로 나가야 하며, `enforce_evidence_floor_guard` 가 그 상태에서
+    `ready` 를 막는다.
+    """
+    if not chamber_id:
+        return []
+    try:
+        with _dict_conn() as conn, conn.cursor() as cur:
+            cur.execute(_PAST_RELEASE_SQL, (chamber_id, int(limit)))
+            return [dict(r) for r in cur.fetchall()]
+    except Exception as exc:  # noqa: BLE001 — 무중단
+        logger.warning("과거 해제 이력 조회 실패 — ⓒ 없이 진행 (%s: %s)", type(exc).__name__, exc)
+        return []
+
+
+_INCIDENT_CHAMBER_SQL = "SELECT chamber_id FROM incidents WHERE incident_id = %s"
+
+
+def fetch_incident_chamber(incident_id: str) -> str | None:
+    """발동 Incident 의 챔버 — 장비 스코프 정지에서 **대표 챔버**를 고르는 근거.
+
+    `scope='equipment'` 면 형제 챔버 전부에 행이 생기고 전부 같은 incident_id 를 갖는다
+    (`chamber_inhibit.record_trigger`). 그중 실제로 이상이 관측된 곳이 Incident 의 챔버다
+    (Incident 는 정의상 챔버 1개 — 헌법 1-4). 조회 실패·부재면 None → 호출측이 폴백한다.
+    """
+    if not incident_id:
+        return None
+    try:
+        with _dict_conn() as conn, conn.cursor() as cur:
+            cur.execute(_INCIDENT_CHAMBER_SQL, (incident_id,))
+            row = cur.fetchone()
+        ch = (row or {}).get("chamber_id")
+        return ch if isinstance(ch, str) and ch else None
+    except Exception as exc:  # noqa: BLE001 — 무중단
+        logger.warning("Incident 챔버 조회 실패 — 대표 챔버는 상태 응답값 사용 (%s: %s)",
+                       type(exc).__name__, exc)
+        return None
+
+
+_RELEASE_BRIEF_EXISTS_SQL = """
+SELECT 1 FROM release_briefs WHERE incident_id = %s AND inhibited_at = %s LIMIT 1
+"""
+
+
+def release_brief_exists(incident_id: str, inhibited_at: Any) -> bool:
+    """이 정지에 이미 Brief 가 있나 — **LLM 호출을 아끼는 사전 확인**.
+
+    ⚠️ 이것은 중복 방지의 **정답이 아니다**. 최종 방어선은 `report_id UNIQUE` +
+    `ON CONFLICT DO NOTHING`(save_release_brief)이고, 여기는 그 앞의 비용 절감이다 —
+    폴러가 둘 뜨거나 재시작이 겹치면 이 SELECT 는 경합에 진다.
+
+    조회 실패는 **False(없음)** 로 본다. `_incident_has_brief` 와 같은 판단이다:
+    True 로 보면 근거 없는 정지가 조용히 방치되고(정보 유실), False 로 보면 최악이 중복
+    생성인데 그건 UNIQUE 가 흡수한다. **유실보다 중복이 싸다.**
+    """
+    if not incident_id or inhibited_at is None:
+        return False
+    try:
+        with _dict_conn() as conn, conn.cursor() as cur:
+            cur.execute(_RELEASE_BRIEF_EXISTS_SQL, (incident_id, inhibited_at))
+            return cur.fetchone() is not None
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("해제 Brief 존재 확인 실패 — 없음으로 간주하고 진행 (%s: %s)",
+                       type(exc).__name__, exc)
+        return False

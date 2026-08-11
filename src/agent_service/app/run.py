@@ -23,6 +23,7 @@ import signal
 from .config import Settings, SourceMode, load_settings
 from .pipeline import handle_alert, handle_alert_with_brief, kb_empty_counts
 from .reanalysis import start_poller as start_reanalysis_poller
+from .release_brief import start_poller as start_release_brief_poller
 from .report_writer import save_brief
 from .source import iter_replay_alerts
 
@@ -156,6 +157,12 @@ async def run_kafka(settings: Settings) -> dict[str, int]:
     #   본문이 아예 안 돌아 버튼을 눌러도 한참 반응이 없다.
     reanalysis_stop = start_reanalysis_poller(settings)
 
+    # RTD 해제 근거 Brief 폴러 (인프라 스텝 3 · #140) — 재분석 폴러와 같은 형태·같은 이유로
+    # 별도 스레드다. 입력이 **알람이 아니라 챔버 정지 상태**라 consumer 루프와 축이 다르다:
+    # 정지 중인 챔버는 wafer 가 0장이라 알람도 안 오고, 그래서 이 루프 안에 끼우면 정작
+    # 정지됐을 때 아무 일도 안 일어난다.
+    release_stop = start_release_brief_poller(settings)
+
     try:
         # poll 대기는 params D25 — 짧으면 CPU 회전, 길면 SIGTERM 반응이 그만큼 늦다(6-2).
         poll_ms = int(settings.require("agent.kafka_poll_timeout_ms"))
@@ -218,6 +225,8 @@ async def run_kafka(settings: Settings) -> dict[str, int]:
         # 닫히면 "종료 중 예외"가 로그를 어지럽힌다. 종료 신호는 다음 주기에 반영된다.
         if reanalysis_stop is not None:
             reanalysis_stop.set()
+        if release_stop is not None:
+            release_stop.set()
         consumer.close()
         gconn.close()
     summary = {"consumed": consumed, "skipped": skipped, "grouped": grouped,

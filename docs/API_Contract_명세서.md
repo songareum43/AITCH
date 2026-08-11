@@ -631,6 +631,47 @@ S7 판정(조용/요란)이 엔지니어 승인으로 확정되는 순간, 승�
 - **`settle_converged` 경고 규약** (#53 연동): 패키지 대표값 = 행들의 AND. **`false`(상한 폴백 — 미수렴)면 승인 화면(S7)에 경고 배지 필수** — "정착 미수렴 상태의 재수립 제안, 승인 검토 주의" (B 로그와 동일 문구 계열). `null`=비-재수립 경로(해당 없음).
 - **승인 후**: resume이 firm corrections를 `fdc.correction`으로 그룹별 발행 → 전부 완료 후 **`ChamberRequalified` 1회**(§8-C) → B가 firm apply + verify 경계 + Y-임계 write. 거부 시 PROPOSED 유지(재검토) 또는 폐기 = 엔지니어 선택 (reject 규약 준용).
 
+### 8-D-1. RTD 해제 근거 Brief — R9 승인 화면의 회고 근거 *(2026-08-08 신설 — 인프라 스텝 3 · #140. 생산자 C)*
+
+**쉬운 말 요약** — 챔버가 자동으로 멈추면(헌법 1-1 예외 4) 엔지니어는 "다시 돌려도 되나"를 정해야 한다. 그 판단 재료(왜 섰나 / 얼마나 심했나 / 과거엔 뭘로 풀렸나)를 Agent 가 한 장으로 만들어 DB 에 남기는 규약이다. **해제는 하지 않는다** — 해제 경로는 §8-D 의 R9 승인 하류 하나뿐이다.
+
+- **트리거**: `GET /chambers/status` → `items[].inhibited == true` (§9 — 열린 inhibit 의 단일 소스. #118 C 리뷰 ② ⓑ 채택분). C 는 그 판정을 재구현하지 않고 **호출만** 한다.
+- **단위**: **Incident 1건 = Brief 1건**(헌법 1-4). 장비 스코프 정지는 형제 챔버에 행이 여러 개 생기지만 전부 같은 `incident_id` 이고 해제도 일괄이므로(`chamber_inhibit.release`), 챔버별로 만들지 않는다.
+- **적재 정본**: DB `release_briefs` (마이그레이션 `0014_release_briefs.sql`). ⚠️ **`agent_reports` 가 아니다** — `/incidents/recent` 의 LATERAL 이 그 테이블 **최신 1행**을 `SUP-%` 필터 없이 읽어 S3 큐의 title/verdict 로 렌더하므로(`src/gateway/main.py:1115`), 다른 종류의 행을 섞으면 그 화면이 조용히 오염된다.
+- **소비**: S7(R9 승인 화면). `incident_id` 로 §8-D 패키지와 짝지어 읽는다.
+  - **PM 결정 (2026-08-09, PR #154 리뷰)**: **① API 얹기까지만 · S7 렌더는 시연 후.** 근거 — RTD 자동 정지가 `auto_inhibit=false`(임계 미확정)라 **시연 라이브에 정지 장면이 없고**, 리허설 골격의 라이브 필수 목록에도 없다. *"curl 로 보이는 상태면 리허설 확인에는 충분합니다."*
+  - 그에 따라 `GET /requalify/{incident_id}/package` 에 `release_brief` 를 합류시킨다 (`incident_id` 1:1 · 없으면 `null`). 화면 렌더는 시연 후 별건.
+- **행 형태** (스키마 정본 = `src/agent_service/app/schemas/release.py` · 프롬프트 정본 = `docs/Agent_프롬프트_라이브러리_v1.md` §7):
+
+```json
+{
+  "report_id": "RLS-20260808-SIMCH1-0042",
+  "incident_id": "INC-20260808-SIMCH1-003",
+  "chamber_id": "SIM_CH_1",
+  "scope": "chamber",
+  "trigger_alert_id": "ALERT-20260808-SIMCH1-0042",
+  "inhibited_at": "2026-08-08T04:12:07Z",
+  "readiness": "conditional",
+  "summary": "재인증 진행 가능 — 단 C17 히터 점검이 선행돼야 한다.",
+  "evidence": ["...", "...", "..."],
+  "counter_evidence": "...",
+  "confidence": 0.72,
+  "precheck_items": ["..."],
+  "retrospect": {
+    "trigger_violations": [{"sensor_id": "C17", "rule_id": "N1", "severity": "CRITICAL"}],
+    "persistent_sensors": [{"sensor_id": "C17", "n1_alerts": 41, "breach_ratio": 0.441}],
+    "window_minutes": 60, "window_total_alerts": 93,
+    "past_releases": [{"incident_id": "INC-...", "release_qual_id": "QUAL-...", "released_by": "..."}]
+  },
+  "release_authority": "requal_approval_only"
+}
+```
+
+- **`report_id` 접두 = `RLS`** — **헌법 6-4 접두 신설분**(2026-08-09, #140 PR 동반 · **PM 승인 완료** — PR #154 리뷰: *"승인합니다. 초안의 QUAL 재사용을 스스로 기각한 판단이 맞습니다"*). 초안은 `QUAL` 재사용이었으나 폐기했다: 6-4 의 접두 공유 규칙은 *"같은 대상을 두 각도에서"*(`LIM` = 리포트 ↔ correction, **같은 제안 1건**)일 때만 성립하는데, 이 Brief 와 `quals.qual_id` 는 **대상이 다르다**(Brief 는 Qual 이 생기기 전에 만들어지고 Qual 로 이어지지 않을 수도 있다). 실제로 **바로 이 절의 예시 안에서** `report_id`·`release_qual_id` 가, S7 화면에서는 거기에 §8-D 의 `qual_id` 까지 더해 **QUAL- 이 셋·두 뜻으로** 떴다. 접두 신설은 `supervisor._ID_RE`(인용 가드)·접두 커버리지 테스트 동반이 조건이다(6-4).
+- **`release_authority` 는 `"requal_approval_only"` 고정**(타입 상수). §6 Brief 의 `approval_status: "PENDING"` 과 같은 장치다 — C 가 해제 권한을 표현할 수 있으면 무승인 통과 경로가 열린다(헌법 1-1 예외 4 ⓒ).
+- **`readiness`**: `ready` / `conditional` / `not_ready` — **권고**다. 화면은 이 값으로 승인 버튼을 열거나 잠그지 않는다.
+- ⚠️ **「정지 이후 좋아졌나」 축은 없다.** 정지 중에는 그 챔버 wafer 가 0장이라(`src/simulator/kafka_producer.py` inhibit 스킵) `spc_violations` 도 더 쌓이지 않는다. 사후 개선 지표를 요구하는 화면·채점을 만들지 말 것 — 구조적으로 채울 수 없다.
+
 ### 8-E. CT²(AE) 배포 — 모델 게이트 규약 *(2026-07-29 신설 / **2026-07-30 배포 자동화 개정** — 헌법 3-3 ③·1-1 예외 3. 설계 정본 = `docs/CT2_배선_설계_v2.md`)*
 
 - **분류**: Incident 알람 승인이 아니라 **모델 게이트** — 종결(R9 완료)된 Incident의 후속. 경로가 자동이든 수동이든 `approval_records`에 `request_type='ct2_deploy'` 적재 (incident_id 참조 = 감사 연결, 헌법 1-1).
@@ -690,7 +731,7 @@ S7 판정(조용/요란)이 엔지니어 승인으로 확정되는 순간, 승�
 | POST `/stack/stop` | 서비스 정지 — name 1개 / 생략 시 전체 | terminate→5s→kill · 게이트웨이 종료 훅이 전체 정리(고아 방지) |
 | GET `/stack/logs/{name}` | 서비스 로그 꼬리 (링버퍼 ≤400행) | ⚠️ `new_console: true` 서비스(a-pred·c-agent — TSR-0001 회피)는 **빈 목록** — 로그는 자동 스폰된 콘솔 창에 |
 | GET `/rtd/status` | RTD 3단 장비 정지 「제안」 판정 (S1 배너·TopBar 칩 — 8/5 GO/NO-GO) | 경로①만 판정 — `reference_suspect` 연속 K(=`rtd_consecutive_k`) 챔버별 꼬리 열린 런 **순수 조회·쓰기 0건** · 경로②(lane2)는 `not_wired` 정직 표기 · 응답 `proposed`·`lane1{k,chambers,max_open_run,fired_chambers}`·`basis` · ⚠️ 판정 SQL은 tttm 중복 행에 취약 — B7-1 durable dedup(#106)으로 커버 예정 (B 참고1) |
-| GET `/chambers/status` | RTD **자동 정지 실상태** (S1 챔버 칩 uptime%·정지 배너 — #118 신설) | 단일 소스 = `chamber_inhibits`(열린 inhibit = `released_at IS NULL`) · 응답 `window_hours`·`equipment_inhibited`·`items[]` · `/rtd/status` 와 **공존** — 그쪽은 경로① 「제안」 판정(무상태), 여기는 발동·해제 「실상태」 · **C(Agent) 해제 근거 Brief 트리거로도 사용** (#118 C 리뷰 ② ⓑ 채택) · 해제 부수효과: requalify 가 `ChamberRequalified` emit 후 같은 incident 의 inhibit 일괄 release(실패 시 200 유지 + 로그 — 수동 복구 대상) |
+| GET `/chambers/status` | RTD **자동 정지 실상태** (S1 챔버 칩 uptime%·정지 배너 — #118 신설) | 단일 소스 = `chamber_inhibits`(열린 inhibit = `released_at IS NULL`) · 응답 `window_hours`·`equipment_inhibited`·`items[]` · `/rtd/status` 와 **공존** — 그쪽은 경로① 「제안」 판정(무상태), 여기는 발동·해제 「실상태」 · **C(Agent) 해제 근거 Brief 트리거로도 사용** (#118 C 리뷰 ② ⓑ 채택 → **구현 2026-08-08 · #140**: C 폴러가 `items[].inhibited` 를 Incident 단위로 접어 `release_briefs` 를 만든다 — 규약 §8-D-1) · 해제 부수효과: requalify 가 `ChamberRequalified` emit 후 같은 incident 의 inhibit 일괄 release(실패 시 200 유지 + 로그 — 수동 복구 대상) |
 
 ---
 

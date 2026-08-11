@@ -525,8 +525,8 @@ def test_citation_regex_covers_every_contract_prefix() -> None:
     """
     from src.agent_service.app.supervisor import _ID_RE
 
-    # 헌법 6-4 「업무 ID 포맷」 PREFIX 고정 목록
-    for pfx in ("ALERT", "INC", "LIM", "MNT", "SUP", "QUAL", "CT", "CASE", "MAN", "RCP"):
+    # 헌법 6-4 「업무 ID 포맷」 PREFIX 고정 목록 (RLS 추가 2026-08-09 — #140 해제 근거 Brief)
+    for pfx in ("ALERT", "INC", "LIM", "MNT", "SUP", "QUAL", "CT", "CASE", "MAN", "RCP", "RLS"):
         assert _ID_RE.search(f"근거 [{pfx}-20260806-X-0001]"), f"{pfx} 접두가 가드에 안 잡힌다"
 
 

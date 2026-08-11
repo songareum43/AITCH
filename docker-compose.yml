@@ -295,6 +295,10 @@ services:
       #   · DATABASE_URL  — app/run.py 의 그루퍼 연결(psycopg2, PM 규약 승계)
       AGENT_PG_DSN: postgresql://fdc_admin:fdc_pass_2026@postgres:5432/fdc_platform
       DATABASE_URL: postgresql://fdc_admin:fdc_pass_2026@postgres:5432/fdc_platform
+      # RTD 해제 근거 Brief 트리거 (#140) — 열린 inhibit 의 단일 소스는 게이트웨이
+      # `GET /chambers/status` 다(계약 §9). 미설정이면 localhost 로 붙어 컨테이너 안에서
+      # 조용히 연결 실패한다 — 위 DSN 2종과 같은 함정이라 명시한다.
+      AGENT_GATEWAY_BASE_URL: http://gateway:8000
       # --- 임베딩 모델 위치 (볼륨 마운트 지점. Dockerfile ENV 와 동일 — 명시로 남긴다) ---
       HF_HOME: /models
       # 볼륨에 모델이 이미 있으므로 HF 조회를 끈다. 안 끄면 매 기동마다 파일 목록·해시를
