@@ -42,6 +42,10 @@ class ContextScoreConfig:
     k_sigma: float                          # σ 유도 상수 (기존 limit_engine.control_limit_k_sigma 재사용)
     clip_min: float                         # 최종 점수 하한 (orchestrator clip — 0 하드코딩 금지, B0)
     clip_max: float                         # 최종 점수 상한 (alert.py int 0~100 정합)
+    # --- A1 스트림 간 결합 (score_spc) — T14 2026-08-09 ---
+    #   기본 0.0 = **현행 max 와 수학적 동치**(거동 무변경). 값을 올리면 수렴 증거가 실린다.
+    #   기본값을 둔 이유: 기존 생성자(테스트·하네스)를 안 깨기 위함 + 켜는 것은 G8 결정 사항.
+    stream_damping: float = 0.0             # `s₁ + Σ(나머지)×d` — 권장 0.2(T14), 기본은 현행 유지
     # --- e6·e7 AE 축 (score_ae) — D1 확정 2026-07-28: anomaly 입력 = ae_score([0,1] 캘리) ---
     #   z 경로 미채택 근거·실측은 Docs/score_ae_z발행_전환_변경점검_v1.md §8·§9.
     ae_band_edges: tuple = ()               # e6 anomaly 밴드 경계(오름차순, `>=` 포함). calib 앵커 눈금
@@ -95,6 +99,7 @@ class ContextScoreConfig:
         return cls(
             rule_base={str(k): float(v) for k, v in rb.items()},
             size_per_sigma=float(_key(spc, "context_score_size_per_sigma", "spc", path)),
+            stream_damping=float(_key(spc, "context_score_stream_damping", "spc", path)),
             persistence_bonus=float(_key(spc, "context_score_persistence_bonus", "spc", path)),
             tttm_warning=float(_key(spc, "tttm_warning", "spc", path)),           # 재사용
             tttm_critical=float(_key(spc, "tttm_critical", "spc", path)),         # 재사용

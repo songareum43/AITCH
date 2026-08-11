@@ -73,11 +73,21 @@ def _stream_score(vs: list, cfg: ContextScoreConfig) -> float:
 def score_spc(violations: list, cfg: ContextScoreConfig) -> float:
     """Nelson 위반 리스트 → SPC 축 raw 기여 (순수·부작용 0).
 
-    스트림(챔버×recipe×step×window×센서)별로 A1 집계(대표 룰점 + 크기)한 뒤 **스트림 간 max**.
+    스트림(챔버×recipe×step×window×센서)별로 A1 집계(대표 룰점 + 크기)한 뒤 **스트림 간 결합**.
     violations는 한 wafer의 멀티 센서 위반 전체라, flat 집계하면 한 센서 modifier가 다른 센서
-    대표점에 붙어 가짜 super-event(이중계상 §0)가 된다 → 반드시 스트림별. 스트림 간 결합은
-    보수적(오탐 억제) max를 naive 기본값으로(정교화 Step 6). 위반 없으면 0.
+    대표점에 붙어 가짜 super-event(이중계상 §0)가 된다 → 반드시 스트림별. 위반 없으면 0.
     (축 **간** 결합·clip·과도 할인은 combine 담당 — 여기는 SPC 단일 축 raw.)
+
+    **스트림 간 결합 = `s₁ + Σ(나머지) × cfg.stream_damping`** (s₁ = 최대 스트림 점수).
+    `stream_damping = 0.0` 이면 **현행 max 와 수학적으로 동일**하다.
+
+    **왜 손잡이인가 (T14 · 2026-08-09)**: max 는 수렴 증거를 버린다 — 다센서 사건(C11·C17·C62
+    +4σ)에서 발화 스트림이 평균 **7.96개**(정상 1.02개)인데 **1개만** 점수에 반영돼 첫 게이트
+    통과가 **62장 지연**됐다. `d=0.2` 면 **1장**이고 정상 오탐은 0.44%→0.73% 에 그친다.
+    집계 변경은 점수 스케일을 바꿔 게이트(`context_score_agent_min`)의 의미도 함께 바꾸므로
+    **배점·임계를 세트로 확정**한다(G8). 상세 = `analysis/step6/results/T14_stream_aggregate.md`.
+
+    ⚠️ **스트림 *내부* e1 max(합산 금지)는 이 키와 무관하게 불변**이다 — 이중계상 방지라 별개 결정.
     """
     if not violations:
         return 0.0
@@ -89,4 +99,7 @@ def score_spc(violations: list, cfg: ContextScoreConfig) -> float:
         streams.setdefault(_stream_key(v), []).append(v)
     if not streams:                              # 전부 오염 → 기여 0 (max(빈) ValueError 회피)
         return 0.0
-    return max(_stream_score(vs, cfg) for vs in streams.values())
+    scores = sorted((_stream_score(vs, cfg) for vs in streams.values()), reverse=True)
+    if not cfg.stream_damping:                   # 0.0 — 현행 max 경로(부동소수 연산도 생략)
+        return scores[0]
+    return scores[0] + sum(scores[1:]) * cfg.stream_damping

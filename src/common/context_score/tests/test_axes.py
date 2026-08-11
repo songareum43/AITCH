@@ -36,6 +36,7 @@ def _cfg(**over) -> ContextScoreConfig:
         k_sigma=3.0,
         clip_min=0.0,                    # B0 — orchestrator clip 경계(축 테스트엔 무영향)
         clip_max=100.0,
+        stream_damping=0.0,              # T14 — 0.0 = 현행 max (기본값)
     )
     base.update(over)
     return ContextScoreConfig(**base)
@@ -111,6 +112,36 @@ def test_score_spc_cross_stream_max_no_modifier_mixing():
     C11: N1 초과10(σ3.333→3σ→e3 15)+e1 10 = 25. C15: N3 밴드내 = e1 15. → max(25,15)=25."""
     vs = [_v("N1", 120.0, sensor_id="C11"), _v("N3", 100.0, sensor_id="C15")]
     assert score_spc(vs, _cfg()) == pytest.approx(25.0)
+
+
+# ── 스트림 간 결합 감쇠 (T14 · 2026-08-09) ──────────────────────────────────
+
+def test_score_spc_stream_damping_zero_is_identical_to_max():
+    """T14 — `stream_damping=0.0` 은 **현행 max 와 완전히 동일**하다.
+
+    이 키를 도입해도 **거동이 안 바뀐다**는 것을 고정한다(0.0 회귀 가드).
+    """
+    vs = [_v("N1", 120.0, sensor_id="C11"), _v("N3", 100.0, sensor_id="C15")]
+    assert score_spc(vs, _cfg(stream_damping=0.0)) == pytest.approx(25.0)   # 위 max 테스트와 같은 값
+
+
+def test_score_spc_stream_damping_adds_convergence_evidence():
+    """T14 — 감쇠를 켜면 **나머지 스트림이 감쇠 합으로** 실린다.
+
+    C11: e1 10 + e3 15 = 25 (최대) · C15: e1 15 (밴드 내) → 25 + 15×0.2 = 28.0
+    """
+    vs = [_v("N1", 120.0, sensor_id="C11"), _v("N3", 100.0, sensor_id="C15")]
+    assert score_spc(vs, _cfg(stream_damping=0.2)) == pytest.approx(28.0)
+
+
+def test_score_spc_stream_damping_single_stream_unchanged():
+    """T14 — 스트림이 1개면 감쇠와 무관하게 같다 (더할 '나머지'가 없다).
+
+    단일 센서 사건에서 점수가 안 오르는 것은 **의도**다 — 수렴 증거가 없는 곳을
+    올리면 그건 그냥 오탐이다(T14 §2-a).
+    """
+    vs = [_v("N1", 120.0, sensor_id="C11")]
+    assert score_spc(vs, _cfg(stream_damping=0.0)) == score_spc(vs, _cfg(stream_damping=0.5))
 
 
 def test_score_spc_sigma_guard_degenerate_band():
@@ -198,11 +229,16 @@ def test_config_values_are_the_agreed_set():
         모든 알람에 최상단 밴드 30점이 상시 가산돼 게이트가 사실상 사라졌다(주입 74.6% vs
         비주입 72.6% — 구별 0). e7 은 e6 포화의 종속(EWMA)이라 같이 끈다.
         **AE 포화 해소 확인 시 되돌린다** — e4·e5 격리와 같은 회귀 조항.
-      · Step6 G8 확정 시 rule_base·size_per_sigma·stream_damping 갱신 예정
+      · **2026-08-11 — G8 선택 A 확정**: rule_base {N1 10→20 · N2~N8(N3 15 포함) → 8} ·
+        size_per_sigma 5→2 · stream_damping 0.0→0.2. 게이트(31)는 불변.
+        근거 = `analysis/step6/results/G8_배점임계_후보_v1.md` (5차원 전수 탐색 · AE=0 전제).
+        시나리오 실측(주입 wafer 통과율 / 첫 탐지): SC3 6%→61% +8장→+2장 ·
+        SC4 16%→93% +4장→+2장 · SC5 0%→12% +511장→+2장. 헛호출 1.4→3.0건/일.
     """
     cfg = ContextScoreConfig.load()
-    assert cfg.rule_base["N1"] == 10.0 and cfg.rule_base["N3"] == 15.0
-    assert cfg.size_per_sigma == 5.0
+    assert cfg.rule_base["N1"] == 20.0 and cfg.rule_base["N3"] == 8.0
+    assert cfg.size_per_sigma == 2.0
+    assert cfg.stream_damping == 0.2
     assert cfg.k_sigma == 3.0
     assert cfg.tttm_warning == 2.0 and cfg.tttm_critical == 3.0
     # e4·e5 — 8/5 격리분(위 이력). 복원 시 15·30·20 으로 되돌리고 이력에 추가한다.

@@ -101,8 +101,22 @@ spc:
                                         #   ※ B 제안의 별도 context_score: 섹션 대신 spc 내 등재 — context_score_agent_min(B7)과 나란히 (섹션 통일)
   # --- B4-1 Context Score 배점 가안 v0 (설계 §4 → B 확정, 2026-07-24 · flat 등재 spec §8). ※ 합의안 doc sync PM 대기(4-3, non-blocking) ---
   #   σ 유도 k_sigma·밴드 임계(tttm_warning 2.0·tttm_critical 3.0)는 신규 키 없이 기존 키 재사용.
-  context_score_rule_base: {N1: 10, N2: 12, N3: 15, N4: 12, N5: 12, N6: 12, N7: 12, N8: 12}  # e1 룰 기본점(축 내 max·합산금지). N5~N8 "10~15" 중 12. [가안 — Step6 Scorecard 확정]
-  context_score_size_per_sigma: 5        # e3 위반 크기 — 초과 1σ당 가산  [가안 — Step6 Scorecard 확정]
+  # --- G8 선택지 A 채택 (2026-08-11) — 구 {N1:10, N2:12, N3:15, N4~N8:12} · σ가산 5 · damping 0.0 ---
+  #   근거 = `analysis/step6/results/G8_배점임계_후보_v1.md` (5차원 전수 탐색, AE=0 전제).
+  #   **게이트(31)를 안 건드리는 조합 중 최선** — 게이트를 바꾸면 C fixture·계약까지 번진다.
+  #   시나리오별 실측(라벨 5종 · 주입 wafer 게이트 통과율 / 첫 탐지):
+  #     구 배점  SC1 0% +12장 · SC2 0% +91장 · SC3  6% +8장 · SC4 16% +4장 · SC5  0% +511장
+  #     선택 A   SC1 1% +12장 · SC2 0% +16장 · SC3 61% +2장 · SC4 93% +2장 · SC5 12% +2장
+  #   헛호출은 1.4 → 3.0건/일 = **재설계 신호선(100건/일)의 3.0%**, G8 자체 예산 30건/일 이내.
+  #   ※ 2026-08-11 정정 — 초판 주석의 "신호선 30건/일"은 오기다. 신호선은 **100건/일**이고
+  #     30건/일은 G8 이 스스로 건 예산이다(G8 문서 §허용치). 3/30=1/10 로 산술이 맞아떨어져
+  #     눈에 안 띄는 종류였다. 값(아래 3키)에는 영향 없음 — 비교 대상 표기만 틀렸다.
+  context_score_rule_base: {N1: 20, N2: 8, N3: 8, N4: 8, N5: 8, N6: 8, N7: 8, N8: 8}  # e1 룰 기본점(축 내 max·합산금지). N1=유일한 '실제 관리선 이탈' 룰이라 최고점(T3·T18)
+  context_score_size_per_sigma: 2        # e3 위반 크기 — 초과 1σ당 가산. 5→2 (크기보다 룰 종류·수렴이 신호)
+  context_score_stream_damping: 0.2      # SPC 축 **스트림 간** 결합 감쇠 — `s₁ + Σ(나머지)×d`.
+                                        #   0.0 = 현행 max 동치. **0.2 = T14 권장** — max 는 수렴 증거를 버려
+                                        #   다센서 사건(발화 스트림 평균 7.96개)에서 첫 통과가 62장 지연됐다.
+                                        #   ⚠️ 스트림 **내부** e1 max(합산 금지)는 별개다 — 이중계상 방지라 불변.
   context_score_persistence_bonus: 10    # e2 지속성 — v0 미사용(선등재 키, 무상태 판정불가·Step6 엔진 episode 후)  [가안 — Step6 Scorecard 확정]
   context_score_tttm_warning_pts: 0     # e4 TTTM warning 밴드 가점  [가안 — Step6 Scorecard 확정]  # 8/5 한정 0 — C62 자 왜곡 격리(B 합의 8/4·재분류 후 재계산 복원)
   context_score_tttm_critical_pts: 0    # e4 TTTM critical 밴드 가점  [가안 — Step6 Scorecard 확정]  # 8/5 한정 0 — C62 자 왜곡 격리(B 합의 8/4·재분류 후 재계산 복원)
