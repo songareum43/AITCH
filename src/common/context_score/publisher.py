@@ -47,6 +47,7 @@ from typing import Callable, Optional
 import yaml
 
 from src.common.config_util import _key, _section   # 부재 시 명시 실패(헌법 6-1)
+from src.common.context_score.markers import CRAZY_MARKER_RULE_ID
 
 logger = logging.getLogger(__name__)
 
@@ -744,7 +745,8 @@ def process(joined: dict, context_score: int, verdict, deps: PublisherDeps,
 #   ② agent_service tool 들이 대표 위반 선정에서 B9 를 **제외**(2026-07-29 C 결정 ⓐ — `violations[0]`
 #      이 마커면 `sensor="C65"` 를 실센서로 오인해 무의미한 재산정·정비 대상이 잡히는 문제)
 #   값 변경 시 두 소비자가 조용히 crazy 를 놓친다(예외 없이 일반 SPC 사건으로 처리됨).
-_MARKER_RULE_ID = "B9"                    # 종류 마커(Nelson 룰 아님)
+#   ③ 채점측 `axes/score_spc` 가 rule_base 미등록 경고에서 제외 (markers.py 단일 소스)
+_MARKER_RULE_ID = CRAZY_MARKER_RULE_ID    # 종류 마커(Nelson 룰 아님) — 정의는 markers.py
 _MARKER_SENSOR_ID = "C65"                 # 예측 타겟 마커(sensor_map 미등록 허용)
 _MARKER_WINDOW = "settled"                # alert.py Violation 필수(누락 시 C ValidationError·리뷰2)
 _MARKER_LIMIT_LOWER = 0.0                 # 비Optional float 센티넬(null 금지·리뷰2)

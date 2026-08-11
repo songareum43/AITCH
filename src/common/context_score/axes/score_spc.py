@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 
 from src.common.context_score.config import ContextScoreConfig
+from src.common.context_score.markers import MARKER_RULE_IDS
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +56,10 @@ def _stream_score(vs: list, cfg: ContextScoreConfig) -> float:
     """단일 스트림 위반들 → e1(대표 룰점) + e3(최대 초과σ×배점). e2=0(v0 보류)."""
     for v in vs:                                    # 미등록/결측 rule_id는 0점 — 조용히 삼키지 말고 경고
         rid = v.get("rule_id")                      # 부록B 1-2② — 직접 인덱싱 대신 .get(결측 무크래시)
-        if rid not in cfg.rule_base:
+        # 합성 마커(B9 등)는 Nelson 룰이 아니라 **알람 종류 표지**라 e1(룰 기본점)을 안 주는 것이
+        # 의도다 — 미등록이 아니므로 경고 대상에서 뺀다. 경고로 남기면 "params 실수"로 읽혀
+        # rule_base 에 등재될 위험이 있고, 그러면 e1 이중계상이 된다 (markers.py 참조).
+        if rid not in cfg.rule_base and rid not in MARKER_RULE_IDS:
             if rid not in _WARNED_UNKNOWN_RULES:    # 부록B 3-2 — 최초 1회만 warning(이후 debug, 로그 스팸 방지)
                 _WARNED_UNKNOWN_RULES.add(rid)
                 logger.warning("score_spc: 미등록 rule_id=%r → 기본점 0 (params rule_base 확인)", rid)
