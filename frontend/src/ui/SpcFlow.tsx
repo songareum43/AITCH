@@ -33,12 +33,19 @@ const halo = { paintOrder: "stroke" as const, stroke: "var(--card)", strokeWidth
 /** AURA 플로우 문법 SPC 차트 — 주시 센서 기본 + 센서 칩 전환.
  *  파랑=측정 σ(append-only, 과거 동결), 핑크 점선=UCL +3σ, 핑크 해치=Nelson 위반 구간.
  *  W6-①: raw 실피드 센서는 RAW 배지 + F3 관리선 버전 칩 + F2 승인 마커(앰버 수직선). */
-export default function SpcFlow({ v, onExpand }: { v: LiveChamberView; onExpand?: () => void }) {
+export default function SpcFlow({ v, onExpand, focusSensor }: {
+  v: LiveChamberView;
+  onExpand?: () => void;
+  /** 외부에서 센서를 지정 (S2: 간트에서 Nelson 행을 고르면 그 센서로 맞춘다) */
+  focusSensor?: SensorKey | null;
+}) {
   const ch = v.ch;
   const watch = watchOf(ch);
   const [sel, setSel] = useState<SensorKey>(watch);
   // 챔버 전환 시 주시 센서로 리셋 (알람 유발 센서가 기본)
   useEffect(() => { setSel(watchOf(ch)); }, [ch.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 외부 지정이 오면 그쪽 우선 — 사용자가 칩으로 바꾸면 그 뒤엔 다시 자유롭다
+  useEffect(() => { if (focusSensor) setSel(focusSensor); }, [focusSensor]);
 
   const data = v.charts.find((c) => c.sensor === sel) ?? v.charts[0];
   const spcSuffix = ch.spcLabel.split(" · ").slice(1).join(" · "); // STEP·윈도우 부분
@@ -145,7 +152,7 @@ export default function SpcFlow({ v, onExpand }: { v: LiveChamberView; onExpand?
           <g transform={`translate(${PAD_L},0)`}>
           {data.nelsonBands.map((b) => (
             <g key={b.x1}>
-              <rect x={b.x1} y="0" width={b.x2 - b.x1} height={H} fill="rgba(255,99,146,.07)" />
+              <rect x={b.x1} y="0" width={b.x2 - b.x1} height={H} fill="rgba(255,0,0,.06)"   /* 순빨강 축 통일 (2026-08-07) */ />
               <rect x={b.x1} y="0" width={b.x2 - b.x1} height={H} fill="url(#hA)" opacity={b.open ? 1 : 0.55} />
               <line x1={b.x1} y1="0" x2={b.x1} y2={H} stroke="var(--pink)" strokeWidth="1" strokeDasharray="4 4" opacity=".55" />
               {!b.open && (

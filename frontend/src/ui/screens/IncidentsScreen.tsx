@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { incidentsAll, type Incident, type QueueStatus } from "../../mock/fdc";
+import { briefs, incidentsAll, kpis, VERDICT_KO, type Incident, type QueueStatus } from "../../mock/fdc";
 import { fetchIncidents, type LiveIncident } from "../../live/api";
 
 /** S3 인시던트 — 전체 목록 + 게이트 3중화(수동 에스컬레이션)
@@ -36,6 +36,8 @@ function adaptIncident(r: LiveIncident): Incident & { live?: boolean } {
     title: r.title || fallbackTitle(r),
     alarms: r.alarms ?? 0,
     ageMin: Math.max(0, Math.round((r.age_sec ?? 0) / 60)),
+    // 판정은 **제목 자리**로 (title = 판단 문장 → 상세 줄). null = Agent 미가동 = "판정 대기"
+    verdict: r.verdict,
     status: LIFECYCLE_TO_STATUS[String(r.lifecycle ?? "").toLowerCase()] ?? "pending",
     owner: r.claimed_by ? { name: r.claimed_by.slice(0, 1), color: "#33739c" } : null,
     score: Math.round(r.context_score ?? 0),          // max — 게이트 판정 축
@@ -45,10 +47,19 @@ function adaptIncident(r: LiveIncident): Incident & { live?: boolean } {
   } as Incident & { live?: boolean; scoreAvg?: number | null };
 }
 
-export default function IncidentsScreen({ onOpen }: { onOpen: (id: string) => void }) {
+export default function IncidentsScreen({ onOpen, onKpi, actions }: {
+  onOpen: (id: string) => void;
+  /** 구 S1 Decision Queue 하단에 있던 KPI 요약·링크 — 큐를 접으며 여기로 옮겼다 */
+  onKpi?: () => void;
+  /** 구 S1 의 Actions & Effect — 조치 화면인 여기가 제 집이다 (S1 해체 2026-08-06) */
+  actions?: React.ReactNode;
+}) {
   const [f, setF] = useState("all");
   const [asked, setAsked] = useState<Set<string>>(new Set());
-  const [rowsAll, setRowsAll] = useState<(Incident & { live?: boolean; scoreAvg?: number | null })[]>(incidentsAll);
+  // 목업 행의 판정은 briefs 에 있다 — 목록·체인(S4 02 판정)이 같은 값을 말하게 승계
+  const [rowsAll, setRowsAll] = useState<(Incident & { live?: boolean; scoreAvg?: number | null })[]>(
+    () => incidentsAll.map((i) => ({ ...i, verdict: i.verdict ?? briefs[i.id]?.verdict ?? null })),
+  );
   const [live, setLive] = useState(false);
 
   useEffect(() => {
@@ -88,7 +99,11 @@ export default function IncidentsScreen({ onOpen }: { onOpen: (id: string) => vo
         </div>
       </div>
 
-      <div className="card">
+      {/* ⚠ `inclist` = flex:none. `.scr` 은 min-height:0 인 flex column 이고 카드 기본값이
+          flex:0 1 auto 라, 목록이 길어지면 이 카드가 눌리고 `.card{overflow:hidden}` 때문에
+          **잘린 채 페이지도 안 늘어난다** — 아래 각주까지 스크롤이 안 되던 원인.
+          (같은 함정을 `.card.gntcard` 가 먼저 겪었다 — styles.css 주석 참조) */}
+      <div className="card inclist">
         {rows.length === 0 && (
           <div className="qrow" style={{ opacity: .6, justifyContent: "center", padding: "18px 0" }}>
             <span className="num">해당 상태의 Incident 없음</span>
@@ -100,12 +115,17 @@ export default function IncidentsScreen({ onOpen }: { onOpen: (id: string) => vo
           return (
             <div className="qrow irow" key={inc.id} onClick={() => openable && onOpen(inc.id)} style={{ cursor: openable ? "pointer" : "default" }}>
               <span className={"qtick " + (inc.sev === "critical" ? "crit" : "warn")} />
+              {/* 읽는 순서: ① 어디(챔버) ② 무슨 판정 ③ 얼마나 급한가(오른쪽 score·상태)
+                  ④ 왜(문장). ④는 한 건을 고른 뒤 읽는 것이라 흐린 한 줄로 내린다 —
+                  문장은 행마다 길이·어휘가 달라 훑을 수가 없고, 판정은 4종뿐이라 비교된다. */}
               <div className="qbd" style={{ flex: 1 }}>
                 <div className="qt">
-                  {inc.title}
+                  <b className="qch num">{inc.chamber}</b>
+                  {VERDICT_KO[inc.verdict ?? ""] ?? "판정 대기"}
                   {inc.regime && <span className="rgb num">REGIME</span>}
                 </div>
-                <div className="qs">{inc.id} · {inc.chamber} · {inc.alarms} ALARM{inc.alarms > 1 ? "S" : ""}</div>
+                <div className="qs">{inc.id} · {inc.alarms} ALARM{inc.alarms > 1 ? "S" : ""}</div>
+                <div className="qdet">{inc.title}</div>
               </div>
               {/* 막대·굵은 수 = max(가장 심각한 알람 = 게이트 판정 축) · 옆 작은 수 = avg(전반).
                   max 만 보이면 알람 수백 건 중 1건만 높아도 Incident 가 만점으로 보여 DB 평균과
@@ -133,10 +153,17 @@ export default function IncidentsScreen({ onOpen }: { onOpen: (id: string) => vo
           );
         })}
       </div>
+      {/* 구 Decision Queue 하단 요약 — 큐 카드를 접으면서 유일하게 대체가 없던 조각 */}
+      <div className="qfoot">
+        <span className="num">TODAY {kpis.today} · AVG RESP {kpis.avgResp} · MISS {kpis.miss}</span>
+        {onKpi && <a href="#" onClick={(e) => { e.preventDefault(); onKpi(); }}>KPI →</a>}
+      </div>
+
       <div className="scrfoot num">
         행 클릭 → Approvals 체인 · 저점수 건의 수동 요청 = "사람이 중요하다 판단한 사례" RAG 태깅
         {live && " · 점수 = max(굵게) / ~평균 · 제목 없는 행 = Agent 미가동 구간(알람 수합만)"}
       </div>
+      {actions}
     </div>
   );
 }

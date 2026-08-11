@@ -59,6 +59,15 @@ export interface Incident {
   score: number;
   /** 레짐 전환 Incident (BL1 incident_type) */
   regime?: boolean;
+  /**
+   * Supervisor 4지선다 판정 (계약 `verdict`) — 목록에서 **제목 자리**에 온다.
+   * null = Agent 미가동 구간(판정 대기). `title`(판단 문장)은 상세 줄로 내려간다:
+   * 문장은 행마다 길이·어휘가 달라 훑을 수가 없고, 판정은 4종뿐이라 행끼리 비교된다.
+   */
+  verdict?: string | null;
+  /** 엔지니어 코멘트 수 — **목업 전용**. 계약(API_Contract)에 코멘트 스레드 모델이
+   *  아직 없다. 실데이터가 정해지면(승인 사유·인시던트 메모 중 어디를 쓸지) 교체한다. */
+  comments?: number;
 }
 
 export const chambers: Chamber[] = [
@@ -119,27 +128,27 @@ export const incidents: Incident[] = [
   {
     id: "INC-20260713-CH3-001", chamber: "CH3", sev: "critical",
     title: "실력치 재설정 권고 — C11 기준선 노후", alarms: 4, ageMin: 23,
-    status: "reopen", owner: { name: "박", color: "#33739c" }, score: 72,
+    status: "reopen", owner: { name: "박", color: "#33739c" }, score: 72, comments: 3,
   },
   {
     id: "INC-20260714-CH3-002", chamber: "CH3", sev: "critical",
     title: "RF 반사파 급등 — 매칭 네트워크 열화 의심", alarms: 2, ageMin: 8,
-    status: "analyzing", owner: null, score: 58,
+    status: "analyzing", owner: null, score: 58, comments: 1,
   },
   {
     id: "INC-20260714-CH2-001", chamber: "CH2", sev: "warning",
     title: "드리프트 2.1σ — 다음 로트 전 시뮬 권고", alarms: 1, ageMin: 41,
-    status: "pending", owner: { name: "이", color: "#2fc9a7" }, score: 44,
+    status: "pending", owner: { name: "이", color: "#2fc9a7" }, score: 44, comments: 2,
   },
   {
     id: "INC-20260714-CH4-001", chamber: "CH4", sev: "warning",
     title: "Qual 요란 — 가한계 진입 · Phase 2 재산정 대기", alarms: 3, ageMin: 6,
-    status: "pending", owner: null, score: 38, regime: true,
+    status: "pending", owner: null, score: 38, comments: 1, regime: true,
   },
   {
     id: "INC-20260713-CH1-004", chamber: "CH1", sev: "warning",
     title: "C32 센서 노이즈 증가 — 케이블 점검", alarms: 1, ageMin: 125,
-    status: "pending", owner: { name: "김", color: "#e8b25c" }, score: 33,
+    status: "pending", owner: { name: "김", color: "#e8b25c" }, score: 33, comments: 2,
   },
 ];
 
@@ -149,16 +158,25 @@ export const incidentsAll: Incident[] = [
   {
     id: "INC-20260713-CH2-003", chamber: "CH2", sev: "warning",
     title: "C17 온도 미세 상승 — 관찰 종결", alarms: 1, ageMin: 1420,
-    status: "closed", owner: { name: "박", color: "#33739c" }, score: 24,
+    status: "closed", owner: { name: "박", color: "#33739c" }, score: 24, comments: 1,
   },
   {
     id: "INC-20260712-CH3-007", chamber: "CH3", sev: "critical",
     title: "C11 실력치 +4.1% 재설정 — 적용 후 감시 중", alarms: 5, ageMin: 2870,
-    status: "verifying", owner: { name: "이", color: "#2fc9a7" }, score: 81,
+    status: "verifying", owner: { name: "이", color: "#2fc9a7" }, score: 81, comments: 0,
   },
 ];
 
 /** S4 Approval Brief — Supervisor 4지선다 산출물 */
+/** Supervisor 4지선다(계약 `verdict`) → 표시용 한글. 코드·DB·계약은 영문 enum 유지
+ *  (헌법 6-4 — 변환은 표시 계층에서만). 목록·체인이 같은 낱말을 쓰도록 한 곳에 둔다. */
+export const VERDICT_KO: Record<string, string> = {
+  equipment_fault: "진짜 장비 이상",
+  process_shift: "공정 조건 이탈",
+  baseline_aging: "기준선 노후",
+  escalate: "에스컬레이션",
+};
+
 export interface BriefOption {
   key: "recipe" | "limit" | "manual";
   title: string;
@@ -470,14 +488,22 @@ export const copilot = {
   ],
 };
 
-// 2026-08-03 정직화 (PM 상황판 §3 ① · ⑦).
-// cycle: "CYCLE 424" — 어디서도 산출되지 않는 상수였다. SideNav 가 이걸 실 LAG 옆에
-//   나란히 그려서 "라이브 카운터" 처럼 보였다. 산출 근거가 없으므로 삭제한다.
-// versions: "AE v3" — models/anomaly_ae/ 에는 ae_v1 뿐이다(2026-08-03 실측).
-//   같은 화면 SettingsScreen 의 "AE v1" 과 정면 모순이었고, 없는 모델을 광고하고 있었다.
-//   XGB v2 는 실재한다 — models/c65_predictor/v2_lean85/lean85_20260720_163040_initial.
+/**
+ * 사업장 계층 — 회사 › 팹 › 라인 › 베이 › 장비 › 챔버.
+ * 지금 프로젝트는 **장비 1대 · 챔버 4개**뿐이지만, 실제 팹은 이 계층으로 장비를 찾는다.
+ * 인트로가 "어느 장비인지"를 계층으로 말해두면 장비가 늘어날 때 화면을 다시 짜지 않아도 된다.
+ *
+ * 2026-08-03 정직화 (PM 상황판 §3 ① · ⑦) — dev 병합으로 승계:
+ *   cycle: "CYCLE 424" — 어디서도 산출되지 않는 상수였다. SideNav 가 실 LAG 옆에 나란히
+ *     그려서 "라이브 카운터"처럼 보였다. 산출 근거가 없으므로 삭제.
+ *   versions: "AE v3" → 실재하는 버전으로. models/anomaly_ae/ 에는 ae_v1 뿐이고(실측)
+ *     같은 화면 SettingsScreen 의 "AE v1" 과 정면 모순이었다.
+ *     XGB v2 는 실재 — models/c65_predictor/v2_lean85/lean85_20260720_163040_initial.
+ * `line`·`bay` 는 인트로 계층 표기용으로 이 브랜치가 추가한 값이다 (ToolIntro 상단 빵부스러기).
+ */
 export const site = {
-  fab: "FAB A", org: "SK HYNIX", tool: "ETCH-01",
+  org: "SK HYNIX", fab: "FAB A", line: "LINE 3", bay: "BAY 12",
+  tool: "ETCH-01",
   versions: "XGBoost v2 (lean-85) · AE v1",
 };
 

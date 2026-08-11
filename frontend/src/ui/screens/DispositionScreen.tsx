@@ -31,7 +31,11 @@ function adaptDispo(r: Record<string, unknown>): Row {
   };
 }
 
-export default function DispositionScreen({ onApprove }: { onApprove: (incidentId: string) => void }) {
+export default function DispositionScreen({ onApprove, varBar }: {
+  onApprove: (incidentId: string) => void;
+  /** 구 S1 의 Value at Risk — HOLD/SCRAP 물량의 금액이라 처분 화면이 제 집이다 (S1 해체) */
+  varBar?: React.ReactNode;
+}) {
   const [rows, setRows] = useState<Row[]>(dispositions as Row[]);
   const [live, setLive] = useState(false);
   const [sel, setSel] = useState<Set<string>>(new Set());
@@ -111,7 +115,10 @@ export default function DispositionScreen({ onApprove }: { onApprove: (incidentI
         </button>
       </div>
 
-      <div className="card">
+      {varBar}
+
+      {/* 행이 늘어도 페이지가 아니라 이 카드가 스크롤한다 (무스크롤 배치, 2026-08-07) */}
+      <div className="card dispo">
         <table className="tbl">
           <thead>
             <tr>

@@ -50,7 +50,8 @@ const clampY = (y: number): number => Math.min(176, Math.max(26, y));
 /** S1 차트 대상 센서 (도면 콜아웃 3종) */
 export const SENSOR_KEYS = ["C4", "C11", "C17"] as const;
 export type SensorKey = (typeof SENSOR_KEYS)[number];
-const SENSOR_LABEL: Record<SensorKey, string> = {
+/** 표시용 센서명 — 발표용 이름은 이 표에서만 나온다 (헌법 6-4: 코드·DB는 C코드) */
+export const SENSOR_LABEL: Record<SensorKey, string> = {
   C4: "C4 GAS FLOW", C11: "C11 DC BIAS", C17: "C17 TEMP",
 };
 

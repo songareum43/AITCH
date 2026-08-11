@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
-import { briefs, incidentsAll, markerProposal, seedProposal, type Brief, type Incident } from "../../mock/fdc";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { briefs, fmtAge, incidentsAll, markerProposal, seedProposal, VERDICT_KO,
+         type Brief, type Incident } from "../../mock/fdc";
 import { APPROVER, fetchEvidence, fetchPending, modifyGuard, postDecision, requestReanalysis,
          type DecisionPayload, type GateResult, type IncidentEvidence } from "../../live/api";
 
@@ -8,10 +9,8 @@ const VERDICT_COLOR: Record<string, string> = {
   equipment_fault: "var(--pink)", process_shift: "var(--mint)",
   baseline_aging: "var(--blue)", escalate: "var(--alarm)",
 };
-const VERDICT_KO: Record<string, string> = {
-  equipment_fault: "진짜 장비 이상", process_shift: "공정 조건 이탈",
-  baseline_aging: "기준선 노후", escalate: "에스컬레이션",
-};
+// VERDICT_KO 는 mock/fdc 로 옮겼다 (2026-08-07) — S3 목록도 같은 낱말을 써야 해서.
+// dev 가 여기 지역 상수로 다시 들고 있었으나 **mock 쪽을 단일 소스로 남긴다** (병합 판단).
 /** A-warn 누적 표류 (2026-08-07) — gateway `fetch_pending` 이 동봉한 필드를 읽는다.
  *
  *  왜 필요한가: 엔진의 누적 가드(A3)는 reset_ref 기준이라 **승인할 때마다 기준이 갱신**돼
@@ -64,7 +63,14 @@ const briefFromRow = (r: any) => {
   };
 };
 
-export default function ApprovalsScreen({ initialId }: { initialId: string | null }) {
+export default function ApprovalsScreen({
+  initialId, focusSeq,
+}: {
+  initialId: string | null;
+  /** 밖에서 **또 지목했다**는 표식 — App 이 부를 때마다 증가한다. 값이 아니라 사건이라
+   *  같은 건을 다시 눌러도 이 수가 바뀌어 아래 효과가 다시 돈다 (App 주석 참조). */
+  focusSeq?: number;
+}) {
   // P5-2b — 진짜 PENDING 병합: 5초 폴링, 실카드는 목업 앞에 (목업 유지 = 시연 안전망)
   const [liveRows, setLiveRows] = useState<any[]>([]);
   const refreshPending = async () => {
@@ -92,6 +98,9 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
         ?? (r.brief_selected ? `${VERDICT_KO[OPT_VERDICT[r.brief_selected] ?? ""] ?? r.brief_selected} — 승인 대기`
         : ov.verdict ? `${VERDICT_KO[ov.verdict] ?? ov.verdict} — 승인 대기`
                      : `승인 대기 · ${r.selected_option ?? "리포트 수합 중"}`),
+      // 판정은 **제목 자리**로 간다 (title = 판단 문장 → 상세 줄). 우선순위는 title 과 동일한
+      // 경로③ > 내장 Brief > 선택 옵션 관례 매핑. 없으면 null = "판정 대기".
+      verdict: r.brief_verdict ?? sup.verdict ?? OPT_VERDICT[r.brief_selected ?? ""] ?? ov.verdict ?? null,
       alarms: 0, ageMin, status: "pending" as const, owner: null,
       // score = Context Score 만. priority_score 폴백 금지 — 정렬용 합성값(100 초과)이라
       // 점수 자리에 나오면 "score 2100" 오독이 난다 (2026-07-31 리허설 실측).
@@ -102,11 +111,96 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
 
   const open = useMemo<LiveInc[]>(
     () => [...liveIncidents,
-           ...incidentsAll.filter((i) => ["pending", "analyzing", "reopen"].includes(i.status))],
+           // 목업 행의 판정은 briefs 에 있다 — 목록과 체인(02 판정)이 같은 값을 말하게 승계
+           ...incidentsAll
+             .filter((i) => ["pending", "analyzing", "reopen"].includes(i.status))
+             .map((i) => ({ ...i, verdict: i.verdict ?? briefs[i.id]?.verdict ?? null }))],
     [liveIncidents],
   );
+  /**
+   * 처리 대기 요약 — 체인에 들어가기 **전에** "지금 몇 건이고 뭐가 급한가"를 먼저 답한다.
+   * 체인은 한 번에 한 건만 보여주므로 전체 규모가 안 보였다 (01 칼럼 목록은 스크롤 대상).
+   *
+   * ⚠ 숫자는 전부 `open` 에서 **파생**한다 — 이 화면이 이미 들고 있는 목록이라 표와 아래
+   * 체인이 어긋날 수 없다. 없는 값(wafer 처분·Qual 대기)은 지어내지 않고 각 화면으로 넘긴다.
+   */
+  const QUEUE_ST = [
+    { k: "pending", label: "PENDING", note: "승인 대기" },
+    { k: "analyzing", label: "ANALYZING", note: "Agent 분석 중" },
+    { k: "reopen", label: "REOPEN", note: "반려 후 재분석" },
+  ] as const;
+  const summary = useMemo(() => {
+    const rows = QUEUE_ST.map((s) => {
+      const g = open.filter((i) => i.status === s.k);
+      return {
+        ...s,
+        n: g.length,
+        crit: g.filter((i) => i.sev === "critical").length,
+        age: g.reduce((m, i) => Math.max(m, i.ageMin ?? 0), 0),
+      };
+    }).filter((r) => r.n > 0);
+    return {
+      rows,
+      total: open.length,
+      crit: open.filter((i) => i.sev === "critical").length,
+      live: open.filter((i) => i.live).length,
+      age: open.reduce((m, i) => Math.max(m, i.ageMin ?? 0), 0),
+    };
+  }, [open]);
+
+  /** 요약에서 고른 상태 — `01 · INCIDENT` 목록을 이 상태로 좁힌다 (null = 전체) */
+  const [qFilter, setQFilter] = useState<string | null>(null);
+  const openFiltered = useMemo(
+    () => (qFilter ? open.filter((i) => i.status === qFilter) : open),
+    [open, qFilter],
+  );
+
   const [selId, setSelId] = useState(initialId ?? open[0]?.id ?? "");
   const inc: LiveInc | undefined = open.find((i) => i.id === selId);
+
+  /**
+   * 밖에서 특정 건을 지목해 들어온 경우 — **이미 떠 있는 화면도 그 건으로 옮긴다**.
+   * 위 `useState` 초기값은 마운트 때 한 번만 읽히는데, 이 화면은 인트로를 오르내려도
+   * 언마운트되지 않아 두 번째 지목부터 무시됐다 (2026-08-08 실측).
+   * 필터도 함께 푼다: `pending` 으로 좁혀 둔 상태에서 `reopen` 건을 지목받으면
+   * 고른 건이 목록에 없어 "목록과 체인이 다른 걸 말하는" 상태가 된다.
+   */
+  /** 밖에서 지목받아 아직 그 행을 눈앞에 못 놓은 상태. 사용자가 목록을 직접 누르면 풀린다 */
+  const focusPending = useRef(false);
+  useEffect(() => {
+    if (!initialId) return;
+    setSelId(initialId);
+    setQFilter(null);
+    focusPending.current = true;
+  }, [initialId, focusSeq]);
+
+  /**
+   * 01 칼럼은 자체 스크롤한다 — 지목받은 행이 접힌 아래에 있으면 안 보인다.
+   *
+   * ⚠ `scrollIntoView` 를 쓰면 안 된다 (2026-08-08 버그). 그 API 는 **스크롤 가능한 조상을
+   * 전부** 움직이는데, 이 앱의 `.stage` 가 그 조상이다 — 인트로/대시보드 두 pane 을 세로로
+   * 쌓아 `scrollHeight` 가 뷰포트의 두 배이고, `overflow:hidden` 이어도 **프로그램 스크롤은
+   * 먹는다**(hidden 은 사람의 스크롤만 막는다). 실측: 말풍선을 누르면 `.stage.scrollTop`
+   * 이 160 이 되어 헤더와 화면 윗부분이 잘려 나갔다.
+   * 그래서 목록 자신의 `scrollTop` 만 직접 만진다 — 조상은 건드리지 않는다.
+   */
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!focusPending.current) return;
+    const box = listRef.current;
+    const row = box?.querySelector<HTMLElement>(".cinc.on");
+    if (!box || !row) return;
+    // ⚠ `offsetTop` 을 쓰면 안 된다 — 기준이 `offsetParent` 지 이 목록이 아니다.
+    //   실측 offsetTop 75251 (목록 scrollHeight 74779 보다도 크다) → 계산이 통째로 어긋난다.
+    //   화면 좌표 차이로 재면 조상이 무엇이든 맞는다.
+    const b = box.getBoundingClientRect();
+    const r = row.getBoundingClientRect();
+    if (r.top < b.top) box.scrollTop += r.top - b.top;
+    else if (r.bottom > b.bottom) box.scrollTop += r.bottom - b.bottom;
+    // ⚠ 목록 길이도 의존성이다 (2026-08-08). 지목 직후엔 목록에 목업 5건뿐이라 그 행이
+    //   이미 보이지만, 0.5초 뒤 라이브 1,294건이 **앞에** 꽂히며 선택 행이 맨 아래로 밀린다
+    //   (`open = [...liveIncidents, ...mock]`). selId 만 보면 그때 다시 맞출 기회가 없다.
+  }, [selId, openFiltered.length]);
 
   // 증거층 (2026-07-31 — PR #70). 서사(Brief)는 얼려두고 증거만 조회 시점에 다시 읽는다.
   // 5초 폴링이라 Brief 재생성 없이도 "지금 몇 건인지"가 계속 맞는다.
@@ -185,7 +279,29 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
   const [done, setDone] = useState(false);
   const [busy, setBusy] = useState(false);
   const [gate, setGate] = useState<GateResult | null>(null);
-  const pick = (id: string) => { setSelId(id); setOpt(null); setDecision(""); setDone(false); setReason(""); setGate(null); };
+  const pick = (id: string) => {
+    // 사용자가 직접 골랐으면 자동 정렬은 끝 — 라이브 행이 들어올 때마다 화면을 뺏으면 안 된다
+    focusPending.current = false;
+    setSelId(id); setOpt(null); setDecision(""); setDone(false); setReason(""); setGate(null);
+  };
+
+  /**
+   * 요약 행 클릭 = 목록 좁히기. 같은 행을 다시 누르면 해제(전체).
+   * 좁힌 결과에 지금 보던 건이 없으면 **첫 건으로 옮겨준다** — 안 그러면 목록엔 없는 건이
+   * 오른쪽 체인에 남아 "목록과 체인이 다른 걸 말하는" 상태가 된다.
+   */
+  const applyFilter = (k: string | null) => {
+    const next = qFilter === k ? null : k;
+    setQFilter(next);
+    const list = next ? open.filter((i) => i.status === next) : open;
+    if (!list.some((i) => i.id === selId) && list[0]) pick(list[0].id);
+  };
+
+  // 뒤 칸들을 선택 행 높이에 맞춰 내리는 동적 정렬은 **넣었다 뺐다** (2026-08-07).
+  // 01 목록이 330px 로 잘려 자체 스크롤을 하므로 선택 행과 판정 카드의 거리가 애초에
+  // 그 안이다 — 카드를 움직여 얻는 건 적고, 아래쪽 건을 고르면 위에 빈 띠만 생겼다.
+  // 목록에 상한을 둔 것이 이미 같은 문제를 풀고 있었다.
+  // `isSeed`/"hold" 는 dev 승계 (#124 계열) — 이 브랜치의 구 "revise" 는 그 이전 값이다
   const chosen = opt ?? (isSeed ? "seed" : isProposal ? "hold" : brief?.recommended ?? null);
   const canConfirm =
     decision === "approve" || decision === "escalate" ||
@@ -217,21 +333,94 @@ export default function ApprovalsScreen({ initialId }: { initialId: string | nul
       </div>
 
       <div className="chain">
+        {/* ⓪ 처리 대기 — **체인의 첫 칸**. 체인은 한 번에 한 건만 보여줘서 "몇 건 남았나"가
+            안 보였다. 여기서 상태를 고르면 01 목록이 좁혀지므로 요약 → 목록 → 상세로
+            같은 방향(왼→오른쪽)으로 파고든다. 표가 아니라 버튼 줄인 이유: 누를 수 있어야
+            체인의 칸이지, 못 누르면 그냥 옆에 붙은 숫자판이다. */}
+        <div className="cnode narrow">
+          <div className="cnh num">00 · 처리 대기</div>
+          {summary.total === 0 ? (
+            <div className="ss num" style={{ color: "var(--faint)", padding: "6px 2px" }}>
+              처리할 승인 요청 없음 — 전 Incident 종결
+            </div>
+          ) : (
+            <>
+              <button
+                className={"cinc sumrow" + (qFilter === null ? " on" : "")}
+                onClick={() => applyFilter(null)}
+                title="전체 보기 (필터 해제)"
+              >
+                <span className="tt">전체</span>
+                <span className="ss num">
+                  {summary.crit > 0 && `CRITICAL ${summary.crit} · `}최장 {fmtAge(summary.age)}
+                  {summary.live > 0 && ` · ● LIVE ${summary.live}`}
+                </span>
+                <b className="sumn num">{summary.total}</b>
+              </button>
+
+              {summary.rows.map((r) => (
+                <button
+                  key={r.k}
+                  className={"cinc sumrow" + (qFilter === r.k ? " on" : "")}
+                  onClick={() => applyFilter(r.k)}
+                  title={`${r.label} — ${r.note} (누르면 01 목록을 이 상태로 좁힘)`}
+                >
+                  {r.crit > 0 && <span className="qtick crit" />}
+                  <span className="tt">{r.label}</span>
+                  <span className="ss num">
+                    {r.crit > 0 && `CRITICAL ${r.crit} · `}최장 {fmtAge(r.age)}
+                  </span>
+                  <b className="sumn num">{r.n}</b>
+                </button>
+              ))}
+            </>
+          )}
+          <div className="cnfoot num">
+            wafer 처분 대기 = Disposition · PM 후 재개 판정 = Qual (각 화면이 자기 큐를 가짐)
+          </div>
+        </div>
+        <div className="carrow">→</div>
+
         {/* ① 인시던트 */}
         <div className="cnode">
-          <div className="cnh num">01 · INCIDENT</div>
-          {open.map((i) => (
-            <button key={i.id} className={"cinc" + (i.id === selId ? " on" : "")} onClick={() => pick(i.id)}>
+          <div className="cnh num">
+            01 · INCIDENT{qFilter && <span style={{ color: "var(--ink)" }}> · {qFilter.toUpperCase()}</span>}
+          </div>
+          {openFiltered.length === 0 && (
+            <div className="ss num" style={{ color: "var(--faint)", padding: "6px 2px" }}>
+              이 상태의 건이 없습니다
+            </div>
+          )}
+          {/* 목록에만 높이 상한 + 자체 스크롤. 건수는 운영 상황에 따라 늘어나는데, 이 칼럼이
+              길어지면 옆 칸들이 위쪽에 몰려 체인이 계단처럼 어긋난다. 아래 SYSTEM 제안은
+              스크롤 밖에 둬서 목록이 아무리 길어도 항상 보인다. */}
+          <div className="cinclist" ref={listRef}>
+          {openFiltered.map((i) => (
+            // 읽는 순서: ① 어디(챔버) ② 무슨 판정 ③ 얼마나 급한가. **④ 왜(문장)는 없다** —
+            // 바로 옆 `02 · 판정 & 근거` 가 고른 건의 문장을 전문으로 펴 놓기 때문이다.
+            // 여기 한 줄 더 넣으면 같은 말을 두 칸이 하면서 이 칼럼만 세 배로 길어진다.
+            // (마우스를 올리면 title 로 보인다 — 고르기 전에 확인하고 싶을 때만.)
+            <button key={i.id} className={"cinc" + (i.id === selId ? " on" : "")}
+                    onClick={() => pick(i.id)} title={i.title}>
               <span className={"qtick " + (i.sev === "critical" ? "crit" : "warn")} />
-              <span className="tt">{i.title}</span>
-              <span className="ss num">{i.chamber} · score {i.score}
-                {/* 2026-08-03 §3-1: else 가지가 비어 있어 목업 카드가 무표식이었다.
-                    PENDING 0건이면 첫 화면이 CASE-0912 목업으로 채워지는데 청중은 구분할 수 없다. */}
+              {/* 제목 자리 = **판정**. 문장(i.title)은 바로 옆 `02 · 판정 & 근거`가 전문으로
+                  펴 놓는다 — 행마다 길이·어휘가 달라 훑을 수가 없고, 판정은 4종뿐이라
+                  행끼리 비교된다 (dev 의 `{i.title}` 대신 이 브랜치 배치를 유지). */}
+              <span className="tt">
+                {i.chamber} · {VERDICT_KO[i.verdict ?? ""] ?? "판정 대기"}
+              </span>
+              <span className="ss num">
+                score {i.score}
+                {/* ○ MOCK 라벨은 dev 승계 (2026-08-03 §3-1): else 가지가 비어 있어 목업 카드가
+                    무표식이었다. PENDING 0건이면 첫 화면이 목업으로 채워지는데 구분이 안 된다.
+                    챔버는 위 제목 줄이 이미 말하므로 여기서는 뺀다. */}
                 {(i as LiveInc).live ? " · ● LIVE" : " · ○ MOCK"}{i.regime ? " · REGIME" : ""}
                 {/* 누적 표류 배지 (#124, dev) — 두 표식은 서로 독립이라 둘 다 남긴다. */}
-                {(i as LiveInc).cum?.warned ? ` · ⚠ 누적 ${(i as LiveInc).cum!.sigma}σ` : ""}</span>
+                {(i as LiveInc).cum?.warned ? ` · ⚠ 누적 ${(i as LiveInc).cum!.sigma}σ` : ""}
+              </span>
             </button>
           ))}
+          </div>
           {/* SYSTEM 제안 — 자동 경로 없음, 승인 경유 (원칙 4호). 값 = 8/9 원장·게이트웨이 실측 */}
           <div className="cnh num" style={{ marginTop: 10 }}>SYSTEM · 자기 개선 제안</div>
           <button className={"cinc" + (isSeed ? " on" : "")} onClick={() => pick(S.id)}>

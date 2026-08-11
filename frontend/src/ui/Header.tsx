@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Severity, NotifItem } from "../mock/fdc";
+import type { NotifItem, Severity } from "../mock/fdc";
 import type { LiveChamberView } from "../live/useLiveFdc";
 import { site, incidentsAll, dispositions, notifications } from "../mock/fdc";
 import { useRtd } from "../live/useRtd";
@@ -12,7 +12,7 @@ const NOTIF_DOT: Record<NotifItem["kind"], string> = {
 
 // ISA-101: 정상 = 무채색 (색은 신호에만 — 주의·심각·상태만 유채색)
 const sevDot: Record<Severity, string> = {
-  normal: "#c3cdd6",
+  normal: "var(--neutral)",
   warning: "var(--alarm)",
   critical: "var(--pink)",
   provisional: "var(--blue)",
@@ -25,14 +25,19 @@ type SearchHit =
   | { kind: "WF"; id: string; label: string; sub: string };
 
 export default function Header({
-  views, selectedId, onSelect, dark, onToggleDark, onNav, onOpenIncident,
+  views, selectedId, onSelect, scope, onScope, dark, onToggleDark, onNav, onHome, onOpenIncident,
 }: {
   views: LiveChamberView[];
   selectedId: string;
   onSelect: (id: string) => void;
+  /** 시야 — ALL 칩과 챔버 칩은 **같은 상태의 두 값**이라 한 줄에 있다 */
+  scope: "chamber" | "all";
+  onScope: (s: "chamber" | "all") => void;
   dark: boolean;
   onToggleDark: () => void;
   onNav: (screen: string) => void;
+  /** 로고 클릭 → 인트로(장비 전경)로 복귀 */
+  onHome: () => void;
   onOpenIncident: (id: string) => void;
 }) {
   const [q, setQ] = useState("");
@@ -73,7 +78,7 @@ export default function Header({
   }, [q, views]);
 
   const pick = (h: SearchHit) => {
-    if (h.kind === "CH") { onSelect(h.id); onNav("monitoring"); }
+    if (h.kind === "CH") { onSelect(h.id); onNav("spc"); }
     else if (h.kind === "INC") onOpenIncident(h.id);
     else onNav("disposition");
     setQ("");
@@ -88,9 +93,14 @@ export default function Header({
 
   return (
     <header className="header">
-      {/* 로고 박스 = 사이드바 폭 정렬 (206+20−20−14=192) → 다음 그룹이 콘텐츠 좌측 라인(226px)에서 시작 */}
-      <div className="h-left" style={{ flex: "0 0 192px" }}>
-        <span className="logo">
+      {/* 로고 박스 = 사이드바 폭 정렬. 사이드바를 3/4(206 → 155px)로 줄이면서 함께 조정:
+          155 + 20(콘텐츠 좌 패딩) − 20(헤더 좌 패딩) − 14(gap) = 141
+          → 다음 그룹(챔버 칩)이 콘텐츠 좌측 라인(175px)에서 시작한다 */}
+      <div className="h-left" style={{ flex: "0 0 141px" }}>
+        {/* 로고 = 인트로(장비 전경) 복귀. 웹 관례(로고=홈)를 그대로 쓴다 */}
+        <span className="logo" role="button" tabIndex={0} title="장비 전경으로"
+              onClick={onHome}
+              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") onHome(); }}>
           <span className="o">
             <svg className="aA" viewBox="0 0 52 56">
               <path d="M6 52 L26 4 L46 52" />
@@ -102,21 +112,46 @@ export default function Header({
         </span>
       </div>
 
-      {/* 챔버 선택 그룹 — 콘텐츠 좌측 라인 정렬 (h-left를 사이드바 폭에 고정, 2026-07-20) */}
-      <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-        <button className="bpill">
+      {/* 장비·챔버 선택 — S2 안으로 내렸다가 **되돌렸다** (2026-08-07, 태블릿 가정).
+          현장 작업자가 태블릿으로 본다면 가장 자주 하는 조작(어느 챔버를 볼까)이 손이 닿는
+          상단에 상주해야 한다. 사이트·LAG 는 조작이 아니라 참조라 사이드바로 돌려보냈다.
+
+          모양은 **평범한 버튼**이다 (2026-08-08). 한때는 탭처럼 굴어서, 고른 칩이 아래
+          페이지와 같은 면색을 입고 그 사이 여백까지 메워 화면과 한 면으로 이어졌다.
+          그걸 걷은 이유는 아래 ⚠ 와 같다 — **칩을 눌러도 화면이 안 바뀌는데** 화면과
+          이어져 있다고 말하는 모양이었다. 이제 선택은 면 + 윤곽으로만 말한다
+          (종합 현황 표의 선택 행과 같은 표시).
+
+          ⚠ 칩을 눌러도 화면은 안 바꾼다 — 보던 화면에 머문다 (구 `onNav("spc")` 강제 이동
+          제거). 인트로 왕복이 화면을 보존하는 것과 같은 원칙. */}
+      <div className="hchips">
+        <button className="bpill" title="장비 — 목업은 1대(ETCH-01)">
           {site.tool} <i>▾</i>
         </button>
+        {/* ALL = 챔버가 아니라 **시야**(전 챔버 한 판). 같은 줄에 두는 이유: 사용자가 고르는
+            건 "무엇을 볼까" 하나이고, 그 답이 '전부'냐 'CH3'냐로 갈릴 뿐이다.
+            점선 테두리로 낱개가 아닌 묶음임을 형태로 구분한다. */}
+        <button
+          className={"chch all" + (scope === "all" ? " sel" : "")}
+          onClick={() => onScope("all")}
+          title="전 챔버 — 한 판에 쌓아 본다 (「챔버 상태」 시간축에서 유효)"
+        >
+          ALL
+        </button>
         {views.map((v) => {
-          // #75 uptime 상시 표시 + RTD inhibit 마커 (단일 소스 = /chambers/status)
+          // #75 uptime 상시 표시 + RTD inhibit 마커 (단일 소스 = /chambers/status) — dev 승계
           const st = chamberStatusOf(chamberStatus, v.ch.id);
           const inh = st?.inhibited === true;
           return (
             <button
               key={v.ch.id}
-              className={"chch" + (v.ch.id === selectedId ? " sel" : "")}
-              title={st ? `uptime 24h ${st.uptime_pct.toFixed(1)}%${inh ? " · RTD 정지 중 (해제는 Requal 승인 후)" : ""}` : undefined}
-              onClick={() => { onSelect(v.ch.id); onNav("monitoring"); }}
+              className={"chch" + (scope === "chamber" && v.ch.id === selectedId ? " sel" : "")}
+              title={`${v.ch.id} · ${v.ch.tool}`
+                + (st ? ` · uptime 24h ${st.uptime_pct.toFixed(1)}%` : "")
+                + (inh ? " · RTD 정지 중 (해제는 Requal 승인 후)" : "")}
+              // ⚠ dev 의 `onNav("monitoring")` 은 **버린다**. S1(모니터링)은 2026-08-06 해체돼
+              //   없는 화면이고, 칩은 화면을 바꾸지 않는 게 이 브랜치의 규칙이다 (위 ⚠ 참조).
+              onClick={() => onSelect(v.ch.id)}
               style={inh ? { background: "var(--pink-soft)", color: "var(--pink-deep)" } : undefined}
             >
               <span
@@ -129,7 +164,10 @@ export default function Header({
               {st && (
                 <span className="sig num" style={{ opacity: 0.75, marginLeft: 4,
                         color: inh ? "var(--pink-deep)" : st.uptime_pct < 99 ? "var(--alarm)" : undefined }}>
-                  {inh ? "■" : `${st.uptime_pct.toFixed(1)}%`}
+                  {/* 정수 % — 소수 한 자리(`100.0%`)면 칩 넷이 오른쪽 RTD 버튼을 45px 밀어냈다
+                      (병합 실측: 칩4 right=990 / RTD left=945). `floor` 인 이유는 99.7 을
+                      "100%" 로 올려 **다 돌았다고 거짓말하지 않기** 위해서다. 정밀값은 툴팁에. */}
+                  {inh ? "■" : `${Math.floor(st.uptime_pct)}%`}
                 </span>
               )}
             </button>
@@ -144,8 +182,11 @@ export default function Header({
           <button
             className="chch"
             title="RTD 3단 장비 정지 제안 — 참조 오염 연속 K 도달. 자동 정지 아님, 엔지니어 판단 대상."
-            style={{ background: "var(--pink-soft)", color: "var(--pink-deep)" }}
-            onClick={() => onNav("monitoring")}
+            /* 챔버 칩이 탭 모양(위만 둥금)으로 바뀌었으나 이건 탭이 아니라 알림 버튼이라
+               예전 모양(사방 둥금·테두리 없음)을 유지한다 */
+            style={{ background: "var(--pink-soft)", color: "var(--pink-deep)",
+                     border: 0, borderRadius: 9 }}
+            onClick={() => onNav("spc")}
           >
             <span className="dot" style={{ width: 6, height: 6, background: "var(--pink)" }} />
             RTD 정지 제안{" "}
