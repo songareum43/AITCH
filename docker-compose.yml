@@ -50,6 +50,14 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    # 2026-08-12 신설 — restart 정책 부재(=no)로 인프라 3종이 죽은 채 방치됐다.
+    #   원인은 앱이 아니다: Hyper-V VmSwitch 붕괴(03:03:16~27, 이벤트 232/233/234·67/69/71)로
+    #   WSL2/Docker VM 이 네트워크를 잃고 03:03:30.26 에 postgres·kafka·qdrant 가
+    #   **8ms 안에 동시 exit 255**. 정책이 있던 gateway(unless-stopped)만 살아남았고
+    #   나머지는 16분간 정지 상태로 방치됐다(사람이 docker start 로 복구).
+    #   ⚠️ `always` 가 아닌 이유: demo_reset.py 가 의도적으로 멈추는 컨테이너를 되살리면 안 된다.
+    #   ⚠️ 위 kafka-init 의 `restart: "no"` 는 원샷 잡이므로 그대로 둔다 (여기 정책과 무관).
+    restart: unless-stopped
 
   # ---------------------------------------------------------------------------
   # 1-1. Kafka 토픽 초기화 (원샷 — 기동 시 6토픽 생성 후 종료)  [2026-07-20 추가]
@@ -90,6 +98,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    restart: unless-stopped                # 사유는 kafka 블록 주석 (2026-08-12 VmSwitch 사고)
 
   # ---------------------------------------------------------------------------
   # 3. Kafka UI (브라우저에서 토픽/메시지 확인)
@@ -122,6 +131,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    restart: unless-stopped                # 사유는 kafka 블록 주석 (2026-08-12 VmSwitch 사고)
 
   # ---------------------------------------------------------------------------
   # 5. 예측 DB sink (팀원 A — fdc.prediction·fdc.actual → wafer_predictions)  [2026-07-23 추가]
@@ -516,12 +526,20 @@ services:
     working_dir: /app
     volumes:
       - ./:/app                                    # rw — control/inject 파일 드롭
+      # 🔴 호스트 도커 소켓 (2026-08-11 · 회차 초기화 버튼) — demo_reset.py 6단계가 전부
+      #   `docker …` subprocess 라, 이미지에 구운 CLI 가 이 소켓으로 **호스트 데몬**에 말한다.
+      #   컨테이너 이관 후 [Errno 2] 'docker' 로 버튼이 죽던 것의 해결(리허설 E2E 실측).
+      #   ⚠️ 소켓 = 호스트 도커 전권. 로컬 데모 한정 — AWS 전개(설계 ⑬) 시 재검토·제거 후보.
+      - /var/run/docker.sock:/var/run/docker.sock
     ports:
       - "8000:8000"
     environment:
       # ⚠️ 이쪽은 `KAFKA_BOOTSTRAP` 이다 (main.py). a-pred(9번)의 `KAFKA_BOOTSTRAP_SERVERS` 와
       #   이름이 다르다 — 서비스마다 갈려 있으니 블록을 복붙할 때 주의.
       KAFKA_BOOTSTRAP: kafka:9093
+      # 회차 초기화의 `docker compose run spc-seed`(Qual 재시딩)가 **호스트와 같은 프로젝트**를
+      #   보게 한다 — 없으면 cwd(/app) 기준 별개 프로젝트로 새 네트워크를 만든다 (2026-08-11).
+      COMPOSE_PROJECT_NAME: sk
       # 🔴 **둘 다 넣는다** (2026-08-10 · #144 실측). 이 한 줄이 없으면 컨테이너 시뮬이
       #   Kafka 에 **한 톨도 안 보낸다** — 그런데 로그는 정상으로 찍힌다.
       #     ① 여기 없는 키를 `main.py:117` `load_dotenv(..., override=False)` 가
