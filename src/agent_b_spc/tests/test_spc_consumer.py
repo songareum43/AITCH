@@ -82,9 +82,16 @@ def _row(**over):
 
 
 def _make(msgs=(), **kw):
-    """SpcConsumer + FakeConsumer 조립 — 메시지 소진 시 루프 정지."""
+    """SpcConsumer + FakeConsumer 조립 — 메시지 소진 시 루프 정지.
+
+    `join_grace_ms=0` 기본 — 이 파일의 테스트는 **예측 조인 유예 도입 이전**에 쓰였고
+    "collector 가 flush 안에서 즉시 호출된다"를 전제한다. 유예가 켜지면 캐시 miss 인
+    wafer 는 큐로 가서 다음 드레인에 발행되므로 그 전제가 깨진다(설계상 정상).
+    유예 경로 자체는 `test_prediction_join_grace.py` 가 덮는다.
+    """
     holder = {}
     fake = FakeConsumer(msgs, on_exhausted=lambda: holder["c"].request_stop())
+    kw.setdefault("join_grace_ms", 0)
     holder["c"] = sc.SpcConsumer(consumer=fake, **kw)
     return holder["c"], fake
 
@@ -707,9 +714,16 @@ class FakeTTTM:
 
 
 def _fan(nelson=None, tttm=None, limits=None, **kw):
-    """팬아웃 검증용 조립 — 수집 seam(collector)에 결과를 모은다."""
+    """팬아웃 검증용 조립 — 수집 seam(collector)에 결과를 모은다.
+
+    `join_grace_ms=0` — 이 헬퍼를 쓰는 테스트는 "collector 가 `_process_wafer` 안에서
+    즉시 호출된다"를 전제한다(팬아웃·순서·예외격리). 예측 조인 유예가 켜지면 캐시 miss
+    wafer 는 큐로 가서 다음 드레인에 발행되므로 그 전제가 깨진다(설계상 정상 — 스펙 §3-2).
+    유예 경로는 `test_prediction_join_grace.py` 가 덮는다.
+    """
     collected: list = []
     fake = FakeConsumer()
+    kw.setdefault("join_grace_ms", 0)
     c = sc.SpcConsumer(consumer=fake, idle_flush_sec=30.0, clock=FakeClock(),
                        offset_factory=lambda t, p, o, m=None: [(t, p, o + 1)],
                        limits=limits if limits is not None else _limits(_GK_C11, _GK_DVDC),

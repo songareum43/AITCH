@@ -192,6 +192,12 @@ def test_config_values_are_the_agreed_set():
     이력:
       · 2026-08-05 — e4·e5 격리: tttm_warning_pts 15→0 · tttm_critical_pts 30→0 ·
         reference_suspect_penalty 20→0 (C62 자 왜곡 — B 합의 8/4, 재분류 후 복원 예정)
+      · **2026-08-11 — e6·e7 격리**: ae_band_pts (10,20,30)→(0,0,0) ·
+        ae_pts_drift_lo 10→0 · ae_pts_drift_hi 20→0.
+        라이브 anomaly_score 가 **98.2% 가 정확히 1.0**(서빙 번들 학습 구간 ≠ 시뮬 발행 구간)이라
+        모든 알람에 최상단 밴드 30점이 상시 가산돼 게이트가 사실상 사라졌다(주입 74.6% vs
+        비주입 72.6% — 구별 0). e7 은 e6 포화의 종속(EWMA)이라 같이 끈다.
+        **AE 포화 해소 확인 시 되돌린다** — e4·e5 격리와 같은 회귀 조항.
       · Step6 G8 확정 시 rule_base·size_per_sigma·stream_damping 갱신 예정
     """
     cfg = ContextScoreConfig.load()
@@ -203,9 +209,9 @@ def test_config_values_are_the_agreed_set():
     assert cfg.tttm_warning_pts == 0.0
     assert cfg.tttm_critical_pts == 0.0
     assert cfg.reference_suspect_penalty == 0.0
-    # e6·e7 — AE 축. 포화 격리(G8) 결정 시 여기가 먼저 red 가 된다.
-    assert cfg.ae_band_pts == (10.0, 20.0, 30.0)
-    assert cfg.ae_pts_drift_lo == 10.0 and cfg.ae_pts_drift_hi == 20.0
+    # e6·e7 — AE 축. **8/11 포화 격리분**(위 이력). 복원 시 (10,20,30)·10·20 으로 되돌린다.
+    assert cfg.ae_band_pts == (0.0, 0.0, 0.0)
+    assert cfg.ae_pts_drift_lo == 0.0 and cfg.ae_pts_drift_hi == 0.0
     # e8 — 예측 축 비활성(T21 판정 2026-08-10). 켜면 red.
     assert cfg.pred_weight is None
 

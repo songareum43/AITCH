@@ -288,3 +288,41 @@ def test_legacy_cache_without_accessor_still_works():
     """threshold_version 접근자가 없는 캐시(구버전·fake)도 무크래시 — 센티넬로 진행."""
     v = is_crazy(_pred(pc=1600.0), "SIM_CH_1", "C6_0", _CFG, _FakeYCache(1572.0))
     assert v.threshold_version is None
+
+
+# ── AE 포화 격리 — anomaly arm 스위치 (2026-08-11, PM 승인) ──────────────────
+# 왜: 라이브 anomaly_score 가 98.2% 가 정확히 1.0 이라 컷(0.6)을 상시 초과해
+#   wafer 의 40~57% 가 crazy 로 판정된다. 컷 조정은 대안이 아니다(1.0 미만은 전부 발동 /
+#   1.0 초과는 영구 미발동 = 잠금과 동일) → **스위치**로 끈다. predicted arm 은 불변.
+
+_CFG_LOCKED = CrazyConfig(predicted_c65_threshold=1572.0, anomaly_multiplier=3.0,
+                          ae_anomaly_threshold=0.2, use_anomaly_arm=False)
+
+
+def test_anomaly_arm_locked_does_not_fire():
+    """잠금 시 포화값(1.0)이 와도 crazy 가 아니다 — 이 PR 의 목적."""
+    assert is_crazy(_pred(an=1.0), "SIM_CH_1", "C6_0", _CFG_LOCKED, _FakeYCache(1572.0)) is None
+
+
+def test_anomaly_arm_default_is_open():
+    """기본값은 True — 키 부재(구 config)에서 현행 동작이 유지돼야 한다."""
+    assert _CFG.use_anomaly_arm is True
+    v = is_crazy(_pred(an=1.0), "SIM_CH_1", "C6_0", _CFG, _FakeYCache(1572.0))
+    assert v is not None and v.an_hit and not v.pred_hit
+
+
+def test_predicted_arm_survives_lock():
+    """잠금은 anomaly arm 전용 — predicted arm(> P99)은 그대로 발동한다."""
+    v = is_crazy(_pred(pc=1600.0, an=1.0), "SIM_CH_1", "C6_0", _CFG_LOCKED, _FakeYCache(1572.0))
+    assert v is not None and v.pred_hit
+    assert not v.an_hit, "잠금 상태인데 anomaly arm 이 hit 로 기록됨"
+
+
+def test_locked_config_loads_from_params():
+    """실 params 의 `spc.crazy_wafer.use_anomaly_arm` 을 읽는다 — 값이 바뀌면 red(정책 고정).
+
+    ⚠️ 실패하면 "테스트가 낡았다"가 아니라 **"격리 스위치가 바뀌었다"** 는 신호다.
+    AE 포화 해소로 되돌릴 때 이 리터럴을 같은 PR 에서 갱신한다.
+    """
+    cfg = CrazyConfig.load()
+    assert cfg.use_anomaly_arm is False, "AE 포화 격리 해제됨 — 포화율 재측정 후인가?"

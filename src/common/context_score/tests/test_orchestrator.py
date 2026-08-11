@@ -406,19 +406,21 @@ def test_no_leakage_actual_c65_ignored(_no_disk_log):
 def test_runs_with_loaded_config(_no_disk_log):
     """**정책 고정(tripwire)** — 실 params 로드 cfg 관통 점수. 배점이 바뀌면 red 다.
 
-    분해: score_spc(N1 밴드 내)=10 · score_tttm(2.3)=**0** · score_ae(0.5)=20
-    · score_pred(pred_weight=null)=0 → **30**.
+    분해: score_spc(N1 밴드 내)=10 · score_tttm(2.3)=**0** · score_ae(0.5)=**0**
+    · score_pred(pred_weight=null)=0 → **10**.
 
     ⚠️ 실패하면 "테스트가 낡았다"가 아니라 **"배점이 바뀌었다"** 는 신호다 — 바꾼 PR 안에서
     같이 갱신하고 이력을 남긴다 (test_axes.py::test_config_values_are_the_agreed_set 와 세트).
 
     이력:
       · 2026-08-05 — e4 격리(tttm_*_pts 0)로 tttm 기여 15→0, 총점 45→30
+      · **2026-08-11 — e6·e7 격리**(ae_band_pts 0)로 ae 기여 20→0, 총점 30→**10**.
+        살아 있는 축이 SPC(e1+e3) 하나만 남은 상태를 이 숫자가 그대로 보여준다.
     """
     cfg = ContextScoreConfig.load()
     j = _joined(violations=[_v("N1", 100.0)], tttm={"score": 2.3},
                 prediction={"anomaly_score": 0.5, "drift_score": 0.0})
-    assert context_score(j, cfg) == pytest.approx(30.0)
+    assert context_score(j, cfg) == pytest.approx(10.0)
 
 
 def test_gate_threshold_boundary_scale(_no_disk_log):

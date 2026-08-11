@@ -18,7 +18,7 @@ import logging
 import os
 import signal
 import time
-from collections import deque
+from collections import defaultdict, deque
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -281,6 +281,7 @@ _RELOAD_RETRY_MIN_SEC = 30.0    # Step7 D5 — 리로드 재시도 최소 간격
 _DEDUP_RESTORE_TIMEOUT_SEC = 5.0   # D14 — 재시작 시 committed() 메타데이터(high-water) 조회 브로커 타임아웃(초)
 _DEDUP_RESTORE_RETRY_FACTOR = 2    # D14 — 복원 1회 재시도 시 timeout 배수 (PM 리뷰 지적 2)
 _STALL_REWARN_SEC = 300.0          # D16 — 커밋 정체 재경고 간격(초). 영구 정체가 조용해지는 것 방지(지적 4)
+_JOIN_EXPIRE_WARN_EVERY = 100      # 예측 조인 유예 **만료** 누적 N건마다 WARNING(조용한 게이트 금지·헌법 7장)
 _PERIODIC_ENABLED_ENV = "SPC_PERIODIC_RECALC_ENABLED"   # Step7 §4 kill switch (기본 on)
 _GATE_STALE_WARN_SEC = 3 * 86400.0   # Step7 D2 — G2/G3 장기 봉쇄 경고 임계(관측 전용·판정 미개입·튜닝 대상)
 _GATE_STALE_RECHECK_SEC = 600.0   # D2 — 봉쇄 경과 DB 재조회 최소 간격(매 wafer 조회 방지·관측 전용)
@@ -316,7 +317,8 @@ class SpcConsumer:
                  nelson=None, tttm=None, collector=None, prediction_cache=None,
                  provisional=None, establish_cfg=None,
                  requalified_live: bool = False, pm_log_writer=None,
-                 idle_flush_sec: float | None = None, topic_raw: str = TOPIC_RAW,
+                 idle_flush_sec: float | None = None, join_grace_ms: float | None = None,
+                 topic_raw: str = TOPIC_RAW,
                  topic_correction: str = TOPIC_CORRECTION, topic_agent: str = TOPIC_AGENT,
                  topic_prediction: str = TOPIC_PREDICTION,
                  clock=time.monotonic, offset_factory=_default_offset_factory) -> None:
@@ -376,6 +378,14 @@ class SpcConsumer:
         self._purge_interval_sec = float(_key(_section(_params, "spc", CONFIG_PATH),
                                               "prediction_cache_purge_interval_sec", "spc", CONFIG_PATH))
         self._last_purge_at = clock()           # monotonic — purge 캐던스 기준(b1·b2). self.clock 대입 前이라 param 사용
+        # 예측 조인 유예 (grace) — 0 이면 완전 비활성(현행 동작). 상세 = specs/예측조인유예_스펙플랜.md
+        _spc = _section(_params, "spc", CONFIG_PATH)
+        #   주입 우선(테스트가 유예를 끄고 즉시 경로만 검증할 수 있게 — idle_flush_sec 선례)
+        self._join_grace_sec = float(join_grace_ms if join_grace_ms is not None
+                                     else _spc.get("prediction_join_grace_ms", 0)) / 1000.0
+        self._join_pending_max = int(_spc.get("prediction_join_pending_max", 500))
+        self._pending_join: dict[str, deque] = defaultdict(deque)   # chamber → 발행 대기 큐
+        self._join_expired_warned = 0           # 만료 경고 throttle 기준(누적 카운터 스냅샷)
         # Step7 D1·D5 — 정기 리캘리 트리거·상태. interval은 consumer 직접 로드(v2.3 P17 — RecalcConfig 불변,
         #   캐던스 키를 코어 산식에 안 섞음). purge 캐던스 로드와 동형. cfg·resolutions는 startup(main) 주입.
         self._recalc_interval = int(_key(_section(_params, "limit_engine", CONFIG_PATH),
@@ -421,6 +431,11 @@ class SpcConsumer:
         self._restored_highwater: dict[str, int] = {} # 재시작 복원분(≤이면 크래시 dup → skip)
         self.stats = {"handled": 0, "skipped_deserialize": 0, "skipped_invalid": 0,
                       "flushed": 0, "collector_failed": 0,   # B1 — collector(오케스트레이터) 호출 실패 계측
+                      # 예측 조인 유예 4종 — "유예가 일했나 / 못 잡았나"를 구분(조용한 게이트 금지)
+                      "join_grace_enqueued": 0,    # 유예 큐로 들어간 wafer
+                      "join_grace_resolved": 0,    # 유예 중 예측 도착 → 조인 성공
+                      "join_grace_expired": 0,     # 상한 초과 → 스텁 발행(현행 동작으로 낙하)
+                      "join_grace_overflow": 0,    # 큐 상한 초과 → 유예 없이 즉시 발행(메모리 가드)
                       # B7-1 §5 dedup 효과 3종 — "동작함"과 "안 남"을 구분(24h GREEN 게이트 지표).
                       "durable_dedup_skips": 0,    # D14 — 크래시 재시작 시 high-water≤ 재전달 skip 히트(dedup이 일한 증거)
                       "redelivery_dup_wafers": 0,  # D15 — 동일프로세스 재전달(중복 wafer) 감지 수(redelivery_events)
@@ -457,6 +472,7 @@ class SpcConsumer:
             while self._running:
                 msg = self.consumer.poll(POLL_TIMEOUT_SEC)
                 self._sweep_idle()               # tail 상시 점검 (결정 2)
+                self._drain_pending_join()       # 예측 조인 유예 — 도착분 발행(매 poll·비활성 시 O(1))
                 self._maybe_purge()              # B4-1 Step3b — 예측 캐시 만료 회수(캐던스)
                 self._flush_pm_log()             # B6-3-f — pm_log 기입 실패분 회수 (빈 큐=O(1))
                 if msg is None:
@@ -485,6 +501,12 @@ class SpcConsumer:
                 self._dispatch(msg, row)
         finally:
             self._flush_all()                    # 남은 버퍼 유실 방지 (헌법 6-2)
+            # flush_all 이 유예 큐에 더 넣을 수 있으므로 **그 뒤에** 강제 드레인한다.
+            #   force=True — 상한 무시하고 전부 발행. 안 하면 종료 시 유예분이 사라진다.
+            try:
+                self._drain_pending_join(force=True)
+            except Exception:                    # noqa: BLE001 — 종료 경로 예외가 close 를 막지 않게
+                logger.exception("종료 시 유예 큐 드레인 실패 — 잔여 %d건", self._pending_join_len())
             self.consumer.close()
 
     # ── B4-1 Step3b 예측 캐시 배선 ──────────────────────────────────
@@ -662,6 +684,11 @@ class SpcConsumer:
         holds += [m[2] for m in self._pending_failed.values()]       # ⓑ D16 실패분
         holds += [qb["session_first_msg"][2] for qb in self._qual_buf.values()
                   if qb.get("session_first_msg") is not None]        # ⓒ qual 세션(§3-1-3)
+        holds += [it["first_msg"][2] for q in self._pending_join.values() for it in q
+                  if it.get("first_msg") is not None]                # ⓓ 예측 조인 유예 대기분
+        #   ⓓ 없이 커밋하면 "커밋은 됐는데 알람은 안 나간" 구간이 생겨, 그 사이 크래시 시
+        #   알람이 **조용히 유실**된다(무기록 유실 — ⓑ D16 과 같은 취지). 유예 상한이 1초
+        #   미만이라 홀드 자체는 무시할 수준이다.
         min_hold = min(holds) if holds else None
         commit_off = (min_hold - 1) if min_hold is not None else flushed_off
         # D16 정체 관측 — 실패 offset이 커밋 상한을 홀드하면 WARNING 1회/챔버(_note_gate_block 선례).
@@ -813,13 +840,82 @@ class SpcConsumer:
         ts = _normalize_ts(min(r["timestamp"] for r in rows))   # wafer t0(위반 timestamp와 동일 기준·now() 아님)
         logger.info("판정 %s: nelson=%s tttm=%s", wafer_id, _to_spc_flags(violations), tttm_obj)
         if self.collector is not None:           # ① 실시간 alert 먼저 (L4) → B4-1
-            try:
-                self.collector((wafer_id, chamber_id, ts, violations, tttm_obj, recipe_id))
-            except Exception:                    # noqa: BLE001 — 오케스트레이터 예외 격리(§4-1 P1·개정안1-1)
-                # 체인 예외가 persist 스킵·_flush except행(오프셋 미커밋→대량 리플레이)로 번지지 않게 삼킴.
-                self.stats["collector_failed"] += 1
-                logger.exception("collector 호출 실패 — wafer=%s (persist·커밋은 계속)", wafer_id)
+            item = (wafer_id, chamber_id, ts, violations, tttm_obj, recipe_id)
+            if self._defer_for_prediction(chamber_id, wafer_id, item):
+                pass                             # 유예 큐로 — 드레인이 나중에 collector 호출
+            else:
+                self._emit_collector(item)
         self._persist_tttm(tttm_obj)             # ② 이력 적재 마지막 (L4 — collector 실패해도 무조건 호출)
+
+    # ── 예측 조인 유예 (grace) ──────────────────────────────────────
+    # 왜: B 와 A 가 같은 트리거("같은 챔버 다음 wafer 도착")로 출발하는데 A 만 모델 추론
+    #   왕복이 더 붙어 **중앙값 57ms** 늦다(실측 2026-08-11). 그래서 B 조회가 먼저 끝나
+    #   압축 리플레이에서 조인이 99.4% 빗나간다. `lean85.idle_flush_sec`(A)는 **무입력
+    #   경로**만 덮으므로 시연 속도(같은 챔버 간격 약 0.6s)에서는 발동하지 않는다.
+    # 왜 sleep 이 아닌가: 이 컨슈머는 `fdc.prediction` 도 **같은 poll 루프**로 받는다.
+    #   자면 기다리는 대상이 못 들어온다 — 기다림이 해법을 막는다. 그래서 "치워두고
+    #   루프를 계속 돌린 뒤 다음 반복에 재조회"한다. 유예는 **상한**이지 고정 지연이 아니다.
+    # 상세 = `specs/예측조인유예_스펙플랜.md`
+    def _defer_for_prediction(self, chamber_id: str, wafer_id: str, item: tuple) -> bool:
+        """예측 결측이면 유예 큐에 적재하고 True. 비활성·hit·큐포화면 False(즉시 발행)."""
+        if self._join_grace_sec <= 0:            # 킬 스위치 — 완전 현행 동작
+            return False
+        if self._has_prediction(wafer_id):
+            return False
+        if self._pending_join_len() >= self._join_pending_max:
+            self.stats["join_grace_overflow"] += 1
+            return False                         # 메모리 가드 — 유예 없이 즉시 발행
+        buf = self.buffers.get(chamber_id) or {}
+        self._pending_join[chamber_id].append({
+            "item": item, "wafer_id": wafer_id,
+            "deadline": self.clock() + self._join_grace_sec,
+            "first_msg": buf.get("first_msg"),   # 커밋 홀드용(발행 전 커밋 방지)
+        })
+        self.stats["join_grace_enqueued"] += 1
+        return True
+
+    def _pending_join_len(self) -> int:
+        """유예 큐 전체 길이 (챔버 합)."""
+        return sum(len(q) for q in self._pending_join.values())
+
+    def _emit_collector(self, item: tuple) -> None:
+        """collector 호출 — 예외 격리(§4-1 P1). 유예 경로와 즉시 경로가 공유한다."""
+        try:
+            self.collector(item)
+        except Exception:                        # noqa: BLE001 — 오케스트레이터 예외 격리
+            # 체인 예외가 persist 스킵·_flush except행(오프셋 미커밋→대량 리플레이)로 번지지 않게 삼킴.
+            self.stats["collector_failed"] += 1
+            logger.exception("collector 호출 실패 — wafer=%s (persist·커밋은 계속)", item[0])
+
+    def _drain_pending_join(self, force: bool = False) -> None:
+        """유예 큐 소진 — 예측 도착 or 상한 초과 시 발행. poll 마다 호출(예외 격리).
+
+        챔버 내에서는 **앞이 안 풀리면 뒤도 대기**시켜 발행 순서를 wafer 순서와 맞춘다
+        (`alert_id` SEQ 가 챔버별 max+1 이라 챔버 내 단조성이 유지된다). 상한이 유한하므로
+        지연 누적도 유한하다. `force=True`(종료 경로)는 상한을 무시하고 전부 발행한다 —
+        안 그러면 종료 시 유예 중인 알람이 사라진다.
+        """
+        if not self._pending_join:
+            return
+        now = self.clock()
+        for ch in list(self._pending_join):
+            q = self._pending_join[ch]
+            while q:
+                head = q[0]
+                hit = self._has_prediction(head["wafer_id"])
+                if not hit and not force and now < head["deadline"]:
+                    break                        # 순서 보존 — 뒤도 같이 대기
+                q.popleft()
+                self.stats["join_grace_resolved" if hit else "join_grace_expired"] += 1
+                self._emit_collector(head["item"])
+            if not q:
+                del self._pending_join[ch]
+        # 상한 초과(= 유예로도 못 받음)는 조용히 흐르면 안 된다 — N건마다 노출(헌법 7장).
+        exp = self.stats["join_grace_expired"]
+        if exp and exp - self._join_expired_warned >= _JOIN_EXPIRE_WARN_EVERY:
+            self._join_expired_warned = exp
+            logger.warning("예측 조인 유예 만료 누적 %d건 — 상한(%.2fs) 안에 예측이 안 왔다. "
+                           "a-pred 상태·`lean85.idle_flush_sec` 확인", exp, self._join_grace_sec)
 
     def _has_prediction(self, wafer_id: str) -> bool:
         """예측 캐시에 이 wafer 예측이 있는지 peek (B4-1 Step5b 리뷰2 — crazy 도달 보장).

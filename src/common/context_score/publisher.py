@@ -76,6 +76,8 @@ class CrazyConfig:
     predicted_c65_threshold: float   # y_thresholds 부재 시 fallback (spc.crazy_wafer.predicted_c65_threshold)
     anomaly_multiplier: float        # spc.crazy_wafer.anomaly_score_multiplier
     ae_anomaly_threshold: float      # ct.ae_anomaly_threshold (C6 — Qual 기준과 동일값 출발)
+    # AE 포화 격리 (2026-08-11, PM 승인) — anomaly arm 게이팅. predicted arm 은 불변.
+    use_anomaly_arm: bool = True     # spc.crazy_wafer.use_anomaly_arm (false = anomaly arm 미발동)
 
     @property
     def anomaly_cut(self) -> float:
@@ -98,6 +100,8 @@ class CrazyConfig:
             predicted_c65_threshold=float(_key(cw, "predicted_c65_threshold", "spc.crazy_wafer", path)),
             anomaly_multiplier=float(_key(cw, "anomaly_score_multiplier", "spc.crazy_wafer", path)),
             ae_anomaly_threshold=float(_key(ct, "ae_anomaly_threshold", "ct", path)),
+            #   기본 True — 키 부재(구 config)면 현행 동작 유지. 격리는 명시적으로만 켠다.
+            use_anomaly_arm=bool(cw.get("use_anomaly_arm", True)),
         )
 
 
@@ -141,9 +145,22 @@ def _threshold_version(y_cache, chamber_id: str, recipe_id) -> Optional[str]:
 def _anomaly_is_crazy(anomaly_score, cfg: CrazyConfig) -> bool:
     """anomaly arm 판정 — 컷 계산을 이 헬퍼에만 가둔다(형태 변경 국소화, D2).
 
-    현 라이브 anomaly=dummy(0.01~0.15)라 컷(0.6) 미도달 → 구조적 오발동 불가.
-    실동작은 A3-3(실 AE 값) 이후. 경계는 strict >(컷 자체는 미발동).
+    경계는 strict >(컷 자체는 미발동).
+
+    **AE 포화 격리 (2026-08-11, PM 승인)**: `use_anomaly_arm: false` 면 이 팔을 통째로 끈다.
+    라이브 `anomaly_score` 가 **98.2% 가 정확히 1.0**(서빙 번들의 학습 구간이 시뮬 발행 구간과
+    어긋남)이라, 컷(=multiplier 3.0 × C6 0.2 = 0.6)을 상시 초과해 **wafer 의 40~57% 가 crazy**
+    로 판정된다(실측). 그 알람들은 대표 위반이 없어 하류에서 `tuning=None` →
+    `insufficient_evidence` 로 종결되므로, 신호는 없고 기록만 쌓인다.
+
+    **컷 조정은 대안이 아니다** — 포화가 정확히 1.0 이라 1.0 미만 컷은 전부 발동하고
+    1.0 초과 컷은 영구 미발동(= 잠금과 동일)이다. 그래서 값이 아니라 **스위치**로 둔다.
+
+    Qual `use_ae_axis: false`(PM 2026-08-06) · RTD `exclude_ae_arm: true` 와 **같은 논리의
+    세 번째 적용**이며, **AE 포화 해소 확인 시 되돌린다.** predicted arm(`> P99`)은 불변.
     """
+    if not cfg.use_anomaly_arm:
+        return False
     return _num(anomaly_score) and anomaly_score > cfg.anomaly_cut
 
 

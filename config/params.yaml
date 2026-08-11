@@ -53,6 +53,17 @@ spc:
   crazy_wafer:                          # B9 [데이터확정] 1장 spot → 자동 HOLD → 승인 스크랩
     predicted_c65_threshold: 1572       #    train P99 (오발동 실측 후 P99.9=상향 재검토)
     anomaly_score_multiplier: 3.0       #    OR 조건 유지 (미탐 비용 > 오탐 비용)
+    use_anomaly_arm: false              #    **2026-08-11 한정 false — AE 포화 격리** (PM 승인)
+                                        #    구 동작 = true(무조건 발동). 컷 = multiplier × ct.ae_anomaly_threshold
+                                        #      = 3.0 × 0.2 = 0.6 인데, 라이브 anomaly_score 가 **98.2% 가 정확히 1.0**
+                                        #      이라 상시 초과 → wafer 의 40~57% 가 crazy 판정(실측 2026-08-11).
+                                        #      그 알람은 대표 위반이 없어 하류에서 tuning=None → insufficient_evidence
+                                        #      로 종결된다 — 신호는 없고 기록만 쌓인다.
+                                        #    ⚠️ **컷 조정은 대안이 아니다** — 포화가 정확히 1.0 이라 1.0 미만 컷은
+                                        #      전부 발동하고 1.0 초과는 영구 미발동(= 잠금과 동일). 그래서 스위치다.
+                                        #    Qual `use_ae_axis: false`(PM 8/6)·RTD `exclude_ae_arm: true` 와 같은
+                                        #      논리의 세 번째 적용. **AE 포화 해소 확인 시 true 로 되돌린다.**
+                                        #    predicted arm(`> P99`)은 불변 — 이 스위치와 무관하게 계속 판정한다.
   # --- B 신규 등재 (2026-07-10 PM 승인 — 코드 상수 → config 이관, 헌법 6-1. 출처: B 목록) ---
   trim_quantile: 0.01                   # 그룹 내 극단치 트림 비율 (양쪽 각 1% — σ 부풀림 방지, initial_limits)
   min_trim_n: 100                       # 트림 적용 최소 표본 수 (이하면 원본 그대로)
@@ -100,6 +111,17 @@ spc:
   context_score_clip_min: 0              # 최종 점수 하한 — orchestrator(context_score.py) clip. 0·100 하드코딩 금지(6-1)
   context_score_clip_max: 100            # 최종 점수 상한 — alert.py context_score(int 0~100)와 정합. B0(combine 선행)
   prediction_cache_purge_interval_sec: 60 # B4-1 Step3b — 예측 캐시 purge_expired 호출 주기(consumer 캐던스=B절, wafer_idle_flush_sec 옆). 잠정 60s(TTL 900의 1/15)·실측 튜닝(b2·b3). ※ 합의안 doc sync PM 대기(4-3)
+  prediction_join_grace_ms: 800           # 예측 조인 유예 상한(ms). **0 = 비활성(현행 동작)** — 킬 스위치.
+                                        #   왜: B 와 A 가 같은 트리거("같은 챔버 다음 wafer 도착")로 출발하는데
+                                        #     A 만 모델 추론 왕복이 더 붙어 **중앙값 57ms** 늦다(실측 2026-08-11:
+                                        #     p50 57ms · p90 127ms · max 633ms). B 조회가 먼저 끝나 압축 리플레이에서
+                                        #     조인이 **99.4% 빗나간다**. `lean85.idle_flush_sec`(A)는 무입력 경로만
+                                        #     덮으므로 시연 속도(같은 챔버 간격 약 0.6s)에서는 발동하지 않는다.
+                                        #   ⚠️ **상한이지 고정 지연이 아니다** — 예측 도착 즉시 발행하므로 체감 +57ms.
+                                        #     800 이 실측 max(633ms)를 덮는 후보값이나, **켜기 전 결정 필요**:
+                                        #     조인이 살아나면 B9 crazy(anomaly arm)가 실측 비율(40~57%)로 깨어난다.
+                                        #   상세 = src/agent_b_spc/specs/예측조인유예_스펙플랜.md
+  prediction_join_pending_max: 500      # 유예 큐 상한(wafer). 초과 시 유예 없이 즉시 발행(메모리 가드)
   # --- B4-1 Step4 예측 축 (score_pred, A 김민지) 신규 등재 2026-07-25 ---
   #   e8 P95 방향 가중항. p95_threshold는 config 아님 — y_thresholds(버전 고정) 런타임 조회·주입(기획서 §3.2).
   context_score_pred_p95_scale: null     # [TODO] gap 정규화 스케일(예측 C65 단위). pred_weight set 시 필수(null이면 명시적 에러)
@@ -114,12 +136,24 @@ spc:
   context_score_ae_band_edges: [0.2, 0.5, 1.0]   # e6 anomaly 밴드 경계(오름차순·`>=` 포함). calib 앵커와 동일 눈금
                                         #   — VAL 실측 오탐 1.53% / 0.51% / 0.10% (설계 1.5/0.5/0.1% 정합).
                                         #   ※ 경계 변경은 calib 앵커와 한 몸 — Scorecard 근거 + 설계서 동기 필수(4-3)
-  context_score_ae_band_pts: [10, 20, 30]        # e6 밴드별 가점(가안). edges와 길이 동일 필수(불일치 시 명시적 에러).
+  context_score_ae_band_pts: [0, 0, 0]           # e6 밴드별 가점. edges와 길이 동일 필수(불일치 시 명시적 에러).
+                                        #   **2026-08-11 한정 0 — AE 포화 격리**(구 [10, 20, 30]).
+                                        #   실측: 라이브 `anomaly_score` 가 **98.2% 가 정확히 1.0**(전 구간 8,247장).
+                                        #   서빙 번들이 리셋 前 구간 학습인데 시뮬은 `replay_post_reset_only: true` 로
+                                        #   리셋 後만 발행해 학습·발행 구간이 어긋나 있다. 그 상태로 배점을 주면
+                                        #   **모든 알람에 최상단 밴드 30점이 상시 가산**돼 게이트가 사실상 사라진다
+                                        #   (실측: 주입 챔버 74.6% vs 비주입 72.6% — 구별 0 · 헛호출 167.8건/일).
+                                        #   Qual `use_ae_axis: false`(PM 8/6)·RTD `exclude_ae_arm: true` 와 같은 논리의
+                                        #   세 번째 적용이며, **포화 해소 확인 시 되돌린다**(가드: e4·e5 격리 선례).
+                                        #   근거 = `analysis/step6/results/G8_배점임계_후보_v1.md` · 공유 노트 2026-08-11
                                         #   [TODO] Scorecard 확정(기준=미탐 0 하 호출 최소화, 그룹핑 §5)
   context_score_ae_drift_lo: 0.3         # e7 drift 하단 밴드 경계(초과 시 발화, `>`)  [TODO] 실측 튜닝
   context_score_ae_drift_hi: 0.7         # e7 drift 상단 밴드 경계. 유효 밴드폭 0.07(B0 0.13~ALARM 0.20)이라 포화 쉬움
-  context_score_ae_pts_drift_lo: 10      # e7 lo 밴드 가점(가안)  [TODO] Scorecard 확정
-  context_score_ae_pts_drift_hi: 20      # e7 hi 밴드 가점(가안)  [TODO] Scorecard 확정
+  context_score_ae_pts_drift_lo: 0       # e7 lo 밴드 가점. **2026-08-11 한정 0 — AE 포화 격리**(구 10)
+  context_score_ae_pts_drift_hi: 0       # e7 hi 밴드 가점. **2026-08-11 한정 0 — AE 포화 격리**(구 20)
+                                        #   e7 은 `clip((EWMA(ae) − B0)/(0.2 − B0), 0, 1)` 이라 e6 포화의 **종속**이다 —
+                                        #   anomaly 가 1.0 이면 EWMA 가 몇 장 만에 alarm(0.2)을 넘어 drift 도 상시 1.0
+                                        #   (실측 98.7%). e6 만 끄고 e7 을 남기면 같은 신호가 다른 이름으로 들어온다.
   context_score_ae_aggregate: max        # A3 그룹 내 집계 — max 고정(v0). 대안 complementary/soft_or는 실데이터 채점 후
   # --- B4-1 Step4공통·Step5 신규 등재 2026-07-28 (통합구현계획서 v2 §7) ---
   context_score_contribution_log_path: logs/contribution_log.jsonl
