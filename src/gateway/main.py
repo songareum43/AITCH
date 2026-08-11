@@ -1250,6 +1250,15 @@ def requalify_package(incident_id: str) -> dict:
 
     조립 orchestrator(PM) · 데이터 정본 B(PROPOSED) · C 무관. settle_converged=false(미수렴 폴백)면
     S7 승인 화면에 경고 배지 필수 (#53 연동 — "정착 미수렴, 승인 검토 주의"). 대표값 = 행들의 AND.
+
+    **`release_brief` 합류 (2026-08-10 · 계약 §8-D-1 「소비」 항 이행 · #140)**: RTD 자동 정지된
+    챔버의 재가동 판단 근거를 같은 패키지에 실어 S7 이 한 번에 읽게 한다. `incident_id` 1:1 이고
+    **없을 수 있다**(정지가 없던 Incident) — 그때는 `null` 이며 화면은 그 절만 비운다.
+
+    ⚠️ 없으면 **Brief 가 `release_briefs` 에 쌓이는데 화면에 영영 안 뜬다** — 적재도 로그도
+    정상이라 밖에서 구별되지 않는다(계약에 "PM 배선 대기"로 남아 있던 자리를 여기서 닫는다).
+    ⚠️ `release_authority` 는 **싣지 않는다** — 타입 상수(`"requal_approval_only"`)라 컬럼 자체가
+    없고, 화면이 해제 권한을 표현할 수 있으면 무승인 통과 경로가 열린다(헌법 1-1 예외 4 ⓒ).
     """
     if _gate["conn"] is None:
         raise HTTPException(status_code=503, detail="DB not wired (DATABASE_URL 필요)")
@@ -1263,6 +1272,24 @@ def requalify_package(incident_id: str) -> dict:
                 ORDER BY sensor_id, step""",
             (incident_id,))
         corrections = _rows_as_dicts(cur)
+        # 해제 근거 Brief — 같은 Incident 의 최신 1건. 테이블이 없는 구 DB(마이그레이션 0014
+        # 미적용)에서도 패키지 전체가 죽지 않게 독립 try 로 감싼다: 이 절이 비는 것과
+        # 승인 화면이 통째로 503 이 되는 것은 무게가 다르다 (6-2 무중단).
+        release_brief = None
+        try:
+            cur.execute(
+                """SELECT report_id, readiness, summary, evidence, counter_evidence,
+                          confidence, precheck_items, retrospect, scope, trigger_alert_id,
+                          inhibited_at, created_at
+                     FROM release_briefs
+                    WHERE incident_id = %s
+                    ORDER BY created_at DESC LIMIT 1""",
+                (incident_id,))
+            rows = _rows_as_dicts(cur)
+            release_brief = rows[0] if rows else None
+        except Exception as exc:  # noqa: BLE001 — UndefinedTable 포함
+            log.warning(f"release_brief 조회 실패 — 그 절 없이 진행 ({type(exc).__name__}: {exc})")
+            _gate["conn"].rollback()   # aborted 트랜잭션이 pool 로 돌아가지 않게 (0001 선례)
     finally:
         cur.close()
         _gate["conn"].commit()
@@ -1275,6 +1302,8 @@ def requalify_package(incident_id: str) -> dict:
         "corrections": corrections, "settle_converged": converged,
         "warning": (None if converged is not False
                     else "정착 미수렴 상태의 재수립 제안 — 승인 검토 주의 (#53)"),
+        # 계약 §8-D-1. null = 이 Incident 에 RTD 정지가 없었다(정상) — 화면은 그 절만 비운다.
+        "release_brief": release_brief,
     }
 
 # ---- P6-4 원클릭 리허설 — 백엔드 스택 관리 (S11 스택 패널 소스) ----------------------
