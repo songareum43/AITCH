@@ -211,7 +211,7 @@ Dashboard(GW): consumer-group-dashboard-actual → fdc.actual  (읽기 전용 �
       "sensor_name": "DC_Bias",
       "window": "settled",
       "severity": "WARNING",
-      "description": "N3: 6점 창 (W0..W5)",
+      "description": "N3: 6점 창 (C64_1234..C64_1239)",
       "current_value": -302.0,
       "limit_version": "v1",
       "control_limit_upper": -280.0,
@@ -233,6 +233,7 @@ Dashboard(GW): consumer-group-dashboard-actual → fdc.actual  (읽기 전용 �
 ```
 
 - `violations[].window`: `"transient"`(C42=1) / `"settled"` — **Window 축** (v4.4)
+- `violations[].description`: `"<룰>: <N>점 창 (<창 범위>)"` — 생산 지점은 `nelson_engine.py` **한 곳**이라 형식이 임의로 바뀌지 않는다. ⚠️ **괄호 안은 자리표시자가 아니라 실제 `wafer_id`** 다 *(2026-08-10 정정 — B 리뷰 #147. 구 예시 `(W0..W5)` 는 실제로 나올 수 없는 형태였다)*. **창 크기가 1이면 `..` 자체가 없다** — `N1: 1점 창 (C64_665)` 처럼 wafer_id 하나만 들어간다(`len(win) > 1` 일 때만 범위 표기). 형식 정합 사항이고 판정에 쓰는 값은 아니다.
 - `tttm.reference_suspect=true`: 다수 챔버 동시 이탈 → 참조/공통 원인 의심 (역방향 룰). **(2026-08-05 decouple)** 판정은 `top_gap_sensor`(=경로② worst)가 아니라 **역방향 룰(reverse_rule) 발동 여부**에 묶는다 — 이 챔버의 어느 센서 그룹이든 공통이동이면 true. `top_gap_sensor`(worst)와 실제 공통이동 센서가 다를 수 있어(예: worst=C62, 공통이동=C17) masking을 막는다.
   - **⚠️ 판정을 바꾸는 소비자 (스키마 무해 통과 아님)**: 이 값은 C Supervisor 판정 절차의 **STEP 0**에서 읽혀, `true`면 4지선다 ①②③을 건너뛰고 **곧바로 ④ escalate로 단락**한다(`agent_service/app/supervisor.py:56-58`). decouple로 `true` 빈도가 오르면 escalate 직행 빈도도 오른다 — **이 필드를 다시 손댈 땐 C 판정 로직 영향을 반드시 함께 볼 것**(단순 `extra="ignore"` 소비자로 분류 금지, PR #113 C 리뷰).
 - `tttm.suspect_sensors`: `list[str]` — 역방향 룰이 실제로 발동한 **공통이동 센서 C코드 목록**(예: `["C17"]`). 공통이동 없으면 `[]`. `top_gap_sensor`(worst·경로② 진단용)와 별개 채널이다. `tttm_comparisons.suspect_sensors`(JSONB)와 동기. *(additive·optional — 미반영 소비자는 그대로 동작, §2-2 하위호환)*
