@@ -160,8 +160,26 @@ try {
 } catch { Log ("  ! psql failed: " + $_.Exception.Message) }
 Log ""
 
-# --- 9. stop ----------------------------------------------------------------
-Log "[9] STOP (end the world)"
+# --- 9. KB round-trip (hf_cache channel) ------------------------------------
+# 근거 0장 리포트는 **무중단으로 정상처럼** 나온다 (6-3 폴백이 의도대로 동작한 결과다).
+# 프로세스 정상 · 화면에 Brief 있음 · 근거만 없음 — 밖에서는 성공과 구별되지 않는다.
+# 런타임 계측(pipeline._note_kb_empty)은 이미 있지만 그건 **사후에 읽는 것**이고,
+# 여기서 필요한 것은 **시작 전에 막는 게이트**다 (#144 · #130 회신2 PM 찬성).
+# LLM 은 필요 없다 — KB 검색은 LLM 호출 전에 끝난다.
+Log "[9] KB round-trip (hf_cache -> embedding -> Qdrant)"
+try {
+    $kb = docker exec fdc-agent-service python -m src.agent_service.kb_roundtrip_probe 2>&1 |
+          Where-Object { $_ -notmatch "Loading weights" }
+    $kbRc = $LASTEXITCODE
+    $kb | ForEach-Object { Log ("  " + $_) }
+    if ($kbRc -eq 0)      { Log "  -> PASS: KB channel alive" }
+    elseif ($kbRc -eq 1)  { Log "  -> FAIL: evidence 0 - briefs will be generated WITHOUT grounds" }
+    else                  { Log "  -> WARN: probe could not judge (fixture/env) - see lines above" }
+} catch { Log ("  ! kb probe failed to run: " + $_.Exception.Message) }
+Log ""
+
+# --- 10. stop ---------------------------------------------------------------
+Log "[10] STOP (end the world)"
 $sp = Post-Json "/simulator/stop" @{}
 if ($sp) { Log ("  running={0}" -f $sp.running) }
 Log ""

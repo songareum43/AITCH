@@ -404,8 +404,16 @@ services:
       #   **시뮬레이터가 읽는다**(kafka_producer.py:148) — 쓰는 쪽과 읽는 쪽이 다른 파일 채널이라
       #   ⑩ 대상이다. 마운트가 없으면 쓰기가 **실패가 아니라 컨테이너 안에서 성공**해서,
       #   DB 에는 정지 기록이 남아 화면은 "정지됨" 인데 **신호를 아무도 못 봐 라인이 계속 돈다.**
-      #   ※ 소스는 계속 굽는다(Dockerfile ①-a) — 여기 붙이는 건 `control/` 하나뿐이다.
+      #   ※ 소스는 계속 굽는다(Dockerfile ①-a).
       - ./control:/app/control
+      # 🔴 **config 를 실물로 문다** (2026-08-10 · #144 실측 — PM 승인 요청분).
+      #   `rtd.auto_inhibit` 은 헌법 1-1 예외 4 ⓓ 가 *"오발동 1건 실증 시 **즉시** 제안 모드
+      #   회귀"* 를 요구하는 **안전 차단기**다. 그런데 이 마운트가 없으면
+      #   `config/params.yaml` 이 **이미지 안 사본**이라, 호스트에서 스위치를 되돌려도
+      #   그루퍼는 못 본다 — **이미지를 다시 빌드해야** 먹는다(= "즉시"가 성립하지 않는다).
+      #   실측: 호스트 true / 컨테이너 false 로 갈린 채 판정이 계속 돌았다.
+      #   읽기 전용이라 그루퍼가 config 를 건드릴 위험은 없다.
+      - ./config:/app/config:ro
     environment:
       # ⚠️ 키 이름이 다른 서비스와 다르다 — 코드가 읽는 건 `KAFKA_BOOTSTRAP` 이다
       #   (incident_grouper.py:453). 여기에 `KAFKA_BOOTSTRAP_SERVERS` 를 적으면 조용히
@@ -514,6 +522,19 @@ services:
       # ⚠️ 이쪽은 `KAFKA_BOOTSTRAP` 이다 (main.py). a-pred(9번)의 `KAFKA_BOOTSTRAP_SERVERS` 와
       #   이름이 다르다 — 서비스마다 갈려 있으니 블록을 복붙할 때 주의.
       KAFKA_BOOTSTRAP: kafka:9093
+      # 🔴 **둘 다 넣는다** (2026-08-10 · #144 실측). 이 한 줄이 없으면 컨테이너 시뮬이
+      #   Kafka 에 **한 톨도 안 보낸다** — 그런데 로그는 정상으로 찍힌다.
+      #     ① 여기 없는 키를 `main.py:117` `load_dotenv(..., override=False)` 가
+      #        `.env` 의 **호스트용** `KAFKA_BOOTSTRAP_SERVERS=localhost:9092` 로 새로 주입한다
+      #        (override=False 는 "있는 값을 안 덮을" 뿐, **없는 값은 만든다**)
+      #     ② `simulator_runner._bootstrap()` 이 그 키를 **1순위**로 읽는다
+      #     → 시뮬 자식이 `--bootstrap localhost:9092` 로 떠서 브로커에 못 닿고,
+      #       confluent producer 는 연결 실패를 **예외 없이** 로컬 큐에 쌓는다.
+      #   컨테이너 env 에 키가 **존재하면** override=False 가 안 덮으므로 두 키가 같은 값으로 묶인다.
+      #   (두 키를 다 보는 `_bootstrap()` 폴백은 "어느 쪽이 지워져도 살아남게" 하려던 방어였는데,
+      #    `.env` 주입과 만나면 1순위가 오히려 오염 통로가 된다 — 폴백은 값이 **없을 때**만이
+      #    아니라 **엉뚱하게 채워질 때**도 봐야 한다.)
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9093
       DATABASE_URL: postgresql://fdc_admin:fdc_pass_2026@postgres:5432/fdc_platform
     depends_on:
       kafka:
