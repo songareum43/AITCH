@@ -175,6 +175,8 @@ export const VERDICT_KO: Record<string, string> = {
   process_shift: "공정 조건 이탈",
   baseline_aging: "기준선 노후",
   escalate: "에스컬레이션",
+  // 처분 전용 카드 (2026-08-11, 86b1bd6 이식) — 판정문 자리에 "웨이퍼 처분 심사"가 온다.
+  wafer_disposition: "웨이퍼 처분 심사",
 };
 
 export interface BriefOption {

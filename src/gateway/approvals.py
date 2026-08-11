@@ -39,12 +39,54 @@ def validate_decision(body: dict) -> dict:
                 raise ValueError(f"modified_value 허용 키 center/ucl/lcl·값 숫자만: {bad}")
     if action == "reject" and not body.get("reason"):
         raise ValueError("reject requires reason (거부 사유 필수 — 엔지니어 주도)")
+    # 처분 선택 (2026-08-10 · PM) — disposition 승인에서 엔지니어가 RELEASE/SCRAP 을 고른다.
+    #   선택이 오면 그래프가 에이전트 per_wafer 권고를 이 값으로 덮어쓰고, 권고가 비어 있으면
+    #   그 Incident 의 HOLD 잠정 행 전건에 이 판정을 적용한다 (approval_graph.apply_correction).
+    #   없으면 기존 동작(권고안 그대로) — 하위 호환. approve 에서만 유효(수정/반려/에스컬레이션은
+    #   처분 확정 경로가 아니다).
+    dispo = body.get("disposition")
+    if dispo is not None:
+        if dispo not in ("RELEASE", "SCRAP"):
+            raise ValueError("disposition must be RELEASE or SCRAP (엔지니어 처분 선택)")
+        if action != "approve":
+            raise ValueError("disposition 선택은 approve 에서만 유효 (처분 확정 경로)")
+    # 웨이퍼별 처분 (2026-08-11 · PM "결정은 승인 화면에서") — 처분 카드는 에이전트 권고를
+    #   프리필해 열리고, 엔지니어가 근거(02)를 보면서 **장별로** 확정값을 고른다. 전건 동일값
+    #   토글(위 disposition 필드)로는 5장 중 3 RELEASE·2 SCRAP 같은 실무 케이스가 표현 불가였다.
+    per_wafer = body.get("per_wafer")
+    if per_wafer is not None:
+        if not isinstance(per_wafer, list) or not per_wafer:
+            raise ValueError("per_wafer 는 비어 있지 않은 리스트 (처분 카드 전용)")
+        if action != "approve":
+            raise ValueError("per_wafer 는 approve 에서만 유효 (처분 확정 경로)")
+        if len(per_wafer) > 200:
+            raise ValueError("per_wafer 는 한 번에 200장까지 (초과분은 나눠 요청)")
+        # 'HOLD' 허용 (2026-08-11 PM · 부분 확정) — 카드의 일부만 확정하고 나머지는 판단을
+        #   미루는 경우다. 그래프가 HOLD 장을 확정 대상에서 빼고 잠정 행을 그대로 남긴다.
+        #   전부 HOLD 면 그래프가 fail-closed(확정 대상 0건 → PENDING 유지).
+        seen: set = set()
+        for it in per_wafer:
+            wid = str((it or {}).get("wafer_id") or "").strip()
+            dp = str((it or {}).get("disposition") or "").strip().upper()
+            if not wid or dp not in ("RELEASE", "SCRAP", "HOLD"):
+                raise ValueError(f"per_wafer 항목은 {{wafer_id, disposition∈RELEASE|SCRAP|HOLD}}: {it!r}")
+            if wid in seen:
+                raise ValueError(f"per_wafer 에 같은 wafer_id 중복: {wid}")
+            seen.add(wid)
+        if all(str((it or {}).get("disposition") or "").strip().upper() == "HOLD" for it in per_wafer):
+            raise ValueError("전 장 보류 — 확정할 웨이퍼가 없습니다 (승인 대신 요청 취소를 쓰세요)")
     payload = {"action": action, "approver": body.get("approver"),
                "approver_role": body.get("approver_role"), "reason": body.get("reason")}
     if action == "modify":
         payload["modified_value"] = body.get("modified_value")
     if action == "reject":
         payload["reanalyze"] = bool(body.get("reanalyze", True))   # 재분석/종료 = 엔지니어 선택
+    if dispo is not None and action == "approve":
+        payload["disposition"] = dispo
+    if per_wafer is not None and action == "approve":
+        payload["per_wafer"] = [{"wafer_id": str(it["wafer_id"]).strip(),
+                                 "disposition": str(it["disposition"]).strip().upper()}
+                                for it in per_wafer]                       # RELEASE|SCRAP|HOLD
     return payload
 
 
@@ -93,11 +135,17 @@ def fetch_pending(conn, pending_timeout_sec: float | None = None,
     2026-08-07 추가 — **A-warn 누적 표류 배지**(`attach_cum_drift`): `cum_from_initial_sigma`·
     `cum_worst_sensor`·`cum_warn_sigma`·`is_cum_warned` 동봉. 승인마다 리셋되는 A3 누적 가드가
     못 보는 "v1 대비 총 표류"를 S4 가 배지로 노출한다. **비차단**(표시만 — 헌법 1-1).
+
+    2026-08-11 추가 — `record_id`(approval_records.id): 이제 한 Incident 에 **본선 카드와
+    처분 카드가 공존**한다(헌법 1-4 예외). 화면이 카드를 incident_id 로 식별하면 두 카드가
+    같은 키를 갖고, 목록에서 앞선 하나만 선택돼 나머지는 **클릭조차 불가**해진다 (8/11 실측:
+    처분 요청 후 자동 이동했는데 정비 카드가 열렸다). 카드 고유 키를 내려보내 그걸 막는다.
     """
     with conn.cursor() as cur:
         cur.execute(
             """
-            SELECT ar.incident_id, i.chamber_id, i.incident_type, ar.request_type,
+            SELECT ar.id AS record_id,                      -- 2026-08-11 · 카드 고유 키
+                   ar.incident_id, i.chamber_id, i.incident_type, ar.request_type,
                    ar.selected_option, ar.requested_at, i.priority_score, i.severity_max,
                    ar.original_value,
                    EXTRACT(EPOCH FROM (NOW() - ar.requested_at)) AS age_sec,

@@ -190,6 +190,57 @@ def _teardown_approval_gate() -> None:
             pass
 
 
+def _heal_gate() -> bool:
+    """startup 커넥션·풀이 죽어 있으면 **재배선**한다 (2026-08-10 실측 사고 대응).
+
+    사고: 시연 중 `_gate["conn"]` 과 pool 커넥션이 통째로 닫혔다(`psycopg2.InterfaceError:
+    connection already closed`). postgres 는 20시간 무중단이었고, 요청마다 새로 접속하는
+    라우트(`/chambers/status`·`/predictions/recent`·`/raw/recent`)는 200 인데 startup
+    커넥션을 쓰는 라우트(`/quals/recent`·`/rtd/status`·`/limits/*`·`/dispositions/pending`)만
+    전부 500 이었다 — 재접속 경로가 없어 **게이트웨이를 재시작할 때까지 영구 500**.
+    S7 은 이걸 빈 응답과 구분하지 못해 목업으로 폴백했고, 화면은 "라이브가 안 붙은 것"으로
+    보였다(실데이터는 DB 에 정상 적재돼 있었다).
+
+    복구는 startup 훅 재실행이다 — 단일 conn·pool·PostgresSaver·그래프가 한 묶음이라
+    conn 만 되살리면 승인 그래프(pool 경유)는 계속 죽어 있다. 폴러들은 이미 자기 전용
+    커넥션을 재접속하므로(:403) 여기서는 손대지 않는다. 실패 시 10초 쿨다운 — 죽은 DB 를
+    상대로 매 요청 재접속을 시도하면 요청이 줄줄이 블로킹된다.
+    """
+    import time as _t
+    dead = False
+    conn = _gate.get("conn")
+    if conn is not None and getattr(conn, "closed", 0):
+        dead = True
+    pool = _gate.get("pool")
+    if pool is not None and getattr(pool, "closed", False):
+        dead = True
+    if not dead:
+        return False
+    if _t.monotonic() - float(_gate.get("_heal_at") or 0) < 10.0:
+        return False                                 # 쿨다운 — 재접속 폭주 방지
+    _gate["_heal_at"] = _t.monotonic()
+    log.warning("DB 커넥션 사망 감지 — 승인 게이트 재배선 시도")
+    _wire_approval_gate()
+    c = _gate.get("conn")
+    ok = c is not None and not getattr(c, "closed", 0)
+    log.warning("재배선 %s", "성공" if ok else "실패(다음 요청에 재시도)")
+    return ok
+
+
+@app.middleware("http")
+async def _db_heal(request, call_next):
+    """모든 요청 전 커넥션 생존 확인 (죽었을 때만 재배선 — 평시 비용 = 속성 2회 읽기).
+
+    라우트마다 가드를 넣으면 새 라우트가 빠진다. 진입점 하나로 고정한다.
+    """
+    try:
+        if request.url.path not in ("/health", "/healthz"):
+            _heal_gate()
+    except Exception:                                # noqa: BLE001 — 복구 실패가 요청을 못 죽임
+        log.exception("커넥션 자동 복구 실패 — 요청은 계속")
+    return await call_next(request)
+
+
 def _pending_timeout_sec():
     """params.incident.pending_timeout_sec — 에이징 표시 기준 (P6-1, 미설정=표시 생략)."""
     try:
@@ -238,18 +289,44 @@ def approvals_decide(incident_id: str, body: dict = Body(...)) -> dict:
         payload = validate_decision(body)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    # 수신 페이로드 1줄 기록 (2026-08-11) — "화면에서 SCRAP 을 골랐는데 원장은 RELEASE" 를
+    #   두 번 겪고도 프런트/서버 어느 쪽이 흘린 건지 증거가 없었다. 카드 id·판정값을 남긴다.
+    log.info("🖐 결정 수신 — inc=%s record=%s action=%s per_wafer=%s disposition=%s",
+             incident_id, body.get("record_id"), payload.get("action"),
+             payload.get("per_wafer"), payload.get("disposition"))
     # CT² 배포(ct2_deploy)는 전용 그래프 + 파생 thread로 라우팅 (§8-E — 모델 게이트)
     # 같은 조회가 **유령 성공 가드 ①** 을 겸한다 (아래 pending_found — 추가 왕복 0).
     rtype = None
+    sel_option = None
     pending_found: bool | None = None                 # None = 조회 불가 → 판정 보류(fail-open)
+    # 🔴 카드 지목 (2026-08-11) — 헌법 1-4 **예외**로 한 Incident 에 정비 PENDING 과 처분
+    #   PENDING 이 공존한다. 구 라우팅은 "가장 최근 PENDING" 이라, 엔지니어가 **정비 카드에서
+    #   승인을 눌러도 처분 카드가 승인**되는 경로가 열려 있었다 — 둘을 분리한 목적 자체를
+    #   무너뜨린다(그리고 per_wafer 가 없어 권고 프리필이 그대로 확정된다: SCRAP 이면 비가역).
+    #   프런트(S4)는 카드마다 record_id 를 알고 있으니 그 행으로만 재개한다. 없으면 구 동작
+    #   유지(하위 호환 — 목업/CLI/구 번들 호출).
+    try:
+        _rec = int(body["record_id"]) if body.get("record_id") is not None else None
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="record_id 는 정수 (approval_records.id)")
     try:
         if _gate["conn"] is not None:
             with _gate["conn"].cursor() as _c:
-                _c.execute("SELECT request_type FROM approval_records "
-                           "WHERE incident_id=%s AND status='PENDING' ORDER BY requested_at DESC, id DESC LIMIT 1", (incident_id,))
+                # selected_option 도 읽는다 (2026-08-11) — 구 매핑이 정비(manual_option)를
+                #   request_type='disposition' 으로 적었기 때문에 request_type 만으로는
+                #   「정비 카드」와 「처분 전용 카드」를 구분할 수 없다. 라우팅을 틀리면 정비
+                #   승인이 처분 thread 로 가서 409 가 된다(8/11 실측).
+                if _rec is not None:
+                    _c.execute("SELECT request_type, selected_option FROM approval_records "
+                               "WHERE id=%s AND incident_id=%s AND status='PENDING'",
+                               (_rec, incident_id))
+                else:
+                    _c.execute("SELECT request_type, selected_option FROM approval_records "
+                               "WHERE incident_id=%s AND status='PENDING' ORDER BY requested_at DESC, id DESC LIMIT 1", (incident_id,))
                 _row = _c.fetchone()
                 pending_found = _row is not None
                 rtype = _row[0] if _row else None
+                sel_option = _row[1] if _row else None
             _gate["conn"].commit()                    # WP-B5 — read-only tx 종료 (idle-in-transaction 방지, 타 엔드포인트와 일관)
     except Exception:                                 # noqa: BLE001 — 조회 실패 시 본편 경로
         try:
@@ -263,7 +340,47 @@ def approvals_decide(incident_id: str, body: dict = Body(...)) -> dict:
     if pending_found is False:
         raise HTTPException(
             status_code=409,
-            detail=f"열린 승인 요청 없음 — 이미 결정됐거나 요청 미생성: {incident_id}")
+            detail=(f"이 카드(record {_rec})는 이미 결정됐거나 이 Incident 의 것이 아닙니다: {incident_id}"
+                    if _rec is not None else
+                    f"열린 승인 요청 없음 — 이미 결정됐거나 요청 미생성: {incident_id}"))
+    # 카드 종류와 페이로드가 어긋나면 거절한다 (2026-08-11) — per_wafer 는 처분 카드 전용이다.
+    #   정비 카드에 per_wafer 가 실려 오면 화면과 서버가 다른 카드를 보고 있다는 뜻이므로,
+    #   조용히 한쪽을 무시하지 않고 멈춘다(SCRAP 비가역 · 헌법 6-3 fail-closed).
+    #   rtype 이 None(조회 실패)일 때는 막지 않는다 — 아래에서 처분 thread 로 보낸다.
+    if payload.get("per_wafer") and rtype is not None \
+            and not (rtype == "disposition" and sel_option == "disposition_option"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"per_wafer 는 처분 카드 전용 — 이 카드는 {rtype}/{sel_option}: {incident_id}")
+    # 처분 전용 카드 (2026-08-11) — 파생 thread `dispo::<INC>` 로 재개한다. 본선 thread 를
+    #   그대로 쓰면 정비 PENDING 의 interrupt 를 처분 결정으로 소모해 버린다(둘이 공존하므로).
+    #   조회 실패(fail-open)로 카드 종류를 모르면 per_wafer 유무로 판별한다 — per_wafer 는
+    #   처분 카드만 보내므로, 이걸 본선 thread 로 보내면 정비 interrupt 를 소모한다(더 나쁘다).
+    if (rtype == "disposition" and sel_option == "disposition_option") \
+            or (pending_found is None and bool(payload.get("per_wafer"))):
+        # 🔴 확정값 없는 처분 승인은 거절한다 (2026-08-11) — 카드는 "판정은 승인 화면에서
+        #   확정" 규약으로 열린다. 확정값이 안 오면 서버가 **권고 프리필을 조용히 확정**하게
+        #   되는데(8/11 두 번 실측: 화면에서 SCRAP/보류를 골랐는데 원장은 전건 RELEASE),
+        #   프리필이 SCRAP 이면 비가역이다. 침묵보다 큰 소리로 실패하는 쪽이 옳다.
+        if payload["action"] == "approve" and not payload.get("per_wafer") \
+                and not payload.get("disposition"):
+            raise HTTPException(
+                status_code=400,
+                detail=("웨이퍼별 판정(per_wafer)이 오지 않았습니다 — 권고 프리필을 임의로 "
+                        "확정하지 않습니다. 화면을 새로고침(Ctrl+Shift+R)하고 03에서 장별 "
+                        "판정을 확인한 뒤 다시 승인하세요."))
+        from ..orchestrator.approval_graph import dispo_thread_id
+        _dtid = dispo_thread_id(incident_id)
+        if has_resume_point(_gate["app"], _dtid) is False:          # 유령 성공 차단 ②
+            raise HTTPException(status_code=409,
+                                detail=f"재개할 처분 PENDING 없음 — thread 닫힘: {incident_id}")
+        try:
+            resume_decision(_gate["app"], _dtid, payload)
+        except Exception as e:                        # noqa: BLE001
+            raise HTTPException(status_code=409,
+                                detail=f"재개할 처분 PENDING 없음: {incident_id} ({type(e).__name__})")
+        return {"incident_id": incident_id, "action": payload["action"],
+                "status": "resumed", "request_type": "disposition"}
     if rtype == "ct2_deploy":
         if _gate.get("ct2_app") is None:
             raise HTTPException(status_code=503, detail="ct2 approval graph not wired")
@@ -936,15 +1053,43 @@ def quals_recent(chamber: str | None = None, n: int = 10) -> dict:
     if _gate["conn"] is None:
         raise HTTPException(status_code=503, detail="DB not wired (DATABASE_URL 필요)")
     n = max(1, min(int(n), 50))
-    sql = """SELECT qual_id, chamber_id, wafer_ids, ae_anomaly_mean, tttm_gap_pct,
-                    nelson_violations, c65_within_normal, thresholds, proposed_verdict,
-                    approval_status, confirmed_verdict, confirmed_at, created_at
-             FROM quals"""
+    # 2026-08-10 — S7 확정 배선(파생 2컬럼 동봉). 스키마 변경 없음.
+    #   `quals` 에는 pm_count·incident_id 컬럼이 없다(init.sql:354). 그래서 화면이
+    #   POST /qual/verdict·POST /requalify 본문을 **조립할 수 없었고**, S7 버튼이
+    #   로컬 상태만 바꾸고 끝나 있었다(QualScreen 분기 3개 + onR9 = 화면 이동). 두 값을
+    #   읽기 전용 파생 컬럼으로 얹어 프론트를 자족하게 만든다 — 라우트는 원래부터 살아 있었다.
+    #   · pm_count  : fdc.actual 이 실어오는 값이라(0012) **라벨 있는 행만** 본다.
+    #     `actual_c65 IS NOT NULL` 은 `idx_wafer_predictions_label` 부분 인덱스 술어와
+    #     같은 조건이라 스캔이 인덱스 안에서 끝난다 — 라벨 0건이면 즉시 0.
+    #     ⚠️ 조건을 떼면 수백만 행 seq scan 이 되어 프론트 타임아웃을 먹는다.
+    #   · incident_id: 요란 판정은 incident_id 필수(신규 결정 10). 챔버별 최신 1건.
+    sql = """SELECT q.qual_id, q.chamber_id, q.wafer_ids, q.ae_anomaly_mean, q.tttm_gap_pct,
+                    q.nelson_violations, q.c65_within_normal, q.thresholds, q.proposed_verdict,
+                    q.approval_status, q.confirmed_verdict, q.confirmed_at, q.created_at,
+                    (SELECT COALESCE(MAX(p.pm_count), 0) FROM wafer_predictions p
+                      WHERE p.chamber_id = q.chamber_id
+                        AND p.actual_c65 IS NOT NULL)              AS pm_count,
+                    (SELECT i.incident_id FROM incidents i
+                      WHERE i.chamber_id = q.chamber_id
+                      ORDER BY i.created_at DESC LIMIT 1)          AS incident_id,
+                    -- Qual wafer 5장의 **예측** C65 (2026-08-10). `quals` 에는 wafer 별 값이
+                    -- 없어 S7 이 5칸을 전부 "…" 로 비워 두고 있었다 — 관객에게는 고장으로 읽힌다.
+                    -- 실측 C65 는 원래 없다: Qual wafer 는 `fdc.actual` 미발행(계약 1-B, WT 미경유).
+                    -- 대신 A 파이프라인은 Qual wafer 도 예측하므로(`wafer_predictions.is_qual`)
+                    -- 그 값을 준다 — 화면은 이것을 **예측**으로 명시해 표기한다(실값 위장 금지).
+                    -- 비용: wafer_id 5건 인덱스 조회(`idx_wafer_predictions_wafer`) — 상시 안전.
+                    (SELECT jsonb_object_agg(p.wafer_id,
+                                             round(p.predicted_c65::numeric, 1))
+                       FROM wafer_predictions p
+                      WHERE p.is_qual
+                        AND p.wafer_id IN (
+                              SELECT jsonb_array_elements_text(q.wafer_ids)))  AS wafer_preds
+             FROM quals q"""
     args: list = []
     if chamber:
-        sql += " WHERE chamber_id = %s"
+        sql += " WHERE q.chamber_id = %s"
         args.append(chamber)
-    sql += " ORDER BY created_at DESC LIMIT %s"
+    sql += " ORDER BY q.created_at DESC LIMIT %s"
     args.append(n)
     cur = _gate["conn"].cursor()
     try:
@@ -953,6 +1098,12 @@ def quals_recent(chamber: str | None = None, n: int = 10) -> dict:
     finally:
         cur.close()
         _gate["conn"].commit()
+    # R9 발행 여부 (2026-08-10) — 화면이 이걸 로컬 state 로만 알아서, 새로고침하면 완료된
+    # [R9 재적격 실행] 버튼이 되살아나고 다시 누르면 409 였다. 발행측 가드를 그대로 읽어
+    # 화면과 서버의 답을 일치시킨다 (가드 = 프로세스 수명 · DB 컬럼 신설 없음).
+    for r in rows:
+        inc = r.get("incident_id")
+        r["requalified"] = bool(inc) and _requal_guard.emitted(inc)
     return {"quals": rows}
 
 
@@ -985,6 +1136,144 @@ def dispositions_pending(chamber: str | None = None, n: int = 50) -> dict:
         cur.close()
         _gate["conn"].commit()
     return {"dispositions": rows}
+
+
+@app.post("/dispositions/request")
+def dispositions_request(body: dict = Body(...)) -> dict:
+    """S6 웨이퍼별 처분 선택 → **처분 전용 승인 카드** 개설 (2026-08-11 · PM 결정).
+
+    body: {incident_id, decisions:[{wafer_id, disposition}], requested_by?}
+
+    왜 라우트가 따로 있나: 8/10 까지 처분 승인은 **정비 카드에 얹혀** 있었다 —
+    승인 한 번이 정비 발행과 웨이퍼 확정을 동시에 했고, 판정이 Incident 단위 1개 값이라
+    장별 RELEASE/SCRAP 혼재가 원리적으로 불가능했다. 이제 이 라우트가 ①선택 검증 →
+    ②사실 수집 → ③**LLM 처분 Brief** → ④파생 thread 로 카드 개설을 한다.
+
+    헌법 1-4 예외: 본선(정비/보정) PENDING 과 처분 PENDING 은 클래스별로 각 1건 공존한다
+    (`open_pending`·`commit_decision` 의 request_class). thread 는 `dispo::<INC>` 로 갈린다 —
+    한 thread 가 interrupt 를 둘 들 수 없는 LangGraph 제약 때문이고, **그래프는 본편 재사용**이다.
+
+    실패 정책: 선택 검증은 fail-closed(400/409). Brief 는 LLM 실패해도 결정적 fallback 으로
+    카드를 세운다(6-3) — 처분 결정을 LLM 가용성에 인질로 잡지 않는다.
+    """
+    if _gate["conn"] is None or _gate.get("app") is None:
+        raise HTTPException(status_code=503, detail="approval gate not wired (DATABASE_URL/langgraph 필요)")
+    inc = str((body or {}).get("incident_id") or "").strip()
+    decisions = (body or {}).get("decisions") or []
+    wafer_ids = (body or {}).get("wafer_ids") or []
+    # 입력 두 형태 (2026-08-11 · PM "결정은 승인 화면에서"):
+    #   ⓐ wafer_ids[]  — S6 는 **대상만** 고른다(체크박스). 판정은 에이전트 권고로 프리필하고,
+    #                     엔지니어는 승인 화면에서 근거를 보며 장별로 확정한다. ← 정본 경로
+    #   ⓑ decisions[]  — 판정까지 실어 보내는 경로 (스크립트·자동화·회귀 테스트용). 유지.
+    if not inc:
+        raise HTTPException(status_code=400, detail="incident_id 필수")
+    if not decisions and not wafer_ids:
+        raise HTTPException(status_code=400, detail="wafer_ids[] 또는 decisions[] 필수")
+    if len(decisions) > 200 or len(wafer_ids) > 200:
+        raise HTTPException(status_code=400, detail="한 번에 200장까지 (초과분은 나눠 요청)")
+    sel: dict[str, str | None] = {}                   # None = 판정 미지정(권고 프리필 대상)
+    for d in decisions:
+        wid = str((d or {}).get("wafer_id") or "").strip()
+        dp = str((d or {}).get("disposition") or "").strip().upper()
+        if not wid or dp not in ("RELEASE", "SCRAP"):
+            raise HTTPException(status_code=400,
+                                detail=f"decisions[] 항목은 {{wafer_id, disposition∈RELEASE|SCRAP}}: {d!r}")
+        sel[wid] = dp
+    for w in wafer_ids:                               # 판정 미지정 = 권고 프리필 (아래 ②)
+        wid = str(w or "").strip()
+        if wid:
+            sel.setdefault(wid, None)
+    # ① 대상 검증 — 이 Incident 의 **미확정** 행만 처분 대상이다. 확정 행 재확정·타 Incident
+    #    웨이퍼 혼입은 여기서 막는다(감사 정합). 원장 행이 없는 wafer_id 도 거른다.
+    cur = _gate["conn"].cursor()
+    try:
+        cur.execute("""SELECT wafer_id, status, decided_by, system_recommendation, recommendation_basis
+                         FROM wafer_dispositions
+                        WHERE incident_id = %s AND wafer_id = ANY(%s)""",
+                    (inc, list(sel.keys())))
+        found = {r[0]: {"status": r[1], "decided_by": r[2], "rec": r[3], "basis": r[4]}
+                 for r in cur.fetchall()}
+        # ⚠️ selected_option 까지 봐야 한다 — 구 매핑이 정비를 request_type='disposition' 으로
+        #    적었으므로 request_type 만 보면 **정비 PENDING 을 처분 카드로 오인**해 409 가 난다
+        #    (8/11 실측: "처분 승인 요청이 이미 열려 있습니다" 가 실제로는 정비 카드였다).
+        cur.execute("SELECT 1 FROM approval_records WHERE incident_id=%s AND status='PENDING' "
+                    "AND request_type='disposition' AND selected_option='disposition_option'", (inc,))
+        dispo_open = cur.fetchone() is not None
+    finally:
+        cur.close()
+        _gate["conn"].commit()
+    missing = [w for w in sel if w not in found]
+    if missing:
+        raise HTTPException(status_code=400,
+                            detail=f"이 Incident 의 처분 원장에 없는 웨이퍼: {missing[:5]}")
+    already = [w for w, v in found.items() if v["decided_by"] is not None]
+    if already:
+        raise HTTPException(status_code=409,
+                            detail=f"이미 확정된 웨이퍼 포함 — 재확정은 별도 절차: {already[:5]}")
+    if dispo_open:
+        raise HTTPException(status_code=409,
+                            detail=f"처분 승인 요청이 이미 열려 있습니다 (Incident당 1건): {inc}")
+    # ② per_wafer 조립 — 판정 미지정(wafer_ids 경로)은 **에이전트 권고로 프리필**한다.
+    #    권고도 없으면 RELEASE 로 프리필하지 않는다 — 카드에서 엔지니어가 반드시 고르도록
+    #    HOLD 로 남긴다(조용한 기본값 금지 · SCRAP 은 비가역이라 더더욱).
+    per_wafer = []
+    for wid, dp in sel.items():
+        rec = found[wid]["rec"]
+        basis = (found[wid]["basis"] or "").strip()
+        if dp is None:                                # 프리필 경로 — 판정은 승인 화면에서 확정
+            pre = rec if rec in ("RELEASE", "SCRAP") else "HOLD"
+            note = (f"에이전트 권고({rec}) 프리필 — 승인 화면에서 확정"
+                    if pre != "HOLD" else "권고 없음 — 승인 화면에서 엔지니어가 판정 선택 필요")
+        else:                                         # 판정 동반 경로(decisions[])
+            pre = dp
+            note = f"요청 시점 판정({dp})"
+            if rec and rec != dp:
+                note += f" — 에이전트 권고({rec}) 대신"
+            elif rec:
+                note += f" — 에이전트 권고({rec}) 동의"
+        per_wafer.append({"wafer_id": wid, "recommendation": pre,
+                          "reason": note + (f" · {basis[:160]}" if basis else "")})
+    # ③ 사실 수집 + LLM Brief (실패 시 fallback — 카드는 반드시 선다)
+    from . import dispo_brief as db_brief
+    facts = db_brief.collect_facts(_gate["conn"], inc, list(sel.keys()))
+    _gate["conn"].commit()                            # 읽기 tx 종료 (idle-in-transaction 방지)
+    brief = db_brief.build_brief(facts, per_wafer, PARAMS)
+    report = db_brief.build_report(facts, per_wafer, brief)
+    # ④ 파생 thread 로 카드 개설 (헌법 1-4 예외)
+    from ..orchestrator.approval_graph import start_disposition
+    try:
+        start_disposition(_gate["app"], inc, report)
+    except Exception as e:                            # noqa: BLE001
+        log.exception("처분 카드 개설 실패: %s", inc)
+        raise HTTPException(status_code=500, detail=f"처분 카드 개설 실패: {type(e).__name__}")
+    # 🔴 개설 확인 (2026-08-11) — invoke 가 성공해도 카드가 없을 수 있다: `open_pending` 은
+    #   유니크 충돌(23505)을 "이미 열려 있음" 으로 삼키고 False 를 돌려주는데, 그래프는 그래도
+    #   interrupt 로 멈춰서 invoke 는 정상 종료한다. 8/11 실측으로 이 조합이 **200 + 카드 0건**을
+    #   만들었다(구 유니크 인덱스가 클래스 축 없이 Incident 당 1건을 강제 → 마이그레이션 0013).
+    #   조용한 성공을 남기지 않는다 — 원장에 행이 보이지 않으면 실패로 답한다.
+    try:
+        cur2 = _gate["conn"].cursor()
+        try:
+            cur2.execute("SELECT 1 FROM approval_records WHERE incident_id=%s AND status='PENDING' "
+                         "AND request_type='disposition' AND selected_option='disposition_option'", (inc,))
+            opened = cur2.fetchone() is not None
+        finally:
+            cur2.close()
+            _gate["conn"].commit()
+    except Exception:                                 # noqa: BLE001 — 확인 실패는 판정 보류
+        opened = True
+    if not opened:
+        log.error("처분 카드 PENDING 행 미생성 — 유니크 충돌 의심 (db/migrations/0013 확인): %s", inc)
+        raise HTTPException(
+            status_code=500,
+            detail="처분 카드가 열리지 않았습니다 — PENDING 유니크 충돌 의심. "
+                   "db/migrations/0013_pending_unique_per_class.sql 적용 여부를 확인하세요.")
+    counts = report["wafer_disposition"]["counts"]
+    log.info("🧾 처분 승인 요청 개설 — %s %s (LLM %s)", inc, counts,
+             "OK" if (brief.get("llm") or {}).get("ok") else "fallback")
+    return {"incident_id": inc, "opened": True, "counts": counts,
+            "wafers": len(per_wafer), "thread": f"dispo::{inc}",
+            "llm": brief.get("llm"), "confidence": brief.get("confidence")}
 
 
 # ---------------------------------------------------------------------------
@@ -1191,8 +1480,10 @@ def rtd_status() -> dict:
     챔버당 1롤업 ≈ K장) 지속되면 정지 제안. 근거 = 2026-08-03 실측(tttm_comparisons 124,846행):
     노이즈 런 최장 15 / 이벤트 런 최단 20 / **16~19 빈 골짜기**. K 는 params — B 검증(8/5 오전)으로
     값만 교체(코드 무변경). 판정 = 챔버별 **꼬리 열린 런**(마지막 false 이후 연속 true 개수).
-    경로② 격리 승격(동시 격리 챔버 >= rtd_isolated_min_chambers): **2단 챔버 격리 미구현 —
-    not_wired 로 정직 표기**(실값 위장 금지, 배선 전 판정 불참).
+    경로② 격리 승격(동시 격리 챔버 >= rtd_isolated_min_chambers): **2026-08-10 배선 완료**
+    (구 not_wired 해제). 정의 = `chamber_inhibits.released_at IS NULL` 인 distinct 챔버,
+    scope='equipment' 제외(자기참조 방지). auto_inhibit=false 인 동안 0 이 정상값이며 그건
+    "정지 중 챔버 없음"이라는 실측이지 배선 부재가 아니다 — status 로 구분한다.
     카드는 상태 파생이다 — 런이 끊기면 제안도 스스로 내려간다(발화 이벤트 저장 없음·새 테이블 0건,
     8/3 §2-12-다). **자동 정지 아님** — 결정은 사람(헌법 1-1 HITL·멘토: RTD 는 한두 달에 한 번짜리 결정).
     """
@@ -1227,17 +1518,60 @@ def rtd_status() -> dict:
         cur.execute(sql, (scan,))
         rows = [{"chamber_id": r[0], "open_run": int(r[1]), "fired": int(r[1]) >= k}
                 for r in cur.fetchall()]
+        # 경로② 격리 승격 — 2026-08-10 배선 (구 not_wired 해제).
+        #   8/4 신설 때 미배선이던 사유는 "2단 챔버 격리 미구현 = 셀 대상이 없다"였다.
+        #   mig 0009 가 `chamber_inhibits.scope`('chamber'|'equipment')를 넣으면서 대상이
+        #   생겼다 — **정지 중인 챔버 = released_at IS NULL** (0008 이 그 조건으로 부분
+        #   유니크 인덱스까지 걸어 뒀다). 그 distinct 챔버 수가 임계 이상이면 장비 승격 제안.
+        #   ⚠️ 0 과 미배선을 구분한다: `auto_inhibit=false` 이고 #168 severity 버그가
+        #      살아 있는 동안 이 값은 **정상적으로 0**이며, 그건 "정지 중 챔버 없음"이라는
+        #      실측이지 배선 부재가 아니다. status 로 그 둘을 구분해 표기한다.
+        #   'equipment' 행은 세지 않는다 — 이미 장비 정지인 것을 다시 승격 근거로 쓰면
+        #   자기참조가 된다(0009: 장비 정지도 행은 챔버별로 만든다).
+        #   ⚠️ `scope` 는 mig 0009 산물이다. 2026-08-10 실사에서 **mig 0005 미적용**이 발견돼
+        #      (agent_reports.supervisor_history 부재) 마이그레이션 적용 상태를 신뢰할 수 없다.
+        #      컬럼이 없으면 이 조회가 예외를 던져 /rtd/status 전체가 500 이 되고 상단 칩이
+        #      죽는다 — 조회만 실패시키고 lane2 를 not_wired 로 되돌린다(화면 생존 · 6-2).
+        iso_rows: list = []
+        iso_wired = True
+        try:
+            cur.execute(
+                """SELECT chamber_id, scope, incident_id, inhibited_at
+                     FROM chamber_inhibits
+                    WHERE released_at IS NULL
+                    ORDER BY inhibited_at""")
+            iso_rows = _rows_as_dicts(cur)
+        except Exception as e:                       # noqa: BLE001 — 스키마 미적용·테이블 부재
+            iso_wired = False
+            _gate["conn"].rollback()                 # 실패 트랜잭션 정리 (뒤 쿼리 보호)
+            log.warning("lane2 조회 실패 → not_wired 회귀 (mig 0008/0009 확인 필요): %s", e)
     finally:
         cur.close()
         _gate["conn"].commit()
     fired = [r["chamber_id"] for r in rows if r["fired"]]
+    iso_ch = sorted({str(r["chamber_id"]) for r in iso_rows
+                     if str(r.get("scope") or "chamber") != "equipment"})
+    iso_promote = len(iso_ch) >= iso_min
+    # 장비 스코프 신호는 두 갈래이고 둘 다 표기한다 (mig 0009 머리말: "장비 정지 = 공용 설비
+    # 공통 원인 → 4챔버 동시. 우리 신호는 RTD 경로①(reference_suspect 연속 K)이 그대로 대응한다").
+    #   ⓐ 경로② = 실제 정지 중 챔버 수 (사후적 · 정지가 이미 났을 때만 성립)
+    #   ⓑ 경로① 파생 = 공통 이동이 2챔버 이상에서 동시 발화 (선행적 · 정지 전에 뜬다)
+    eq_by_lane1 = len(fired) >= iso_min
     return {
-        "proposed": bool(fired),
+        "proposed": bool(fired) or iso_promote,
         "lane1": {"k": k, "chambers": rows,
                   "max_open_run": max((r["open_run"] for r in rows), default=0),
                   "fired_chambers": fired},
-        "lane2": {"status": "not_wired", "isolated_min": iso_min,
-                  "note": "2단 챔버 격리 미구현 — 배선 전 판정 불참(실값 위장 금지)"},
+        "lane2": {"status": ("wired" if iso_wired else "not_wired"), "isolated_min": iso_min,
+                  "isolated_chambers": iso_ch, "isolated_count": len(iso_ch),
+                  "promoted": iso_promote,
+                  "note": ("chamber_inhibits 조회 실패 — mig 0008/0009 적용 확인 필요"
+                           if not iso_wired else
+                           "정지 중 챔버 없음 — auto_inhibit=false 인 동안은 정상값 0"
+                           if not iso_ch else
+                           f"정지 중 {len(iso_ch)}개 / 승격 임계 {iso_min}")},
+        "equipment_scope": {"by_isolated_count": iso_promote, "by_common_shift": eq_by_lane1,
+                            "note": "장비 승격 근거 2갈래 — 정지 중 챔버 수(사후) / 공통 이동 동시 발화(선행)"},
         "basis": "2026-08-03 실측: 노이즈 런 <=15 / 이벤트 런 >=20 / 빈 골짜기 16~19 — K 는 B 검증 대기",
         "scan_rollups": scan,
         "ts": now_iso(),
@@ -1322,9 +1656,16 @@ def _stack_runner():
 
 @app.get("/stack/status")
 def stack_status() -> dict:
-    """서비스 상태 목록 — S11 스택 패널 3초 폴링 소스."""
+    """S11 스택 패널 3초 폴링 소스.
+
+    `services` = 호스트 자식 프로세스(params `stack.services` — #88·#130·#142 이관으로 현재 빈 목록)
+    `containers` = compose 컨테이너 상태 (2026-08-10 추가 · 읽기 전용). 패널의 실제 용도는 이쪽이다 —
+      agent-service 가 죽으면 Brief 0건, spc-consumer 가 Restarting 이면 알람 0건인데
+      화면만 보면 '조용한 정상'과 구분이 안 된다.
+    """
+    from .stack_runner import compose_status
     r = _stack_runner()
-    return {"services": r.status()}
+    return {"services": r.status(), "containers": compose_status()}
 
 
 @app.post("/stack/start")
@@ -1345,6 +1686,30 @@ def stack_stop(body: dict = Body(default={})) -> dict:
         return {"services": r.stop((body or {}).get("name"))}
     except KeyError as e:
         raise HTTPException(status_code=404, detail=f"미등록 서비스: {e}")
+
+
+# ---------------------------------------------------------------------------
+# 회차 초기화 (2026-08-10) — 「준비까지 버튼만」의 마지막 조각.
+#   A-2 만 회차마다 터미널을 요구해 '다음-다음-다음'이 거기서 끊겼다. 8/10 리허설에서 손으로
+#   돈 절차(세계 정지 → 컨슈머 정지 → 오프셋 latest → 초기화 SQL → Qual 재시딩 → 재기동)를
+#   같은 순서로 옮긴다. 60초 이상 걸려 동기 응답이 불가하므로 **202 + 폴링**.
+#   순서·금지사항의 근거는 gateway/demo_reset.py 머리말 (볼륨 삭제 계열은 쓰지 않는다).
+# ---------------------------------------------------------------------------
+from .demo_reset import DemoResetRunner  # noqa: E402
+
+_demo_reset = DemoResetRunner(stop_world=lambda: _runner.stop())
+
+
+@app.post("/demo/reset")
+def demo_reset_start() -> dict:
+    """회차 초기화 시작 — 즉시 반환(202 의미). 진행은 /demo/reset/status 폴링."""
+    return _demo_reset.start()
+
+
+@app.get("/demo/reset/status")
+def demo_reset_status() -> dict:
+    """단계·경과·로그 — S11 초기화 패널 2초 폴링 소스."""
+    return _demo_reset.status()
 
 
 @app.get("/stack/logs/{name}")
@@ -1368,6 +1733,43 @@ def stack_logs(name: str, n: int = 120) -> dict:
 # 파일 포맷은 #152 ct0_bias/control_io.bias_payload 와 동형 — 민지님 모듈 무접촉 (계약 동결).
 # ---------------------------------------------------------------------------
 from . import prior_seed as _prior_seed  # noqa: E402
+
+
+@app.get("/ct0/status")
+def ct0_status() -> dict:
+    """CT⓪ 모델 보정 현황 — S2 「모델 보정」 카드 소스 (2026-08-10).
+
+    왜 필요한가: R2R 진행값(잔차·bias·상태)이 로그와 ct_decisions 에만 있어서 화면에서
+    보이지 않았다 — "주소 치고 보는 건 말이 안 된다"(PM). 챔버별 최신 결정 1행 + 모드를 준다.
+    chamber 는 ct_id 에 박혀 있다(CT-YYYYMMDD-SIMCH4-nnnnnn-R2R · 테이블에 컬럼 없음) —
+    split_part 3번째 토큰으로 복원한다. mode 는 params 단일 소스(ct.model_r2r.mode).
+    """
+    if _gate["conn"] is None:
+        raise HTTPException(status_code=503, detail="DB not wired (DATABASE_URL 필요)")
+    mr = (load_params().get("ct") or {}).get("model_r2r") or {}
+    cur = _gate["conn"].cursor()
+    try:
+        cur.execute(
+            """SELECT DISTINCT ON (split_part(ct_id, '-', 3))
+                      split_part(ct_id, '-', 3) AS ch_tag, ct_id, residual, bias_applied,
+                      retrain_status, created_at
+                 FROM ct_decisions
+                WHERE ct_id LIKE 'CT-%%-R2R'
+                ORDER BY split_part(ct_id, '-', 3), id DESC""")
+        rows = _rows_as_dicts(cur)
+        cur.execute("SELECT count(*) FROM ct_decisions WHERE ct_id LIKE 'CT-%%-R2R'")
+        n_total = int(cur.fetchone()[0])
+    finally:
+        cur.close()
+        _gate["conn"].commit()
+    for r in rows:                                   # SIMCH4 → SIM_CH_4 (표시 규약 복원)
+        tag = str(r.pop("ch_tag", ""))
+        r["chamber_id"] = tag.replace("SIMCH", "SIM_CH_")
+    return {"mode": str(mr.get("mode", "off")),
+            "clamp": float(mr.get("bias_max_rmse_ratio", 1.0)) * 99.84,
+            "min_labels": int(mr.get("min_labels_for_auto", 50)),
+            "decisions_total": n_total,
+            "chambers": rows}
 
 
 @app.get("/prior/proposal")

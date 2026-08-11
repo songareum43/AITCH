@@ -30,7 +30,9 @@ export default function SimulatorScreen() {
   // ---- P6-4 백엔드 스택 (게이트웨이 StackRunner) ----
   const [svcs, setSvcs] = useState<StackService[] | null>(null);
   const [stackBusy, setStackBusy] = useState(false);
-  const refreshStack = async () => setSvcs(await stackStatus());
+  // stackStatus 가 StackSnapshot({services, containers})으로 바뀌었다 — 이 화면은 services 만 쓴다.
+  //   (containers 패널 확장은 야간 WIP 후속. 여기서는 dev 타입 정합만 최소 복구 — 2026-08-11)
+  const refreshStack = async () => setSvcs((await stackStatus())?.services ?? null);
   useEffect(() => {
     refreshStack();
     const t = window.setInterval(refreshStack, 3000);
