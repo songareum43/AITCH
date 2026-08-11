@@ -174,9 +174,16 @@ python -m ae_pipeline.retrain \
 **D3가 FAIL로 그 사실을 드러낸다** — 조용한 퇴화는 없다.
 
 ⚠️ **표본 3값은 함께 조정한다**: `ct2_min_train_wafers`(1000) × `val_frac`(0.2) ×
-`gate_holdout_frac`(0.5) = 홀드아웃 100장. `l5_max`가 0.02이므로 홀드아웃이 50장이면
-오경보 1건이 곧 2%가 되어 **임계를 측정할 수 없다**. 이 정합은
-`tests/test_ct2_gate.py::test_l5_threshold_is_measurable_at_default_floor`가 고정한다.
+`gate_holdout_frac`(0.5) = 홀드아웃 100장. `l5_budget`(구 `l5_max` — 2026-08-09 개명)의
+DEFAULTS 가 0.02이므로 홀드아웃이 50장이면 오경보 1건이 곧 2%가 되어 **임계를 측정할 수
+없다**. 이 정합은 `tests/test_ct2_gate.py::test_l5_threshold_is_measurable_at_default_floor`
+가 고정한다.
+
+★2026-08-09 (기준 개정 v2 §1-5): 해상도만으로는 부족하다. 홀드아웃 600장은 해상도
+0.17%p 로 여유롭게 통과하지만 **Wilson CI 반폭이 ±1.25%p** 라 예산 4%와 원 목표 2%를
+구분하지 못한다 — 그래서 B1 판정이 `PASS-경계` 로 남는다. 반폭 ±1%p 를 넘으려면
+홀드아웃 **940장**(여유 1000장)이 필요하다. `scripts/ct2_threshold_sweep.py` 의
+`check_sample_triplet` 이 이 축을 함께 검사한다.
 
 ```bash
 python -m ae_pipeline.validate_bundle \

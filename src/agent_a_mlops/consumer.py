@@ -318,77 +318,6 @@ def _ring_push(table: pd.DataFrame, lean) -> None:
             log.warning("D14 링버퍼 적재 실패 — 스모크 표본이 쌓이지 않는다(추론은 계속): %s", e)
 
 
-# ── D14 리로드 스모크 (CT1 설계 v2 §4-8 — 서빙 보호, 헌법 6-2 확장) ──────────
-CT1_SMOKE_BUFFER_DEFAULT = 50         # 코드 폴백 (params 로드 실패 시) — 설계 §6 제안치와 동일
-CT1_SMOKE_MIN_DEFAULT = 20
-
-
-def _ct1_smoke_cfg() -> tuple[int, int]:
-    """`ct.ct1_smoke_*` 로드 → (링버퍼 크기, 스모크 최소 표본). 실패 시 기본값(+경고).
-
-    오설정 방어 2종 — 둘 다 **스모크의 조용한 무력화 또는 전 배포 차단**으로 끝난다:
-      · `min > buf`  → 링버퍼가 임계에 영원히 도달 못 함 = 영구 생략
-      · `≤ 0`        → 빈 버퍼로 스모크가 돌아 성공 경로가 예외를 내고 **모든 promote 실패**
-                       (`maxlen` 이 음수면 모듈 import 자체가 죽어 consumer 가 기동 못 한다)
-    """
-    buf, low = CT1_SMOKE_BUFFER_DEFAULT, CT1_SMOKE_MIN_DEFAULT
-    try:
-        import yaml
-        with open(REPO_ROOT / "config" / "params.yaml", encoding="utf-8") as f:
-            ct = (yaml.safe_load(f) or {}).get("ct") or {}
-        buf, low = int(ct.get("ct1_smoke_buffer_wafers", buf)), int(ct.get("ct1_smoke_min_wafers", low))
-    except Exception as e:                                   # noqa: BLE001
-        buf, low = CT1_SMOKE_BUFFER_DEFAULT, CT1_SMOKE_MIN_DEFAULT   # 부분 파싱분 폐기
-        log.warning("params.yaml ct1_smoke_* 로드 실패 → 기본값(%d/%d): %s", buf, low, e)
-    if buf < 1 or low < 1:
-        log.warning("ct1_smoke_* 는 1 이상이어야 한다 (buf=%d, min=%d) — 1 로 올려 적용", buf, low)
-        buf, low = max(1, buf), max(1, low)
-    if low > buf:
-        log.warning("ct1_smoke_min_wafers(%d) > ct1_smoke_buffer_wafers(%d) — 링버퍼가 절대 "
-                    "임계에 도달하지 못한다. min 을 buf 로 낮춰 적용", low, buf)
-        low = buf
-    return buf, low
-
-
-CT1_SMOKE_BUFFER, CT1_SMOKE_MIN = _ct1_smoke_cfg()
-# 최근 완성 wafer의 **피처 행**(85-벡터) 링버퍼. `predict_wafer` 가 이미 빌드한 table 을
-# 재사용하므로 추가 피처 빌드가 없다(서빙 부하 0). predictor 교체와 무관하게 살아 있어야
-# 하므로 모듈 수준이다 — 새 모델을 검사할 표본은 옛 모델이 모은 것이다.
-_feature_ring = deque(maxlen=CT1_SMOKE_BUFFER)
-_ring_warned = False                  # 피처 추출 실패 경고 1회 제한 (wafer 마다 찍지 않는다)
-
-# 스모크 절대범위 ⓒ의 단일 소스 = `validate_lean85.DEFAULTS` (설계 §6 — config 키를
-# 늘리지 않는다). 지연/가드 import: 게이트 모듈 로드 실패가 **서빙을 죽이면 안 된다**.
-try:
-    sys.path.insert(0, str(Path(__file__).resolve().parent / "lean85"))
-    from validate_lean85 import DEFAULTS as _GATE_DEFAULTS  # noqa: E402
-    CT1_SMOKE_RANGE = (float(_GATE_DEFAULTS["smoke_pred_min"]),
-                       float(_GATE_DEFAULTS["smoke_pred_max"]))
-except Exception as _e:                                      # noqa: BLE001
-    CT1_SMOKE_RANGE = None
-    log.warning("validate_lean85.DEFAULTS 로드 실패 → D14 스모크의 절대범위 검사 ⓒ 생략 "
-                "(ⓐ유한값·ⓑ분산 검사는 유지): %s", _e)
-
-
-def _ring_push(table: pd.DataFrame, lean) -> None:
-    """완성 wafer 1장의 피처 행을 링버퍼에 적재 (D14 입력 — 설계 §4-8).
-
-    `predict_wafer` 가 방금 빌드한 table 을 재사용한다. 실패해도 **추론을 막지 않는다** —
-    스모크는 배포 보호 장치이지 서빙 경로가 아니다. 경고는 1회만 찍는다(wafer 마다 찍으면
-    로그가 매몰된다).
-    """
-    global _ring_warned
-    if not _feature_ring.maxlen:
-        return
-    try:
-        # NaN 은 그대로 둔다 — XGBoost 는 결측을 네이티브로 처리하고, 서빙이 실제로 보는
-        # 입력 분포를 왜곡 없이 담는 것이 스모크의 목적이다.
-        _feature_ring.append(table[lean].to_numpy(dtype=float)[0])
-    except Exception as e:                                   # noqa: BLE001
-        if not _ring_warned:
-            _ring_warned = True
-            log.warning("D14 링버퍼 적재 실패 — 스모크 표본이 쌓이지 않는다(추론은 계속): %s", e)
-
 running = True          # graceful shutdown 플래그 (헌법 6-2)
 wafer_buffer = defaultdict(list)      # wafer_id → rows
 chamber_current = {}                  # chamber_id → 현재 진행 중 wafer_id
@@ -1296,37 +1225,86 @@ def _ct2_promote_dir() -> Path:
 
 
 def _check_ct2_promote(ae_predictor):
-    """CT² 승격 신호(promote_*.json) 감지 → AE 번들 관리형 리로드 (설계 v1 D3·§8-E).
+    """CT² 승격 신호(promote_*.json) 감지 → AE 번들 관리형 리로드 (설계 v2 D3·§8-E).
 
     새 AEPredictor 생성 = DriftTracker(EWMA·B0) 상태 리셋 — 새 기준선에서 재출발.
     실패 시 신호를 failed/로 옮기고 기존 predictor 유지 (6-2 — 서빙 보호).
-    처리 완료 신호는 processed/ 이동 (InjectControl 패턴)."""
+    처리 완료 신호는 processed/ 이동 (InjectControl 패턴).
+
+    **CT① 하드닝 역포팅 (R1, 2026-08-05)** — `_check_ct1_promote` 가 리뷰 S10·헌법 7장으로
+    받은 방어가 여기엔 없었다. 3건을 맞춘다:
+      ① **mtime 정렬 + 최신 1건만 적용.** 구현은 이름순 `sigs[0]`(가장 오래된 것)이었다.
+         롤백 신호는 `promote_<INC>-rollback.json` 이라 자기 base 바로 뒤에 정렬되므로,
+         뒤에 큐잉된 다른 incident 의 promote 가 **롤백을 즉시 되돌린다**. 나머지는 supersede.
+      ② **`isinstance(payload, dict)` 가드.** `"123"`·`[1,2]`·`null` 도 유효 JSON 이다 (7장).
+      ③ **`_archive`(os.replace).** `Path.rename` 은 Windows 에서 대상 동명 파일이 있으면
+         `FileExistsError` 다 — 성공 경로에서 터지면 **이미 로드한 새 번들을 버리고** 구
+         predictor 를 돌려준다.
+
+    ※ **게이트 재확인은 하지 않는다** (R1 표 3번 미구현 — 2026-08-05 팀 합의, 설계 개정 ④).
+    게이트는 오케스트레이터로만 한정하고 consumer 는 신호를 신뢰한다. 근거는 "신호를 드롭하는
+    경로가 게이트 PASS 이후 한 곳뿐"이라는 불변식이며, CT①과 규약을 같게 유지한다. 여기 남는
+    방어는 "로드 성공 시에만 스왑"(서빙 보호)이고 이것은 게이트가 아니다. 부수 효과로 게이트
+    도입 전 번들(`ae_v1` — validation.json 부재)로의 수동 신호·롤백도 막히지 않는다.
+    """
     d = _ct2_promote_dir()
     try:
-        sigs = sorted(d.glob("promote_*.json"))
+        sigs = sorted(d.glob("promote_*.json"), key=lambda q: q.stat().st_mtime)
     except Exception:
         return ae_predictor
     if not sigs:
         return ae_predictor
-    sig = sigs[0]
+    sig = sigs[-1]                                        # ① 최신 1건만 적용
+    for old in sigs[:-1]:                                 # 나머지는 superseded 보관
+        log.info("CT² 신호 supersede (더 최신 신호 존재): %s", old.name)
+        _archive(old, "processed")
     try:
         payload = json.loads(sig.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):                 # ② json.loads 성공 ≠ dict (7장)
+            raise ValueError(f"신호가 객체 아님: {type(payload).__name__}")
         bundle = payload.get("bundle")
+        if not bundle:
+            raise ValueError("신호에 bundle 없음")
         new_pred = AEPredictor(bundle)                     # 로드 성공 후에만 교체 (원자 스왑)
-        proc = d / "processed"
-        proc.mkdir(parents=True, exist_ok=True)
-        sig.rename(proc / sig.name)
-        log.info("CT² 번들 리로드: %s (drift 리셋 — incident=%s)", bundle, payload.get("incident_id"))
+        _archive(sig, "processed")                         # ③ os.replace — 동명 충돌에 안 죽는다
+        log.info("CT² 번들 리로드: %s (drift 리셋 — incident=%s%s)", bundle,
+                 payload.get("incident_id"), " ★롤백" if payload.get("rollback") else "")
         return new_pred
     except Exception as e:                                 # noqa: BLE001
         log.error("CT² 리로드 실패 — 기존 번들 유지: %s", e)
-        try:
-            fail = d / "failed"
-            fail.mkdir(parents=True, exist_ok=True)
-            sig.rename(fail / sig.name)
-        except Exception:
-            pass
+        _archive(sig, "failed")
         return ae_predictor
+
+
+def _warn_orphan_ct2_signals() -> None:
+    """dummy 모드인데 promote 신호가 쌓여 있으면 1회 경고 (R1 부수 — 값싼 가드).
+
+    `main()` 의 `AE_MODE == "live"` 조건 자체는 정상이다(더미 모드는 AE 를 서빙하지 않으므로
+    promote 가 무의미). 다만 운영자가 `LEAN85_AE_MODE` 를 빠뜨리면 배포가 **조용히** 적용되지
+    않은 채 신호만 쌓인다 — 그 상태를 한 줄로 드러낸다.
+    """
+    try:
+        n = len(list(_ct2_promote_dir().glob("promote_*.json")))
+    except Exception:                                      # noqa: BLE001
+        return
+    if n:
+        log.warning("AE_MODE=%s 인데 CT² promote 신호 %d건 대기 중 — 번들이 적용되지 않는다. "
+                    "LEAN85_AE_MODE=live 여부를 확인하세요.", AE_MODE, n)
+
+
+def _archive(sig: Path, sub: str) -> None:
+    """처리 끝난 신호를 `processed/`·`failed/` 로 이동 (같은 이름이 있어도 실패하지 않게).
+
+    `Path.rename` 은 Windows 에서 대상이 존재하면 `FileExistsError` 다 — 그 예외가
+    성공 경로에서 터지면 **이미 로드한 새 모델을 버리고 실패로 기록**하게 된다.
+    `os.replace` 는 덮어쓴다 (헌법 7장 — 원자 교체).
+    """
+    try:
+        dest = sig.parent / sub
+        dest.mkdir(parents=True, exist_ok=True)
+        os.replace(sig, dest / sig.name)
+    except OSError as e:
+        log.warning("신호 이동 실패(%s → %s/): %s", sig.name, sub, e)
 
 
 def _shutdown(signum, frame):
@@ -1353,6 +1331,8 @@ def main():
              TOPIC_IN, CONSUMER_GROUP,
              "lean85" if predictor else "dummy", "live" if ae_predictor else "dummy",
              f"{IDLE_FLUSH_SEC:.0f}s" if IDLE_FLUSH_SEC > 0 else "off", CT0_MODE)
+    if AE_MODE != "live":                                  # R1 부수 — 조용한 미적용 방지
+        _warn_orphan_ct2_signals()
     _check_idle_flush_ordering()          # B(spc) flush 와 순서 대조 — 역전이면 ERROR(관측 전용)
     if CT0_MODE == ct0_core.MODE_ACTIVE:
         log.warning("CT⓪ mode=active — 예측에 bias 가산이 적용된다 (파일 %s). "

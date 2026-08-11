@@ -134,7 +134,51 @@ def fetch_pending(conn, pending_timeout_sec: float | None = None,
         if pending_timeout_sec is not None and r["age_sec"] is not None:
             r["is_aged"] = r["age_sec"] >= float(pending_timeout_sec)
     attach_cum_drift(rows, warn_sigma=cum_warn_sigma, k_sigma=k_sigma)
+    attach_ct2_brief(rows)
     return rows
+
+
+# ── CT²(AE) 배포 승인 브리프 평탄화 (2026-08-09 — 기준 개정 v2 §7) ────────────
+CT2_REQUEST_TYPE = "ct2_deploy"
+
+
+def attach_ct2_brief(rows: list) -> None:
+    """`request_type='ct2_deploy'` 행에 게이트 브리프 요약을 **평탄한 키**로 동봉한다.
+
+    왜 필요한가: CT² 배포 승인의 근거(게이트 리포트)는 `original_value.report` 에 통째로
+    들어 있는데, 그동안 그것을 읽는 코드가 **어디에도 없었다** — 승인 화면에 뜨는 것은
+    `승인 대기 · <번들명>` 한 줄뿐이라, 엔지니어는 **어떤 항목이 완화된 채 PASS 했는지**
+    (헌법 3-3 ③ ⓑ)를 볼 방법이 없었다. `validate_bundle` 이 "승인 브리프에 노출된다"고
+    적어 둔 `_weakened` 는 실제로는 stdout 로그에만 있었다.
+
+    문구·번역은 **여기서 만들지 않는다.** 게이트 항목·임계의 단일 소스가
+    `validate_bundle.py` 이므로 사람이 읽는 라벨도 거기서 만들어 `report.approval_brief`
+    로 흘려보낸다 — 여기가 번역을 시작하면 임계를 바꿀 때 두 곳을 고쳐야 하고,
+    **안 고쳐도 아무 일도 일어나지 않는다** (헌법 7장 "신설하고 하류를 안 따라감").
+
+    구 리포트(`approval_brief` 이전 schema v2 이하)는 브리프가 없다 — 그 사실을
+    `ct2_brief_missing` 으로 남긴다. 조용히 빈 화면을 보여주면 "완화 0건"으로 오독된다.
+    """
+    for r in rows:
+        if r.get("request_type") != CT2_REQUEST_TYPE:
+            continue
+        ov = r.get("original_value")
+        rep = (ov or {}).get("report") if isinstance(ov, dict) else None
+        if not isinstance(rep, dict):
+            r["ct2_brief_missing"] = "게이트 리포트 없음 — 승인 근거 미상 (배포 보류 권고)"
+            continue
+        r["ct2_bundle"] = rep.get("bundle_name")
+        r["ct2_verdict"] = rep.get("gate_verdict")
+        r["ct2_schema_version"] = rep.get("gate_schema_version")
+        r["ct2_failed_checks"] = rep.get("failed_checks") or []
+        r["ct2_skipped_checks"] = rep.get("skipped_checks") or []
+        ab = rep.get("approval_brief")
+        if isinstance(ab, dict):
+            r["ct2_brief"] = ab
+        else:
+            r["ct2_brief_missing"] = (
+                f"구 게이트 리포트(schema v{rep.get('gate_schema_version')}) — 약화 조건·경계 "
+                "라벨이 없다. 재채점 후 승인할 것 (기준 개정 v2 §7)")
 
 
 # ── A-warn: v1 initial 대비 누적 표류 (비차단 경고 — S4 배지) ────────────────

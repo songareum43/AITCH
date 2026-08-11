@@ -272,13 +272,21 @@ def test_gate_passes_for_healthy_bundle():
 
     qd, metrics = V.check_quiet_and_thresholds(scorer, X, calib, gate, len(feats))
     assert all(c["pass"] for c in qd), [c for c in qd if not c["pass"]]
-    assert metrics["l5"] <= gate["l5_max"]
+    assert metrics["l5"] <= gate["l5_budget"]
     # "0.2 = VAL P98.5" 계약 → L5 는 1.5% 근방에 앉는다 (REPORT_05 실측 1.53%와 동일 구조)
     assert metrics["l5"] == pytest.approx(0.015, abs=0.01)
+    # 3밴드(2026-08-09 개정 v2 §1-3) — 건수·CI·라벨이 metrics·check 양쪽에 실린다
+    assert metrics["l5_k"] == round(metrics["l5"] * metrics["n_val"])
+    b1 = next(c for c in qd if c["check"] == "B1_L5_오경보율")
+    assert b1["verdict_band"] in (V.BAND_PASS_CERTAIN, V.BAND_PASS_BOUNDARY)
+    assert b1["band"]["ci_lo"] <= metrics["l5"] <= b1["band"]["ci_hi"]
 
     pr, detail = V.probe_detection(scorer, scaler, feats, cols, calib, gate)
     assert all(c["pass"] for c in pr), [c for c in pr if not c["pass"]]
-    assert detail["by_sigma"]["4sigma"] >= gate["probe_min_detect"]
+    # 판정은 가중값 — 산술값은 병기된다 (§3-2)
+    assert detail["scoring"] == "weighted"
+    assert detail["at_gate_weighted"] >= gate["probe_min_detect"]
+    assert detail["by_sigma"]["4sigma"] == detail["at_gate_arithmetic"]
 
 
 def test_probe_detection_is_monotone_in_sigma():
@@ -399,33 +407,65 @@ def test_probe_fails_when_no_target_channels():
 def test_load_gate_params_reads_repo_params():
     """리포 params.yaml 의 `ct.ct2_gate_*` 가 DEFAULTS 를 덮어쓴다.
 
-    값은 **2026-08-06 기준 개정 v1** (`docs/CT2_게이트_기준_개정_v1_2026-08-06.md`):
-      · l5_max 0.02 → **0.04** — 홀드아웃은 배회 포함 실운영 표본이고, 6라운드 실측 초과율이
-        3.2~3.8% 에 안착하며 홀드아웃 구성 우연만으로 3.17↔6.67% 출렁였다(n=600 꼬리 분산).
-      · probe_min_detect 0.90 → **0.875** — 4σ 검출률이 88.5~91.6% 진동으로 90% 경계 걸침.
+    값은 **2026-08-09 기준 개정 v2** (`docs/CT2_게이트_기준_개정_v2_2026-08-09.md`):
+      · l5_budget 0.02 → **0.04** (구 `l5_max` 개명) — v1 의 완화를 유지하되 성격을 정정했다.
+        "측정 오차 반영"이 아니라 **오경보 예산 상향**이다: e4 23/600=3.83% 의 Wilson 단측95%
+        하한이 2.74% > 2% 라 참 오경보율이 원 목표 2% 를 유의하게 초과함이 확정(z=3.06).
+        ★DEFAULTS 는 0.02 로 남는다 — 이 완화가 매 판정 `_weakened` 에 잡혀 승인 브리프에
+        노출되도록 (문서 §1-4 가드: 미탐 1건 시 즉시 0.02 복귀).
+      · probe_min_detect 0.875 → **0.90 복원** — v1 완화 철회. 가중 채점(w_c) 도입으로
+        판정값이 0.8983 → 0.9019 가 되어 원값으로도 PASS 한다 (문서 §3).
     ⚠️ 값 자체를 못박는 테스트다 — params 를 다시 컷오버하면 **여기도 같은 PR 에서** 갱신할 것
     (7장 규칙: config→테스트 방향 표류는 런타임이 안 깨지고 CI 만 red 로 남는다).
     """
     p = V.load_gate_params()
     assert set(V.DEFAULTS) <= set(p), "DEFAULTS 키가 유실되면 게이트 항목이 조용히 빠진다"
-    assert p["l5_max"] == pytest.approx(0.04)
-    assert p["probe_min_detect"] == pytest.approx(0.875)
+    assert p["l5_budget"] == pytest.approx(0.04)
+    assert p["l5_max"] == p["l5_budget"], "구 키 미러가 끊기면 옛 소비자가 KeyError 로 죽는다"
+    assert p["probe_min_detect"] == pytest.approx(0.90)
+    assert p["probe_weighted"] is True
+    # 예산 완화는 **가드 걸린 완화**라 승인 브리프에 계속 노출돼야 한다 (문서 §1-4)
+    assert "l5_budget" in p["_weakened"]
+    assert "probe_min_detect" not in p["_weakened"], "0.90 복원 후에도 약화로 잡히면 감시가 틀렸다"
 
 
 def test_load_gate_params_override(tmp_path):
     """override 적용 + 미기재 키는 DEFAULTS 유지."""
     y = tmp_path / "params.yaml"
-    y.write_text("ct:\n  ct2_gate_l5_max: 0.05\n  ct2_gate_probe_sigma: 2.0\n",
+    y.write_text("ct:\n  ct2_gate_l5_budget: 0.05\n  ct2_gate_probe_sigma: 2.0\n",
                  encoding="utf-8")
     p = V.load_gate_params(y)
-    assert p["l5_max"] == 0.05 and p["probe_sigma"] == 2.0
+    assert p["l5_budget"] == 0.05 and p["probe_sigma"] == 2.0
     assert p["min_val_wafers"] == V.DEFAULTS["min_val_wafers"]
+
+
+def test_load_gate_params_inherits_legacy_l5_max(tmp_path, caplog):
+    """★구 키 `ct2_gate_l5_max` 만 있는 params.yaml 은 값을 승계한다 (2026-08-09 개명).
+
+    승계가 없으면 구 파일(`--params` 로 넘기는 라운드별 override 포함)이 조용히
+    DEFAULTS 0.02 로 되돌아가 **판정이 바뀐 줄 모른 채** e4 가 FAIL 이 된다 —
+    헌법 7장 "폐기하면서 그걸 읽는 코드를 안 찾음"의 반대 방향(값이 사라져도 예외가 없다).
+    """
+    y = tmp_path / "params.yaml"
+    y.write_text("ct:\n  ct2_gate_l5_max: 0.04\n", encoding="utf-8")
+    with caplog.at_level("WARNING"):
+        p = V.load_gate_params(y)
+    assert p["l5_budget"] == pytest.approx(0.04) and p["l5_max"] == pytest.approx(0.04)
+    assert any("구 키" in r.message for r in caplog.records)
+    # 신 키가 함께 있으면 신 키가 이긴다 (승계는 부재 시에만)
+    y.write_text("ct:\n  ct2_gate_l5_max: 0.09\n  ct2_gate_l5_budget: 0.03\n", encoding="utf-8")
+    assert V.load_gate_params(y)["l5_budget"] == pytest.approx(0.03)
 
 
 def test_load_gate_params_survives_missing_file(tmp_path):
     """params 로드 실패 시 게이트가 죽지 않고 기본값으로 계속 (경고만)."""
     p = V.load_gate_params(tmp_path / "nope.yaml")
-    assert p == V.DEFAULTS
+    # `_weakened`(완화 감지 목록, 2026-08-05 G0-3)는 DEFAULTS 에 없는 **산출 필드**이고,
+    # `l5_max` 는 구 키 읽기 호환 미러(2026-08-09)라 둘 다 DEFAULTS 밖이다.
+    assert {k: v for k, v in p.items()
+            if not k.startswith("_") and k != "l5_max"} == V.DEFAULTS
+    assert p["l5_max"] == p["l5_budget"]
+    assert p["_weakened"] == [], "기본값에서 완화 감지가 뜨면 감시 로직이 잘못된 것"
 
 
 def test_gate_params_present_in_repo_config():
@@ -447,7 +487,8 @@ def test_gate_params_present_in_repo_config():
 def test_check_record_shape():
     """검사 레코드 스키마 — 리포트 JSON 소비자(Brief·ct_decisions) 계약."""
     c = V._c("X1_테스트", False, "detail", critical=True)
-    assert set(c) == {"check", "pass", "detail", "critical"}
+    assert set(c) == {"check", "pass", "detail", "critical", "skip"}
+    assert c["skip"] is False, "기본은 판정함 — SKIP 은 명시적으로만"
     assert c["pass"] is False and c["critical"] is True
     json.dumps(c, ensure_ascii=False)          # 직렬화 가능해야 한다
 
@@ -547,7 +588,7 @@ def test_l5_threshold_is_measurable_at_default_floor():
     표본이 작으면 오경보 1건의 기여가 임계보다 커져 항목이 사실상 이진 판정이 된다
     (50장 → 1건 = 2%). 기본값 조합이 이 함정을 피하는지 산술로 고정한다 —
     min_train_wafers(1000) × val_frac(0.2) × gate_holdout_frac(0.5) = 100장,
-    1건 기여 = 1% ≤ l5_max(2%). 세 값 중 하나만 바꾸면 이 테스트가 깨진다.
+    1건 기여 = 1% ≤ l5_budget. 세 값 중 하나만 바꾸면 이 테스트가 깨진다.
     """
     import yaml
     from ae_pipeline.retrain import GATE_HOLDOUT_FRAC, MIN_GATE_HOLDOUT_WAFERS
@@ -563,8 +604,8 @@ def test_l5_threshold_is_measurable_at_default_floor():
     assert MIN_GATE_HOLDOUT_WAFERS >= g["min_gate_wafers"], (
         f"carve 하한({MIN_GATE_HOLDOUT_WAFERS})이 게이트 하한({g['min_gate_wafers']})보다 "
         "느슨하다 — 게이트가 항상 FAIL 하는 홀드아웃이 만들어진다")
-    assert 1.0 / g["min_gate_wafers"] <= g["l5_max"], (
-        f"L5 상한 {g['l5_max']} 이 표본 해상도 {1.0 / g['min_gate_wafers']:.4f} 보다 촘촘해 "
+    assert 1.0 / g["min_gate_wafers"] <= g["l5_budget"], (
+        f"L5 예산 {g['l5_budget']} 이 표본 해상도 {1.0 / g['min_gate_wafers']:.4f} 보다 촘촘해 "
         "오경보 1건이 곧 FAIL 이 된다 (임계 측정 불가)")
 
 
@@ -600,9 +641,9 @@ def test_gate_params_coerce_quoted_numbers(tmp_path):
 def test_gate_params_bad_value_falls_back(tmp_path):
     """수치로 못 읽는 값은 기본값으로 되돌린다 (게이트가 죽지 않는다)."""
     y = tmp_path / "params.yaml"
-    y.write_text("ct:\n  ct2_gate_l5_max: abc\n", encoding="utf-8")
+    y.write_text("ct:\n  ct2_gate_l5_budget: abc\n", encoding="utf-8")
     p = V.load_gate_params(y)
-    assert p["l5_max"] == V.DEFAULTS["l5_max"]
+    assert p["l5_budget"] == V.DEFAULTS["l5_budget"]
 
 
 def test_gate_params_load_rejects_scalar_grid(tmp_path):
@@ -710,3 +751,625 @@ def test_write_report_gives_up_after_attempts(tmp_path, monkeypatch):
 
 if __name__ == "__main__":                     # pragma: no cover
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# G0 — 게이트 봉인 (E0 라벨 제공 · E2 대칭 · verdict 3값 · 완화 감시) 2026-08-05
+# ══════════════════════════════════════════════════════════════════════════
+
+def test_gate_fails_without_labels():
+    """★E0 — 정답지 미제공은 **FAIL** 이다 (구 동작: `pass=True` 로 조용히 통과).
+
+    라벨 없이 오염을 잡는 신호는 현 게이트에 0개다: B군은 오염 시 앵커가 부풀려져 오경보를
+    오히려 **낮게** 보고하고(은폐), C군 프로브는 학습 이후 합성 교란이라 원리적으로 못 잡는다
+    (실증: 프로브 97.8% PASS / 실제 주입 검출 0.6%). 그래서 미제공 = 배포 불가.
+    """
+    checks = V.check_labels_provided(None, _gate())
+    assert checks[0]["check"] == "E0_라벨_제공"
+    assert checks[0]["pass"] is False and checks[0]["critical"] is True
+
+
+def test_gate_label_exemption_is_recorded(tmp_path, caplog):
+    """실운영 면제(`ct2_gate_require_labels: false`)는 통과시키되 **흔적을 남긴다**.
+
+    면제 자체가 "오염 방어 0" 상태이므로(K-1), 승인 브리프가 그것을 볼 수 있어야 한다 —
+    `gate_params._weakened` 에 실려 리포트로 흘러간다.
+    """
+    y = tmp_path / "params.yaml"
+    y.write_text("ct:\n  ct2_gate_require_labels: false\n", encoding="utf-8")
+    with caplog.at_level("WARNING"):
+        p = V.load_gate_params(y)
+    assert p["require_labels"] is False
+    assert "require_labels" in p["_weakened"]
+    assert any("E0 면제" in r.message for r in caplog.records)
+    assert V.check_labels_provided(None, p)[0]["pass"] is True
+
+
+def test_labels_provided_passes_when_given():
+    c = V.check_labels_provided("/x/injection_labels.csv", _gate())[0]
+    assert c["pass"] is True and "injection_labels" in c["detail"]
+
+
+def _write_manifest(d: Path, **selection):
+    """최소 manifest — `selection` 절만 필요한 검사용."""
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "manifest.json").write_text(
+        json.dumps({"selection": selection}, ensure_ascii=False), encoding="utf-8")
+    return d
+
+
+def test_label_symmetry_flags_trained_clean_but_unlabeled_validation(tmp_path):
+    """★K-5 — 학습은 라벨 제외인데 검증은 라벨 없음 = 오염 검사가 빠진 조합 → FAIL."""
+    b = _write_manifest(tmp_path / "b", injection_excluded=True)
+    c = V.check_label_symmetry(b, None)[0]
+    assert c["check"] == "E2_라벨_대칭" and c["pass"] is False and c["critical"] is True
+
+
+def test_label_symmetry_notes_untrained_labels(tmp_path):
+    """학습이 라벨 없이 돌았으면 FAIL 은 아니되(E1 이 판정) 사실을 기록한다."""
+    b = _write_manifest(tmp_path / "b", injection_excluded=False)
+    c = V.check_label_symmetry(b, "/x/labels.csv")[0]
+    assert c["pass"] is True and "injection_excluded=false" in c["detail"]
+
+
+def test_label_symmetry_skips_when_manifest_unreadable(tmp_path):
+    """manifest 를 못 읽으면 A1·A2 가 이미 FAIL 이다 — 여기서 중복 차단하지 않는다."""
+    c = V.check_label_symmetry(tmp_path / "none", "/x/labels.csv")[0]
+    assert c["pass"] is True and "검사 생략" in c["detail"]
+
+
+def test_fallback_rejects_label_trained_bundle(tmp_path):
+    """★K-6 — 사이드카 유실 + 라벨 학습 번들이면 VAL 재유도를 **거부**한다.
+
+    폴백(`select_normal_wafers`)은 `labels_path` 없이 도는 탓에 **오염 포함 목록**을 VAL 로
+    되살린다. manifest 에 `set_hashes` 가 없으면 A3 도 생략돼 조용히 다른 세트로 검증된다 —
+    explicit_wafers·chamber 분할과 같은 급의 '재현 불가'로 환원한다.
+    """
+    b = _write_manifest(tmp_path / "b", injection_excluded=True, val_frac=0.2)
+    with pytest.raises(RuntimeError, match="injection_excluded"):
+        V.resolve_val_wafers(b, pd.DataFrame({"C64": ["W1"], "C10": [0]}), None)
+
+
+def test_decide_verdict_priority():
+    """FAIL > SKIP > PASS. **SKIP 은 PASS 가 아니다** (K-2)."""
+    ok = V._c("A", True, "")
+    skip = V._c("B", True, "", skip=True)
+    bad = V._c("C", False, "")
+    assert V.decide_verdict([ok])[0] == V.VERDICT_PASS
+    assert V.decide_verdict([ok, skip])[0] == V.VERDICT_SKIP
+    assert V.decide_verdict([ok, skip, bad])[0] == V.VERDICT_FAIL
+    v, failed, skipped = V.decide_verdict([ok, skip])
+    assert failed == [] and skipped == ["B"]
+
+
+def test_report_carries_verdict_and_schema_version(tmp_path):
+    """리포트가 `gate_verdict`·`gate_schema_version`·`checks_expected` 를 싣는다.
+
+    ★WP-D 부수 발견: `gate_source` 가 상수 문자열이라 **항목 집합이 다른 두 리포트**
+    (`ae_cand_clean_time` 은 E1 부재 / `ae_cand_clean_chamber` 는 존재)를 리포트만으로
+    구분할 수 없었다. 스키마 버전과 기대 항목 목록이 그 구분을 만든다.
+    """
+    rep = V.validate(tmp_path / "nobundle", tmp_path / "nodata.csv")
+    assert rep["gate_verdict"] == V.VERDICT_FAIL          # 번들 부재 = A1 critical
+    assert rep["gate_pass"] is False
+    assert rep["gate_schema_version"] == V.GATE_SCHEMA_VERSION
+    assert "E0_라벨_제공" in rep["failed_checks"], "라벨 미제공이 항목으로 드러나야 한다"
+    assert "A1_번들_7파일_완결" in rep["checks_expected"]
+    assert rep["labels_path"] is None and "val_device" in rep
+
+
+# ── G0-3 완화 감시 (방향 + E군 3키) ────────────────────────────────────────
+
+def test_weaken_watch_direction_upper(tmp_path, caplog):
+    """★상한류(`l5_budget`)는 **키우는 쪽**이 완화다 — 구 구현은 `≤0`(강화)만 잡았다."""
+    y = tmp_path / "params.yaml"
+    y.write_text("ct:\n  ct2_gate_l5_budget: 0.5\n", encoding="utf-8")
+    with caplog.at_level("WARNING"):
+        p = V.load_gate_params(y)
+    assert "l5_budget" in p["_weakened"]
+    assert "l5_max" not in p["_weakened"], (
+        "구 키가 감시에 남아 있으면 같은 완화가 2건으로 세어져 브리프의 '약화 N건'이 틀린다")
+    assert any("게이트 완화 감지" in r.message for r in caplog.records)
+
+
+def test_weaken_watch_covers_label_keys(tmp_path, caplog):
+    """E군 3키도 감시한다 — `label_min_wafers: 100000` 한 줄로 오염 검사가 영구 SKIP 된다."""
+    y = tmp_path / "params.yaml"
+    y.write_text("ct:\n  ct2_gate_label_min_wafers: 100000\n"
+                 "  ct2_gate_label_min_detect: 0.1\n", encoding="utf-8")
+    with caplog.at_level("WARNING"):
+        p = V.load_gate_params(y)
+    assert {"label_min_wafers", "label_min_detect"} <= set(p["_weakened"])
+
+
+def test_weaken_watch_silent_on_strengthening(tmp_path, caplog):
+    """강화(임계를 빡빡하게)는 경고 대상이 아니다 — 항목 추가·강화는 A 권한 (3-3③ⓑ)."""
+    y = tmp_path / "params.yaml"
+    y.write_text("ct:\n  ct2_gate_l5_budget: 0.001\n  ct2_gate_probe_min_detect: 0.99\n",
+                 encoding="utf-8")
+    with caplog.at_level("WARNING"):
+        p = V.load_gate_params(y)
+    assert p["_weakened"] == []
+
+
+# ── WP-E 중간 완화안 — B5 챔버별 L5 ────────────────────────────────────────
+
+def test_chamber_l5_blocks_local_collapse():
+    """★총계 PASS + 한 챔버 붕괴 → FAIL. 평균이 국소 붕괴를 가리는 것을 막는다.
+
+    실측 근거: 총계 L5 8.00% 가 챔버별로는 CH4 1.05% ~ CH2 35.0% (33배). 평균만 보면
+    "전반적으로 조금 높다"로 읽혀 전역 임계 조정이라는 처방으로 가는데, 그 방향으로는
+    해결되지 않는다(한쪽에 맞추면 다른 쪽이 깨진다).
+    """
+    by = {"CH1": {"n": 120, "l5": 0.010, "mean": 0.05, "p95": 0.18},
+          "CH2": {"n": 100, "l5": 0.350, "mean": 0.09, "p95": 0.59}}
+    c = V.check_chamber_l5(by, _gate())
+    assert c["check"] == "B5_챔버별_L5" and c["pass"] is False and "CH2" in c["detail"]
+
+
+def test_chamber_l5_excludes_thin_chambers():
+    """표본 하한 미만 챔버는 판정에서 제외 — n=5 에서 1건이면 20% 라 이진 판정이 된다."""
+    by = {"CH1": {"n": 120, "l5": 0.010, "mean": 0.05, "p95": 0.18},
+          "CH2": {"n": 5, "l5": 0.400, "mean": 0.3, "p95": 0.8}}
+    assert V.check_chamber_l5(by, _gate())["pass"] is True
+
+
+def test_chamber_l5_without_labels_is_not_silent():
+    """챔버 라벨이 없으면 판정하지 않되 그 사실을 detail 에 남긴다 (조용한 통과 금지)."""
+    c = V.check_chamber_l5({}, _gate())
+    assert c["pass"] is True and "챔버 라벨 없음" in c["detail"]
+
+
+# ── E1 상세 필드 (excluded_train ↔ excluded_warmup 분리) ───────────────────
+
+def test_excluded_train_field_is_train_only():
+    """★`excluded_train` 에 **warmup 제외 건수**가 들어가던 버그 (G0-1 동반 수정).
+
+    구 구현은 `n_all - len(lab)` 을 넣었는데 `n_all` 이 이미 train 제외 후 값이라, 실제로는
+    warmup 건수가 담겼다. 리포트만 보고 "학습에 주입이 얼마나 들어갔나"를 답할 수 있어야
+    한다 — 오염 진단의 1차 지표다.
+    """
+    labels = pd.DataFrame({
+        "C64": [f"W{i}" for i in range(10)],
+        "injected": [True] * 10,
+        # W0~W3 = 학습 유입 / W4 = warmup(k<20) — 두 제외 사유를 **겹치지 않게** 배치해야
+        # 필드가 실제로 분리됐는지 드러난다 (겹치면 둘 다 통과하는 가짜 초록).
+        "k": [1, 2, 3, 4, 5, 60, 70, 80, 90, 100],
+    })
+    df = pd.DataFrame({"C64": [f"W{i}" for i in range(10)]})
+    train = {"W0", "W1", "W2", "W3"}                        # 학습에 4장 유입
+    checks, detail = V.check_label_detection(None, None, df, [], {}, _gate(),
+                                             labels, train)
+    assert checks[0]["skip"] is True, "표본 하한 미달은 SKIP (PASS 아님)"
+    assert detail["n_injected"] == 10
+    assert detail["excluded_train"] == 4
+    assert detail["excluded_warmup"] == 1                   # W4 (k=5)
+    assert detail["judged"] is False
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# 기준 개정 v2 (2026-08-09) — 3밴드 판정 · 가중 프로브 채점 · 승인 브리프
+#   정본: docs/CT2_게이트_기준_개정_v2_2026-08-09.md
+# ══════════════════════════════════════════════════════════════════════════
+
+# 문서 §1-3 6후보 표 — (이름, k, n, 기대 밴드, 기대 pass). 예산 4% 기준.
+# ★실측 재현 표다. 여기 숫자가 바뀌면 문서와 코드 중 하나가 표류한 것이다.
+V2_B1_CASES = [
+    ("r1", 49, 111, V.BAND_FAIL_CERTAIN, False),
+    ("r2", 21, 600, V.BAND_PASS_BOUNDARY, True),
+    ("r3", 26, 600, V.BAND_FAIL_BOUNDARY, False),
+    ("e4", 23, 600, V.BAND_PASS_BOUNDARY, True),
+    ("e5", 40, 600, V.BAND_FAIL_CERTAIN, False),
+    ("e6", 19, 600, V.BAND_PASS_BOUNDARY, True),
+]
+
+
+@pytest.mark.parametrize("name,k,n,band,passed", V2_B1_CASES)
+def test_v2_band_matches_documented_table(name, k, n, band, passed):
+    """문서 §1-3 표의 6후보 밴드·판정을 그대로 재현한다."""
+    b = V.band_for_rate(k, n, 0.04)
+    assert b["band"] == band, f"{name}: {b}"
+    assert b["pass"] is passed, f"{name}: {b}"
+
+
+def test_v2_e4_ci_matches_documented_interval():
+    """e4 23/600 의 Wilson 단측95% 구간 = [2.74%, 5.34%] (문서 §1-1 · z=1.6449)."""
+    lo, hi = V.wilson_interval(23, 600)
+    assert lo == pytest.approx(0.0274, abs=5e-5)
+    assert hi == pytest.approx(0.0534, abs=5e-5)
+
+
+def test_v2_chamber_ci_upper_matches_documented_table():
+    """문서 §2 표 — 4챔버 전부 CI 상한이 임계 5% 를 초과한다(n=150 의 한계)."""
+    for k, want_hi in ((6, 0.0755), (6, 0.0755), (7, 0.0839), (4, 0.0581)):
+        b = V.band_for_rate(k, 150, 0.05)
+        assert b["ci_hi"] == pytest.approx(want_hi, abs=5e-5)
+        assert b["boundary"] is True, "소표본이라 '5% 이내'가 확정될 수 없다"
+
+
+@pytest.mark.parametrize("k,n,budget", [(0, 100, 0.04), (100, 100, 0.04),
+                                        (1, 1, 0.5), (23, 600, 0.0383333333)])
+def test_v2_band_never_flips_the_point_verdict(k, n, budget):
+    """★불변식 — 밴드는 판정을 바꾸지 않는다 (lo ≤ p̂ ≤ hi).
+
+    이 성질이 "v1 대비 판정 무변경 = 완화 아님"의 근거다 (헌법 3-3 ③ ⓑ — 완화는 PM 승인
+    사항인데, 밴드 도입이 통과/차단을 뒤집으면 그 자체가 승인 대상이 된다).
+    """
+    b = V.band_for_rate(k, n, budget)
+    assert b["pass"] is (k / n <= budget)
+    assert b["ci_lo"] <= k / n <= b["ci_hi"]
+    # 확정 밴드는 점추정과 항상 일치한다
+    if b["band"] == V.BAND_FAIL_CERTAIN:
+        assert b["pass"] is False
+    if b["band"] == V.BAND_PASS_CERTAIN:
+        assert b["pass"] is True
+
+
+def test_v2_wilson_survives_degenerate_sample():
+    """n=0 은 예외가 아니라 '아무것도 배제 못 함'(0,1) — 게이트가 실행 오류로 강등되지 않는다."""
+    assert V.wilson_interval(0, 0) == (0.0, 1.0)
+    assert V.band_for_rate(0, 0, 0.04)["band"] == V.BAND_PASS_BOUNDARY
+
+
+def test_v2_b1_check_carries_band_and_counts():
+    """B1 검사 레코드에 `verdict_band` + 건수가 실린다 (브리프로 흐르는 필드)."""
+    feats, cols, scaler, X, scorer, calib = _healthy_setup()
+    qd, metrics = V.check_quiet_and_thresholds(scorer, X, calib, _gate(), len(feats))
+    b1 = next(c for c in qd if c["check"] == "B1_L5_오경보율")
+    assert "verdict_band" in b1 and b1["band"]["n"] == len(feats)
+    assert b1["band"]["k"] == metrics["l5_k"]
+    assert b1["band"]["budget"] == V.DEFAULTS["l5_budget"]
+
+
+def test_v2_chamber_band_uses_recorded_k_not_rounded_rate():
+    """★챔버 밴드는 기록된 `k` 를 쓴다 — 비율 되짚기는 반올림으로 1건씩 어긋난다.
+
+    `chamber_breakdown` 이 l5 를 소수 4자리로 반올림하므로, `round(l5*n)` 로 되짚으면
+    표본이 클수록 건수가 밀린다 (헌법 7장 "순번은 추정하지 말고 기록한다"와 같은 취지).
+    """
+    by = {"CH1": {"n": 600, "k": 23, "l5": 0.0383, "mean": 0.05, "p95": 0.18}}
+    c = V.check_chamber_l5(by, _gate())
+    assert c["bands_by_chamber"]["CH1"]["k"] == 23
+    assert c["bands_by_chamber"]["CH1"]["ci_lo"] == pytest.approx(0.0274, abs=5e-5)
+    # k 없는 구 리포트는 비율에서 되짚어 **동작은 한다**(하위호환) — 정확도만 떨어진다
+    by_old = {"CH1": {"n": 600, "l5": 0.0383, "mean": 0.05, "p95": 0.18}}
+    assert V.check_chamber_l5(by_old, _gate())["bands_by_chamber"]["CH1"]["k"] == 23
+
+
+def test_v2_chamber_breakdown_records_k():
+    """`chamber_breakdown` 이 오경보 **건수**를 함께 남긴다."""
+    sc = np.array([0.1] * 90 + [0.5] * 10)
+    ch = ["CH1"] * 100
+    out = V.chamber_breakdown(sc, ch, qual=0.2)
+    assert out["CH1"] == {"n": 100, "k": 10, "l5": 0.1, "mean": 0.14, "p95": 0.5}
+
+
+def test_v2_b5_reports_worst_chamber_band():
+    """B5 대표 밴드 = **가장 나쁜 챔버** (여러 밴드를 하나로 접을 때 관대한 쪽으로 가지 않는다)."""
+    by = {"CH1": {"n": 600, "k": 6, "l5": 0.01, "mean": 0.05, "p95": 0.18},
+          "CH2": {"n": 150, "k": 7, "l5": 0.0467, "mean": 0.06, "p95": 0.19}}
+    c = V.check_chamber_l5(by, _gate())
+    assert c["pass"] is True                                # 둘 다 점추정 ≤ 5%
+    assert c["verdict_band"] == V.BAND_PASS_BOUNDARY        # CH2 가 경계 → 대표도 경계
+    assert c["band"]["k"] == 7
+
+
+# ── C1 가중 채점 (§3) ──────────────────────────────────────────────────────
+
+def test_v2_probe_weighted_matches_manual_formula():
+    """판정값 = Σ w_c·rate_c / Σ w_c — 부록 A 가중을 단일 소스로 쓴다 (§3-2)."""
+    from ae_pipeline.constants import feat_weight
+    feats, cols, scaler, X, scorer, calib = _healthy_setup()
+    _, d = V.probe_detection(scorer, scaler, feats, cols, calib, _gate())
+    rates = d["by_channel_at_gate"]
+    w = {c: feat_weight(c) for c in rates}
+    manual = sum(rates[c] * w[c] for c in rates) / sum(w.values())
+    assert d["at_gate_weighted"] == pytest.approx(manual, abs=1e-4)
+    assert d["weights_at_gate"] == w, "가중이 constants.feat_weight 밖에서 재정의되면 안 된다"
+
+
+def test_v2_probe_weighted_reproduces_e4_measurement():
+    """★실측 재현 — e4 채널별 검출률에서 산술 0.8983 / 가중 0.9019 (문서 §3-1 표).
+
+    가중 채점의 존재 이유가 이 3.6%p 다: 원값 0.90 을 복원해도 PASS 한다 →
+    v1 의 `probe_min_detect` 0.875 완화를 철회할 수 있다.
+    """
+    from ae_pipeline.constants import feat_weight
+    e4 = {"C11_s_mean": 0.9992, "C17_s_mean": 0.6342, "C9_s_mean": 0.9983,
+          "C52_s_mean": 0.4608, "C15_s_mean": 0.9958, "C16_s_mean": 0.9883,
+          "C31_s_mean": 0.9992, "C63_s_mean": 0.9792, "C58_s_mean": 0.9708,
+          "C57_s_mean": 0.9575}
+    w = {c: feat_weight(c) for c in e4}
+    arith = sum(e4.values()) / len(e4)
+    weighted = sum(e4[c] * w[c] for c in e4) / sum(w.values())
+    assert arith == pytest.approx(0.8983, abs=5e-5)
+    assert weighted == pytest.approx(0.9019, abs=5e-5)
+    assert arith < V.DEFAULTS["probe_min_detect"] <= weighted, (
+        "이 부등식이 깨지면 0.90 복원의 근거가 사라진다 — 완화 철회를 재검토할 것")
+
+
+def test_v2_probe_weighted_switch_falls_back_to_arithmetic():
+    """`probe_weighted: false` 는 구 산술 거동 — 두 값은 어느 쪽이든 함께 실린다(감사)."""
+    feats, cols, scaler, X, scorer, calib = _healthy_setup()
+    _, d = V.probe_detection(scorer, scaler, feats, cols, calib,
+                             _gate(probe_weighted=False))
+    assert d["scoring"] == "arithmetic"
+    assert d["at_gate_arithmetic"] == d["by_sigma"]["4sigma"]
+    assert "at_gate_weighted" in d and "by_sigma_weighted" in d
+
+
+def test_v2_probe_weight_normalizes_over_scored_channels_only():
+    """★상수 채널로 빠진 몫을 분모에 남기지 않는다 — 없는 채널을 0점으로 세면 안 된다."""
+    feats, cols, scaler, X, scorer, calib = _healthy_setup()
+    feats = feats.copy()
+    feats["C57_s_mean"] = 1.0                               # 표준편차 0 → 교란 정의 불가
+    _, d = V.probe_detection(scorer, scaler, feats, cols, calib, _gate())
+    assert "C57_s_mean" not in d["weights_at_gate"], "제외된 채널이 분모에 남았다"
+    assert 0.0 < d["at_gate_weighted"] <= 1.0
+
+
+# ── 승인 브리프 블록 (§7 — PM 코멘트 ②) ─────────────────────────────────────
+
+def test_v2_approval_brief_translates_weakened_keys():
+    """`_weakened` 키 목록을 사람 말로 옮긴다 — 기본값·현재값·사유까지.
+
+    키 이름만으로는 승인자가 "무엇이 얼마나 느슨한지"를 알 수 없다. 번역을 하류
+    (gateway·프론트)에 두면 임계를 바꿀 때 두 곳을 고쳐야 하고, **안 고쳐도 아무 일도
+    일어나지 않는다** (헌법 7장 "신설하고 하류를 안 따라감").
+    """
+    gate = _gate(l5_budget=0.04, require_labels=False)
+    gate["_weakened"] = ["l5_budget", "require_labels"]
+    ab = V.build_approval_brief(gate, [], V.VERDICT_PASS, labels_path=None)
+    assert ab["weakened_count"] == 2
+    keys = {w["key"]: w for w in ab["weakened"]}
+    assert keys["l5_budget"]["baseline"] == 0.02 and keys["l5_budget"]["value"] == 0.04
+    assert keys["l5_budget"]["label"] and keys["l5_budget"]["why"]
+    # §1-4 가드는 예산 완화에 **항상** 붙는다 (미탐 1건 → 0.02 복귀)
+    assert "0.02" in keys["l5_budget"]["guard"]
+    assert "미탐" in keys["l5_budget"]["guard"]
+    assert "guard" not in keys["require_labels"]
+
+
+def test_v2_approval_brief_every_watched_key_has_a_label():
+    """★감시 대상 전 키에 한국어 라벨이 있다 — 새 키를 감시에 넣고 라벨을 빠뜨리면
+    브리프에 키 이름이 그대로 노출되는데, 그건 **에러가 아니라 그냥 안 읽히는 문구**다."""
+    watched = {k for k, _ in V.WEAKEN_WATCH} | {"require_labels"}
+    assert watched <= set(V.WEAKENED_LABELS), (
+        f"라벨 누락: {sorted(watched - set(V.WEAKENED_LABELS))}")
+
+
+def test_v2_approval_brief_surfaces_boundary_labels():
+    """경계 라벨(B1·B5)이 브리프로 흐른다 — 리포트 `verdict_band` → 브리프."""
+    band = V.band_for_rate(23, 600, 0.04)
+    checks = [V._c("B1_L5_오경보율", True, V.fmt_band(band), band=band),
+              V._c("B2_recon_RMSE", True, "무관")]
+    ab = V.build_approval_brief(_gate(), checks, V.VERDICT_PASS, labels_path="x.csv")
+    assert ab["boundary_count"] == 1
+    assert ab["boundaries"][0]["check"] == "B1_L5_오경보율"
+    assert ab["boundaries"][0]["band"] == V.BAND_PASS_BOUNDARY
+    assert any("경계 라벨" in r for r in ab["residual_risks"])
+
+
+def test_v2_approval_brief_flags_missing_e1_as_residual_risk():
+    """E1 미실행은 **잔여 리스크로 남는다** — 라벨이 없으면 오염을 검사한 항목이 0이다."""
+    ab = V.build_approval_brief(_gate(), [], V.VERDICT_PASS, labels_path=None)
+    assert any("E1" in r for r in ab["residual_risks"])
+    ab2 = V.build_approval_brief(_gate(), [], V.VERDICT_PASS, labels_path="labels.csv")
+    assert not any("미실행" in r for r in ab2["residual_risks"])
+
+
+def test_v2_approval_brief_carries_skip_as_risk():
+    """SKIP 항목은 통과가 아니라 잔여 리스크로 브리프에 뜬다 (K-2)."""
+    checks = [V._c("E1_정답지_검출률", True, "표본 12 < 30 — 판정 불가", skip=True)]
+    ab = V.build_approval_brief(_gate(), checks, V.VERDICT_SKIP, labels_path="l.csv")
+    assert any("E1_정답지_검출률 SKIP" in r for r in ab["residual_risks"])
+
+
+def test_v2_report_includes_approval_brief_and_is_json_safe():
+    """리포트에 `approval_brief` 가 실리고 표준 JSON 으로 직렬화된다 (브리프 소비 경로)."""
+    gate = _gate(l5_budget=0.04)
+    gate["_weakened"] = ["l5_budget"]
+    band = V.band_for_rate(23, 600, 0.04)
+    checks = [V._c("B1_L5_오경보율", True, V.fmt_band(band), band=band)]
+    ab = V.build_approval_brief(gate, checks, V.VERDICT_PASS, labels_path=None)
+    s = json.dumps(V._json_safe(ab), ensure_ascii=False, allow_nan=False)
+    assert "l5_budget" in s and V.BAND_PASS_BOUNDARY in s
+
+
+# ── §6 e4 v2 재판정 — **기록된 실측 리포트**로 재현 확인 ──────────────────────
+#   토치 없는 재현이다: e4 채점(validation_v2_schema2.json)은 이미 났고, v2 가 바꾸는 것은
+#   그 수치를 **어떻게 판정·라벨링하는가** 뿐이다. 전체 재채점(모델 로드)은 사용자 환경에서
+#   `python -m ae_pipeline.validate_bundle --bundle <e4> --data <ct2 csv> --params <v2 yaml>`.
+
+E4_REPORT = (REPO_ROOT / "models" / "anomaly_ae" / "ae_cand_seg1pre_e4_20260806"
+             / "validation_v2_schema2.json")
+
+
+def _e4():
+    if not E4_REPORT.exists():
+        pytest.skip(f"e4 실측 리포트 없음: {E4_REPORT}")
+    return json.loads(E4_REPORT.read_text(encoding="utf-8"))
+
+
+def test_v2_e4_rescore_reproduces_documented_verdict():
+    """★문서 §6 재판정 재현 — B1 PASS-경계 · B5 4챔버 PASS-경계 · C1 가중 0.9019 PASS.
+
+    기록된 e4 리포트의 **원 수치**에 v2 판정 규칙을 그대로 먹여 문서 결론을 재현한다.
+    여기가 깨지면 코드와 문서 중 하나가 표류한 것이다 (헌법 4-3).
+    """
+    rep = _e4()
+    m = rep["metrics"]
+    budget = 0.04                                        # params `ct2_gate_l5_budget`
+
+    # B1 — 23/600 = 3.83%, CI[2.74, 5.34], PASS-경계
+    n = rep["set_sizes"]["gate_holdout"]
+    k = round(m["l5"] * n)
+    b1 = V.band_for_rate(k, n, budget)
+    assert (k, n) == (23, 600)
+    assert b1["band"] == V.BAND_PASS_BOUNDARY and b1["pass"] is True
+    assert (b1["ci_lo"], b1["ci_hi"]) == (pytest.approx(0.0274, abs=5e-5),
+                                          pytest.approx(0.0534, abs=5e-5))
+
+    # B5 — 4챔버 전부 PASS-경계 (CI 상한이 임계 5% 를 넘는다)
+    cap = V.DEFAULTS["chamber_l5_max"]
+    bands = {c: V.band_for_rate(round(v["l5"] * v["n"]), v["n"], cap)
+             for c, v in m["by_chamber"].items()}
+    assert len(bands) == 4
+    assert all(b["band"] == V.BAND_PASS_BOUNDARY for b in bands.values()), bands
+    assert all(b["ci_hi"] > cap for b in bands.values()), "소표본 한계가 사라지면 문서 §2 재검토"
+
+    # C1 — 산술 0.8983 (구 판정, 0.90 미달) → 가중 0.9019 (원값 복원해도 PASS)
+    from ae_pipeline.constants import feat_weight
+    rates = rep["probe"]["by_channel_at_gate"]
+    w = {c: feat_weight(c) for c in rates}
+    arith = sum(rates.values()) / len(rates)
+    weighted = sum(rates[c] * w[c] for c in rates) / sum(w.values())
+    assert arith == pytest.approx(rep["probe"]["by_sigma"]["4sigma"], abs=1e-4)
+    assert arith == pytest.approx(0.8983, abs=5e-5)
+    assert weighted == pytest.approx(0.9019, abs=5e-5)
+    assert weighted >= V.DEFAULTS["probe_min_detect"] > arith, (
+        "0.90 복원의 근거(가중 채점으로 임계를 넘는다)가 무너졌다 — 완화 철회를 재검토할 것")
+
+    # 총평: PASS 유지 · 경계 라벨 2종이 승인 브리프에 노출된다
+    checks = [V._c("B1_L5_오경보율", b1["pass"], V.fmt_band(b1), band=b1),
+              V._c("B5_챔버별_L5", True, "4챔버", band=max(bands.values(),
+                   key=lambda b: (V.BAND_SEVERITY[b["band"]], b["rate"])))]
+    gate = _gate(l5_budget=budget, require_labels=False)
+    gate["_weakened"] = ["l5_budget", "require_labels"]   # e4 라운드 실제 완화 2건
+    ab = V.build_approval_brief(gate, checks, V.VERDICT_PASS, labels_path=None)
+    assert ab["weakened_count"] == 2, "문서 §7 '약화 3건 → 2건' 과 어긋난다"
+    assert ab["boundary_count"] == 2, "문서 §6 '경계 라벨 2종' 과 어긋난다"
+    assert any("E1" in r for r in ab["residual_risks"])   # e4 소급 불가 잔여 리스크
+
+
+def test_v2_e4_probe_weights_come_from_appendix_a():
+    """e4 프로브 채널의 w_c 가 문서 §3-1 표와 일치한다 (부록 A 단일 소스)."""
+    from ae_pipeline.constants import feat_weight
+    doc = {"C52": 0.7, "C17": 1.0, "C57": 0.3, "C58": 0.5, "C63": 0.7,
+           "C16": 1.0, "C15": 1.0, "C9": 1.0, "C11": 1.0, "C31": 1.0}
+    for ch, w in doc.items():
+        assert feat_weight(f"{ch}_s_mean") == w, f"{ch}: 부록 A 가중이 문서와 다르다"
+
+
+# ── §1-5 표본 설계 연동 (WP-4 스윕 — PM 결정 #4) ────────────────────────────
+
+def _triplet(*a, **k):
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    from ct2_threshold_sweep import check_sample_triplet
+    return check_sample_triplet(*a, **k)
+
+
+def test_v2_sweep_adds_ci_halfwidth_axis():
+    """★해상도만으로는 부족하다 — n=600 은 ⓑ 해상도를 통과하지만 CI 반폭에서 걸린다.
+
+    이 조합(홀드아웃 600)이 정확히 e4 다: 해상도 0.17%p 로 예산 4% 를 '비율로' 재는 데는
+    문제가 없는데, Wilson 반폭이 ±1.25%p 라 예산 4% 와 원 목표 2% 를 **구분하지 못한다**.
+    구 검사는 이 조합을 OK 로 통과시켰고, 그래서 표본 설계가 경계 밴드를 못 벗어났다.
+    """
+    t = _triplet(6000, 0.2, 0.5, 0.04, 100)              # → 홀드아웃 600
+    assert t["n_holdout"] == 600
+    assert t["measurable"] and t["meets_floor"], "구 두 축은 통과한다 — 그게 문제였다"
+    assert t["ci_halfwidth"] == pytest.approx(0.0125, abs=2e-4)   # 문서 §1-5 ±1.25%p
+    assert t["band_resolvable"] is False
+    assert "CI 반폭" in t["note"]
+
+
+@pytest.mark.parametrize("hold,want", [(600, 0.0125), (800, 0.0108), (1200, 0.0088)])
+def test_v2_sweep_halfwidth_matches_documented_table(hold, want):
+    """문서 §1-5 반폭 표 재현 (p≈3.5%): n=600 ±1.25 · 800 ±1.08 · 1200 ±0.88 %p."""
+    t = _triplet(hold * 10, 0.2, 0.5, 0.04, 100)
+    assert t["n_holdout"] == hold
+    assert t["ci_halfwidth"] == pytest.approx(want, abs=2e-4)
+
+
+def test_v2_sweep_note_lists_every_failed_axis():
+    """세 축 중 여럿이 깨지면 **전부** note 에 적는다 — 하나만 고치고 통과했다고 오해하지 않게."""
+    t = _triplet(200, 0.2, 0.5, 0.04, 100)               # 홀드아웃 20 — 하한·해상도·반폭 전부 미달
+    assert not (t["meets_floor"] or t["measurable"] or t["band_resolvable"])
+    assert t["note"].count("/") >= 2
+
+
+# ── 리뷰 지적 반영분 (2026-08-09) ────────────────────────────────────────────
+
+def test_v2_fmt_band_flips_operator_on_fail():
+    """★FAIL 항목에 `≤` 를 박지 않는다 — 이 문자열은 승인 브리프까지 흐른다.
+
+    구 형식(`f"{l5} ≤ {l5_max}"`)을 그대로 물려받으면 e5(40/600)의 detail 이
+    `"6.67% (40/600) ≤ 4% · FAIL-확정"` 이라는 거짓 부등식이 된다.
+    """
+    assert "≤" in V.fmt_band(V.band_for_rate(23, 600, 0.04))     # PASS
+    bad = V.fmt_band(V.band_for_rate(40, 600, 0.04))             # FAIL
+    assert ">" in bad and "≤" not in bad, bad
+
+
+def test_v2_probe_leniency_window_is_surfaced():
+    """★가중 채점이 v1(산술 0.875)보다 관대해지는 구간을 브리프에 올린다.
+
+    v1 = 산술 ≥ 0.875 / v2 = 가중 ≥ 0.90 이므로 **가중−산술 > 0.025** 면 v1 이 막던 번들을
+    v2 가 통과시킨다. 반례: 저가중 2채널(C57 w=0.3 · C58 w=0.5)만 검출 0 →
+    산술 0.8000(v1 FAIL) / 가중 0.9024(v2 PASS). bool 스위치라 `_weakened` 축으로는
+    표현할 수 없어, 격차를 재서 잔여 리스크로 노출한다.
+    """
+    from ae_pipeline.constants import feat_weight
+    rates = {f"{c}_s_mean": (0.0 if c in ("C57", "C58") else 1.0) for c in CH_SETTLE_CONT}
+    w = {c: feat_weight(c) for c in rates}
+    arith = sum(rates.values()) / len(rates)
+    weighted = sum(rates[c] * w[c] for c in rates) / sum(w.values())
+    assert arith == pytest.approx(0.80, abs=1e-9)                # v1 기준(0.875) 미달
+    assert weighted == pytest.approx(0.9024, abs=5e-5)           # v2 기준(0.90) 통과
+    assert weighted - arith > V.PROBE_LENIENCY_MARGIN
+
+    probe = {"at_gate": weighted, "at_gate_weighted": weighted, "at_gate_arithmetic": arith,
+             "leniency_gap": round(weighted - arith, 4), "in_leniency_window": True}
+    ab = V.build_approval_brief(_gate(), [], V.VERDICT_PASS, labels_path="l.csv", probe=probe)
+    assert any("저가중 채널" in r for r in ab["residual_risks"]), ab["residual_risks"]
+
+
+def test_v2_probe_leniency_window_quiet_when_aligned():
+    """정상 번들(전 채널 고르게 검출)에서는 격차가 작아 잔여 리스크가 뜨지 않는다."""
+    feats, cols, scaler, X, scorer, calib = _healthy_setup()
+    _, d = V.probe_detection(scorer, scaler, feats, cols, calib, _gate())
+    assert d["in_leniency_window"] is False, d["leniency_gap"]
+    assert d["at_gate"] == d["at_gate_weighted"]                 # 가중 모드 판정값
+
+
+def test_v2_bool_params_reject_quoted_strings(tmp_path, caplog):
+    """★`bool("false") is True` 함정 — 게이트를 끄려는(또는 보수적으로 되돌리는) 조작이
+    조용히 무시되면 안 된다. `probe_weighted: "false"` 는 **더 엄격한 쪽**이라 특히 위험하다."""
+    y = tmp_path / "params.yaml"
+    y.write_text('ct:\n  ct2_gate_require_labels: "false"\n  ct2_gate_probe_weighted: "no"\n',
+                 encoding="utf-8")
+    p = V.load_gate_params(y)
+    assert p["require_labels"] is False and p["probe_weighted"] is False
+    assert "require_labels" in p["_weakened"]
+    # 해석 불가는 기본값 + 경고 (조용한 통과 금지)
+    y.write_text('ct:\n  ct2_gate_probe_weighted: maybe\n', encoding="utf-8")
+    with caplog.at_level("WARNING"):
+        p2 = V.load_gate_params(y)
+    assert p2["probe_weighted"] is V.DEFAULTS["probe_weighted"]
+    assert any("불리언으로 못 읽음" in r.message for r in caplog.records)
+
+
+def test_v2_sweep_consumes_judgment_value_not_arithmetic():
+    """★스윕 요약이 **판정값**(`probe.at_gate`)을 집는다 — `by_sigma`(산술)를 집으면
+    산술 분포로 임계를 재산정해 가중 판정에 먹이게 된다 (헌법 7장 하류 미추적)."""
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    from ct2_threshold_sweep import probe_at_gate
+    v3 = {"gate_params": {"probe_sigma": 4.0},
+          "probe": {"at_gate": 0.9019, "by_sigma": {"4sigma": 0.8983}}}
+    assert probe_at_gate(v3) == 0.9019
+    # 구 리포트(schema ≤2)는 `at_gate` 가 없어 산술 폴백 — `scoring` 으로 구분 가능해야 한다
+    v2 = {"gate_params": {"probe_sigma": 4.0}, "probe": {"by_sigma": {"4sigma": 0.8983}}}
+    assert probe_at_gate(v2) == 0.8983
+
+
+def test_v2_sweep_800_holdout_does_not_meet_ci_target():
+    """★"홀드아웃 800장 = 반폭 <1%p" 는 이 산식으로 계산하면 거짓이다 (940장이 실제 하한).
+
+    문서·주석이 800으로 적혀 있으면 스윕 담당자가 800을 목표로 조합을 짜고 전 조합이
+    ★ 표시를 받는다 → "검사가 이상하다"로 오진하거나 `--target-halfwidth` 를 완화해
+    통과시킨다. 숫자를 테스트로 못 박아 문구 표류를 막는다.
+    """
+    assert _triplet(8000, 0.2, 0.5, 0.04, 100)["band_resolvable"] is False   # 800장
+    assert _triplet(9400, 0.2, 0.5, 0.04, 100)["band_resolvable"] is True    # 940장
+    assert _triplet(10000, 0.2, 0.5, 0.04, 100)["band_resolvable"] is True   # 1000장(목표)

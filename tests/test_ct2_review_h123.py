@@ -114,7 +114,7 @@ def test_h1_failure_seeks_back_and_does_not_commit(kafka_stub, monkeypatch):
     kafka_stub["consumer"] = FakeConsumer([msg])
     monkeypatch.setattr(O, "handle_event",
                         lambda *a: (_ for _ in ()).throw(RuntimeError("DB 다운")))
-    O.main()
+    O.main([])
     c = kafka_stub["consumer"]
     assert c.seeks == [5], f"실패 offset으로 되감지 않았다: seeks={c.seeks}"
     assert c.commits == [], f"실패했는데 커밋했다: {c.commits}"
@@ -131,7 +131,7 @@ def test_h1_other_event_type_cannot_skip_failed_offset(kafka_stub, monkeypatch):
     kafka_stub["consumer"] = FakeConsumer([fail_msg, other])
     monkeypatch.setattr(O, "handle_event",
                         lambda *a: (_ for _ in ()).throw(RuntimeError("DB 다운")))
-    O.main()
+    O.main([])
     c = kafka_stub["consumer"]
     assert 5 in c.seeks, "실패 offset 되감기 없음"
     assert 5 not in c.commits, "실패 offset을 커밋했다"
@@ -141,7 +141,7 @@ def test_h1_success_commits(kafka_stub, monkeypatch):
     """정상 처리는 커밋하고 되감지 않는다 (진행 보장)."""
     kafka_stub["consumer"] = FakeConsumer([FakeMsg(EVT, offset=9)])
     monkeypatch.setattr(O, "handle_event", lambda *a: None)
-    O.main()
+    O.main([])
     c = kafka_stub["consumer"]
     assert c.commits == [9] and c.seeks == []
 
@@ -154,7 +154,7 @@ def test_h1_poison_and_other_type_commit(kafka_stub, monkeypatch):
     kafka_stub["consumer"] = FakeConsumer([Bad({}, offset=1),
                                            FakeMsg({"event_type": "Other"}, offset=2)])
     monkeypatch.setattr(O, "handle_event", lambda *a: None)
-    O.main()
+    O.main([])
     assert kafka_stub["consumer"].commits == [1, 2]
 
 
@@ -163,7 +163,7 @@ def test_h1_backoff_param_loaded(kafka_stub, monkeypatch):
     monkeypatch.setattr(O, "_params", lambda: {"ct2_auto_generate": False,
                                                "ct2_retry_backoff_sec": 7})
     kafka_stub["consumer"] = FakeConsumer([])
-    O.main()
+    O.main([])
     assert O.RETRY_BACKOFF_SEC == 7.0
 
 
@@ -316,3 +316,41 @@ def test_h3_spc_inactive_until_a3_2_is_surfaced(caplog):
 
 if __name__ == "__main__":                     # pragma: no cover
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# O1 — `--once` 1회 실행 + 종료 코드 (2026-08-05)
+# ══════════════════════════════════════════════════════════════════════════
+
+def test_once_mode_returns_exit_status(kafka_stub, monkeypatch):
+    """★게이트 FAIL(BLOCKED)을 0으로 돌려주면 크론·CI 래퍼가 성공으로 오독한다.
+
+    CT① `EXIT_STATUS` 와 같은 규약: FAILED=1 · BLOCKED=2 · IFACE_WAIT=3. SKIP·DRYRUN 은
+    정상 종료(0)다 — "아무 일도 없었음"과 "막혔음"을 종료 코드에서 섞지 않는다.
+    """
+    kafka_stub["consumer"] = FakeConsumer([FakeMsg(EVT, offset=1)])
+    monkeypatch.setattr(O, "handle_event", lambda *a: "BLOCKED")
+    assert O.main(["--once"]) == 2
+
+    kafka_stub["consumer"] = FakeConsumer([FakeMsg(EVT, offset=2)])
+    O.running = True
+    monkeypatch.setattr(O, "handle_event", lambda *a: "DRYRUN")
+    assert O.main(["--once"]) == 0
+
+
+def test_once_stops_after_one_event(kafka_stub, monkeypatch):
+    """`--once` 는 우리 이벤트 1건만 처리하고 종료한다 (뒤 메시지는 건드리지 않는다)."""
+    seen = []
+    kafka_stub["consumer"] = FakeConsumer([FakeMsg(EVT, offset=1), FakeMsg(EVT, offset=2)])
+    monkeypatch.setattr(O, "handle_event", lambda e, p: seen.append(e) or "SKIP")
+    O.main(["--once"])
+    assert len(seen) == 1 and kafka_stub["consumer"].commits == [1]
+
+
+def test_once_failure_does_not_loop(kafka_stub, monkeypatch):
+    """`--once` 에서 처리 실패는 **재시도하지 않고** FAILED(1)로 끝난다 (무한 대기 방지)."""
+    kafka_stub["consumer"] = FakeConsumer([FakeMsg(EVT, offset=3)])
+    monkeypatch.setattr(O, "handle_event",
+                        lambda *a: (_ for _ in ()).throw(RuntimeError("DB 다운")))
+    assert O.main(["--once"]) == 1
+    assert kafka_stub["consumer"].commits == [], "실패했는데 커밋했다"

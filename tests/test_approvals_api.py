@@ -5,6 +5,7 @@ fastapi/psycopg2/langgraph 불요. 라우트·실 DB·resume 실행은 사용자
 실행: python tests/test_approvals_api.py
 """
 
+import pathlib
 import sys
 from pathlib import Path
 
@@ -223,6 +224,67 @@ def test_attach_cum_drift_contract_fields_without_engine():
     finally:
         ap._cum_engine[0] = saved
     assert out[0]["is_cum_warned"] is False and out[0]["cum_warn_sigma"] == 2.0
+
+
+# ── CT²(AE) 배포 브리프 평탄화 (2026-08-09 — 기준 개정 v2 §7) ────────────────
+
+def _ct2_row(report):
+    return {"incident_id": "INC-1", "request_type": "ct2_deploy",
+            "original_value": {"bundle": "/m/ae_cand_x", "report": report}}
+
+
+def test_attach_ct2_brief_flattens_report():
+    """게이트 리포트의 `approval_brief` 가 평탄한 `ct2_*` 키로 올라온다."""
+    from src.gateway.approvals import attach_ct2_brief
+    rows = [_ct2_row({"bundle_name": "ae_cand_x", "gate_verdict": "PASS",
+                      "gate_schema_version": 3, "failed_checks": [],
+                      "approval_brief": {"verdict": "PASS", "weakened_count": 2,
+                                         "boundary_count": 2, "weakened": [],
+                                         "boundaries": [], "residual_risks": []}})]
+    attach_ct2_brief(rows)
+    r = rows[0]
+    assert r["ct2_verdict"] == "PASS" and r["ct2_bundle"] == "ae_cand_x"
+    assert r["ct2_brief"]["weakened_count"] == 2 and r["ct2_brief"]["boundary_count"] == 2
+    assert "ct2_brief_missing" not in r
+
+
+def test_attach_ct2_brief_marks_legacy_report_missing():
+    """★구 리포트(브리프 없음)를 조용히 빈 화면으로 넘기지 않는다.
+
+    빈 브리프를 그대로 렌더하면 승인자가 '약화 0건'으로 읽는다 — 검사를 안 한 것과
+    통과한 것을 같은 값으로 표현하는 실패 유형(게이트 E1 SKIP 사고와 같은 형태).
+    """
+    from src.gateway.approvals import attach_ct2_brief
+    rows = [_ct2_row({"bundle_name": "ae_old", "gate_verdict": "PASS",
+                      "gate_schema_version": 2})]
+    attach_ct2_brief(rows)
+    assert "ct2_brief" not in rows[0]
+    assert "재채점" in rows[0]["ct2_brief_missing"]
+
+    rows2 = [{"incident_id": "INC-2", "request_type": "ct2_deploy", "original_value": None}]
+    attach_ct2_brief(rows2)
+    assert rows2[0]["ct2_brief_missing"]
+
+
+def test_attach_ct2_brief_ignores_other_request_types():
+    """SPC 승인 행은 건드리지 않는다 (기존 화면 무영향)."""
+    from src.gateway.approvals import attach_ct2_brief
+    rows = [{"incident_id": "INC-3", "request_type": "limit_change",
+             "original_value": {"brief": {}}}]
+    attach_ct2_brief(rows)
+    assert not any(k.startswith("ct2_") for k in rows[0])
+
+
+def test_attach_ct2_brief_does_not_translate_keys_itself():
+    """★번역은 gateway 가 하지 않는다 — 라벨은 validate_bundle 산출을 그대로 통과시킨다.
+
+    여기서 키 이름을 한국어로 옮기기 시작하면 임계를 바꿀 때 두 곳을 고쳐야 하고,
+    안 고쳐도 아무 일도 일어나지 않는다 (헌법 7장 "신설하고 하류를 안 따라감").
+    """
+    from src.gateway import approvals as ap
+    src = pathlib.Path(ap.__file__).read_text(encoding="utf-8")
+    body = src.split("def attach_ct2_brief")[1].split("\ndef ")[0]
+    assert "WEAKENED_LABELS" not in body and "오경보 예산" not in body
 
 
 if __name__ == "__main__":

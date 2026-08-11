@@ -29,6 +29,70 @@ function cumDrift(row: any): { sigma: number; sensor: string | null; warned: boo
 /** 실 PENDING 행 + Brief 원문(original_value) — 목업 카드 앞에 병합 (P5-2b, 2026-07-24) */
 type LiveInc = Incident & { live?: boolean; ov?: any; row?: any; cum?: ReturnType<typeof cumDrift> };
 
+/** CT²(AE) 배포 승인 브리프 (2026-08-09 — 기준 개정 v2 §7).
+ *
+ *  이 화면은 SPC Incident(4지선다) 전용이라 CT² 배포 건은 `승인 대기 · <번들명>` 한 줄로만
+ *  떴다. 승인자가 **무엇을 근거로 배포를 허락하는지** — 어떤 항목이 기본값보다 느슨한 채
+ *  PASS 했는지(헌법 3-3 ③ ⓑ), 어떤 판정이 표본 부족으로 '확정'이 아닌지 — 를 볼 수 없었다.
+ *
+ *  ★문구는 여기서 만들지 않는다. gateway `attach_ct2_brief` 가 평탄화한 `ct2_brief` 는
+ *  `validate_bundle.build_approval_brief` 산출 그대로다 — 게이트 항목·임계의 단일 소스가
+ *  거기이므로 라벨도 거기서 온다. 여기서 키 이름을 번역하기 시작하면 임계를 바꿀 때
+ *  두 곳을 고쳐야 하고, 안 고쳐도 아무 일도 안 일어난다 (헌법 7장). */
+const isCt2 = (r: any) => r?.request_type === "ct2_deploy";
+
+function Ct2Brief({ row }: { row: any }) {
+  const b = row?.ct2_brief;
+  if (!b) {
+    return (
+      <div className="ev counter" style={{ borderColor: "var(--alarm)" }}>
+        <i className="num">주의</i>
+        {row?.ct2_brief_missing ?? "게이트 브리프 없음 — 승인 근거 미상 (배포 보류 권고)"}
+      </div>
+    );
+  }
+  const risks: string[] = Array.isArray(b.residual_risks) ? b.residual_risks : [];
+  return (
+    <>
+      <div className="verdict">
+        <span className="vp" style={{ background: b.verdict === "PASS" ? "var(--mint)" : "var(--alarm)" }} />
+        <b>CT²(AE) 번들 배포 — 게이트 {b.verdict}</b>
+        <span className="num" style={{ color: "var(--faint)" }}>{row?.ct2_bundle ?? "—"}</span>
+      </div>
+
+      {/* 약화 조건 — "임계가 완화된 채 PASS"를 승인자가 보는 자리 (헌법 3-3 ③ ⓑ) */}
+      <div className="vreason">
+        약화 조건 <b>{b.weakened_count ?? 0}건</b> · 경계 라벨 <b>{b.boundary_count ?? 0}종</b>
+      </div>
+      {(Array.isArray(b.weakened) ? b.weakened : []).map((w: any, i: number) => (
+        <div className="ev counter" key={`w${i}`}>
+          <i className="num">약화</i>
+          <b>{w.label}</b> — 기본 {String(w.baseline)} → 현재 {String(w.value)} · {w.why}
+          {w.guard ? <><br />가드: {w.guard}</> : null}
+        </div>
+      ))}
+      {(Array.isArray(b.boundaries) ? b.boundaries : []).map((x: any, i: number) => (
+        <div className="ev" key={`b${i}`}>
+          <i className="num">경계</i>
+          {x.check} <b>{x.band}</b> — 관측 {((x.rate ?? 0) * 100).toFixed(2)}% ·
+          {/* ★옵셔널 체이닝 필수 — 앱에 ErrorBoundary 가 없어 여기서 터지면 S4 가 통째로 백지가
+              된다. 리포트 형태가 바뀌거나 손편집된 리포트가 들어와도 화면은 살아 있어야 한다. */}
+          {" "}CI[{((x.ci?.[0] ?? 0) * 100).toFixed(2)}, {((x.ci?.[1] ?? 0) * 100).toFixed(2)}]% vs 예산 {(x.budget ?? 0) * 100}%
+          {" — 표본이 작아 '예산 이내'가 확정이 아닙니다."}
+        </div>
+      ))}
+      {risks.map((r, i) => (
+        <div className="ev counter" key={`r${i}`}><i className="num">잔여</i>{r}</div>
+      ))}
+      {(row?.ct2_failed_checks ?? []).length > 0 && (
+        <div className="ev counter" style={{ borderColor: "var(--alarm)" }}>
+          <i className="num">FAIL</i>{(row.ct2_failed_checks as string[]).join(", ")}
+        </div>
+      )}
+    </>
+  );
+}
+
 /** 경로③ 죽은 구간(게이트웨이 pool 빌드, ~2026-07-31)의 PENDING 은 original_value 가 {} —
  *  fetch_pending 이 동봉한 agent_reports SUP 행(brief_*)으로 Brief 원문 형태를 재조립한다.
  *  (orchestrator fetch_bundle 과 대칭 — verdict 관례 매핑 포함) */
@@ -92,9 +156,17 @@ export default function ApprovalsScreen({
       id: r.incident_id,
       chamber: String(r.chamber_id ?? "").replace(/^SIM_?CH_?/, "CH") || "—",
       sev: String(r.severity_max ?? "").toUpperCase() === "CRITICAL" ? "critical" : "warning",
-      // 제목 우선순위: 경로③(DB 수합) Brief > original_value 내장 Brief > 폴백.
+      // 제목 우선순위: CT² 배포 > 경로③(DB 수합) Brief > original_value 내장 Brief > 폴백.
+      // CT² 는 SPC Brief 가 없어 폴백까지 흘러 `승인 대기 · <번들명>` 한 줄이 됐다 —
+      // 약화·경계 건수를 제목에 올려 목록에서부터 "그냥 PASS"와 구분되게 한다 (개정 v2 §7).
       // brief_reason 은 fetch_pending 이 agent_reports 최신 SUP 행에서 동봉 (2026-07-31).
-      title: r.brief_reason ?? sup.reason
+      title: (isCt2(r)
+        ? `CT²(AE) 배포 — 게이트 ${r.ct2_verdict ?? "?"}`
+          + (r.ct2_brief
+             ? ` · 약화 ${r.ct2_brief.weakened_count ?? 0}건 · 경계 ${r.ct2_brief.boundary_count ?? 0}종`
+             : " · ⚠ 브리프 없음")
+        : undefined)
+        ?? r.brief_reason ?? sup.reason
         ?? (r.brief_selected ? `${VERDICT_KO[OPT_VERDICT[r.brief_selected] ?? ""] ?? r.brief_selected} — 승인 대기`
         : ov.verdict ? `${VERDICT_KO[ov.verdict] ?? ov.verdict} — 승인 대기`
                      : `승인 대기 · ${r.selected_option ?? "리포트 수합 중"}`),
@@ -266,6 +338,8 @@ export default function ApprovalsScreen({
     };
   }, [inc]);
   const brief = liveBrief ?? briefs[selId];
+  // CT²(AE) 배포 건인가 — 02(브리프)·04(결정 2지선다)·확인 문구가 함께 분기한다.
+  const ct2Row = isCt2((inc as LiveInc | undefined)?.row) ? (inc as LiveInc).row : null;
   // SYSTEM 제안 트랙 ①② (프라이어 — 모델 갱신 원칙 4호 준용, 승인 경유. 값 = 8/9 실측)
   const isProposal = selId === markerProposal.id;
   const P = markerProposal;
@@ -451,7 +525,11 @@ export default function ApprovalsScreen({
               {" — 개별 승인은 매번 상한 안이었어도 누적은 이만큼입니다."}
             </div>
           )}
-          {isSeed ? (
+          {ct2Row ? (
+            /* CT²(AE) 배포 — SPC 4지선다가 아니라 게이트 브리프를 보여준다 (개정 v2 §7).
+               결정은 04 에서 승인/반려 2지선다로 좁혀진다 (계약 §8-E). */
+            <Ct2Brief row={ct2Row} />
+          ) : isSeed ? (
             <>
               <div className="verdict">
                 <span className="vp" style={{ background: "var(--mint)" }} />
@@ -622,12 +700,19 @@ export default function ApprovalsScreen({
         {/* ④ 결정 */}
         <div className="cnode">
           <div className="cnh num">04 · 결정</div>
-          {(["approve", "modify", "reject", "escalate"] as const).map((d) => (
+          {/* ★CT²(AE) 배포는 **2지선다**다 — 번들은 수정 대상이 아니므로 서버가 modify·escalate 를
+              400 으로 거부한다 (계약 §8-E · main.py). 버튼을 남겨두면 400 이 목업 폴백으로 흡수돼
+              화면엔 큼직하게 `✓ APPROVED (MODIFIED)` 가 뜨는데 approval_records 엔 아무 것도
+              없다 — "예외가 안 났으니 성공"(TSR-0002)과 같은 형태의 유령 승인이다. */}
+          {(ct2Row ? (["approve", "reject"] as const)
+                   : (["approve", "modify", "reject", "escalate"] as const)).map((d) => (
             <button key={d} className={"dbtn " + d + (decision === d ? " on" : "")} onClick={() => { setDecision(d); setDone(false); }}>
               {d === "approve" ? "승인" : d === "modify" ? "수정 승인" : d === "reject" ? "반려" : "에스컬레이션"}
             </button>
           ))}
-          <div className="cnfoot num">reject = 엔지니어 주도 (v1.4)</div>
+          <div className="cnfoot num">
+            {ct2Row ? "CT² 배포 = 승인/반려 2지선다 (계약 §8-E)" : "reject = 엔지니어 주도 (v1.4)"}
+          </div>
         </div>
 
         {/* ⑤ 조건 노드 */}
@@ -679,6 +764,10 @@ export default function ApprovalsScreen({
                   ? (decision === "approve" || decision === "modify"
                     ? "개정 요건 미충족 — 자 일치 원장 3건 축적 후 재평가 (마커 v1 유지 · 기록만 남음)"
                     : "approval_records 기록 · 마커 v1 유지")
+                  : ct2Row
+                  ? <>approval_records 기록 · {decision === "approve"
+                      ? "control/ct2/promote_*.json 신호 드롭 → consumer 관리형 리로드 (계약 §8-E) · fdc.correction 미발행"
+                      : "번들 미배포 (challenger 보존) · correction 미발행"}</>
                   : <>approval_records 기록 · {decision === "approve" || decision === "modify" ? `fdc.correction 발행 (${chosen ?? "—"})` : "correction 미발행"}</>}
               </div>
               {gate && (

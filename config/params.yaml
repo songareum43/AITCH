@@ -347,22 +347,62 @@ ct:
   ct2_retry_backoff_sec: 30             # handle_event 실패 후 seek 되감기 재시도 대기(초) — DB 다운 등 일시 장애의 바쁜 루프 방지 (H1)
   ct2_retrain_cmd: "python -m ae_pipeline.retrain --data {data} --out {out} --input-schema ct2 --model-version z16_rev3_ct2 --calib-version calib_v2"
   ct2_validate_cmd: "python -m ae_pipeline.validate_bundle --bundle {bundle} --data {data} --out {out} --input-schema ct2"
-  # 게이트 임계 11종 — 단일 소스는 validate_bundle.DEFAULTS, 여기서 override (D12).
+  # 게이트 임계 12종 — 단일 소스는 validate_bundle.DEFAULTS, 여기서 override (D12).
   #   ⚠️ 값은 원 학습(REPORT_05) 역산 출발값 — WP-D 스윕에서 재산정 대상
-  ct2_gate_l5_max: 0.04                 # B: 홀드아웃 ae_score > qual 비율 상한
+  # --- B1 오경보 **예산** (2026-08-09 기준 개정 v2 §1 · 구 ct2_gate_l5_max 개명) ---
+  #   0.04 는 "측정 오차 반영"이 아니라 **오경보 예산 상향**이다 (e4 23/600=3.83% 의 Wilson
+  #   단측95% 하한 2.74% > 2% — 참 오경보율이 원 목표 2% 를 유의하게 초과함이 확정. z=3.06).
+  #   모집단 정의: B1 이 재는 것은 "**배회 포함 실운영 정상**"의 오경보율이다 (홀드아웃 =
+  #   시간순 후미 정상 표본, C17 장기 drift 등 포함). 원 DoD 2% 는 "순수 조용 정상" 기준.
+  #   ★가드 (v1 원문 승계 — 헌법 1-1 예외 2 선례 "가드 걸고 완화, 위반 시 회귀"):
+  #     시뮬 Scorecard 또는 운영에서 **미탐 1건** 검출 시 즉시 구기준 복귀(→ 0.02) +
+  #     원인 규명 전 재완화 금지. DEFAULTS 는 0.02 로 남겨 두었으므로 이 완화는 매 판정
+  #     `_weakened` 에 잡혀 승인 브리프에 노출된다 — 무조건 예산이 아니라 "가드 걸린 완화".
+  ct2_gate_l5_budget: 0.04              # B1: 홀드아웃 ae_score > qual 비율 예산 (구 l5_max)
   ct2_gate_recon_rmse_max: 1.0          # B: 채널가중 재구성 RMSE 상한 (정상화 실패 1.046 → 0.332 실측)
   ct2_gate_calib_mean: 0.05             # B: calib ① 목표 평균
   ct2_gate_calib_mean_tol: 0.02         # B: calib ① 허용 편차 (±)
   ct2_gate_val_p95_max: 0.2             # B: calib ② P95 상한 (= qual 임계)
   ct2_gate_min_val_wafers: 100          # D: calib·scorer 적합 표본 하한
-  ct2_gate_min_gate_wafers: 100         # D: 홀드아웃 하한 — l5_max를 **측정 가능**하게 하는 값 (100장=1건 1%)
+  ct2_gate_min_gate_wafers: 100         # D: 홀드아웃 하한 — l5_budget을 **측정 가능**하게 하는 값 (100장=1건 1%)
                                         #   ※ 2026-08-08 주석 현행화: 구 "l5_max 0.02를" 표기는 기준 개정 v1(PR #119)로
-                                        #     상한이 0.04가 된 뒤 남은 잔재다. 현 조합(100장 · 상한 0.04)은 해상도 1%p
-                                        #     < 임계 4%p 라 성립한다. 상한을 다시 낮추면 이 값도 함께 봐야 한다(WP-D 스윕).
+                                        #     상한이 0.04가 된 뒤 남은 잔재다. 현 조합(100장 · 예산 0.04)은 해상도 1%p
+                                        #     < 임계 4%p 라 성립한다. 예산을 다시 낮추면 이 값도 함께 봐야 한다(WP-D 스윕).
+                                        #   ※ 2026-08-09 개정 v2 §1-5: 3밴드 도입 후의 실질 하한은 이 값이 아니라
+                                        #     **CI 반폭**이다. p≈3.5% 에서 n=600 → ±1.25%p 라 예산 4%와 원 목표 2%를
+                                        #     구분 못 한다. 문서의 "≥800장"은 반올림 표기이고 실제 계산은 800→±1.08%p
+                                        #     (미달) / **940장→±1.00%p**. 스윕 목표 = 홀드아웃 총 1000장 (WP-4 항목).
+                                        #     ⚠️ 이 키는 그 목표를 아직 반영하지 않았다 — 스윕 확정 후 별건 PR.
   ct2_gate_anchor_gap_min_ratio: 0.01   # D: 인접 앵커 간격/전체 폭 하한 (뭉침 차단)
   ct2_gate_probe_sigma: 4.0             # C: 프로브 채점 σ 배수 (판정 기준점)
-  ct2_gate_probe_min_detect: 0.875       # C: probe_sigma 에서 요구 검출률
+  ct2_gate_probe_min_detect: 0.90       # C: probe_sigma 에서 요구 검출률
+                                        #   ★2026-08-09 개정 v2 §3 — v1 의 0.875 완화 **철회**(원값 복원 = 강화).
+                                        #     완화가 불요해진 이유는 아래 가중 채점 도입이다 (측정 방식 정정).
+  ct2_gate_probe_weighted: true         # C: 판정값을 부록 A 손실가중 w_c 로 가중평균 (Σw·rate/Σw).
+                                        #   근거: 저중요 채널(C57 w=0.3)의 우연 성적과 고중요 채널(C17 w=1.0)을
+                                        #   같은 무게로 섞던 산술평균이 학습 손실과 어긋나 있었다.
+                                        #   실측 e4: 산술 0.8983 → 가중 0.9019 (원값 0.90 복원해도 PASS).
+                                        #   false = 구 산술 거동. 두 값은 항상 리포트에 병기된다(감사).
   ct2_gate_probe_sigma_grid: [1.0, 2.0, 3.0, 4.0, 6.0]   # C: 리포트용 그리드 (판정은 probe_sigma)
+  # --- E군·B5 (2026-08-05 신설분 · 2026-08-09 dev 이관) -------------------------
+  #   값은 전부 validate_bundle.DEFAULTS 와 **동일**하다 — 이관으로 게이트가 느슨해지지
+  #   않게 하려는 것이다. 여기서 다른 값을 적으면 그 순간 완화/강화가 되고, 완화는 PM
+  #   승인 사항이다(헌법 3-3 ③ ⓑ). 실제 조정은 WP-D 스윕 결과로 별건 PR.
+  ct2_gate_require_labels: true         # E0: 정답지 미제공을 FAIL 로 볼 것인가.
+                                        #   ★true 가 기본이다. 2026-08-05 PM 승인분("클린 덤프 한정 면제")은
+                                        #     **리포 전역 기본값이 아니라 그 라운드 한정 면제**였으므로,
+                                        #     여기서 false 로 적으면 승인 범위를 넘어 상시 완화가 된다.
+                                        #     면제가 필요한 채점은 `--params` 로 그 실행만 덮어쓴다
+                                        #     (예: e4 재채점 = _w_gate_v2/gate_params_v2.yaml).
+  ct2_gate_label_min_detect: 0.80       # E1: 라벨 주입 구간 검출률 하한 (성숙 구간 기준)
+  ct2_gate_label_warmup_k: 20           # E1: 주입 후 경과 k < 이 값은 판정 제외 (drift 램프 초기는 설계상 미검출이 정상)
+  ct2_gate_label_min_wafers: 30         # E1: 판정 가능 최소 라벨 표본 (미달 = SKIP, PASS 아님)
+  ct2_gate_chamber_l5_max: 0.05         # B5: 챔버별 오경보율 상한 (전체 l5_budget 보다 느슨 — 소표본 변동 감안)
+  ct2_gate_chamber_min_wafers: 20       # B5: 이 표본 미만 챔버는 판정 제외 (비율이 이진에 가까워짐)
+                                        #   ※ 2026-08-09 개정 v2 §2: 이 하한은 **밴드 표기 전제로만** 유지한다.
+                                        #     20장에서 5%는 1건이 곧 5%라 사실상 이진 판정이고, 현 챔버당 150장도
+                                        #     CI 반폭 ±3%p 라 "5% 초과가 확정은 아님"까지만 말할 수 있다.
+                                        #     챔버당 300장 상향은 B1 총계 800과 함께 WP-4에서 결정.
   # --- CT²(AE) 배포 후 감시·자동 롤백 (WP-C. 헌법 3-3 ③ ⓔ·개통 조건 ②) ---
   #   단일 소스는 ct2_deploy_monitor.WATCH_DEFAULTS, 여기서 override. ⚠️ 값은 출발값 — WP-D 재산정 대상
   ct2_watch_enabled: false              # 감시 스위치 — WP-C 미실증 구간 기본 off (개통 조건 실증 후 true)

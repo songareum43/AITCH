@@ -35,6 +35,10 @@ EVT = {"event_type": "ChamberRequalified", "incident_id": INCIDENT,
 
 PARAMS = {
     "ct2_backfill_hours": 24,
+    # O2-3 (2026-08-05) — 조립 argv 하드코딩을 config 템플릿으로 옮겼다. 미등재면 IFACE_WAIT.
+    "ct2_assemble_cmd": ("python scripts/ct2_assemble_trainset.py --from-kafka "
+                         "--bootstrap {bootstrap} --chamber {chamber} --since {since} "
+                         "--until {until} --limits-json {limits} --out {out}"),
     "ct2_retrain_cmd": "python -m ae_pipeline.retrain --data {data} --out {out}",
     "ct2_validate_cmd": "python -m ae_pipeline.validate_bundle --bundle {bundle} --data {data}",
     "ct2_cmd_cwd": "src/agent_a_mlops/Autoencoder",
@@ -164,19 +168,51 @@ def test_bundle_name_returned_for_ct_decisions(sandbox, monkeypatch):
     assert len(bundle) <= O.BUNDLE_NAME_MAX
 
 
-def test_bundle_name_length_guard(sandbox, monkeypatch):
-    """번들명이 감사 컬럼(VARCHAR(32))을 넘으면 학습 전에 중단한다.
+def test_bundle_name_fits_for_long_chamber_id(sandbox, monkeypatch):
+    """긴 챔버 ID 에서도 번들명이 감사 컬럼(VARCHAR(32)) 안에 들어간다 (O2-7, 2026-08-05).
 
-    초과 시 INSERT 가 DataError 로 죽는 지점이 **감사 행 커밋 이후·신호 드롭 이전**이라
-    반쪽 상태가 된다 — 그래서 선제 검사다.
+    구 동작은 32자 초과를 **FAILED 로 중단**했다. 그건 실챔버 ID 가 10자만 넘어도 전 건이
+    죽는다는 뜻이고, 무인 상태에서는 조용한 전면 정지다. 이름을 해시로 줄여 흡수하되
+    원 챔버는 감사 행·로그에 남긴다 — 이름은 컬럼 폭에 맞추고 식별은 감사가 한다.
     """
     calls = []
     monkeypatch.setattr(O.subprocess, "run", _stub_runner(calls, {}))
     long_ch = "SIM_CHAMBER_LONGNAME_1"
     evt = {**EVT, "chamber_id": long_ch}
+    # 조립 산출물은 챔버명으로 글롭하므로 이 챔버용 입력을 깔아준다.
+    d = sandbox / "Data" / "ct2"
+    (d / f"firm_limits_{long_ch}.json").write_text("[]", encoding="utf-8")
+    (d / f"ct2_trainset_{long_ch}_20260730_120000.csv").write_text("C64\nW0\n", encoding="utf-8")
+
     status, detail, bundle = O.run_generation(evt, dict(PARAMS))
-    assert status == "FAILED" and "번들명" in detail and bundle is None
-    assert calls == [], "길이 검사 전에 조립을 실행했다"
+    assert status == "SHADOW", detail
+    assert bundle and len(bundle) <= O.BUNDLE_NAME_MAX
+    assert bundle.startswith("ae_ct2_") and long_ch not in bundle
+
+
+def test_bundle_name_is_utc_not_local(monkeypatch):
+    """번들명 stamp 는 **naive UTC** 다 (O2-8 — 감사 시각축과 일치, 계약 §8-B-1)."""
+    from datetime import datetime, timezone
+    t = datetime(2026, 8, 5, 3, 4, 5, tzinfo=timezone.utc)
+    assert O.bundle_name_for("CH1", t) == "ae_ct2_CH1_20260805_030405"
+
+
+def test_render_cmd_injects_labels():
+    """`ct2_labels_path` 가 있으면 argv 에 `--labels <path>` 가 들어간다 (G0-2)."""
+    argv = O._render_cmd("python -m ae_pipeline.retrain --data {data} --labels {labels}",
+                         data="d.csv", labels="/x/labels.csv")
+    assert "--labels" in argv and "/x/labels.csv" in argv
+
+
+def test_render_cmd_omits_labels_when_blank():
+    """빈 값이면 **토큰째** 빠진다 — 빈 문자열 인자는 실행 오류(exit 1)로 강등시킨다 (G0-2).
+
+    게이트 판정(exit 2)이 실행 오류로 바뀌면 리포트가 남지 않아 원인을 못 짚는다. 라벨이
+    빠진 채 만들어진 번들은 게이트 E0 가 FAIL 로 잡으므로 fail-open 이 아니다.
+    """
+    argv = O._render_cmd("python -m ae_pipeline.retrain --data {data} --labels {labels}",
+                         data="d.csv", labels="")
+    assert "--labels" not in argv and "" not in argv[1:]
 
 
 def test_validate_out_is_a_file_not_dir(sandbox, monkeypatch):
