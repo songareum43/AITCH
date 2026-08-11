@@ -170,6 +170,11 @@ services:
   #   기동 즉시 종료하는데(무인 적용 금지 규율), `restart: unless-stopped` 와 만나면 재기동
   #   루프가 된다. shadow 리허설 때만 켠다:  docker compose --profile ct0 up -d ct0-bias-updater
   #
+  #   ⚠ 2026-08-12 정정 — profile 은 **기본 기동만** 막는다. 한 번 켜 두면 위 루프가 그대로
+  #     실현된다(밤새 실측: 62초마다 pip install 재실행 · `docker ps` 에 영구 `Restarting`).
+  #     그래서 정책 자체를 `on-failure` 로 바꿔 뿌리를 막았다 — 기동 거부(exit 0)는 정상
+  #     종료이므로 되살리지 않고, 진짜 크래시(non-zero)에서만 재기동한다.
+  #
   #   volumes 가 sink 와 다른 점: `control/` 은 **쓰기**가 필요하다 (bias 파일 원자 교체 채널).
   #   나머지 소스는 ro 로 두어 이 프로세스가 리포를 건드리지 않게 한다.
   ct0-bias-updater:
@@ -193,7 +198,9 @@ services:
     command: >
       sh -c "pip install --no-cache-dir confluent-kafka psycopg2-binary pyyaml &&
              python -m ct0_bias.updater"
-    restart: unless-stopped
+    # `unless-stopped` 아님 (2026-08-12) — mode=off 기동 거부는 **정상 종료**라 되살리면 안 된다.
+    #   kafka-init(원샷)과 같은 성격. shadow 로 올린 뒤 실제로 죽는 경우만 재기동한다.
+    restart: on-failure
 
   # ---------------------------------------------------------------------------
   # 6. Agent Service (팀원 C — fdc.alert → 조수 3종 → Supervisor → Brief)  [2026-07-29 추가·C6-2]

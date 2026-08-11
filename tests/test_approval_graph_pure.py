@@ -130,8 +130,9 @@ def test_recipe_payload_keeps_all_contract_keys():
 
 
 def test_manual_option_is_event_not_correction():
+    """정비 승인은 correction 이 아니라 워크플로 이벤트 (2026-08-12 개명 — 구 WaferDispositioned)."""
     p = build_correction_payload("INC-1", "manual_option")
-    assert p.get("event") == "WaferDispositioned"
+    assert p.get("event") == "MaintenanceApproved"
     assert "correction_type" not in p
 
 

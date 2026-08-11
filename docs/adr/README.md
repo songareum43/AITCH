@@ -20,6 +20,7 @@
 | TSR-0003 | 통합테스트 teardown 이 라이브 관리선 180행을 삭제 — 가드 경고를 끄는 방향으로 고쳐서 터졌다 | TSR | Resolved | 2026-08-09 | 팀원 B |
 | TSR-0004 | 시뮬 producer 중복 기동 — 예외 없이 적재만 멎는다 (timestamp 역전 전량 드랍 · OS 뮤텍스로 봉쇄) | TSR | Resolved | 2026-08-07 (기록 08-09) | PM |
 | TSR-0005 | Qual 승인 방치 → 전 챔버 PHASE_0 고착 — 28시간 주입 무음 폐기 (무음 세 겹 · 이관 3건) | TSR | Resolved (이관 Open) | 2026-08-09 | PM (이관 팀원 B) |
+| TSR-0006 | 대시보드 OFFLINE 하나에서 사고 3건 연쇄 — 워킹트리 params 유실 · `.git/HEAD` NUL 손상 · VmSwitch 붕괴 (복구 중 2차 사고 3건 포함) | TSR | Resolved (미해결 4건) | 2026-08-12 | PM |
 
 <!-- 새 문서 추가 시 위 표에 한 줄 append -->
 

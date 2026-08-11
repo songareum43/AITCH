@@ -21,7 +21,8 @@ class FakeStore:
     """ApprovalStore 인터페이스 in-memory 구현 (원자 open_pending / commit_decision)."""
 
     def __init__(self):
-        self.records = {}      # incident_id -> row dict
+        self.records = {}        # incident_id -> 본선(정비/보정) row
+        self.dispo_records = {}  # incident_id -> 처분 row — 클래스별 PENDING 공존 (헌법 1-4 예외)
         self.lifecycle = {}    # incident_id -> lifecycle
         self.reopen = {}       # incident_id -> reopen_count
         self.dispo = {}        # (incident_id, wafer_id) -> 처분 행 dict (잠정→확정 전이 시뮬)
@@ -49,19 +50,31 @@ class FakeStore:
             n += 1
         return n
 
+    def _bucket(self, is_dispo):
+        """PENDING 을 **클래스별로** 나눠 센다 (헌법 1-4 예외, 2026-08-11 분리).
+
+        운영 store 는 `AND (request_type = 'disposition') = %s` 로 조준하는데, 대역이
+        incident_id 하나로만 세면 처분 카드가 본선 카드를 덮어써 그 예외가 통째로
+        검증에서 빠진다 — 같은 축으로 갈라 둔다.
+        """
+        return self.dispo_records if is_dispo else self.records
+
     def open_pending(self, incident_id, request_type, selected_option, original_value):
-        rec = self.records.get(incident_id)
+        bucket = self._bucket(request_type == "disposition")
+        rec = bucket.get(incident_id)
         if rec and rec["status"] == "PENDING":
             return False
-        self.records[incident_id] = {"status": "PENDING", "request_type": request_type,
-                                     "selected_option": selected_option,
-                                     "original_value": original_value}
-        self.lifecycle[incident_id] = "pending"
+        bucket[incident_id] = {"status": "PENDING", "request_type": request_type,
+                               "selected_option": selected_option,
+                               "original_value": original_value}
+        if request_type != "disposition":
+            self.lifecycle[incident_id] = "pending"   # 처분은 본선 lifecycle 을 건드리지 않는다
         return True
 
     def commit_decision(self, incident_id, action, modified_value, reason, approver,
-                        approver_role, new_lifecycle=None, bump_reopen=False):
-        rec = self.records.get(incident_id)
+                        approver_role, new_lifecycle=None, bump_reopen=False,
+                        request_class="main"):
+        rec = self._bucket(request_class == "disposition").get(incident_id)
         if not rec or rec["status"] != "PENDING":
             return False
         rec.update(status=ACTION_STATUS.get(action, "REJECTED"), modified_value=modified_value,
@@ -119,24 +132,61 @@ def test_apply_approve_full_and_idempotent():
     assert s.lifecycle[inc] == "verifying"   # 멱등 재호출이 lifecycle을 되돌리지 않음
 
 
-def test_apply_manual_option_disposition():
-    """manual_option 승인 → WaferDispositioned 이벤트 분기 + request_type=disposition."""
+def test_apply_manual_option_is_maintenance_not_disposition():
+    """manual_option = **정비** 카드 — 승인해도 웨이퍼 처분은 확정되지 않는다 (2026-08-11 분리).
+
+    구 매핑은 manual 을 'disposition' 으로 적어서 정비 승인 한 번이 웨이퍼 확정까지 끌고
+    갔다(승인 1회 = 결정 2개, S4 가 정비 근거 옆에 RELEASE/SCRAP 토글을 띄우는 기형).
+    이 테스트가 그 회귀를 막는다 — 원장은 `disposition_option` 전용 카드만 움직인다.
+    """
     s, ev = FakeStore(), []
     emit = _emit_into(ev)
     inc = "INC-2b"
+    assert request_type_for("manual_option") == "maintenance"
     st = {"incident_id": inc, "report": _report("manual_option")}
-    assert s and _report("manual_option")["request_type"] == "disposition"
     gate_ensure(st, s, emit)
-    assert s.records[inc]["request_type"] == "disposition"
+    assert s.records[inc]["request_type"] == "maintenance"
+    assert inc not in s.dispo_records                  # 정비 카드는 처분 클래스를 열지 않는다
     st2 = {**st, **gate_parse(st, {"action": "approve", "approver": "eng9"})}
     apply_correction(st2, s, emit)
-    assert "WaferDispositioned" in [e[0] for e in ev]
-    assert s.lifecycle[inc] == "verifying"   # P6-1 — 정비/처분 발행도 관측 창 진입 (sweep이 종결)
+    assert s.records[inc]["status"] == "APPROVED"
+    assert s.dispo == {}                               # ← 분리의 핵심: 처분 원장 무변화
+    assert s.lifecycle[inc] == "verifying"   # P6-1 — 정비 발행도 관측 창 진입 (sweep이 종결)
+    # 2026-08-12 개명 완료 (TSR-0006 미해결 2 해소) — 정비 승인은 MaintenanceApproved(fdc.agent).
+    #   WaferDispositioned 는 처분 확정(apply_disposition) 전용 — 정비 경로에서 다시 나가면 회귀다.
+    ev_types = [e[0] for e in ev]
+    assert "MaintenanceApproved" in ev_types
+    assert "WaferDispositioned" not in ev_types
 
 
-def _manual_report_per_wafer():
-    """per_wafer 담은 manual Brief (계약 §6) — 7장 중 1장 SCRAP 케이스."""
-    r = _report("manual_option")
+def test_pending_classes_coexist():
+    """헌법 1-4 예외 — 본선(정비) PENDING 과 처분 PENDING 은 같은 Incident 에서 공존한다.
+
+    #175 의 핵심인데 대역이 incident_id 하나로만 세는 바람에 검증에서 빠져 있었다.
+    """
+    s, ev = FakeStore(), []
+    emit = _emit_into(ev)
+    inc = "INC-2e"
+    main = {"incident_id": inc, "report": _report("manual_option")}
+    dispo = {"incident_id": inc, "report": _dispo_report_per_wafer()}
+    assert gate_ensure(main, s, emit) is True
+    assert gate_ensure(dispo, s, emit) is True         # 처분이 본선에 막히지 않는다
+    assert gate_ensure(dispo, s, emit) is False        # 단, 클래스 안에서는 여전히 1건 (멱등)
+    assert s.records[inc]["status"] == "PENDING" and s.dispo_records[inc]["status"] == "PENDING"
+    st2 = {**dispo, **gate_parse(dispo, {"action": "approve", "approver": "eng9"})}
+    apply_correction(st2, s, emit)                     # is_disposition_state → apply_disposition
+    assert s.dispo_records[inc]["status"] == "APPROVED"
+    assert s.records[inc]["status"] == "PENDING"        # ← 본선은 그대로 (구 결함: 한 클릭이 둘을 닫았다)
+    assert s.lifecycle.get(inc) == "pending"            # 처분은 본선 lifecycle 을 건드리지 않는다
+
+
+def _dispo_report_per_wafer():
+    """per_wafer 담은 **처분 전용 카드** (계약 §6) — 2장 중 1장 SCRAP 케이스.
+
+    2026-08-11 분리 전에는 manual(정비) Brief 가 이 목록을 실어 날랐다. 지금은 S6 가
+    `disposition_option` 으로 발원하고 `apply_disposition` 한 경로만 원장을 움직인다.
+    """
+    r = _report("disposition_option")
     r["wafer_disposition"] = {
         "held_wafers": ["C64_995", "C64_1001"], "recommendation": "SCRAP",
         "reason": "HOLD 2장 중 1장 초과",
@@ -154,10 +204,11 @@ def test_per_wafer_finalize_promotes_provisional():
     emit = _emit_into(ev)
     inc = "INC-2c"
     s.seed_provisional(inc, "C64_1001")                        # 그루퍼가 미리 만든 잠정 HOLD
-    st = {"incident_id": inc, "report": _manual_report_per_wafer()}
+    st = {"incident_id": inc, "report": _dispo_report_per_wafer()}
     gate_ensure(st, s, emit)
+    assert s.dispo_records[inc]["request_type"] == "disposition"
     st2 = {**st, **gate_parse(st, {"action": "approve", "approver": "eng9"})}
-    apply_correction(st2, s, emit)
+    apply_correction(st2, s, emit)                              # → apply_disposition 위임
     scrap = s.dispo[(inc, "C64_1001")]
     assert scrap["status"] == "SCRAP" and scrap["decided_by"] == "eng9"
     assert scrap["recommendation_basis"] and "1650" in scrap["recommendation_basis"]  # 확정 basis 채워짐
@@ -171,10 +222,10 @@ def test_per_wafer_finalize_insert_when_no_provisional():
     s, ev = FakeStore(), []
     emit = _emit_into(ev)
     inc = "INC-2d"
-    st = {"incident_id": inc, "report": _manual_report_per_wafer()}
+    st = {"incident_id": inc, "report": _dispo_report_per_wafer()}
     gate_ensure(st, s, emit)
     st2 = {**st, **gate_parse(st, {"action": "approve", "approver": "eng1"})}
-    apply_correction(st2, s, emit)
+    apply_correction(st2, s, emit)                              # → apply_disposition 위임
     assert len(s.dispo) == 2                                    # 2장 전부 생성
     assert {s.dispo[(inc, w)]["status"] for w in ("C64_995", "C64_1001")} == {"RELEASE", "SCRAP"}
 
@@ -235,7 +286,8 @@ def test_unknown_action_fail_closed():
 def test_apply_target_polymorphism():
     assert apply_target("limit_option")["consumer"] == "B"
     assert apply_target("recipe_option")["consumer"] == "simulator"
-    assert apply_target("manual_option")["table"] == "wafer_dispositions"
+    assert apply_target("manual_option")["event"] == "MaintenanceApproved"
+    assert apply_target("manual_option")["table"] is None   # 정비는 원장 직접 쓰기 없음 (처분 분리)
     assert "적용 없음" in apply_target("unknown")["note"]
 
 

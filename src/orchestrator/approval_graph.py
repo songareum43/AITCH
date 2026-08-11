@@ -72,8 +72,14 @@ def apply_target(option: Optional[str]) -> dict:
                           "consumer": "B", "table": "limit_corrections"},
         "recipe_option": {"topic": "fdc.correction", "correction_type": "recipe",
                           "consumer": "simulator", "table": "recipe_corrections"},
-        "manual_option": {"event": "WaferDispositioned", "table": "wafer_dispositions",
-                          "note": "정비 권고 + wafer 스크랩"},
+        "manual_option": {"event": "MaintenanceApproved", "table": None,
+                          "note": "정비 권고 발행만 — 처분(wafer_dispositions)은 disposition_option 전용 카드"},
+        #   ↑ 2026-08-12 개명 (구 WaferDispositioned·table=wafer_dispositions — TSR-0006 미해결 2):
+        #   8/11 정비/처분 분리 후에도 정비 승인이 처분 이름의 이벤트를 fdc.correction 에 내보냈다.
+        #   WaferDispositioned 는 기획서 §7 정의상 "wafer 스크랩/해제 판정 완료" = apply_disposition
+        #   전용이다. MaintenanceApproved 는 events.py 라우트 미등재 → DEFAULT(fdc.agent) 의도.
+        #   하류 영향 없음 확인: fdc.correction 소비자는 B(limit만)·시뮬레이터(recipe만)·Dashboard
+        #   (계약 §0)이고, fdc.agent 는 event_type 필터 관례(§8-B)로 미지 이벤트를 skip 한다.
     }.get(option or "", {"note": "적용 없음 (미지/에스컬레이션 옵션)"})
 
 
@@ -138,7 +144,8 @@ def resolve_modified_fields(option: Optional[str], modified_value: Any) -> dict:
 def build_correction_payload(incident_id: str, option: Optional[str],
                              report: Optional[dict] = None, modified_value: Any = None) -> dict:
     """CorrectionApplied(fdc.correction) 페이로드 (계약 §6). 값은 승인된 리포트(LIM/RCP)에서 매핑,
-    미사용 필드는 null 유지(이름 삭제 금지 — 계약 line 285). manual은 Disposition 이벤트.
+    미사용 필드는 null 유지(이름 삭제 금지 — 계약 line 285). manual은 MaintenanceApproved
+    이벤트(fdc.agent — 2026-08-12 개명, 구 WaferDispositioned 는 처분 확정 전용으로 환원).
 
     실값 소스(C의 리포트)가 아직이면 해당 필드 null — 형태(계약 준수)는 지금 확정.
     """

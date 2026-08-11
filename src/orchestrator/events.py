@@ -14,6 +14,9 @@ log = logging.getLogger("gate-events")
 _TOPIC = {
     "CorrectionApplied": "fdc.correction",     # 계약 §6 line 280 (limit/recipe 적용)
     "WaferDispositioned": "fdc.correction",    # Event Contract(기획서 §7): wafer 스크랩/해제 판정 완료
+    # MaintenanceApproved(정비 승인, 2026-08-12) 는 **의도적으로 미등재** — DEFAULT(fdc.agent).
+    #   정비 승인은 물리 조치 적용이 아니라 승인 워크플로 이벤트다. 여기 넣어 fdc.correction
+    #   으로 보내면 8/11 분리 이전(정비가 처분 채널을 겸함)으로 돌아간다.
 }
 DEFAULT_TOPIC = "fdc.agent"
 
