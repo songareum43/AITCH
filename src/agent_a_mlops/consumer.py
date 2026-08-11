@@ -26,8 +26,12 @@
                                `live-decal` 이면 실제 차감된 것이고, 로드 실패·미등재 챔버는 `live`.
     AE_PUBLISH_EXT             0(기본) | 1 — 🆕 AE 확장 필드(ae_raw·ae_top_channels 등) 계약 §2-2 승인 후 발행
     LEAN85_PUBLISH_LOW_CONFIDENCE  0(기본) | 1 — 🆕 계약 필드 §2-2 승인 후 1로 (승인 전 로그만)
-    LEAN85_IDLE_FLUSH_SEC      300(기본) — 이 시간 동안 새 row가 없는 wafer는 완료로 간주해 flush.
-                               0이면 비활성(구 동작 = 같은 chamber 다음 wafer 도착 시에만 flush)
+    LEAN85_IDLE_FLUSH_SEC      **임시 override 전용**(설정 시 WARNING). 정본은 params
+                               `lean85.idle_flush_sec`(15) — 이 시간 동안 새 row가 없는
+                               wafer는 완료로 간주해 flush. 0이면 비활성(구 동작 = 같은
+                               chamber 다음 wafer 도착 시에만 flush).
+                               ⚠️ B `spc.wafer_idle_flush_sec`(30)와 짝 — 기동 시
+                               `_check_idle_flush_ordering()` 이 두 값을 대조한다.
     LEAN85_CT0_CHECK_EVERY     30(기본) — poll N회마다 CT⓪ bias 파일 스캔 (mode=active 일 때만)
     CT0_BIAS_DIR               CT⓪ bias 파일 디렉토리 (기본 control/ct0)
     ※ CT⓪ 보정의 on/off 는 env 가 아니라 `config/params.yaml` `ct.model_r2r.mode` 다
@@ -102,7 +106,8 @@ AE_BUNDLE_DIR = os.environ.get("AE_BUNDLE_DIR", "")
 AE_PUBLISH_EXT = os.environ.get("AE_PUBLISH_EXT", "0") == "1"   # AE 확장 필드 발행 게이트 (계약 §2-2 승인 후)
 PUBLISH_LOW_CONF = os.environ.get("LEAN85_PUBLISH_LOW_CONFIDENCE", "0") == "1"
 # 유휴 wafer flush 임계(초) — 0이면 비활성. 버퍼 무한 성장 차단 (리뷰 §3-1).
-IDLE_FLUSH_SEC = float(os.environ.get("LEAN85_IDLE_FLUSH_SEC", "300"))
+#   정본은 params `lean85.idle_flush_sec` 다 — 값 대입은 REPO_ROOT 정의 뒤(_load_idle_flush_sec).
+IDLE_FLUSH_FALLBACK_SEC = 300.0       # params 로드 실패 시에만 쓰는 구 기본값(버퍼 성장 차단 목적)
 PRODUCER_FLUSH_SEC = 5.0              # 큐 포화 시 flush 대기(초) — 발행 재시도 전
 IDLE_CHECK_INTERVAL_SEC = 5.0         # 유휴 wafer 점검 주기(초) — poll 반환 여부와 무관하게 수행
 CONTRIB_IDENTITY_RTOL = 1e-4          # SHAP 기여도 합 vs predict 상대 허용 오차 (float32 누적오차)
@@ -119,6 +124,73 @@ DUMMY_ANOMALY_RANGE = (0.01, 0.15)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SENSOR_MAP_PATH = REPO_ROOT / "config" / "sensor_map.yaml"
 AE_OFFSETS_PATH = REPO_ROOT / "config" / "chamber_offsets.json"   # 챔버 기지 오프셋 (B 7/10 전달분)
+PARAMS_PATH = REPO_ROOT / "config" / "params.yaml"
+
+
+def _load_idle_flush_sec() -> float:
+    """유휴 flush 임계(초) — 정본은 params `lean85.idle_flush_sec`.
+
+    env `LEAN85_IDLE_FLUSH_SEC` 는 **임시 override 전용**이라 설정 시 WARNING 을 남긴다.
+    창(세션 환경변수)을 닫으면 정본으로 돌아간다는 것을 운영자가 알 수 있어야 하기 때문이다 —
+    AE 번들이 세션 override 로만 지정돼 있다가 창을 닫자 **에러 없이** 구 번들로 되돌아간
+    선례(#153)와 같은 함정이다.
+
+    로드 실패 시 `IDLE_FLUSH_FALLBACK_SEC`(구 기본값). 이 폴백은 조인 타이밍용이 아니라
+    버퍼 무한 성장 차단용이므로, 폴백으로 떨어지면 조인율이 떨어진다 — 그래서 WARNING 이다.
+    """
+    override = os.environ.get("LEAN85_IDLE_FLUSH_SEC")
+    if override:
+        log.warning("LEAN85_IDLE_FLUSH_SEC=%s override 적용 — 정본은 params.yaml "
+                    "`lean85.idle_flush_sec` 다 (이 프로세스에만 유효)", override)
+        return float(override)
+    try:
+        import yaml
+        with open(PARAMS_PATH, encoding="utf-8") as f:
+            lean = (yaml.safe_load(f) or {}).get("lean85") or {}
+        return float(lean["idle_flush_sec"])
+    except Exception as e:                                   # noqa: BLE001
+        log.warning("params.yaml lean85.idle_flush_sec 로드 실패 → 폴백 %.0fs "
+                    "(조인 타이밍용 값이 아니다): %s", IDLE_FLUSH_FALLBACK_SEC, e)
+        return IDLE_FLUSH_FALLBACK_SEC
+
+
+IDLE_FLUSH_SEC = _load_idle_flush_sec()
+
+
+def _check_idle_flush_ordering() -> None:
+    """A(a-pred)와 B(spc) 유휴 flush 순서 대조 — 역전이면 ERROR 로그(기동은 막지 않는다).
+
+    a-pred 가 B 보다 **먼저** flush 해야 B 가 알람을 낼 때 예측이 캐시에 들어 있다.
+    지켜야 할 부등식은 설정값 비교(15 < 30)가 아니라 **유효치** 비교다 — 유휴 점검이
+    `IDLE_CHECK_INTERVAL_SEC` 주기라 임계 도달 후 최대 그만큼 더 기다렸다 닫는다:
+
+        lean85.idle_flush_sec + IDLE_CHECK_INTERVAL_SEC < spc.wafer_idle_flush_sec
+
+    예컨대 26 으로 두면 `26 < 30` 이라 통과처럼 보이지만 유효치는 31 이라 **조용히 역전**된다.
+    어긋났을 때의 증상이 예외가 아니라 **조인율 0%**(양쪽 다 정상 로그·산출물만 빔)라
+    사람이 못 보므로, 리터럴을 재현하지 않고 **실제 두 값을 읽어** 대조한다.
+    기동을 막지는 않는다 — 관측 전용이다(`fdc.raw` 파티션=1 전제와 같은 처리).
+    """
+    try:
+        import yaml
+        with open(PARAMS_PATH, encoding="utf-8") as f:
+            cfg = yaml.safe_load(f) or {}
+        b_flush = float((cfg.get("spc") or {})["wafer_idle_flush_sec"])
+    except Exception as e:                                   # noqa: BLE001
+        log.warning("spc.wafer_idle_flush_sec 로드 실패 → flush 순서 대조 생략: %s", e)
+        return
+    effective = IDLE_FLUSH_SEC + IDLE_CHECK_INTERVAL_SEC
+    if IDLE_FLUSH_SEC <= 0:                                  # 유휴 flush 비활성 — 순서 개념 없음
+        log.info("유휴 flush 비활성(idle_flush_sec=0) — B flush 순서 대조 생략")
+        return
+    if effective >= b_flush:
+        log.error("⚠️ 유휴 flush 순서 역전 — a-pred 유효 %.1fs (=%.1f+%.1f) ≥ B %.1fs. "
+                  "B 가 먼저 알람을 내 **예측 조인이 비게 된다**(예외 없이 산출물만 빔). "
+                  "lean85.idle_flush_sec 를 낮추거나 spc.wafer_idle_flush_sec 를 올릴 것",
+                  effective, IDLE_FLUSH_SEC, IDLE_CHECK_INTERVAL_SEC, b_flush)
+    else:
+        log.info("유휴 flush 순서 OK — a-pred 유효 %.1fs < B %.1fs (여유 %.1fs)",
+                 effective, b_flush, b_flush - effective)
 
 
 # ── CT⓪ Model R2R (설계 `docs/CT0_ModelR2R_설계방향_v1.md` §4 serving 경로) ──
@@ -913,8 +985,10 @@ def handle_message(data: dict, predictor, ae_predictor, producer) -> None:
         ts, logged = flushed_wafers[wafer_id]
         if not logged:                  # wafer 당 1회만 경고 (row 수만큼 찍히면 로그 폭주)
             log.warning("유휴 flush 완료 wafer 의 지각 row 무시: %s "
-                        "(이 wafer 의 후반부 트레이스는 예측에 반영되지 않음 — "
-                        "LEAN85_IDLE_FLUSH_SEC=%.0fs 상향 검토)", wafer_id, IDLE_FLUSH_SEC)
+                        "(이 wafer 의 후반부 트레이스는 예측에 반영되지 않음 — params "
+                        "`lean85.idle_flush_sec`=%.0fs 상향 검토. 단 B "
+                        "`spc.wafer_idle_flush_sec` 와 짝이라 함께 봐야 한다)",
+                        wafer_id, IDLE_FLUSH_SEC)
             flushed_wafers[wafer_id] = (ts, True)
         return
     prev = chamber_current.get(chamber)
@@ -1279,6 +1353,7 @@ def main():
              TOPIC_IN, CONSUMER_GROUP,
              "lean85" if predictor else "dummy", "live" if ae_predictor else "dummy",
              f"{IDLE_FLUSH_SEC:.0f}s" if IDLE_FLUSH_SEC > 0 else "off", CT0_MODE)
+    _check_idle_flush_ordering()          # B(spc) flush 와 순서 대조 — 역전이면 ERROR(관측 전용)
     if CT0_MODE == ct0_core.MODE_ACTIVE:
         log.warning("CT⓪ mode=active — 예측에 bias 가산이 적용된다 (파일 %s). "
                     "롤백은 params.yaml `ct.model_r2r.mode` 플립 1개다", ct0_io.bias_dir())

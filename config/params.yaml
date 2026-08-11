@@ -77,6 +77,14 @@ spc:
                                         #   [잠정] 종료 마커가 없어 다음 웨이퍼 시작(경계 감지)이 1차 신호이고,
                                         #   이건 마지막 웨이퍼·유휴 구간용 안전망. 확정값은 dry-run 웨이퍼 간격 실측 후.
                                         #   ※ PM 합의안 문서 등재 요청 예정 (헌법 4-3, non-blocking)
+                                        #   🔗 **A `lean85.idle_flush_sec`(15)와 짝인 값** (2026-08-10 A 회신).
+                                        #     a-pred 가 B 보다 **먼저** flush 해야 B 알람 시점에 예측이 캐시에 있다.
+                                        #     지켜야 할 부등식은 15<30 이 아니라 **유효치** 기준이다:
+                                        #       lean85.idle_flush_sec + IDLE_CHECK_INTERVAL_SEC(5.0) < 이 값
+                                        #       15 + 5 = 20 < 30  (여유 10s)
+                                        #     이 값을 내리거나 A 값을 올릴 때는 **두 값을 같이** 봐야 한다 —
+                                        #     어긋나면 예외가 아니라 **조인율 0%**(양쪽 정상 로그·산출물만 빔)로 나온다.
+                                        #     기동 시 consumer._check_idle_flush_ordering() 이 두 값을 읽어 대조한다.
   context_score_pred_weight: null       # B7 후속 [TODO — B4-1 착수 시 B 확정] predicted_c65 심각도 가중치.
                                         #   단독 알람 불가·센서 알람에만 가산 + 가한계 Phase 0~1 구간 가중 0 (2026-07-10 확정).
                                         #   ※ B 제안의 별도 context_score: 섹션 대신 spc 내 등재 — context_score_agent_min(B7)과 나란히 (섹션 통일)
@@ -386,6 +394,20 @@ lean85:
   psi_alert: 0.25                       # 입력 PSI 경보 임계 — 재학습 트리거 아님: 서빙 보호(low_confidence)·에스컬레이션 채널 (CLAUDE.md 3-3, 2026-07-23)
   model_search_glob: "models/c65_predictor/*/lean85_*"  # consumer 기동 시 최신 stamp 자동 선택 (타입-우선 구조 4-1). env LEAN85_MODEL_DIR로 직접 지정 가능
   model_store_dir: "models/c65_predictor/v2_lean85"     # 재학습 산출물 저장 위치(REPO_ROOT 상대). 재학습마다 lean85_<stamp>_<tag>/ 신규 (4-1). champion 승격·v버전 bump는 수동
+  idle_flush_sec: 15                    # 유휴 wafer flush 임계(초) — 이 시간 무입력이면 wafer 완료로 간주해 발행.
+                                        #   0이면 비활성(버퍼 무한 성장 차단용 안전망 해제).
+                                        #   **정본은 이 키다** — 구 300 은 consumer.py env 기본값 하드코딩이었고(헌법 6-1 위반),
+                                        #   조인 타이밍을 고려한 값이 아니라 버퍼 성장 차단용이었다. 2026-08-10 B 요청으로 이관·인하.
+                                        #   env `LEAN85_IDLE_FLUSH_SEC` 는 **임시 override 전용**(설정 시 WARNING — 창을 닫으면
+                                        #   정본으로 돌아간다는 걸 알 수 있게).
+                                        #   🔗 **B `spc.wafer_idle_flush_sec`(30)와 짝** — a-pred 가 먼저 flush 해야 조인이 성립한다.
+                                        #     유효 flush 는 이 값 + IDLE_CHECK_INTERVAL_SEC(5.0) = 20s 이고, 30 대비 여유 10s.
+                                        #     예: 26 으로 두면 26<30 이라 통과처럼 보이지만 유효치 31 이라 **조용히 역전**된다.
+                                        #   근거(A 실측 2026-08-10, train_data.csv 111,675 간격): wafer 내 row 간격 p50 3.0s ·
+                                        #     p99 3.2s · 최대 4.5s · 15s 초과 0건 → 트레이스 절단 없음(최대 간격의 3.3배).
+                                        #   ⚠️ 부수효과: 중복 발행 차단 기억 TTL = 이 값 × FLUSHED_MEMORY_TTL_FACTOR(2.0) 이라
+                                        #     300→15 로 600s→30s 가 된다. "wafer 중간 15s 정지 후 30s 뒤 재개"에서만 성립하며
+                                        #     현 리플레이(도착 간격 ms)에선 사실상 미발생 — 라운드 시 같은 wafer_id 중복 발행 관측 요망.
 
 # --- C-3. anomaly AE (A 김민지) — ae_v3 실연동 (AE_실연동_구현계획_v1 · 헌법 4-1·6-4) ---
 anomaly_ae:
