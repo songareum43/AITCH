@@ -368,7 +368,9 @@ export const qualData = {
 /** S8 KPI */
 export const kpiExt = {
   pareto: [
-    { k: "C4 GAS", n: 9 }, { k: "C11 BIAS", n: 6 }, { k: "C17 TEMP", n: 4 }, { k: "C32 REFL", n: 2 },
+    // 라이브 표시명(`live/useKpi.ts` SENSOR_LABEL)과 같은 문자열 — 다르면 게이트웨이가
+    //   뜨는 순간 폴백→라이브 전환에서 **글자가 바뀌어** 깜빡인 것처럼 보인다.
+    { k: "C4 GAS FLOW", n: 9 }, { k: "C11 DC BIAS", n: 6 }, { k: "C17 TEMP", n: 4 }, { k: "C32", n: 2 },
   ],
   chambers: [
     { id: "CH3", n: 11 }, { id: "CH4", n: 4 }, { id: "CH2", n: 3 }, { id: "CH1", n: 2 },

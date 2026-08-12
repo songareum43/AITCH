@@ -1419,6 +1419,58 @@ def incident_reanalyze(incident_id: str) -> dict:
             "brief_version": row[1], "needs_reanalysis": True}
 
 
+@app.get("/kpi/agent")
+def kpi() -> dict:
+    """S8 KPI — 처리 속도 + 알람 파레토 + 챔버별 인시던트 + 처리 추이.
+
+    소비처 셋(S8 KPI · S1 DecisionQueue · Copilot 독)이 같은 mock 을 쓰고 있어 한
+    엔드포인트로 먹인다(PM 요청분 2026-08-12).
+    조회·계약·주의사항은 전부 `src/gateway/kpi.py` — 여기는 커넥션 대여와 503 만 맡는다.
+
+    ⚠️ **`_gate["conn"]` 을 쓰지 않는다.** 이 엔드포인트는 화면이 5초마다 두드리는 사실상의
+    **폴러**인데, 그 커넥션은 요청 스레드와 공유라 psycopg2 스레드 비안전에 걸린다(:495·:560
+    의 기존 폴러 주석과 같은 이유). 더 나쁜 건 `fetch_kpi` 가 읽기 tx 를 닫으려고 commit 한다는
+    점이다 — 공유 커넥션이면 **다른 스레드가 쓰는 중인 승인 감사 UPDATE(:416)를 조기 커밋**할
+    수 있다(헌법 1-1 감사 경로). 그래서 풀에서 빌려 쓰고 반납한다.
+    """
+    from .kpi import fetch_kpi                        # 지연 import — approvals 와 같은 배치
+
+    pool = _gate.get("pool")
+    if pool is None:
+        raise HTTPException(status_code=503, detail="DB not wired (DATABASE_URL 필요)")
+    # ⚠️ config 접근과 `getconn()` 을 **try 안에** 둔다.
+    #   · `PARAMS["operations"]` 하드 서브스크립트: 그 블록이 사라진 적이 있다(TSR-0006).
+    #     밖에 두면 KeyError 가 그대로 새서 500 + 트레이스백만 남고 어느 키인지 안 보인다.
+    #   · `ThreadedConnectionPool.getconn()` 은 고갈 시 **블록하지 않고 PoolError 를 던진다**.
+    #     밖에 두면 아래 except 를 못 타 "풀이 없다"는 단서가 로그에 안 남는다.
+    ok = True
+    conn = None
+    try:
+        # config 를 **먼저 다 읽고** 커넥션을 빌린다 — 키가 없으면 빌리지도 않는다.
+        #   `fetch_kpi(...)` 인자 자리에서 읽으면 이미 대여한 뒤에 KeyError 가 나서,
+        #   쓰지도 못할 커넥션을 빌렸다 반납하는 왕복이 생긴다(고갈 시엔 남의 몫을 뺏는다).
+        ops = PARAMS["operations"]
+        window, buckets, limit = (ops["kpi_window_hours"], ops["kpi_trend_buckets"],
+                                  ops["kpi_pareto_limit"])
+        conn = pool.getconn()
+        return fetch_kpi(conn, window, buckets, limit)
+    except Exception as e:                            # noqa: BLE001
+        ok = False
+        log.warning(f"/kpi 조회 실패 — 화면은 목업 폴백: {type(e).__name__}: {e}")
+        raise HTTPException(status_code=500, detail=f"kpi 조회 실패: {type(e).__name__}")
+    finally:
+        # 반납 위생 (ct2_deploy_approval `_put` 과 같은 규약) — 중단된 tx 를 안 정리하고
+        #   되돌리면 **다음 대여자**가 첫 쿼리에서 InFailedSqlTransaction 을 맞는다.
+        #   `conn is None` = 대여 전에 터진 경우(config 유실·풀 고갈) — 반납할 것이 없다.
+        if conn is not None:
+            try:
+                conn.rollback()
+            except Exception:                         # noqa: BLE001 — 반납은 무조건 한다
+                ok = False
+                log.warning("/kpi 커넥션 반납 전 rollback 실패 — 폐기 반납", exc_info=True)
+            pool.putconn(conn, close=not ok)
+
+
 @app.get("/incidents/recent")
 def incidents_recent(n: int = 60, chamber: str | None = None) -> dict:
     """S3 Incident 목록 — incidents + 알람 집계 + 최신 Agent 판정 (P6-2 후속).

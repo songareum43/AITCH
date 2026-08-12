@@ -693,6 +693,20 @@ simulator:
 operations:
   pending_timeout_h: 24                 # E4 (데모 모드에서는 비활성)
   dashboard_poll_sec: 5                 # E5 (푸시 + 폴링)
+  # --- S8/S0 KPI 집계 (2026-08-12, PM 요청분 — gateway GET /kpi) ---
+  kpi_window_hours: 24                  # 「오늘」 집계 창. **상대 시간**(`NOW() - interval`)으로
+                                        #   쓴다 — `CURRENT_DATE` 는 금지다. compose 의 postgres 에
+                                        #   TZ 설정이 없어 컨테이너가 UTC 로 도는데, KST 00~09시에
+                                        #   리허설하면 `created_at::date`(어제) ≠ `CURRENT_DATE`(오늘)
+                                        #   이라 **에러 없이 전 카드가 0** 이 된다.
+                                        #   데모는 매 회차 reset_demo_state.sql 이 전 테이블 TRUNCATE
+                                        #   (런북 A-2 필수)라 24h 창 = 그 라운드 전체와 같다.
+  kpi_pareto_limit: 8                   # 파레토 응답 행 수 상한. **자르는 건 표시층**이라 여유를
+                                        #   두고 준다(화면은 4~5행만 그린다).
+  kpi_trend_buckets: 7                   # 처리 추이 스파크라인 막대 수. 구간은 **데이터 존재 범위**
+                                        #   (min(created_at)~NOW())를 등분한다 — 달력 7일로 자르면
+                                        #   한 라운드가 4~5분(실측 SC3 4분17초/2,791 wafer)이라
+                                        #   전량이 한 칸에 몰려 막대 1개가 된다(시연에서 고장으로 보임).
 
 # --- P6-4. 원클릭 리허설 스택 (gateway StackRunner — S11 스택 패널) 2026-07-30 ---
 #   run_stack.ps1 5창 수동 기동 대체: docker + GATEWAY + FRONTEND만 사람이 띄우고

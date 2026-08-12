@@ -1,4 +1,6 @@
 import type { Incident, QueueStatus } from "../mock/fdc";
+import { useKpi } from "../live/useKpi";
+import LiveBadge from "./LiveBadge";
 import { kpis } from "../mock/fdc";
 
 type LiveIncident = Incident & { age: string; ageM: number };
@@ -39,6 +41,9 @@ function Row({ inc, idx, onSelect }: { inc: LiveIncident; idx: number; onSelect:
 export default function DecisionQueue({
   incidents, onOpen, onExpand, onKpi,
 }: { incidents: LiveIncident[]; onOpen: (id: string) => void; onExpand: () => void; onKpi: () => void }) {
+  // S8 KPI·Copilot 독과 같은 모듈 캐시. **배지까지 받는다** — 이 큐는 첫 화면에 상시
+  //   떠 있어서, 표시가 없으면 얼어붙은 값·목업이 측정값처럼 읽힌다.
+  const { data: kpiLive, stale: kpiStale, lastOkAt: kpiOkAt } = useKpi();
   const onSelect = onOpen; // 행 클릭 → S4 승인 체인 (정의서: 큐 = 진입점)
   const crit = incidents.filter((i) => i.sev === "critical");
   const warn = incidents.filter((i) => i.sev === "warning");
@@ -64,7 +69,10 @@ export default function DecisionQueue({
         {warn.map((inc) => <Row key={inc.id} inc={inc} idx={++n} onSelect={onSelect} />)}
       </div>
       <div className="qfoot">
-        <span className="num">TODAY {kpis.today} · AVG RESP {kpis.avgResp}</span>
+        {/* S1 첫 화면에 상시 뜬다 — 목업이면 KPI 화면(S8)이 라이브 3 을 보이는 동안
+            여기는 12 를 보인다. 같은 모듈 캐시를 봐야 한 값이 된다. */}
+        <span className="num">TODAY {kpiLive ? kpiLive.today : kpis.today} · AVG RESP {kpiLive ? (kpiLive.avg_resp_min != null ? `${kpiLive.avg_resp_min}m` : "—") : kpis.avgResp}
+          <LiveBadge live={!!kpiLive} stale={kpiStale} lastOkAt={kpiOkAt} /></span>
         <a href="#" onClick={(e) => { e.preventDefault(); onKpi(); }}>KPI →</a>
       </div>
     </div>
