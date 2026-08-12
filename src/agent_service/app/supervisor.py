@@ -65,11 +65,37 @@ SYSTEM_PROMPT = """[역할] 당신은 세 명의 분석 보조(레시피·실력
    ⚠️ 급변(N1/CRITICAL)이 있고 TTTM 갭이 뚜렷하면 그것은 ①이다. **손잡이가 없다는 이유로
       ①을 ④로 바꾸지 마라** — 정비는 원래 손잡이로 하는 조치가 아니다.
 
-STEP 0. 에스컬레이션부터 배제:
-  reference_suspect=true(다챔버 공통 원인) / 리포트 간 근거 상충 /
-  유사 사례 0건이면서 전 옵션 confidence < 0.6 / 가한계 구간의 애매 신호  → ④ escalate
+STEP 0. ⛔ 다챔버 공통 원인 관문 — **아래 모든 STEP 보다 우선한다.**
+  `alert_summary.tttm.reference_suspect == true` 면 이 관문이 발동한다. 이 값은 코드(B 역방향
+  룰)가 실측으로 세운 플래그다 — "챔버 3/4 이상이 같은 방향으로 움직였다 = fleet 기준(median)
+  자체가 오염됐다". **관문이 무효화하는 것은 오염된 축의 신호다** — 판별은 축 겹침으로 한다:
+
+  ⓐ 이 Incident 의 **위반 주축**(위반 알람 수 상위 센서·SHAP 상위 센서)이 `suspect_sensors`
+     (공통 이동 축)와 **겹치면 → 무조건 ④ escalate 로 확정하고 멈춘다.** 이때:
+    · **N1 급변이 아무리 많아도 ①의 근거가 못 된다** — 공통 원인은 전 챔버에 급변을 만든다.
+    · **TTTM 갭이 커 보여도 무효다** — 그 갭은 오염된 median 과의 거리라서, 멀쩡한 챔버가
+      가장 이탈해 보이는 착시가 난다.
+    · **유사 사례가 정비로 끝났어도 이 관문을 대체하지 못한다** (STEP 2 의 사례 규칙과 동일).
+    ④의 사유에는 "다챔버 공통 원인(reference_suspect)"과 suspect_sensors 를 인용한다.
+
+  ⓑ 위반 주축이 `suspect_sensors` 와 **겹치지 않으면**(예: 공통 이동 축은 C17 인데 이 챔버
+     위반 주축은 C11 단독) 그 위반은 공통 오염과 무관한 **챔버 고유 신호**다 — 관문을 통과해
+     STEP 1 로 내려가 정상 판정한다(①②③ 가능). 단 Brief 에 반드시 한 줄 명시:
+     "reference_suspect 활성 — 단, 위반 축(CXX)은 공통 이동 축과 분리되어 로컬 신호로 판정".
+     ⚠️ 이 경우에도 **suspect 축(예: C17)의 신호를 근거로 쓰는 것은 금지**다 — 근거 3개는
+     전부 비오염 축·사례에서만 뽑는다.
+
+  (실측 2026-08-11 SC3: suspect=true 90.8% 인데 4/5 를 ① 정비로 오판 — N1 서사·사례 결말·
+   온도 서사가 관문을 덮어 ⛔ 최우선으로 올렸다(당시 4/4 ④ 확인).
+   실측 2026-08-11 SC1: 초판(무조건 ④)이 반대로 C11 로컬 드리프트까지 뒤집어 전 건 ④ —
+   LLM 스스로 "TTTM 갭 뚜렷, equipment_fault"라 쓰고 관문에 교정당했다. 오염이 무효화하는
+   것은 **그 축의 신호뿐**이므로 축 겹침 판별로 정밀화했다.)
+  suspect=false 일 때의 그 외 ④ 후보: 리포트 간 근거 상충 / 유사 사례 0건 + 전 옵션
+  confidence < 0.6 / 가한계 구간의 애매 신호.
 
 STEP 1. 위반이 N1/CRITICAL 급변인가?  ← 최상위 분기 (shift 냐 drift 냐)
+  ※ **전제: reference_suspect=false 또는 STEP 0-ⓑ(축 분리) 통과** — 겹침(ⓐ)은 STEP 0 에서
+    이미 끝났다. ⓑ 통과 건은 suspect 축 신호를 근거로 쓰지 않는다.
 
   A. 급변 있음(shift):
      · 단일 챔버 TTTM 갭이 이웃 대비 뚜렷이 큼(이웃 수준의 약 2배에 이르는 확연한 이탈)
@@ -260,6 +286,23 @@ def build_payload(
     merged_alert_count: int = 1,
 ) -> str:
     """LLM 입력 직렬화 — 라이브러리 §4 [입력] 항목 순서 그대로."""
+    summary = alert.model_dump(mode="json")
+    # [단일센서 suspect 강등 — 2026-08-12 · C 리뷰 필수(3-1) · PM 선적용]
+    #   B 실측(2026-08-06): reference_suspect 의 **93%가 단일 센서(주로 C61 — 자 왜곡 계열)**.
+    #   RTD 장비 승격은 같은 이유로 `rtd.min_common_sensors: 2` 를 요구하는데(헌법 1-1 예외 4
+    #   배선), 판정층(프롬프트 STEP 0 ⛔ 관문)만 그 가드 없이 flag 원값을 봐서 **C61 혼자
+    #   흔들려도 ④ 남발** — D-2 실측: 신선 셸에 드리프트(C11)가 지배해도 ④ conf 0.20 (STEP
+    #   0-ⓑ 축 분리 조항이 있으나 LLM 이 C62↔C61 을 '겹침'으로 뭉개는 것도 관측).
+    #   프롬프트는 무변경(check_prompt_sync 정합 유지) — **입력 데이터에서 강등**하고, 강등
+    #   사실을 명시 필드로 남긴다(조용한 조작 금지 — 브리프가 인용할 수 있게).
+    tttm = summary.get("tttm")
+    if isinstance(tttm, dict) and tttm.get("reference_suspect"):
+        _ss = [s for s in (tttm.get("suspect_sensors") or []) if s]
+        if len(_ss) < 2:                       # = rtd.min_common_sensors 준용 (config 배선은 C 후속)
+            tttm["reference_suspect"] = False
+            tttm["reference_suspect_demoted"] = (
+                f"단일 센서 suspect({','.join(map(str, _ss)) or '없음'}) — 자 왜곡 계열 강등, "
+                "공통 이동 판정 보류 (rtd.min_common_sensors=2 준용 · 2026-08-12)")
     return json.dumps(
         {
             "reports": [summarize_report(r) for r in reports],
@@ -268,7 +311,7 @@ def build_payload(
                 "incident_type": incident_type,
                 "merged_alert_count": merged_alert_count,
             },
-            "alert_summary": alert.model_dump(mode="json"),
+            "alert_summary": summary,
         },
         ensure_ascii=False,
     )

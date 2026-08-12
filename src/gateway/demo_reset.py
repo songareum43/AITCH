@@ -63,6 +63,30 @@ def _run(argv: list[str], timeout: int = 120) -> subprocess.CompletedProcess:
                           encoding="utf-8", errors="replace", timeout=timeout)
 
 
+def _self_mount_and_network() -> tuple[Optional[str], Optional[str]]:
+    """게이트웨이 컨테이너 자신을 inspect 해 (repo 바인드의 데몬측 소스, 네트워크명)을 얻는다.
+
+    왜 (2026-08-11 리허설 E2E 실측): 컨테이너 안에서 `docker compose run spc-seed` 를 돌리면
+    compose 가 상대 바인드 `.:/app` 을 **자기 cwd(/app — 컨테이너 내부 경로)** 로 풀어 호스트
+    데몬에 넘긴다. 데몬 VM 엔 /app 이 없으니 **빈 디렉토리를 만들어 마운트** → 모듈 없음 →
+    seed exit 1. "성공한 명령, 빈 결과" 계열 (헌법 7장). 해법 = 자기 /app 마운트의 Source
+    (데몬이 이미 아는 경로 문자열)를 그대로 `docker run -v` 에 재사용한다.
+    호스트 실행(구 방식)이면 inspect 실패 → (None, None) → compose run 폴백."""
+    import os
+    import socket
+    cid = os.environ.get("HOSTNAME") or socket.gethostname()   # 컨테이너 short ID
+    r = _run(["docker", "inspect", "-f",
+              '{{range .Mounts}}{{if eq .Destination "/app"}}{{.Source}}{{end}}{{end}}',
+              cid], timeout=30)
+    src = (r.stdout or "").strip()
+    if r.returncode != 0 or not src:
+        return None, None
+    r = _run(["docker", "inspect", "-f",
+              "{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}", cid], timeout=30)
+    net = (r.stdout or "").strip() or None
+    return src, net
+
+
 def _pg_identity() -> tuple[str, str]:
     """psql 에 넘길 (user, dbname) — DATABASE_URL 에서 파싱한다.
     컨테이너 내부 `docker exec` 는 trust 인증이라 비밀번호가 필요 없다 —
@@ -114,6 +138,17 @@ class DemoResetRunner:
 
     # ---- 실행 ---------------------------------------------------------------
     def start(self) -> dict:
+        # docker CLI 가용성 게이트 (2026-08-11 리허설 E2E 실측) — 이 절차는 6단계 전부
+        # docker subprocess 다. 컨테이너 게이트웨이에서는 이미지에 CLI 를 굽고 호스트
+        # 소켓(/var/run/docker.sock)을 마운트해 동작한다(Dockerfile·compose 참조).
+        # CLI 가 없으면 2/6 에서 [Errno 2] 로 죽어 "세계 정지 + 컨슈머 일부 정지" 반쪽
+        # 상태가 남으므로 **시작 전에 막고** 호스트 경로를 안내한다.
+        import shutil
+        if shutil.which("docker") is None:
+            return {"accepted": False,
+                    "detail": "docker CLI 없음 — 게이트웨이 이미지 재빌드 필요 "
+                              "(docker compose build gateway) 또는 호스트에서 "
+                              "scripts\\demo_reset_host.bat 실행", **self.status()}
         with self._lock:
             if self._state["running"]:
                 return {"accepted": False, "detail": "이미 실행 중", **self.status()}
@@ -177,15 +212,50 @@ class DemoResetRunner:
                                    f"{(r.stderr or '')[:160]}")
             self._log("초기화 SQL exit 0 — 운영 테이블 비움 · 관리선 initial 원복")
 
+            # 3-B 실행분 (2026-08-12 · PM 지시 — 버튼 통합): SQL 은 chamber_inhibits(DB)만
+            #   해제한다. 시뮬레이터가 읽는 **신호 파일**(control/inhibit/*.json)을 같이 지워야
+            #   생산이 재개된다 — reset.sql 3-B 주석의 "런북 A-2 에 같은 줄 추가할 것" 실행분.
+            #   파일이 남으면 ⓐ DB 는 해제인데 챔버는 계속 멈춰 있고(8/11 실측 — 프리롤 챔버가
+            #   죽은 채 시작, 규명 40분) ⓑ 다음 회차 스톰이 '즉발 RTD' 로 오독된다(8/12 실측).
+            #   게이트웨이 /app 은 rw 바인드 마운트라 호스트 파일이 그대로 지워진다.
+            n_rm = 0
+            for f in sorted((ROOT / "control" / "inhibit").glob("*.json")):
+                try:
+                    f.unlink()
+                    n_rm += 1
+                except OSError as e:
+                    self._log(f"inhibit 신호 삭제 실패 — 수동 확인 필요: {f.name} ({e})")
+            self._log(f"inhibit 신호 파일 삭제: {n_rm}건 (RTD 해제 파일 채널)")
+
             self._phase(4)
-            r = _run(["docker", "compose", "run", "--rm", "spc-seed",
-                      "python", "-m", "src.agent_b_spc.seed_qual_snapshots"], timeout=240)
+            # 컨테이너 게이트웨이: compose run 금지(상대 바인드가 깨진다 — _self_mount_and_network
+            # docstring). 자기 마운트 소스를 재사용한 docker run 으로 spc-seed 서비스(compose 7-1,
+            # image aitch-spc:b6-2)를 복제한다. 호스트 실행이면 구 방식(compose run) 폴백.
+            import os
+            src, net = _self_mount_and_network()
+            if src:
+                dsn = os.environ.get(
+                    "DATABASE_URL",
+                    "postgresql://fdc_admin:fdc_pass_2026@postgres:5432/fdc_platform")
+                argv = ["docker", "run", "--rm", "-v", f"{src}:/app", "-w", "/app",
+                        "-e", f"DATABASE_URL={dsn}",
+                        "aitch-spc:b6-2",
+                        "python", "-m", "src.agent_b_spc.seed_qual_snapshots"]
+                if net:
+                    argv[3:3] = ["--network", net]
+                self._log(f"seed 경로: docker run (net={net or '-'})")
+            else:
+                argv = ["docker", "compose", "run", "--rm", "spc-seed",
+                        "python", "-m", "src.agent_b_spc.seed_qual_snapshots"]
+                self._log("seed 경로: compose run (호스트 게이트웨이)")
+            r = _run(argv, timeout=240)
             for ln in (r.stdout or "").splitlines()[-3:]:
                 if ln.strip():
                     self._log(f"seed| {ln.strip()[:110]}")
             if r.returncode != 0:
-                raise RuntimeError(f"Qual 재시딩 실패 (exit {r.returncode}) — "
-                                   "σ-갭 기준이 없으면 Qual 판정이 성립하지 않는다")
+                tail = (r.stderr or r.stdout or "").strip().splitlines()[-1:] or [""]
+                raise RuntimeError(f"Qual 재시딩 실패 (exit {r.returncode}) — {tail[0][:120]} "
+                                   "· σ-갭 기준이 없으면 Qual 판정이 성립하지 않는다")
 
             self._phase(5)
             for c in RESTART_ORDER:

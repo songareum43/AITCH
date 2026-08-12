@@ -174,9 +174,71 @@ class StackRunner:
                 pass
 
 
+# ---------------------------------------------------------------------------
+# compose 컨테이너 상태 (2026-08-10) — 이 패널의 새 용도.
+#   원래 이 러너는 호스트 자식 프로세스를 관리했지만 b-spc(#88)·a-pred·grouper(#130)·
+#   c-agent(#142) 가 차례로 compose 로 이관돼 `stack.services` 가 비었다. 그래서 패널은
+#   0줄이 됐는데 `[].every()` 가 true 라 "전체 가동 중" 초록불이 켜지는 허위 신호였다.
+#   지우는 대신 **볼 대상을 바꾼다** — 이제 확인이 필요한 것은 compose 컨테이너다.
+#   (agent-service 가 죽어 있으면 Brief 가 0건, spc-consumer 가 Restarting 이면 알람이
+#    0건인데 화면만 보면 "조용한 정상"과 구분이 안 된다 — 8/10 새벽에 실제로 겪었다.)
+#   읽기 전용이다: 여기서 컨테이너를 죽이거나 살리지 않는다.
+# ---------------------------------------------------------------------------
+
+# 시연 판정에 직접 걸리는 것만 — kafka-ui 등 곁가지는 뺀다(패널이 길어지면 안 읽힌다).
+COMPOSE_WATCH = ["postgres", "kafka", "qdrant", "prediction-sink",
+                 "spc-consumer", "a-pred", "grouper", "agent-service"]
+
+
+def compose_status(timeout: int = 8) -> list[dict]:
+    """`docker compose ps` → [{service, name, state, health, ok}] (COMPOSE_WATCH 순서).
+
+    compose 버전에 따라 `--format json` 이 **JSON 배열**이거나 **줄당 1객체(JSONL)** 다 —
+    둘 다 받는다. docker 미설치·미기동이면 빈 목록(패널이 '확인 불가'를 표시).
+    """
+    try:
+        r = subprocess.run(["docker", "compose", "ps", "-a", "--format", "json"],
+                           cwd=str(ROOT), capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=timeout)
+        if r.returncode != 0:
+            log.warning("docker compose ps 실패: %s", (r.stderr or "")[:160])
+            return []
+        import json
+        raw = (r.stdout or "").strip()
+        items: list[dict] = []
+        if raw.startswith("["):
+            items = json.loads(raw)
+        else:
+            for line in raw.splitlines():
+                line = line.strip()
+                if line:
+                    try:
+                        items.append(json.loads(line))
+                    except Exception:                    # noqa: BLE001 — 한 줄 손상은 건너뛴다
+                        pass
+    except Exception as e:                               # noqa: BLE001 — 게이트웨이 생존
+        log.warning("compose_status 예외: %s", e)
+        return []
+
+    by_svc = {str(it.get("Service") or ""): it for it in items}
+    out: list[dict] = []
+    for svc in COMPOSE_WATCH:
+        it = by_svc.get(svc)
+        state = str((it or {}).get("State") or "absent")
+        health = str((it or {}).get("Health") or "")
+        # running + (health 없음 또는 healthy) 만 초록. restarting·exited 는 빨강.
+        ok = state == "running" and health in ("", "healthy")
+        out.append({"service": svc, "name": str((it or {}).get("Name") or "—"),
+                    "state": state, "health": health, "ok": ok,
+                    "status": str((it or {}).get("Status") or "")})
+    return out
+
+
 if __name__ == "__main__":                                   # 수동 점검용
     logging.basicConfig(level=logging.INFO)
     r = StackRunner()
     print("services:", r.names())
     print(r.status())
+    for c in compose_status():
+        print(c)
     sys.exit(0)

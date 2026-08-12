@@ -39,7 +39,7 @@ export interface GateResult {
 }
 
 /** 데모 페르소나 — 로그인 없음, 감사 추적(approver 필수)용 고정 계정 */
-export const APPROVER = { approver: "이수민", approver_role: "Etch PE" };
+export const APPROVER = { approver: "AITCH", approver_role: "Etch PE" };
 
 const TIMEOUT_MS = 2500;
 /** 결정(resume)은 폴링과 달리 **쓰기**다 — DB 커밋 + Kafka 발행 + 그래프 재개가 한 요청에 들어간다.
@@ -147,6 +147,15 @@ export async function fetchEvidence(incidentId: string): Promise<IncidentEvidenc
 export async function requestReanalysis(incidentId: string): Promise<boolean> {
   try {
     const r = await fetch(`/api/incidents/${encodeURIComponent(incidentId)}/reanalyze`,
+                          { method: "POST", signal: AbortSignal.timeout(TIMEOUT_MS) });
+    return r.ok;
+  } catch { return false; }
+}
+
+/** [AI 분석 요청] — 게이트(31) 미달 Incident 의 수동 첫 분석 (스텁 심기 → C 폴러 우회 생성, 2026-08-12) */
+export async function requestAnalyze(incidentId: string): Promise<boolean> {
+  try {
+    const r = await fetch(`/api/incidents/${encodeURIComponent(incidentId)}/analyze`,
                           { method: "POST", signal: AbortSignal.timeout(TIMEOUT_MS) });
     return r.ok;
   } catch { return false; }
@@ -278,6 +287,18 @@ export async function stackStop(name?: string): Promise<boolean> {
     });
     return r.ok;
   } catch { return false; }
+}
+
+/** 게이트웨이 자기 재시작 (2026-08-11) — 마운트 코드 리로드. compose `unless-stopped` 가 되살린다.
+ *  응답 직후 프로세스가 죽으므로 fetch 실패(연결 끊김)도 "재시작 시작됨"으로 간주한다.
+ *  ⚠️ 자식 시뮬레이터가 함께 죽는다 — 호출측(S11)은 시뮬 STOP 상태에서만 활성화할 것. */
+export async function restartGateway(): Promise<boolean> {
+  try {
+    const r = await fetch("/api/stack/restart-gateway", {
+      method: "POST", signal: AbortSignal.timeout(4000),
+    });
+    return r.ok;
+  } catch { return true; }   // 연결 끊김 = 이미 죽는 중 = 성공으로 취급
 }
 
 // ── RTD 3단: 장비 정지 「제안」 상태 (TopBar 칩 + S1 배너 — 2026-08-04) ─────

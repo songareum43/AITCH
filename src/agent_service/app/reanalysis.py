@@ -44,13 +44,29 @@ SELECT report_id, incident_id, COALESCE(brief_version, 1)
  LIMIT %s
 """
 
-# 재생성 재료 = 그 Incident 의 **가장 최근** alert 원문.
-#   왜 최근인가: 재분석은 "지금 다시 보면 어떤가"를 묻는 것이므로, 최초 알람이 아니라
-#   현재 상태에 가까운 쪽이 맞다. 멤버십은 그루퍼가 incident_alerts 에 누적해 둔다.
+# 재생성 재료 = 그 Incident 에서 **에이전트 게이트를 통과할 수 있는 가장 강한** alert 원문.
+#
+# 🔴 2026-08-10 정정 — 구 정렬(`alert_ts DESC` 만)은 [재분석] 버튼을 **구조적으로 무동작**
+#    으로 만들었다. 실측: 버튼을 눌러도 30분간 `needs_reanalysis=t` 가 안 내려가고
+#    `brief_version` 은 NULL 에 머물렀다.
+#      · 파이프라인은 `spc.context_score_agent_min`(=31) 미달 알람에 **에이전트를 돌리지
+#        않는다** (incident_grouper: "[context<31 기록만·agent 미가동]").
+#      · 그런데 한 Incident 의 알람은 대다수가 저점수다 — 8/10 실측 CH_4 꼬리 ctx 6~22.
+#      · 최신 1건을 고르면 거의 항상 저점수 → `handle_alert_with_brief` 가 brief=None →
+#        "재분석 Brief 생성 실패(게이트 차단)" → 플래그 미해제 → **15초마다 영구 재시도**.
+#    "최신"과 "게이트 통과"가 양립하지 않았다. 최초 Brief 는 ctx>=31 알람으로 생성됐으니
+#    재생성도 **비교 가능한 표본**을 써야 한다 — 그래서 context_score 우선으로 뒤집는다.
+#
+# 부수 효과가 본래 목적과 맞는다: context_score 는 위반 폭·강도의 집계축이라(계약 §3) 이
+#    정렬은 **그 Incident 를 대표하는 알람**을 고른다. 8/10 에 관측된 "산문이 극단 꼬리
+#    (C17 상방 255.0)를 인용하고 근거 카드(하방 이탈 다수)와 어긋나는" 문제도 같은 뿌리였다 —
+#    표본이 대표성이 없으면 서술도 대표성이 없다.
+#
+# `alert_ts DESC` 는 동점 처리로 남긴다 — 같은 점수면 "지금에 가까운 쪽"이 여전히 맞다.
 _SELECT_ALERT = """
-SELECT raw FROM incident_alerts
+SELECT raw, COALESCE(context_score, 0) AS ctx, alert_id FROM incident_alerts
  WHERE incident_id = %s AND raw IS NOT NULL
- ORDER BY alert_ts DESC, id DESC
+ ORDER BY COALESCE(context_score, 0) DESC, alert_ts DESC, id DESC
  LIMIT 1
 """
 
@@ -63,12 +79,20 @@ def fetch_pending(conn, limit: int = _MAX_PER_TICK) -> list[tuple[str, str, int]
 
 
 def fetch_alert_payload(conn, incident_id: str) -> Optional[dict[str, Any]]:
-    """재생성 재료 — incident_alerts.raw 에서 최신 alert 원문. 없으면 None."""
+    """재생성 재료 — `incident_alerts.raw` 중 **context_score 최고** alert 원문. 없으면 None.
+
+    고른 표본을 로그에 남긴다 — 게이트 차단으로 재생성이 실패했을 때 "어떤 알람을 썼나"가
+    없으면 원인 추적이 불가능했다(2026-08-10 무동작 진단에서 이게 없어 30분을 썼다).
+    """
     with conn.cursor() as cur:
         cur.execute(_SELECT_ALERT, (incident_id,))
         row = cur.fetchone()
     if row is None or row[0] is None:
+        logger.warning("재분석 재료 없음 — incident_alerts.raw 부재: incident=%s", incident_id)
         return None
+    logger.info("재분석 표본 선택: incident=%s alert=%s context_score=%s "
+                "(게이트 기준 spc.context_score_agent_min 이상이어야 에이전트가 돈다)",
+                incident_id, row[2], row[1])
     raw = row[0]
     # jsonb 는 드라이버가 dict 로 준다. 문자열로 오는 구성(구 드라이버)도 방어한다 —
     # 파싱 성공이 곧 dict 를 뜻하지 않으므로 타입까지 확인한다 (헌법 §7).
@@ -99,11 +123,9 @@ async def regenerate_one(report_id: str, incident_id: str, prev_version: int,
         logger.warning("재분석 alert 파싱 실패 — skip: incident=%s: %s", incident_id, exc)
         return None
 
-    reports, brief = await handle_alert_with_brief(alert, settings, incident_id=incident_id)
-    if brief is None:
-        logger.warning("재분석 Brief 생성 실패(게이트 차단 또는 fallback) — incident=%s", incident_id)
-        return None
-
+    # [AI 분석 요청] 수동 첫 분석 판별 (2026-08-12) — 게이트웨이 /incidents/{id}/analyze 가
+    # 심은 **스텁 행**은 supervisor_recommendation 이 NULL 이다. 그 경우 이 실행은 "재"분석이
+    # 아니라 **사람이 당긴 첫 분석**이므로 게이트(B7)를 우회한다. 자동 경로는 불변.
     prev_selected = None
     with connect() as conn:
         with conn.cursor() as cur:
@@ -111,6 +133,15 @@ async def regenerate_one(report_id: str, incident_id: str, prev_version: int,
                         (report_id,))
             got = cur.fetchone()
             prev_selected = got[0] if got else None
+    manual_first = prev_selected is None
+    if manual_first:
+        logger.info("수동 첫 분석(게이트 우회): incident=%s report=%s", incident_id, report_id)
+
+    reports, brief = await handle_alert_with_brief(alert, settings, incident_id=incident_id,
+                                                   gate_override=manual_first)
+    if brief is None:
+        logger.warning("재분석 Brief 생성 실패(게이트 차단 또는 fallback) — incident=%s", incident_id)
+        return None
 
     # ⚠️ report_id 를 **기존 값으로 되돌린다** — 재생성은 alert 에서 새 report_id 를 파생시키지만
     #    우리는 같은 행을 덮어써야 한다(PR #70 결정 4). 이 한 줄이 "새 행이 안 생기는" 근거다.

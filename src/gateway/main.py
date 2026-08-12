@@ -1646,6 +1646,88 @@ def requalify_package(incident_id: str) -> dict:
 _stack: dict = {"runner": None}
 
 
+@app.post("/stack/restart-gateway")
+def stack_restart_gateway() -> dict:
+    """게이트웨이 자기 재시작 (2026-08-11 · S11 버튼용) — 터미널 없이 마운트 코드 리로드.
+
+    도커 소켓 없이 되는 이유: compose 의 gateway 는 `restart: unless-stopped` 라
+    **프로세스가 스스로 죽으면 docker 가 되살린다.** 마운트(./:/app) 방식이므로
+    재기동 = 최신 코드 반영이다. 응답을 먼저 보내고 0.5초 뒤 종료한다 — 안 그러면
+    호출자가 응답을 못 받고 연결 오류로 읽는다. 복귀는 3~8초(헬스체크 포함).
+    ⚠️ 자식 시뮬레이터도 함께 죽는다(한 몸 — 설계 v2 §7). 시연 중에는 누르지 말 것 —
+    S11 이 이 버튼을 시뮬 STOP 상태에서만 활성화하는 이유다.
+    """
+    import os as _os
+    import threading
+    threading.Timer(0.5, lambda: _os._exit(0)).start()
+    return {"detail": "gateway 재시작 — 3~8초 뒤 복귀 (compose unless-stopped 가 되살림)",
+            "warning": "자식 시뮬레이터도 함께 종료됨"}
+
+
+@app.get("/stack/container-logs/{name}")
+def stack_container_logs(name: str, n: int = 80) -> dict:
+    """컨테이너 로그 꼬리 (2026-08-11 리허설 E2E 진단용) — fdc-* 한정.
+
+    /stack/logs/{name} 은 호스트 자식 프로세스 링버퍼라 컨테이너 이관 후 빈 목록이다.
+    회차 초기화와 같은 전제(게이트웨이 이미지 docker CLI + 소켓)로 docker logs 를 읽는다."""
+    import subprocess
+    if not name.startswith("fdc-"):
+        raise HTTPException(status_code=400, detail="fdc-* 컨테이너만 허용")
+    try:
+        r = subprocess.run(["docker", "logs", "--tail", str(min(int(n), 400)), name],
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=30)
+        lines = ((r.stdout or "") + ("\n" if r.stdout and r.stderr else "") +
+                 (r.stderr or "")).splitlines()
+        return {"name": name, "rc": r.returncode, "lines": lines[-min(int(n), 400):]}
+    except Exception as e:                              # noqa: BLE001
+        return {"name": name, "rc": -1, "lines": [str(e)[:200]]}
+
+
+@app.post("/stack/sync-agent-prompt")
+def stack_sync_agent_prompt() -> dict:
+    """supervisor.py 프롬프트를 실행 중 agent-service 컨테이너에 반영 (2026-08-11 리허설).
+
+    agent-service 는 소스를 굽는 이미지(볼륨 미마운트)라 프롬프트 수정 반영이 재빌드를
+    요구한다. 리허설 중 반복 조정을 위해 docker cp + restart 로 대체한다 (SC3 검증 때
+    수동으로 하던 절차의 버튼화). 정본 반영은 이미지 재빌드 + PR (agent_service 3-1)."""
+    import subprocess
+    src = "/app/src/agent_service/app/supervisor.py"
+    dst = "fdc-agent-service:/app/src/agent_service/app/supervisor.py"
+    try:
+        r1 = subprocess.run(["docker", "cp", src, dst],
+                            capture_output=True, text=True, timeout=30)
+        if r1.returncode != 0:
+            return {"ok": False, "step": "cp", "detail": (r1.stderr or "")[:200]}
+        r2 = subprocess.run(["docker", "restart", "fdc-agent-service"],
+                            capture_output=True, text=True, timeout=90)
+        return {"ok": r2.returncode == 0, "step": "restart",
+                "detail": (r2.stderr or "restarted")[:200]}
+    except Exception as e:                              # noqa: BLE001
+        return {"ok": False, "detail": str(e)[:200]}
+
+
+@app.post("/stack/restart-frontend")
+def stack_restart_frontend() -> dict:
+    """frontend(nginx) 재시작 — restart-gateway 의 짝꿍 (2026-08-11 리허설 E2E 실측).
+
+    왜: nginx 는 proxy_pass 의 gateway 호스트명을 **기동 시 1회** 해석한다. 게이트웨이
+    컨테이너가 재시작·재생성으로 IP 가 바뀌면 gateway 는 8000 에서 멀쩡히 사는데
+    /api 만 502 로 남는다. frontend 재시작이 재해석의 최소 수단이다
+    (frontend 는 굽는 이미지 — nginx 설정 교체는 재빌드라 리허설 전 금지).
+    게이트웨이에 docker CLI + 소켓이 있어 가능하다 (회차 초기화와 같은 전제)."""
+    import subprocess
+    try:
+        r = subprocess.run(["docker", "restart", "fdc-frontend"],
+                           capture_output=True, text=True, timeout=60)
+        ok = r.returncode == 0
+        return {"ok": ok,
+                "detail": ("frontend 재시작 — 2~3초 뒤 /api 복귀" if ok
+                           else (r.stderr or "")[:200])}
+    except Exception as e:                              # noqa: BLE001 — CLI 부재 등
+        return {"ok": False, "detail": str(e)[:200]}
+
+
 def _stack_runner():
     """지연 생성 — params 로드 실패해도 /health 는 산다 (지연 배선 규약)."""
     if _stack["runner"] is None:

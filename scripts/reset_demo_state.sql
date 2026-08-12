@@ -29,8 +29,12 @@ TRUNCATE TABLE incident_alerts, spc_violations, tttm_comparisons RESTART IDENTIT
 TRUNCATE TABLE incidents RESTART IDENTITY CASCADE;
 
 -- ── 2. 승인·조치 계열 ────────────────────────────────────────────────────
+-- release_briefs 추가 (2026-08-12 실측 — 0014 가 본 스크립트보다 늦게 신설돼 목록에 없었다):
+--   리셋이 RESTART IDENTITY 라 새 회차 사건이 **같은 incident_id 를 재사용**하는데,
+--   낡은 해제 Brief 가 남아 있으면 새 사건의 R9 화면(/requalify package)에 죽은 세계의
+--   근거가 조인된다. 실측: 리셋 후 inc=0 인데 rls=1 잔존.
 TRUNCATE TABLE approval_records, agent_reports, wafer_dispositions,
-               recipe_corrections, ct_decisions RESTART IDENTITY;
+               recipe_corrections, ct_decisions, release_briefs RESTART IDENTITY;
 
 -- limit_corrections 는 **재산정 이력**이다. 시딩이 남긴 initial 행은 남기고
 -- 데모가 만든 것(periodic·incident·qual·provisional)만 지운다.
@@ -54,6 +58,23 @@ TRUNCATE TABLE quals RESTART IDENTITY CASCADE;
 --     prior_transitions · prior_markers = 누적 원장 (A26) — 회차마다 지우면 전이가 영원히 n=1 이라
 --                                        마커 재캘리가 원리적으로 불가능해진다. 같은 시나리오
 --                                        재주입은 원장이 자연키로 막으므로 중복도 안 쌓인다.
+
+-- ── 3-B. RTD 챔버 정지 해제 (2026-08-11 신설) ────────────────────────────
+-- 왜 필요한가: RTD 자동 정지(헌법 1-1 예외 4)는 **해제가 requal 승인 하류만**이라 설계상
+-- 자동으로 안 풀린다. 그 규율은 운영에서는 옳지만, **리허설 회차 경계에서는 정지가 그대로
+-- 살아남아 다음 회차가 그 챔버 없이 시작**한다. 정지된 챔버는 wafer 자체가 안 나오므로
+-- 판정·알람·TTTM 이 통째로 0 이 되고, 로그에는 그 챔버만 조용히 빠진다 — 에러가 없어서
+-- 발견이 늦다 (2026-08-11 실측: SIM_CH_2 가 19:38 정지 → 회차 초기화 후에도 죽은 채였고,
+--  프리롤 스톰 대상 챔버라 대본 첫 컷이 성립하지 않았다. 원인 규명에 40분).
+--
+-- ⚠️ 이것은 **회차 초기화 전용 해제**다. 운영 경로(R9 승인)를 대체하지 않는다 —
+--    released_by 를 'demo_reset' 으로 남겨 감사에서 사람 승인분과 구분된다.
+UPDATE chamber_inhibits
+   SET released_at = NOW(), released_by = 'demo_reset', release_qual_id = 'RESET'
+ WHERE released_at IS NULL;
+-- ⚠️ DB 만으로는 부족하다 — 시뮬레이터가 읽는 신호 파일도 지워야 생산이 재개된다:
+--    PowerShell:  Remove-Item control\inhibit\*.json -ErrorAction SilentlyContinue
+--    (런북 A-2 에 같은 줄 추가할 것. 파일을 안 지우면 DB 는 해제인데 챔버는 계속 멈춰 있다)
 
 -- ── 4. LangGraph 체크포인터 ──────────────────────────────────────────────
 -- 승인 thread 상태. 안 지우면 옛 thread 가 남아 같은 incident_id 재사용 시

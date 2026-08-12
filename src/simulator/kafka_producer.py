@@ -167,6 +167,25 @@ def run(args) -> None:
             log.warning(f"{'■ 생산 중단' if _inh else '□ 생산 재개'} — {chamber_id} "
                         f"(RTD inhibit {'발효' if _inh else '해제'}, idx {ch_wafer_idx})")
         if _inh:
+            # 2026-08-10 정지 중 계측 통과 (PM) — 정지가 Qual 까지 막으면 해제가 불가능해진다.
+            #   해제는 requal 승인 하류(R9)가 유일한 제거 주체인데, R9 는 Qual 판정을 전제하고,
+            #   Qual 은 이 스트림에서 PM 경계(pm_count 증가)를 관측해야 발행된다. 여기서 통째로
+            #   continue 하면 [정지 → Qual 불가 → 판정 불가 → R9 불가 → 해제 불가] 데드락 —
+            #   8/10 자동 정지 첫 실발동에서 실측했다. 실팹 의미론도 같다: **정지된 챔버에도
+            #   계측(Qual) 웨이퍼는 흐른다** — 재가동 판정이 그 계측을 전제하므로.
+            #   그래서 생산 wafer 행·fdc.actual 발행은 계속 막고(생산 중단 유지), 아래 세 개만
+            #   통과시킨다: 주입 폴링(BM 시나리오 장전) · PM 관측(pm_bumps — 일반 경로와 동일
+            #   계산) · Qual 5장 발행. sent_wafers 도 세지 않는다 — 생산이 아니다.
+            idx_by_chamber[chamber_id] = ch_wafer_idx
+            if ctl is not None:
+                ctl.poll(idx_by_chamber)
+            if injector is not None:
+                pm_count += injector.pm_bumps(chamber_id, ch_wafer_idx)
+            for qmsg in qual_pub.on_wafer(chamber_id, wafer, ch_wafer_idx, pm_count):
+                producer.produce(topic=TOPIC_RAW,
+                                 key=chamber_id.encode("utf-8"),
+                                 value=json.dumps(qmsg, ensure_ascii=False).encode("utf-8"))
+                producer.poll(0)
             continue
 
         # 라이브 주입 폴링 — 드롭 파일을 현재 순번으로 장전 (효과는 이 wafer부터)

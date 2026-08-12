@@ -1,29 +1,13 @@
 import type { LiveChamberView } from "../live/useLiveFdc";
 
-/**
- * 챔버 **현재 상태** — 좌: 감시 축 3종 실측(C4·C11·C17) / 우: Drift · C65(AI) · SHAP · Nelson.
- * 전부 라이브 값이다 (구 백지 도면 선화는 2026-08-08 제거 — 아래 주석 참조).
- */
+/** 좌: 백지 도면(회색 격자 + 하늘 잉크) / 우: Drift·C65(AI)·SHAP·Nelson — 라이브 값 */
 export default function ChamberSheet({ v, onQual }: { v: LiveChamberView; onQual?: () => void }) {
   const ch = v.ch;
+  const chNum = ch.id.replace("CH", "0");
   return (
     <div className="sheet">
-      {/*
-       * 머리줄 — 구 `DWG · CH03 ETCH CHAMBER · REV.4` (2026-08-08 개정).
-       * 세 가지가 문제였다:
-       *   ① `DWG` — 도면(drawing) 약자인데 아는 사람만 안다. 다른 카드는 전부 한글 제목이라
-       *      이 카드만 암호처럼 읽혔다. → 카드 제목 문법(`.chead`)과 같은 한글 제목.
-       *   ② `CH03` — 앱 전체가 `CH3` 인데 여기만 0 을 채워 다른 챔버처럼 보였다. → `CH3`.
-       *   ③ `REV.4` — **가장 큰 문제**. 바로 앞이 `ETCH CHAMBER` 라 도면 개정판으로 읽히는데
-       *      실제 값은 `ch.rev`, 즉 **레시피 개정**이다 (mock/fdc: recipe "OX-ETCH-114", rev 4).
-       *      → 레시피 이름에 붙여 `OX-ETCH-114 rev4` 로 적어 소속을 분명히 한다.
-       * 제목은 선화를 걷어내면서 「챔버 도면」 → **「현재 상태」**로 바뀌었다 (아래 참조).
-       */}
       <div className="strip">
-        <span className="t">현재 상태</span>
-        <span className="cap num" title={`${ch.id} · 레시피 ${ch.recipe} 개정 ${ch.rev}`}>
-          {ch.id} · {ch.recipe} rev{ch.rev}
-        </span>
+        <span className="dwg">DWG · CH{chNum} ETCH CHAMBER · REV.{ch.rev}</span>
         <span
           className={"runchip " + ch.runState.toLowerCase()}
           onClick={(ch.runState === "PM" || ch.tagOverride === "PROV") && onQual ? onQual : undefined}
@@ -34,36 +18,56 @@ export default function ChamberSheet({ v, onQual }: { v: LiveChamberView; onQual
         </span>
         {ch.alarmText
           ? <span className="alarm" style={{ marginLeft: "auto" }}>{ch.alarmText}</span>
-          : <span className="cap num" style={{ color: "var(--faint)", marginLeft: "auto" }}>이상 없음</span>}
+          : <span className="dwg" style={{ color: "var(--faint)", marginLeft: "auto" }}>NO ACTIVE ALARM</span>}
       </div>
 
       <div className="bodyx">
-        {/*
-         * 챔버 선화(SVG 도면)는 **걷어냈다** (2026-08-08).
-         *
-         * 그림이 지고 있던 정보는 감시 축 3종(C4·C11·C17)의 현재값뿐이었고, 챔버 모양 자체는
-         * 라이브 데이터가 아니라 늘 같은 그림이었다 — 값 세 개를 위해 카드 가로의 62%,
-         * 세로 268px 을 쓰고 있었다. 게다가 **같은 3종은 「장비 전경」의 챔버 콜아웃이 이미
-         * 보여준다**(σ 막대로). 이 화면이 답할 질문은 "지금 이 챔버가 어떤가"이고 그 답은
-         * 아래 SPC 파형·SHAP·관리선이 진다. 선화가 비운 자리는 파형이 가져갔다
-         * (차트 214 → 302px — svg 가 `preserveAspectRatio="none"` 이라 높이가 곧 가독성이다).
-         *
-         * 값은 버리지 않는다: 공학단위 실측은 여기가 유일하다(전경은 σ 막대다).
-         * 선화 안에 흩어져 있던 것을 **한 줄씩 읽는 목록**으로 세운다.
-         * (되살리려면 git 이력의 `.bp` svg 블록을 이 자리에 되돌리면 된다.)
-         */}
-        <div className="senscol">
-          <div className="pnl">
-            <div className="k">C4 GAS FLOW</div>
-            <div className={"v num" + (ch.c4Alarm ? " warn" : "")}>{v.sensors.c4}</div>
-          </div>
-          <div className="pnl">
-            <div className="k">C11 DC BIAS</div>
-            <div className="v num">{v.sensors.c11}</div>
-          </div>
-          <div className="pnl">
-            <div className="k">C17 TEMP</div>
-            <div className="v num">{v.sensors.c17}</div>
+        <div className="draw">
+          <div className="bp">
+            <svg viewBox="-16 0 332 194">
+              <line x1="150" y1="12" x2="150" y2="34" stroke="var(--ink)" strokeWidth="1" />
+              <polygon points="150,34 146,26 154,26" fill="var(--ink)" />
+              <text x="150" y="9" fill="var(--ink-strong)" fontSize="8" textAnchor="middle" fontFamily="monospace">GAS INLET · C4/C5</text>
+
+              <rect x="78" y="40" width="144" height="150" rx="5" fill="none" stroke="var(--ink)" strokeWidth="1.4" />
+
+              <line x1="96" y1="62" x2="204" y2="62" stroke="var(--ink)" strokeWidth="1.2" />
+              {[104, 120, 136, 152, 168, 184].map((x) => (
+                <line key={x} x1={x} y1="62" x2={x} y2="68" stroke="var(--ink)" strokeWidth="1" opacity=".75" />
+              ))}
+              <text x="150" y="58" fill="var(--label)" fontSize="8" textAnchor="middle" fontFamily="monospace">SHOWERHEAD</text>
+
+              <circle cx="122" cy="92" r="1.6" fill="var(--ink)" /><circle cx="150" cy="86" r="1.6" fill="var(--ink)" /><circle cx="178" cy="94" r="1.6" fill="var(--ink)" />
+              <circle cx="136" cy="104" r="1.6" fill="var(--ink)" /><circle cx="164" cy="102" r="1.6" fill="var(--ink)" /><circle cx="150" cy="112" r="1.6" fill="var(--ink)" />
+              <text x="228" y="92" fill="var(--label)" fontSize="8" fontFamily="monospace">PLASMA</text>
+              <line x1="206" y1="90" x2="222" y2="90" stroke="var(--faint)" strokeWidth="0.8" strokeDasharray="2 2" />
+
+              <rect x="112" y="138" width="76" height="12" rx="1" fill="none" stroke="var(--ink)" strokeWidth="1.2" />
+              <line x1="116" y1="136" x2="184" y2="136" stroke="var(--ink-strong)" strokeWidth="2" />
+              <line x1="150" y1="150" x2="150" y2="190" stroke="var(--ink)" strokeWidth="1" />
+              <path d="M144 180 l6 -5 6 5" fill="none" stroke="var(--ink)" strokeWidth="1" />
+              <text x="150" y="168" fill="var(--label)" fontSize="8" textAnchor="middle" fontFamily="monospace">WAFER · ESC</text>
+
+              <line x1="222" y1="150" x2="266" y2="150" stroke="var(--ink)" strokeWidth="1" />
+              <polygon points="266,150 258,146 258,154" fill="var(--ink)" />
+              <text x="238" y="162" fill="var(--ink-strong)" fontSize="8" fontFamily="monospace">PUMP</text>
+
+              <line x1="24" y1="92" x2="120" y2="92" stroke="var(--faint)" strokeWidth="0.8" />
+              <circle cx="120" cy="92" r="2" fill={ch.c4Alarm ? "var(--alarm)" : "var(--ink)"} />
+              {/* 위계 통일: 범주(라벨)는 항상 얇고 옅게, 수치만 굵게 — 경보 시 수치 색만 전환 */}
+              <text x="-8" y="86" fill="var(--label)" fontSize="8.5" fontFamily="monospace">C4 GAS</text>
+              <text x="-8" y="106" fill={ch.c4Alarm ? "var(--alarm)" : "var(--text)"} fontSize="13" fontFamily="monospace" fontWeight="700">{v.sensors.c4}</text>
+
+              <line x1="24" y1="142" x2="112" y2="142" stroke="var(--faint)" strokeWidth="0.8" />
+              <circle cx="112" cy="142" r="2" fill="var(--ink)" />
+              <text x="-8" y="136" fill="var(--label)" fontSize="8.5" fontFamily="monospace">C11 BIAS</text>
+              <text x="-8" y="156" fill="var(--text)" fontSize="13" fontFamily="monospace" fontWeight="700">{v.sensors.c11}</text>
+
+              <line x1="222" y1="118" x2="306" y2="118" stroke="var(--faint)" strokeWidth="0.8" />
+              <circle cx="222" cy="118" r="2" fill="var(--ink)" />
+              <text x="310" y="113" textAnchor="end" fill="var(--label)" fontSize="8.5" fontFamily="monospace">C17 TEMP</text>
+              <text x="310" y="133" textAnchor="end" fill="var(--text)" fontSize="13" fontFamily="monospace" fontWeight="700">{v.sensors.c17}</text>
+            </svg>
           </div>
         </div>
 

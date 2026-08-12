@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { dispositions, varStats } from "../../mock/fdc";
+import { requestDisposition } from "../../live/api";
 
 /** S6 Disposition — HOLD wafer 처분 (실행은 승인 게이트 경유 — 헌법 1-1).
  *  P6-2 실배선: fetch /api/dispositions/pending → per_wafer 장별 렌더(계약 §4-B 상태 전이).
@@ -31,11 +32,7 @@ function adaptDispo(r: Record<string, unknown>): Row {
   };
 }
 
-export default function DispositionScreen({ onApprove, varBar }: {
-  onApprove: (incidentId: string) => void;
-  /** 구 S1 의 Value at Risk — HOLD/SCRAP 물량의 금액이라 처분 화면이 제 집이다 (S1 해체) */
-  varBar?: React.ReactNode;
-}) {
+export default function DispositionScreen({ onApprove }: { onApprove: (incidentId: string) => void }) {
   const [rows, setRows] = useState<Row[]>(dispositions as Row[]);
   const [live, setLive] = useState(false);
   const [sel, setSel] = useState<Set<string>>(new Set());
@@ -86,6 +83,28 @@ export default function DispositionScreen({ onApprove, varBar }: {
   const selIncident = selIncidents[0] ?? openRows[0]?.incident ?? "";
   const canApprove = selRows.length > 0 && !multiIncident && !!selIncident;
 
+  // ── 처분 승인 요청 3종 재건 (2026-08-12 — revert 유실분. S4 주석 "[RELEASE로 요청]·
+  //    [SCRAP으로 요청]·[권고대로 요청]" 이 참조하는 그 버튼들) ──────────────────────
+  //  · 권고대로  = wafer_ids 만 전송 → 에이전트 권고 프리필 (8/11 PM 결정의 정본 경로)
+  //  · 전체 RELEASE / 전체 SCRAP = decisions[] 로 판정까지 실어 전송 (api.ts §처분 참조)
+  //  · HOLD(보류)는 요청에 싣지 않는다 — S4 승인 화면의 장별 토글에서 보류한다 (계약 §6:
+  //    보류 장은 잠정 유지 · API DispositionDecision 타입도 RELEASE|SCRAP 만 — 설계 정합)
+  //  요청 성공 → LLM 처분 Brief 생성(수 초) → S4 처분 전용 카드 개설 → onApprove 로 이동
+  //  (S4 는 처분 카드 우선 점프가 이미 구현돼 있다). 실패는 detail 그대로 노출(실값 위장 금지).
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const submit = async (mode: "rec" | "RELEASE" | "SCRAP") => {
+    if (!canApprove || busy) return;
+    setBusy(true); setNote("처분 Brief 생성 중… (LLM 수 초 소요)");
+    const ids = selRows.map((d) => d.wafer);
+    const res = mode === "rec"
+      ? await requestDisposition(selIncident, ids)
+      : await requestDisposition(selIncident, ids,
+          ids.map((w) => ({ wafer_id: w, disposition: mode })));
+    setBusy(false); setNote(res.detail);
+    if (res.live) { setSel(new Set()); onApprove(selIncident); }
+  };
+
   return (
     <div className="scr">
       <div className="scrh">
@@ -100,25 +119,45 @@ export default function DispositionScreen({ onApprove, varBar }: {
             {live ? "" : ` · VALUE AT RISK ${varStats.amount}`}
           </div>
         </div>
-        <button
-          className="gopill"
-          style={{ opacity: canApprove ? 1 : .45 }}
-          disabled={!canApprove}
-          onClick={() => onApprove(selIncident)}
-          title={multiIncident
-            ? `Incident ${selIncidents.length}건이 함께 선택됨 — 하나씩 요청하세요 (헌법 1-4)`
-            : "처분 실행은 승인 게이트(S4) 경유 — 여기서 직접 실행되지 않음"}
-        >
-          {multiIncident
-            ? `Incident ${selIncidents.length}건 — 하나만 선택`
-            : `선택 ${selRows.length}건 처분 승인 요청 →`}
-        </button>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <button
+            className="gopill"
+            style={{ opacity: canApprove && !busy ? 1 : .45 }}
+            disabled={!canApprove || busy}
+            onClick={() => submit("rec")}
+            title={multiIncident
+              ? `Incident ${selIncidents.length}건이 함께 선택됨 — 하나씩 요청하세요 (헌법 1-4)`
+              : "에이전트 권고 프리필로 처분 카드 개설 — 실행은 승인 게이트(S4) 경유 (헌법 1-1)"}
+          >
+            {multiIncident
+              ? `Incident ${selIncidents.length}건 — 하나만 선택`
+              : busy ? "요청 중…" : `권고대로 요청 (${selRows.length}장) →`}
+          </button>
+          <button
+            className="gopill"
+            style={{ opacity: canApprove && !busy ? 1 : .45, background: "var(--mint-soft, #e3f6ef)", color: "var(--mint-deep, #0d7a5f)" }}
+            disabled={!canApprove || busy}
+            onClick={() => submit("RELEASE")}
+            title="선택 전체를 RELEASE 판정으로 실어 카드 개설 — 최종 확정은 S4 (장별 수정·보류 가능)"
+          >전체 RELEASE로 요청</button>
+          <button
+            className="gopill"
+            style={{ opacity: canApprove && !busy ? 1 : .45, background: "var(--pink-soft, #fde8ef)", color: "var(--pink-deep, #b0175a)" }}
+            disabled={!canApprove || busy}
+            onClick={() => submit("SCRAP")}
+            title="선택 전체를 SCRAP 판정으로 실어 카드 개설 — 최종 확정은 S4 (장별 수정·보류 가능)"
+          >전체 SCRAP으로 요청</button>
+        </div>
       </div>
 
-      {varBar}
+      {note && (
+        <div className="c num" style={{ margin: "2px 0 8px", fontSize: 11.5,
+              color: note.includes("실패") || note.includes("무응답") || note.includes("없") ? "var(--alarm-deep, #c23f38)" : "var(--label)" }}>
+          {note}
+        </div>
+      )}
 
-      {/* 행이 늘어도 페이지가 아니라 이 카드가 스크롤한다 (무스크롤 배치, 2026-08-07) */}
-      <div className="card dispo">
+      <div className="card">
         <table className="tbl">
           <thead>
             <tr>

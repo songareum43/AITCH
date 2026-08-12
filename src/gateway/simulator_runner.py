@@ -163,6 +163,13 @@ class SimulatorRunner:
             {"scenario": sid, "at": time.strftime("%Y-%m-%dT%H:%M:%S")})
         self._meta["scenario"] = sid                    # 마지막 주입 표시 (status 호환)
         log.info(f"💉 주입 드롭: {sid} → {dest.name}")
+        # 시연 선심기 훅 (2026-08-11 · 리허설 대본 시나리오 2) — 등록된 시나리오면 처분(HOLD)
+        # 자동 적재를 백그라운드로 예약한다. 실패해도 주입 본선에는 영향 없음(모듈 내 격리).
+        try:
+            from .dispo_seed import maybe_seed
+            maybe_seed(sid)
+        except Exception:                               # noqa: BLE001 — 연출 훅이 주입을 못 죽인다
+            log.exception("dispo_seed 훅 실패 — 주입은 계속")
         return dest.name
 
     def start(self, sid: str, delay: float | None = None, limit: int | None = None) -> dict:

@@ -477,6 +477,8 @@ async def handle_alert(
     backend: LlmBackend | None = None,
     recipe_inputs: dict | None = None,
     manual_inputs: dict | None = None,
+    *,
+    gate_override: bool = False,
 ) -> list[OptionReport]:
     """알람 1건 처리 — 게이트 통과 시에만 팬아웃. 미통과면 빈 리스트(기록만).
 
@@ -491,12 +493,22 @@ async def handle_alert(
     Returns: 리포트 리스트. 게이트 미통과 → [] (LLM 미가동, B7).
     """
     if not gate_open(alert, settings):
-        logger.info(
-            "gate closed: alert=%s score=%d < B7 — 기록만(Agent 미가동)",
-            alert.alert_id,
-            alert.context_score,
-        )
-        return []
+        if gate_override:
+            # [AI 분석 요청] 수동 첫 분석 (2026-08-12) — 사람이 당긴 요청은 B7 임계의 대상이
+            # 아니다(HITL — S3 각주 "저점수 건의 수동 요청 = 사람이 중요하다 판단한 사례").
+            # 자동 경로는 불변 — 이 플래그는 reanalysis 폴러의 수동-첫-분석 경로만 세운다.
+            logger.info(
+                "gate override: alert=%s score=%d < B7 — 수동 요청으로 진행(트리거=사람)",
+                alert.alert_id,
+                alert.context_score,
+            )
+        else:
+            logger.info(
+                "gate closed: alert=%s score=%d < B7 — 기록만(Agent 미가동)",
+                alert.alert_id,
+                alert.context_score,
+            )
+            return []
 
     if backend is None:
         backend = make_backend(settings)
@@ -533,6 +545,7 @@ async def handle_alert_with_brief(
     *,
     incident_id: str | None = None,
     incident_type: str | None = None,
+    gate_override: bool = False,
 ) -> tuple[list[OptionReport], "SupervisorBrief | None"]:
     """관통 (C5-3): alert → 게이트 → 리포트 3종 → **Supervisor Brief 1건** (헌법 1-4).
 
@@ -556,7 +569,7 @@ async def handle_alert_with_brief(
     # ⚠️ 재료를 **여기서 먼저 준비**한다. handle_alert 안에서 만들면 그건 지역 변수라
     #    Supervisor 인용 가드의 정답지(evidence_sources)가 비어 버린다 — 실존 문서 ID
     #    (PK-TUNE-PLASMA 등)가 "미확인 인용"으로 오탐됐다(2026-07-20 실측 10~11건).
-    if gate_open(alert, settings):
+    if gate_override or gate_open(alert, settings):
         if recipe_inputs is None:
             evidence = _search_recipe_evidence(alert)
             recipe_inputs = {
@@ -579,7 +592,8 @@ async def handle_alert_with_brief(
     t_prep = time.perf_counter() - t_start
 
     reports = await handle_alert(
-        alert, settings, tools, backend, recipe_inputs, manual_inputs
+        alert, settings, tools, backend, recipe_inputs, manual_inputs,
+        gate_override=gate_override,
     )
     t_fanout = time.perf_counter() - t_start - t_prep
     # ⚠️ 이 조건은 **"게이트 미통과"의 대용 표현**이다 (2026-07-28 명문화).

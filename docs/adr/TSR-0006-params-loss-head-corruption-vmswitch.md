@@ -155,7 +155,7 @@ $ git commit -m "..." -- config/params.yaml        ← PowerShell 이 다음 줄
   - `unless-stopped` 는 진짜 크래시도 되살린다. 인프라 3종은 상태 저장 서비스라 가용성을 택했으나, 애플리케이션 컨슈머(`spc-consumer`·`a-pred`)는 실패 가시성을 위해 `on-failure:3` 을 **유지**했다(아래 미해결).
 - **재발 방지**: CLAUDE.md 7장에 4항 추가 (import-time config 접근 / 워킹트리 유실 / 실패해도 계속 도는 스크립트 / 도구가 보는 상태 신뢰)
 - **미해결 사항**:
-  1. **중단된 revert 의 정체** — `REVERT_HEAD` 소실로 대상 커밋 불명. staged 상태로 frontend 화면 5개 삭제 + `ChamberWaferScreen → SpcScreen` 리네임이 남아 있다. **처리 전 정체 파악 필수.**
+  1. ~~**중단된 revert 의 정체**~~ → **해소 (2026-08-12 09:0x)**: revert 는 **프론트 작업(#170 계열, −4,642줄)을 되돌리는 중**이었다 — 발의 경위 미상(오조작 추정). 정체가 늦게 드러난 이유: 구 프론트 컨테이너가 revert 이전 번들을 서빙해 화면상 정상으로 보였고, 리빌드가 revert 잔재를 굽자 "작업 소실"로 나타났다. 수습 = `git stash push -- frontend`(잔재 격리, `wip/frontend-20260812` 태그 이중 박제) → frontend HEAD 원복 → 버튼 배선 2파일 재적용 → 리빌드. 밤 WIP 4파일(QualScreen S7Brief 등 +442)은 `stash@{0}` 별도 보존 — 낮 선택 적용.
   2. ~~**`apply_target('manual_option')` 이 아직 `event='WaferDispositioned'`**~~ → **해소 (2026-08-12 같은 날)**: `MaintenanceApproved`(fdc.agent 라우팅)로 개명. `WaferDispositioned` 는 처분 확정 전용으로 환원. 계약 §6 병기 + 회귀 테스트 3파일(route·payload·이벤트 목록) 동반.
   3. **`spc-consumer`·`a-pred` 의 `on-failure:3`** — 시연 안정성 vs 실패 가시성 판단 대기.
   4. **전원·네트워크 고정** — 사고 ③ 의 방아쇠(도킹/전원 변경)를 8/13 시연 전에 봉쇄할 것.

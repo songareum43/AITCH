@@ -120,7 +120,11 @@ if ($lim) {
     $prov = @($lim.limits | Where-Object { $_.trigger_type -eq "provisional" })
     Log ("  control_limits rows={0} (settled only - expect 164)  provisional rows={1}" -f (@($lim.limits).Count), $prov.Count)
 }
-$qw = "SELECT sensor_window||'='||COUNT(*) FROM control_limits WHERE is_active GROUP BY 1 ORDER BY 1;"
+# 2026-08-10 fix: `GROUP BY 1` pointed at the projected expression, which contains COUNT(*)
+#   -> "aggregate functions are not allowed in GROUP BY". Group by the bare column instead.
+#   Symptom was a printed ERROR line where the 164+16=180 breakdown should be, i.e. the one
+#   check that guards against misreading 164 as data loss was itself dark. (rehearsal 8/10)
+$qw = "SELECT sensor_window||'='||COUNT(*) FROM control_limits WHERE is_active GROUP BY sensor_window ORDER BY sensor_window;"
 try {
     docker exec fdc-postgres psql -U fdc_admin -d fdc_platform -t -A -c $qw 2>&1 |
         Where-Object { $_ -ne "" } | ForEach-Object { Log ("    DB active by window: " + $_) }
@@ -168,13 +172,29 @@ Log ""
 # LLM 은 필요 없다 — KB 검색은 LLM 호출 전에 끝난다.
 Log "[9] KB round-trip (hf_cache -> embedding -> Qdrant)"
 try {
-    $kb = docker exec fdc-agent-service python -m src.agent_service.kb_roundtrip_probe 2>&1 |
-          Where-Object { $_ -notmatch "Loading weights" }
-    $kbRc = $LASTEXITCODE
-    $kb | ForEach-Object { Log ("  " + $_) }
-    if ($kbRc -eq 0)      { Log "  -> PASS: KB channel alive" }
-    elseif ($kbRc -eq 1)  { Log "  -> FAIL: evidence 0 - briefs will be generated WITHOUT grounds" }
-    else                  { Log "  -> WARN: probe could not judge (fixture/env) - see lines above" }
+    # 2026-08-12 fix: agent-service is a BAKED image (no bind mount). If the probe module
+    #   was added to the repo after the image was built, `python -m` exits rc=1 with
+    #   "No module named ..." -- the SAME rc as a real evidence-0 FAIL. That conflates
+    #   "cannot check" with "checked and failed" (CLAUDE.md sec.7: SKIP is not PASS/FAIL).
+    #   Rehearsal 08-12 04:26 hit exactly this: probe missing -> report said "FAIL:
+    #   evidence 0" while agent-service logs showed live bge_m3 queries to 3 Qdrant
+    #   collections, all 200 OK. Pre-check the file so SKIP is reported as SKIP.
+    docker exec fdc-agent-service ls /app/src/agent_service/kb_roundtrip_probe.py *> $null
+    if ($LASTEXITCODE -ne 0) {
+        Log "  -> SKIP: probe module not in container image (image predates probe). NOT a FAIL."
+        Log "     KB verdict is UNKNOWN here - verify via logs instead:"
+        Log "       docker logs fdc-agent-service 2>&1 | Select-String -Pattern 'qdrant.*200 OK|bge' | Select-Object -Last 5"
+        Log "     (collection queries w/ 200 OK = embedding+Qdrant alive. Rebuild image to restore"
+        Log "      this gate - but do NOT rebuild on demo day.)"
+    } else {
+        $kb = docker exec fdc-agent-service python -m src.agent_service.kb_roundtrip_probe 2>&1 |
+              Where-Object { $_ -notmatch "Loading weights" }
+        $kbRc = $LASTEXITCODE
+        $kb | ForEach-Object { Log ("  " + $_) }
+        if ($kbRc -eq 0)      { Log "  -> PASS: KB channel alive" }
+        elseif ($kbRc -eq 1)  { Log "  -> FAIL: evidence 0 - briefs will be generated WITHOUT grounds" }
+        else                  { Log "  -> WARN: probe could not judge (fixture/env) - see lines above" }
+    }
 } catch { Log ("  ! kb probe failed to run: " + $_.Exception.Message) }
 Log ""
 

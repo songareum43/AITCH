@@ -64,6 +64,22 @@ WORKDIR /app
 COPY src/gateway/requirements.txt /app/src/gateway/requirements.txt
 RUN pip install -r /app/src/gateway/requirements.txt
 
+# ── docker CLI + compose 플러그인 (2026-08-11 · 회차 초기화 버튼 컨테이너 대응) ──────
+#   demo_reset.py 의 6단계가 전부 `docker …` subprocess 다(호스트 게이트웨이 시절 설계).
+#   컨테이너 이관 후 [Errno 2] 'docker' 로 죽던 것(리허설 E2E 실측)을, CLI 정적 바이너리
+#   + compose 플러그인을 넣고 compose 가 **호스트 소켓**(/var/run/docker.sock 마운트)으로
+#   호스트 데몬에 말하게 해 해결한다. 데몬은 안 굽는다 — CLI 만 (~70MB).
+#   ⚠️ 소켓 마운트는 compose gateway 블록에 있다. 로컬 데모 한정 — AWS 전개 시 재검토.
+#   slim 엔 curl 이 없어 ADD(URL) 로 받는다.
+ADD https://download.docker.com/linux/static/stable/x86_64/docker-27.3.1.tgz /tmp/docker.tgz
+ADD https://github.com/docker/compose/releases/download/v2.29.7/docker-compose-linux-x86_64 \
+    /usr/local/lib/docker/cli-plugins/docker-compose
+RUN set -eux; \
+    tar xzf /tmp/docker.tgz --strip-components=1 -C /usr/local/bin docker/docker; \
+    rm /tmp/docker.tgz; \
+    chmod +x /usr/local/lib/docker/cli-plugins/docker-compose; \
+    docker --version && docker compose version
+
 # 소스는 COPY 하지 않는다 — 위 ① 참조(리포 루트를 볼륨 마운트).
 
 EXPOSE 8000
