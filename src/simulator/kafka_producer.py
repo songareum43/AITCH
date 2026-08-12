@@ -152,7 +152,20 @@ def run(args) -> None:
     sent_wafers = 0
     sent_rows = 0
     idx_by_chamber: dict = {}          # M3 ② — 라이브 주입 start 스탬프 소스
-    inhibit_dir = ROOT / "control" / "inhibit"      # RTD 자동 정지 신호 (헌법 1-1 예외 4)
+    # RTD 자동 정지 신호 (헌법 1-1 예외 4) — **쓰는 쪽과 같은 방식으로 경로를 정한다.**
+    #
+    # 🔴 왜 env 를 보는가 (2026-08-12). 신호를 쓰는 쪽은
+    #   `orchestrator/chamber_inhibit.py:41` 에서
+    #       INHIBIT_DIR = Path(os.environ.get("RTD_INHIBIT_DIR", "") or REPO_ROOT/"control"/"inhibit")
+    #   인데 읽는 쪽(여기)은 `ROOT/control/inhibit` 로 **하드코딩**돼 있었다. 지금은 둘 다
+    #   env 가 없어 우연히 같은 경로지만, **누가 `RTD_INHIBIT_DIR` 을 넣는 순간 조용히 갈라진다** —
+    #   쓰는 쪽은 "정지 성공"으로 기록하고(`chamber_inhibits` INSERT), 읽는 쪽은 파일을 못 찾아
+    #   **생산을 계속한다.** 에러가 없어 화면상 정상과 구분이 안 되고, 감사에는 "정지됨"이
+    #   남는다(사람은 멈췄다고 믿는다 — 헌법 7장 *"파일을 썼으니 조치가 적용됐다고 간주"* 계열).
+    #   실제로 2026-08-07 에 같은 형태를 겪었다(grouper 가 볼륨 없는 컨테이너 내부에 신호를
+    #   **성공적으로** 씀). 배포지가 늘수록 이 갈림의 확률만 커지므로 지금 맞춰 둔다.
+    inhibit_dir = Path(os.environ.get("RTD_INHIBIT_DIR", "") or (ROOT / "control" / "inhibit"))
+    log.info(f"RTD inhibit 감시 경로: {inhibit_dir}")   # 갈렸을 때 로그 한 줄로 잡히게
     inhibited_state: dict = {}                      # chamber → bool (전이 로그용)
     for chamber_id, wafer, ch_wafer_idx, pm_count in replicator.stream_wafers(loop=args.loop):
         if stop["flag"] or (args.limit and sent_wafers >= args.limit):
