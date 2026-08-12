@@ -54,6 +54,16 @@ class _Conn:
     def cursor(self): return _Cur(self._rows)
 
 
+def _row(raw, ctx: int = 72, alert_id: str = ALERT["alert_id"]) -> tuple:
+    """`_SELECT_ALERT` 가 돌려주는 행 모양 — **(raw, context_score, alert_id)**.
+
+    #180 에서 1컬럼 → 3컬럼으로 늘었다(표본을 최신순이 아니라 context_score 최고로
+    고르면서 고른 표본을 로그에 남기게 됨). 행 모양이 또 바뀌면 여기 한 곳만 고친다 —
+    각 테스트가 튜플 리터럴을 직접 들고 있으면 같은 수정이 파일 전체에 흩어진다.
+    """
+    return (raw, ctx, alert_id)
+
+
 # --- 1. 플래그가 선 것만 집어온다 -------------------------------------------------
 def test_fetch_pending_returns_triples():
     conn = _Conn([("SUP-A", "INC-1", 2), ("SUP-B", "INC-2", 1)])
@@ -72,29 +82,37 @@ def test_pending_query_filters_flag_and_sup_prefix():
 
 # --- 2. 재생성 재료 복원 ----------------------------------------------------------
 def test_fetch_alert_payload_dict():
-    conn = _Conn([(ALERT,)])
+    conn = _Conn([_row(ALERT)])
     assert R.fetch_alert_payload(conn, "INC-1")["alert_id"] == ALERT["alert_id"]
 
 
 def test_fetch_alert_payload_accepts_json_string():
     """구 드라이버가 jsonb 를 문자열로 주는 구성도 흡수한다."""
-    conn = _Conn([(json.dumps(ALERT),)])
+    conn = _Conn([_row(json.dumps(ALERT))])
     assert R.fetch_alert_payload(conn, "INC-1")["chamber_id"] == "SIM_CH_2"
 
 
 @pytest.mark.parametrize("raw", ["{not json", '"123"', "[1,2]", None])
 def test_fetch_alert_payload_rejects_non_dict(raw):
     """파싱 성공이 dict 를 뜻하지 않는다 — `"123"`·`[1,2]` 도 유효 JSON (헌법 §7)."""
-    conn = _Conn([(raw,)])
+    conn = _Conn([_row(raw)])
     assert R.fetch_alert_payload(conn, "INC-1") is None
 
 
-def test_fetch_alert_payload_picks_latest():
-    """재분석은 '지금 다시 보면' 이므로 최초가 아니라 **최신** alert 를 쓴다."""
-    conn = _Conn([(ALERT,)])
+def test_fetch_alert_payload_picks_representative():
+    """표본은 '최신'이 아니라 **context_score 최고** — 최신순은 동점 처리로 남는다.
+
+    구 계약은 `ORDER BY alert_ts DESC`(최신)였고 #180 에서 바뀌었다. context_score 는
+    위반 폭·강도의 집계축(계약 §3)이라 그 Incident 를 **대표하는** 알람을 고른다 —
+    최신순만 쓰면 꼬리 알람이 뽑혀 산문과 근거 카드가 어긋난다(2026-08-10 실측).
+    """
+    conn = _Conn([_row(ALERT)])
     cur = conn.cursor()
     cur.execute(R._SELECT_ALERT, ("INC-1",))
-    assert "ORDER BY alert_ts DESC" in cur.sql
+    order = cur.sql.split("ORDER BY", 1)[1]
+    assert "context_score" in order and "alert_ts DESC" in order
+    assert order.index("context_score") < order.index("alert_ts"), \
+        "동점 처리(alert_ts)가 1순위로 올라오면 대표 표본이 아니라 최신 표본이 된다"
 
 
 # --- 3. 같은 행 UPDATE (새 행 금지) -----------------------------------------------
