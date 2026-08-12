@@ -29,3 +29,8 @@ langgraph-checkpoint-postgres>=2.0  # Pending = interrupt 상태 저장
 PyYAML>=6.0                       # config/params.yaml · 시나리오 YAML
 python-dotenv>=1.0                # .env 로딩
 pandas>=2.0                       # ⚠️ gateway 가 아니라 **시뮬 자식 프로세스**가 쓴다 (B3)
+qdrant-client>=1.9                # S9 Copilot (2026-08-11) — `POST /agent/query` 가 KB 를 읽는다
+                                  #   (손잡이 목록·유사 사례). ⚠️ **scroll/조회 전용**이라 임베딩
+                                  #   모델(FlagEmbedding·torch)은 안 딸려온다 — 검색어 임베딩이
+                                  #   필요한 경로를 추가하면 그때 이미지가 GB 단위로 커진다.
+                                  #   없으면 ModuleNotFoundError 를 삼키고 **근거 0장**이 된다(실측).

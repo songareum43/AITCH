@@ -527,3 +527,69 @@ export async function fetchLimitVersion(chamber: string): Promise<string> {
     return "";
   }
 }
+// ── S9 Agent Copilot: 자연어 질의 (2026-08-11 신설) ────────────────────────
+// 계약: POST /agent/query — body {question, context?} / 응답 = CopilotAnswer
+//   (단일 소스 = src/agent_service/app/schemas/copilot.py)
+// 읽기 전용이다 — 이 경로로 승인·조치가 나가지 않는다(S9 원칙 ③).
+// ⚠️ 서버 `EvidenceKind`(app/schemas/copilot.py)와 **같이 늘려야 한다** — 서버가 새 kind 를
+//   보내는데 여기 없으면 타입만 거짓이 되고(런타임은 통과) 화면 분기가 조용히 빗나간다.
+export type EvidenceKind =
+  | "report" | "spc" | "chamber" | "knob" | "glossary" | "case" | "manual" | "knowledge";
+export interface CopilotEvidence { kind: EvidenceKind; ref: string; label: string }
+export interface CopilotAnswer {
+  answer: string;
+  evidence: CopilotEvidence[];
+  deeplink: string | null;
+  scope_note: string;
+  /** true = 재료 부족으로 단정하지 않았음. 화면이 "근거 없음"을 표시하는 근거 */
+  unsupported: boolean;
+}
+export interface CopilotContext {
+  chamber?: string; incident_id?: string; sensor?: string; range?: string;
+}
+
+// 서버가 LLM 1콜을 태우므로 다른 라우트(2.5초)보다 넉넉해야 한다 — 조기 abort 는
+// "서버는 답했는데 화면만 실패"를 만든다. 서버측 재료 조회는 3초에 자체 포기한다.
+const COPILOT_TIMEOUT_MS = 40000;
+
+/** 표시 키 → 정규 chamber_id (`CH3` → `SIM_CH_3`).
+ *
+ * 🔴 2026-08-11 실측: 뷰 모델이 목업 키(CH1~CH6)로 짜여 있고 라이브 피드를
+ * `useLiveFdc.ts:152 chOf()` 가 `SIM_CH_3 → CH3` 로 **변환해서 조인**한다. 그 표시 키를
+ * 그대로 서버에 보내면 DB 에 없는 값이라 조회가 0건이고, **모든 질문이 "근거 없음"** 이 된다.
+ * 헌법 6-4 의 센서 원칙과 같다 — 표시 계층에서만 변환하고 **선을 넘는 값은 정규형**이어야 한다.
+ */
+export function canonicalChamber(display?: string): string | undefined {
+  if (!display) return undefined;
+  const m = /^CH(\d+)$/.exec(display.trim());
+  return m ? `SIM_CH_${m[1]}` : display;   // 이미 정규형이면 그대로
+}
+
+/** 직전 대화 1턴 — 후속 질문("다른 챔버는?")의 맥락. 근거가 아니라 맥락 보조다. */
+export interface CopilotTurn { question: string; answer: string }
+
+export async function askCopilot(
+  question: string, context: CopilotContext, history: CopilotTurn[] = [],
+): Promise<CopilotAnswer> {
+  context = { ...context, chamber: canonicalChamber(context.chamber) };
+  try {
+    const r = await fetch("/api/agent/query", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question, context, history }),
+      signal: AbortSignal.timeout(COPILOT_TIMEOUT_MS),
+    });
+    const body = await r.json().catch(() => null);
+    if (!r.ok || !body || typeof body !== "object") {
+      const detail = String((body as any)?.detail ?? `게이트 ${r.status}`);
+      return { answer: `답변을 받지 못했습니다 — ${detail}`, evidence: [],
+               deeplink: null, scope_note: "", unsupported: true };
+    }
+    return body as CopilotAnswer;
+  } catch (e) {
+    // 화면은 죽지 않는다. 실패도 "unsupported 인 답변"으로 렌더해 사용자가 재시도할 수 있게.
+    const why = e instanceof DOMException && e.name === "TimeoutError" ? "응답 시간 초과" : "연결 실패";
+    return { answer: `답변을 받지 못했습니다 — ${why}.`, evidence: [],
+             deeplink: null, scope_note: "", unsupported: true };
+  }
+}

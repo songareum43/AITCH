@@ -1630,6 +1630,51 @@ def rtd_status() -> dict:
     }
 
 
+@app.post("/agent/query")
+async def agent_query(body: dict = Body(...)) -> dict:
+    """S9 Agent Copilot — 자연어 질의 1건 (화면 정의서 S9 · 2026-08-11 신설).
+
+    body: `{question, context?: {chamber?, incident_id?, sensor?, range?}, history?: [{question, answer}]}`
+
+    **읽기 전용이다.** 승인·판정·조치 경로가 없고, 오케스트레이터도 조회만 한다 —
+    조치가 필요한 답이면 `deeplink` 로 정규 UI 를 가리킬 뿐이다(S9 원칙 ①).
+
+    ⚠️ **500 을 내지 않는다.** 대화창은 사람이 보고 있어서 에러 화면이 뜨면 다시 묻지 못한다.
+    오케스트레이터가 실패해도 `unsupported=true` 인 유효 응답이 돌아온다(헌법 6-3).
+    입력이 잘못된 경우(질문 없음)만 400 이다 — 그건 사람이 고칠 수 있는 것이라 알려야 한다.
+    """
+    question = (body.get("question") or "").strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="question 이 비어 있습니다")
+
+    raw_ctx = body.get("context")
+    if raw_ctx is not None and not isinstance(raw_ctx, dict):
+        # json 파싱 성공이 dict 를 뜻하지 않는다 (헌법 7장) — 형이 틀리면 컨텍스트 없이 답한다.
+        log.warning(f"⚠️ /agent/query context 가 object 가 아니다 (type={type(raw_ctx).__name__}) — 무시")
+        raw_ctx = None
+
+    from src.agent_service.app.config import load_settings
+    from src.agent_service.app.copilot import answer_question
+    from src.agent_service.app.llm.factory import make_backend
+    from src.agent_service.app.schemas.copilot import CopilotContext, make_fallback_answer
+
+    # 후속 질문("다른 챔버는?")이 직전 턴을 가리키므로 이력을 받는다. 형이 틀리면 무시하고
+    # 단발 질의로 답한다 — 이력은 맥락 보조지 답의 재료가 아니다.
+    raw_hist = body.get("history")
+    history = [h for h in raw_hist if isinstance(h, dict)] if isinstance(raw_hist, list) else None
+
+    try:
+        settings = load_settings()
+        ctx = CopilotContext.model_validate(raw_ctx or {})
+        answer = await answer_question(question, ctx, make_backend(settings), settings,
+                                       history=history)
+    except Exception as e:                            # noqa: BLE001 — 대화창은 죽이지 않는다
+        log.warning(f"⚠️ /agent/query 실패 ({type(e).__name__}: {e}) — fallback 응답")
+        answer = make_fallback_answer(f"조회 중 오류가 발생했습니다({type(e).__name__})")
+
+    return answer.model_dump()
+
+
 @app.get("/requalify/{incident_id}/package")
 def requalify_package(incident_id: str) -> dict:
     """R9 승인 패키지 (§8-D 정본) — 대상 챔버 limit_corrections PROPOSED 수합 + settle_converged 경고.

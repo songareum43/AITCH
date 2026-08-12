@@ -52,6 +52,9 @@ TARGETS = [
     # #140 (2026-08-08) — RTD 해제 근거 Brief. 등재하지 않으면 이 프롬프트만 검사 밖에 남아
     # 같은 표류를 반복한다(W43 이 잡은 것이 바로 그 상태였다).
     ("release",     r"^## 7\. RTD 해제 근거", "src.agent_service.app.release_brief", "SYSTEM_PROMPT"),
+    # S9 Copilot (2026-08-11) — release 와 같은 이유로 등재한다. 프롬프트가 하나 늘 때마다
+    # 여기 한 줄을 안 더하면 그 프롬프트만 검사 밖에 남고, 표류는 에러를 내지 않는다.
+    ("copilot",     r"^## 8\. S9 Agent Copilot", "src.agent_service.app.copilot", "SYSTEM_PROMPT"),
 ]
 
 

@@ -475,15 +475,10 @@ export const pulseNextNo = 1202;
 
 export const kpis = { today: 12, avgResp: "18m", miss: "0%" };
 
-export const copilot = {
-  verdictTitle: "Supervisor 판정",
-  verdict: "CH3 RF 반사파 급등 — 기준선 노후 1위 (0.78), 공정 이탈 2위. 실력치 재설정안 준비됨.",
-  src: "fdc.alert × 4 · SHAP C11 +0.42",
-  cases: [
-    { k: "CASE-0912", v: "sim 0.91 · 83%" },
-    { k: "EM-114 §4.2", v: "MATCH NET" },
-  ],
-};
+// 2026-08-11 삭제 — S9 Copilot 실배선(`POST /api/agent/query`)으로 대체됐다.
+//   여기 있던 것은 고정 문자열이었다: "CH3 RF 반사파 급등 — 기준선 노후 1위(0.78)…" +
+//   근거 카드 2장(CASE-0912 · EM-114). **DB 에 없는 ID 였다** — 실배선 후에는 서버
+//   인용 가드를 통과한 실존 ID 만 온다. 되살리지 말 것.
 
 // 2026-08-03 정직화 (PM 상황판 §3 ① · ⑦).
 // cycle: "CYCLE 424" — 어디서도 산출되지 않는 상수였다. SideNav 가 이걸 실 LAG 옆에

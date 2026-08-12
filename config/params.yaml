@@ -591,6 +591,25 @@ agent:
                                         #   그 챔버 wafer 가 0장이라 분모만 늘어난다.
   release_past_limit: 5                 # D30 회고 ⓒ 과거 해제 이력 조회 건수. 프롬프트 예산 안에서
                                         #   "지난번엔 뭘로 풀렸나"가 보이면 충분하다(rag_top_k=3 눈금대).
+  # --- S9 Agent Copilot (2026-08-11 신설 — 화면 정의서 S9 · 읽기 전용 질의 채널) ---
+  #   Copilot 은 Supervisor 와 **예산 눈금이 다르다.** Supervisor 는 승인 화면에 올라갈 Brief 라
+  #   22초를 써도 되지만, Copilot 은 사람이 타이핑하고 기다리는 대화창이다 — 같은 값을 쓰면
+  #   "물어보면 답이 오는 채널"로 성립하지 않는다(D4 = 시연 체감 지연).
+  copilot_http_timeout_sec: 3           # 게이트웨이 재료 조회 타임아웃(초). release(5초)보다 짧다 —
+                                        #   폴러는 다음 주기가 있지만 대화창은 사람이 보고 있다.
+                                        #   포기하면 그 재료 없이 답한다(근거가 얕아질 뿐).
+  copilot_kb_timeout_sec: 25            # KB 검색 서버(kb_server) 호출 타임아웃(초).
+                                        #   재료 조회(3초)보다 훨씬 길다 — bge-m3 **첫 호출**은
+                                        #   모델 로딩이 붙어 수십 초가 될 수 있다. 시연 전
+                                        #   `POST /warmup` 을 때리면 이 대기는 사라진다.
+  copilot_kb_limit: 3                   # 유사 사례 검색 건수. rag_top_k 와 같은 눈금 — 대화 답변에
+                                        #   카드 3장 넘게 붙으면 사이드 패널 폭에서 안 읽힌다.
+  copilot_violation_limit: 12           # Incident 위반 상세 상한. release_trigger_violation_limit(20)
+                                        #   과 같은 취지인데 더 좁다 — 대화 답변은 Brief 보다 짧고,
+                                        #   스톰 1건이 56행이라 무제한이면 예산을 넘긴다(#154 실측:
+                                        #   ~11,417 토큰 → 400 폴백). 자른 사실은 페이로드에 싣는다.
+  copilot_max_output_tokens: 500        # 응답 상한. 프롬프트가 "answer 3문장 이내"를 요구하므로
+                                        #   그 이상은 규칙 위반분이다. 길어지면 대화창이 스크롤된다.
   release_trigger_violation_limit: 20   # D31 회고 ⓐ 발동 알람 위반 상한 (2026-08-10 신설 — 실측 사고).
                                         #   ⓐ 만 유일하게 무제한이었다. 스톰 알람 1건이 위반 56행이라
                                         #   ReleaseJudgement 프롬프트가 ~11,417 토큰 → 예산 10,288
