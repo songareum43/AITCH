@@ -1745,9 +1745,16 @@ def stack_status() -> dict:
       agent-service 가 죽으면 Brief 0건, spc-consumer 가 Restarting 이면 알람 0건인데
       화면만 보면 '조용한 정상'과 구분이 안 된다.
     """
-    from .stack_runner import compose_status
+    from .stack_runner import compose_status, llm_status
     r = _stack_runner()
-    return {"services": r.status(), "containers": compose_status()}
+    containers = compose_status()
+    # LLM 은 컨테이너가 아니지만(별도 GPU 노드) **판정에 직접 걸리는 의존성**이라 같은
+    # 목록에 싣는다 — 안 실으면 "GPU 가 안 닿는데 패널은 전부 초록"이 된다. 위 docstring
+    # 의 취지(조용한 정상과 구분)가 LLM 에도 그대로 적용된다 (2026-08-12 신설).
+    llm = llm_status()
+    if llm:
+        containers.append(llm)
+    return {"services": r.status(), "containers": containers}
 
 
 @app.post("/stack/start")

@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shlex
@@ -26,6 +27,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from collections import deque
 from pathlib import Path
 from typing import Optional
@@ -190,14 +193,62 @@ COMPOSE_WATCH = ["postgres", "kafka", "qdrant", "prediction-sink",
                  "spc-consumer", "a-pred", "grouper", "agent-service"]
 
 
+def _compose_project(timeout: int = 5) -> Optional[str]:
+    """이 게이트웨이가 **실제로 속한** compose 프로젝트명. 못 알아내면 None.
+
+    🔴 왜 env 를 안 믿나 (2026-08-12 AWS 실측).
+    `docker-compose.yml` 이 gateway 에 `COMPOSE_PROJECT_NAME: sk` 를 **하드코딩**한다
+    (2026-08-11 회차 초기화 버튼용 — 로컬 폴더명에서 온 값). 그런데 프로젝트명은
+    **compose 를 띄운 디렉토리**에서 정해지므로 배포지가 다르면 어긋난다:
+
+        AWS 노드  /opt/aitch  →  실제 프로젝트 = "aitch"
+        주입된 env               COMPOSE_PROJECT_NAME = "sk"
+
+    그러면 `docker compose ps` 가 **존재하지 않는 프로젝트 "sk"** 를 조회해 **빈 목록**을
+    돌려주고, S11 인프라 패널이 컨테이너 8종을 전부 `absent`(빨강)로 그린다 —
+    **실제로는 전부 Up 인데도.** 에러가 아니라 빈 결과라 조용하고, 하필
+    *"인프라가 죽었다"* 로 읽힌다(이 패널이 막으려던 바로 그 오해의 반대 방향).
+
+    그래서 env 대신 **자기 자신에게 물어본다.** compose 가 붙여 준 라벨
+    `com.docker.compose.project` 는 정의상 실제 값이라 어긋날 수 없다.
+
+    순서: ① 자기 컨테이너 라벨 → ② `COMPOSE_PROJECT_NAME` → ③ None(compose 가 cwd 로 추론)
+    """
+    # ① 컨테이너 안이면 hostname 이 곧 자기 컨테이너 ID(docker 기본).
+    hostname = (os.environ.get("HOSTNAME") or "").strip()
+    if hostname:
+        try:
+            r = subprocess.run(
+                ["docker", "inspect", hostname,
+                 "--format", '{{index .Config.Labels "com.docker.compose.project"}}'],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=timeout)
+            name = (r.stdout or "").strip()
+            if r.returncode == 0 and name and name != "<no value>":
+                return name
+        except Exception as e:                           # noqa: BLE001 — 게이트웨이 생존
+            log.debug("compose 프로젝트 라벨 조회 실패(무시): %s", e)
+
+    # ② 호스트 실행(개발 PC)이면 라벨이 없다 — env 를 쓴다.
+    return (os.environ.get("COMPOSE_PROJECT_NAME") or "").strip() or None
+
+
 def compose_status(timeout: int = 8) -> list[dict]:
     """`docker compose ps` → [{service, name, state, health, ok}] (COMPOSE_WATCH 순서).
 
     compose 버전에 따라 `--format json` 이 **JSON 배열**이거나 **줄당 1객체(JSONL)** 다 —
     둘 다 받는다. docker 미설치·미기동이면 빈 목록(패널이 '확인 불가'를 표시).
+
+    프로젝트는 `_compose_project()` 가 정한다 — env 가 실제와 어긋나도 안 깨지게
+    (2026-08-12 AWS 실측: env `sk` vs 실제 `aitch` → 전 컨테이너 `absent` 오표시).
     """
+    project = _compose_project()
+    argv = ["docker", "compose"]
+    if project:
+        argv += ["-p", project]
+    argv += ["ps", "-a", "--format", "json"]
     try:
-        r = subprocess.run(["docker", "compose", "ps", "-a", "--format", "json"],
+        r = subprocess.run(argv,
                            cwd=str(ROOT), capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=timeout)
         if r.returncode != 0:
@@ -232,6 +283,68 @@ def compose_status(timeout: int = 8) -> list[dict]:
                     "state": state, "health": health, "ok": ok,
                     "status": str((it or {}).get("Status") or "")})
     return out
+
+
+# ---------------------------------------------------------------------------
+# LLM(vLLM) 상태 — 이 패널의 마지막 사각지대 (2026-08-12 신설)
+#
+# 🔴 왜 필요한가. 이 패널이 만들어진 이유는 *"agent-service 가 죽으면 Brief 0건인데
+#   화면만 보면 조용한 정상과 구분이 안 된다"* 였다. **LLM 이 정확히 그 케이스인데
+#   빠져 있었다** — GPU 는 별도 EC2(또는 원격 호스트)라 compose 컨테이너가 아니어서
+#   `docker compose ps` 에 안 잡힌다. 그래서:
+#
+#       GPU 안 닿음 → agent-service 는 살아 있음(초록) → Brief 는 나온다
+#                   → 다만 "LLM 분석 실패" 폴백(헌법 6-3 무중단)
+#                   → 패널은 여전히 전부 초록
+#
+#   실제로 이 형태를 여러 번 겪었다: 방화벽 IP 명단에서 빠지면(장소 이동·와이파이 변경)
+#   호출이 **거부가 아니라 무응답**으로 버려지고, 폴백이 받아 정상처럼 보인다.
+#   `.env` 주소가 낡았을 때(재생성으로 IP 변경)도 같은 모양이다.
+#
+# 읽기 전용이다 — 켜거나 끄지 않는다(패널 원칙). 컨테이너가 아니지만 **판정에 직접
+# 걸리는 의존성**이라 같은 목록에 같은 형식으로 싣는다(프론트 수정 불요).
+# ---------------------------------------------------------------------------
+
+LLM_PROBE_TTL_SEC = 15.0          # 패널은 3초마다 폴링한다 — 매번 원격을 치면 안 된다
+LLM_PROBE_TIMEOUT_SEC = 3.0       # 죽어 있을 때 패널 전체가 이 시간만큼 늦어지므로 짧게
+_llm_probe_cache: dict = {"at": 0.0, "row": None}
+
+
+def llm_status(ttl: float = LLM_PROBE_TTL_SEC) -> Optional[dict]:
+    """`AGENT_LLM_BASE_URL` 로 `/v1/models` 를 쳐서 상태 1행. 미설정이면 None.
+
+    반환 형식은 `compose_status()` 행과 같다 — 프론트가 그대로 그린다.
+    TTL 캐시를 둔다: 3초 폴링 × 3초 타임아웃이면 죽어 있을 때 패널이 계속 멈춘다.
+    """
+    base = (os.environ.get("AGENT_LLM_BASE_URL") or "").strip().rstrip("/")
+    if not base:
+        return None                                   # LLM 미설정 배포 — 항목 자체를 숨긴다
+
+    now = time.monotonic()
+    cached = _llm_probe_cache.get("row")
+    if cached is not None and (now - float(_llm_probe_cache.get("at") or 0.0)) < ttl:
+        return cached
+
+    # 주소는 호스트까지만 온다(`/v1` 없음 — vllm.py 규약). 경로는 여기서 붙인다.
+    host = base.split("//", 1)[-1]
+    row = {"service": "llm (vLLM)", "name": host, "state": "absent",
+           "health": "", "ok": False, "status": "응답 없음"}
+    try:
+        with urllib.request.urlopen(base + "/v1/models",
+                                    timeout=LLM_PROBE_TIMEOUT_SEC) as resp:
+            body = json.loads(resp.read().decode("utf-8", "replace"))
+        data = (body.get("data") or [{}])[0]
+        model = str(data.get("id") or "?")
+        mlen = data.get("max_model_len")
+        row.update(state="running", ok=True,
+                   status=f"READY · {model}" + (f" · len={mlen}" if mlen else ""))
+    except urllib.error.HTTPError as e:               # 떴는데 응답이 이상함 — 구분해서 보여준다
+        row["status"] = f"HTTP {e.code}"
+    except Exception as e:                            # noqa: BLE001 — 게이트웨이 생존
+        # 타임아웃이 대부분이다. 그 자체가 신호다(방화벽 차단·주소 낡음·GPU 정지).
+        row["status"] = f"{type(e).__name__}"
+    _llm_probe_cache.update(at=now, row=row)
+    return row
 
 
 if __name__ == "__main__":                                   # 수동 점검용
