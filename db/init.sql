@@ -2,6 +2,11 @@
 -- 능동형 제조 AI 플랫폼 v4.5 — PostgreSQL 초기 테이블 스키마
 -- Docker Compose 기동 시 자동 실행됨 (docker-entrypoint-initdb.d)
 --
+-- [v4.7 개정 — 2026-08-06, PM (헌법 3-2: 신규 테이블 사유 명시)]
+--   · 신규: chamber_inhibits (RTD 자동 정지 승격 — 헌법 1-1 예외 4. 발동·해제 이력 +
+--     S1 챔버 배지·uptime 위젯 단일 소스. 마이그레이션 0008 동반 — 3-2 규약)
+--   · 테이블 수(개정): 17 → 18
+--
 -- [v4.6 개정 — 2026-07-13, PM (헌법 3-2: 신규 테이블 사유 명시)]
 --   · 신규: incident_alerts (P4-3 그루퍼 멤버십 — fdc.alert→incident 편입 기록.
 --     멤버십 정본=이 테이블(그룹핑=PM 소관). spc_violations.incident_id는 B 엔진 후 옵션 스탬프(정본 아님))
@@ -50,10 +55,14 @@ CREATE TABLE IF NOT EXISTS wafer_predictions (
     spc_flags       JSONB,
     is_qual         BOOLEAN       NOT NULL DEFAULT FALSE,
     model_version   VARCHAR(32),
+    bias_applied    FLOAT,                              -- CT⓪ Model R2R (2026-08-07, 마이그레이션 0012): 발행 예측에 가산된 bias. raw = predicted_c65 − bias_applied 로 보정 전 값 복원 (설계 D1 — 개루프 잔차 추정의 전제). NULL=보정 경로 없던 시기
+    pm_count        INTEGER,                            -- CT⓪ (0012): fdc.actual 이 실어온 PM 카운트 — 창 편입 자격 필터 축 (설계 §5·§7 재계산). NULL=미도착·구행
     created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_wafer_predictions_wafer   ON wafer_predictions (wafer_id);
 CREATE INDEX IF NOT EXISTS idx_wafer_predictions_chamber ON wafer_predictions (chamber_id, created_at);
+-- CT⓪ 부트스트랩(§7) 조회 축 — 라벨 도착분만 (전체의 일부라 부분 인덱스가 선택도를 준다)
+CREATE INDEX IF NOT EXISTS idx_wafer_predictions_label   ON wafer_predictions (chamber_id, measured_at DESC) WHERE actual_c65 IS NOT NULL;
 
 -- 2. Pipeline C(SPC): Nelson Rule 위반 (판정·기록) ---------------------------
 CREATE TABLE IF NOT EXISTS spc_violations (
@@ -88,6 +97,7 @@ CREATE TABLE IF NOT EXISTS tttm_comparisons (
     top_gap_sensor  VARCHAR(16),
     gap_pct         FLOAT,
     is_reference_suspect BOOLEAN  NOT NULL DEFAULT FALSE,
+    suspect_sensors JSONB,                              -- 경로① decouple(2026-08-05): 역방향 실제 공통이동 센서 C코드 목록 (worst≠suspect 분리). NULL=미평가/공통이동 없음
     created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_tttm_comparisons_chamber ON tttm_comparisons (chamber_id, created_at);
@@ -98,6 +108,7 @@ CREATE TABLE IF NOT EXISTS incidents (
     incident_id     VARCHAR(64)   NOT NULL UNIQUE,
     chamber_id      VARCHAR(32)   NOT NULL,
     lifecycle       VARCHAR(16)   NOT NULL DEFAULT 'open',
+    incident_type   VARCHAR(24),                 -- P6-1 (2026-07-28, 헌법 3-2 ALTER ADD): 사건 종류 꼬리표. NULL=일반 SPC 사건 / 'crazy_spot'=B9 crazy 1장 격리 건(그루퍼가 B9 마커 인식 시 기입 — 조사 사건 아님·HOLD 처분 전용) / 'regime_transition'=요란 PM 전환 건(BL1 — Qual 경로 작업 시 기입). S3/S6 분기·Scorecard 채점 소스.
     severity_max    VARCHAR(16),
     priority_score  FLOAT,
     suspect_window_start VARCHAR(32),
@@ -252,6 +263,7 @@ CREATE TABLE IF NOT EXISTS approval_records (
     decision_reason TEXT,
     approver        VARCHAR(64),
     approver_role   VARCHAR(32),
+    evidence_snapshot JSONB,                              -- 결정 시점 증거층 스냅샷 (2026-07-31, mig 0003)
     requested_at    TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
     decided_at      TIMESTAMPTZ
 );
@@ -272,6 +284,13 @@ CREATE TABLE IF NOT EXISTS agent_reports (
     supervisor_recommendation VARCHAR(32),
     supervisor_reason TEXT,
     supervisor_confidence FLOAT,
+    supervisor_verdict  VARCHAR(32),                      -- 4지선다 판정 (2026-07-31 신설 — 적재 유실 갭, mig 0002)
+    supervisor_evidence JSONB,                            -- 근거 list[str] (인용 가드 통과분, mig 0002)
+    supervisor_counter  TEXT,                             -- 반증 1건 (§5 필수 생성값, mig 0002)
+    brief_version       INT,                              -- 재생성마다 +1 (서사층 — 새 행 아님, mig 0003)
+    covered_signatures  JSONB,                            -- 설명 완료한 (sensor,rule_id) 배열 — B9 제외 (mig 0003)
+    needs_reanalysis    BOOLEAN NOT NULL DEFAULT FALSE,   -- 미설명 시그니처 유입 표지 (mig 0003)
+    supervisor_history  JSONB,                            -- D10 판단 변경 이력 [{version,selected,ts}] append-only (mig 0005)
     disposition_recommendation JSONB,
     created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
 );
@@ -309,7 +328,7 @@ CREATE TABLE IF NOT EXISTS rag_documents (
 CREATE TABLE IF NOT EXISTS ct_decisions (
     id              BIGSERIAL PRIMARY KEY,
     ct_id           VARCHAR(64)   NOT NULL UNIQUE,
-    ct_type         VARCHAR(16)   NOT NULL,               -- ct0_bias(Model R2R) / ct1_lgbm / ct2_ae (v4.5)
+    ct_type         VARCHAR(16)   NOT NULL,               -- ct0_bias(Model R2R) / ct1_xgb / ct2_ae (구 ct1_lgbm — XGBoost 확정 2026-07-22, 헌법 3-3)
     trigger_reason  VARCHAR(64)   NOT NULL,               -- cycle_end / residual_bias / qual_approved 등
     residual        FLOAT,                                -- ct0: 실측-예측 격차 (v4.5)
     bias_applied    FLOAT,                                -- ct0: 적용 bias, 상한 clamp 후 (v4.5)
@@ -350,6 +369,8 @@ CREATE TABLE IF NOT EXISTS quals (
     approval_status VARCHAR(16)   NOT NULL DEFAULT 'PENDING',
     approved_by     VARCHAR(64),
     decided_at      TIMESTAMPTZ,
+    confirmed_verdict VARCHAR(8),                       -- P6-1 (2026-07-28, 헌법 3-2 ALTER ADD): 확정 verdict 영속 — 'loud'/'quiet'. QualVerdictConfirmed 유실 대비 재시작 복구 소스 (계약 §8-B 갭 해소, 2026-07-22 B 지적). NULL=미확정
+    confirmed_at    TIMESTAMPTZ,                        -- P6-1: verdict 확정 시각 (이벤트 confirmed_at 동일값)
     created_at      TIMESTAMPTZ   NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_quals_chamber ON quals (chamber_id, created_at);
@@ -399,7 +420,130 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_y_thresholds_active_one
     ON y_thresholds (chamber_id, recipe_id) WHERE is_active;
 -- ═════════════════════════════ TEMP 끝 ═══════════════════════════════════
 
+-- 18. 챔버 자동 inhibit 이력 (RTD 자동 승격 — 헌법 1-1 예외 4, 2026-08-06 PM) --------
+--     정지는 자동(CRITICAL+suspect), 해제는 requal 승인 하류만. 마이그레이션 0008 동일 정의.
+--     S1 챔버 상태 배지 + uptime 위젯의 단일 소스 (inhibit 구간 = downtime).
+CREATE TABLE IF NOT EXISTS chamber_inhibits (
+    id                  BIGSERIAL PRIMARY KEY,
+    chamber_id          VARCHAR(32)  NOT NULL,
+    incident_id         VARCHAR(64)  NOT NULL,
+    trigger_alert_id    VARCHAR(64),
+    inhibited_at        TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    released_at         TIMESTAMPTZ,
+    released_by         VARCHAR(64),
+    release_qual_id     VARCHAR(64),
+    release_incident_id VARCHAR(64),
+    -- 스코프 2단 (mig 0009, 2026-08-06 — 멘토: 챔버 디폴트 + 장비 단위도 정지):
+    --   'equipment' 도 행은 챔버별로 만들고 같은 incident_id 로 묶는다(신호·해제 로직 재사용)
+    scope               VARCHAR(16)  NOT NULL DEFAULT 'chamber',
+    equipment_id        VARCHAR(32)
+);
+CREATE INDEX IF NOT EXISTS idx_chamber_inhibits_scope
+    ON chamber_inhibits (scope, inhibited_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chamber_inhibits_open_one
+    ON chamber_inhibits (chamber_id) WHERE released_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_chamber_inhibits_chamber
+    ON chamber_inhibits (chamber_id, inhibited_at);
+
+-- 19. RTD 해제 근거 Brief (인프라 스텝 3 · #140 — 2026-08-08 C) -------------------
+--     "왜 섰나 / 얼마나 심했나 / 과거엔 뭘로 풀렸나" 회고 3층을 Agent 가 만들어 둔 것.
+--     R9(requalify) 승인 화면(S7)이 읽는 근거이며 **해제를 실행하지 않는다** —
+--     해제 경로는 requal 승인 하류 하나뿐이다(헌법 1-1 예외 4 ⓒ). 마이그레이션 0014 동일 정의.
+--
+--     agent_reports 를 재사용하지 않는 이유: `/incidents/recent` 의 LATERAL 이 그 테이블의
+--     **최신 1행**을 SUP 필터 없이 읽어 title/verdict 로 렌더한다(gateway/main.py:1115).
+--     여기에 다른 종류의 행을 섞으면 S3 결정 대기 큐가 조용히 오염된다.
+CREATE TABLE IF NOT EXISTS release_briefs (
+    id               BIGSERIAL PRIMARY KEY,
+    report_id        VARCHAR(64)  NOT NULL UNIQUE,   -- RLS-<YYYYMMDD>-<CHAMBER>-<SEQ> (6-4 신설)
+    incident_id      VARCHAR(64)  NOT NULL,
+    chamber_id       VARCHAR(32)  NOT NULL,          -- 대표 챔버(발동 incident 의 챔버)
+    scope            VARCHAR(16)  NOT NULL DEFAULT 'chamber',   -- chamber | equipment
+    trigger_alert_id VARCHAR(64),
+    inhibited_at     TIMESTAMPTZ,
+    readiness        VARCHAR(16)  NOT NULL,          -- ready | conditional | not_ready (권고일 뿐)
+    summary          TEXT,
+    evidence         JSONB,                          -- 근거 3층 list[str] (계약 v4.6 정합)
+    counter_evidence TEXT,
+    confidence       FLOAT,
+    precheck_items   JSONB,                          -- requal 전 확인 항목 list[str]
+    retrospect       JSONB,                          -- 회고 3층 정량 (코드가 채움 — LLM 창작 아님)
+    created_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+-- 정지 1회 = Brief 1건. 해제 후 같은 incident 로 재정지되면 inhibited_at 이 달라 새 행이 된다.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_release_briefs_inhibit
+    ON release_briefs (incident_id, inhibited_at);
+CREATE INDEX IF NOT EXISTS idx_release_briefs_chamber
+    ON release_briefs (chamber_id, created_at);
+
 DO $$
 BEGIN
-    RAISE NOTICE '✅ FDC Platform DB v4.6 초기화 완료: 17개 테이블(+y_thresholds TEMP) + langgraph 스키마';
+    RAISE NOTICE '✅ FDC Platform DB v4.7 초기화 완료: 19개 테이블(+y_thresholds TEMP) + langgraph 스키마';
 END $$;
+
+-- 18. 프라이어 전이 원장 (BL2 · 신규 결정 9) ------------------------------------
+--   요란 PM 전이마다 1행. "라벨-프리 레벨 프라이어"의 재캘리브레이션 재료다
+--   (사이클_정의_v1 §5 결정 9 · F17). 추정은 전이 시점에 INSERT, 실측(ΔY 점근)은
+--   D+60 라벨 도착 후 UPDATE — 한 행이 추정→실측으로 닫히며 오차가 확정된다.
+--   n=1 앵커가 회귀로 성장하는 구조라 **원장 없이는 마커 개정이 불가능**하다.
+CREATE TABLE IF NOT EXISTS prior_transitions (
+    transition_id   VARCHAR(48)  PRIMARY KEY,          -- PRI-YYYYMMDD-<CHAMBER>-<SEQ> (6-4)
+    chamber_id      VARCHAR(32)  NOT NULL,
+    incident_id     VARCHAR(48),                       -- regime_transition Incident (BL1)
+    qual_id         VARCHAR(48),                       -- D+0 Qual (C17 읽기 출처)
+    verdict_at      TIMESTAMPTZ  NOT NULL,             -- 요란 판정 시각 = 전이 기준점
+    c17_delta       DOUBLE PRECISION NOT NULL,         -- 주채널 ⓐ: Qual 5장 정착 평균 − 직전 레짐 평균
+    c11_wfmin_delta DOUBLE PRECISION,                  -- 교차확인 ⓒ (마커 v2 후보축)
+    c12_delta       DOUBLE PRECISION,                  -- 교차확인 ⓒ (step6 평균 — ⓟ2)
+    marker_version  VARCHAR(16)  NOT NULL,             -- 추정에 쓴 마커 (prior_markers.version)
+    y_est           DOUBLE PRECISION NOT NULL,         -- 추정 ΔY = slope × delta
+    y_actual        DOUBLE PRECISION,                  -- 실측 ΔY **점근 자 고정**(끝창 평균·hour 보정 — ⓟ3). 초기 과도 몫은 템플릿 소관이라 여기 섞지 않는다 (8/8 실측: 창에 따라 +364~+968 — 자 혼합이 v1 오차 72%의 뿌리)
+    y_actual_at     TIMESTAMPTZ,
+    err_pct         DOUBLE PRECISION,                  -- |est−actual|/|actual|×100 (실측 UPDATE 시 산출)
+    tau_days        DOUBLE PRECISION,                  -- 과도 몫 ⓑ 감쇠 템플릿 τ
+    amplitude       DOUBLE PRECISION,                  -- 과도 초기 진폭 A
+    hour_adjusted   BOOLEAN      NOT NULL DEFAULT FALSE,  -- ⓟ3: Y 는 hour 보정 후 기록
+    source          VARCHAR(12)  NOT NULL DEFAULT 'live', -- 'live' | 'injected'(실주입) | 'synthetic'(시나리오 정의만) — 주입 공개 원칙
+    -- ▼ 재생 불변성 (2026-08-08) — 같은 시나리오를 리허설마다 다시 주입해도 **증거가 늘지 않는다**.
+    --   원장의 불변식은 "사건 1건 = 1행"이다. 재생 시각으로 키를 잡으면 같은 전이가 회차마다
+    --   새 행이 되어 회귀에 가중이 붙고 카드의 원장 건수가 부풀려진다 (실측 8/8: 같은 점 3행).
+    --   자연키는 **전이의 정체**다 — 시뮬 = scenario_id, 실운전 = incident_id.
+    --   ※ 값이 같으면 새 정보가 0 이므로 계수가 안 바뀌는 것이 옳다. 데모에서 원장이 움직이는
+    --     것을 보이려면 **다른 전이**(다른 강도 시나리오)를 주입한다 — 연출이 아니라 실제로
+    --     다른 사건이기 때문이다. 실운전은 incident_id 가 매번 달라 축적이 막히지 않는다.
+    source_ref      VARCHAR(64)  NOT NULL,               -- 자연키 (UNIQUE)
+    observed_count  INTEGER      NOT NULL DEFAULT 1,     -- 재생 횟수 (증거 아님 · 위생 기록)
+    last_seen_at    TIMESTAMPTZ,                         -- 마지막 재생 시각
+    note            TEXT,
+    created_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_prior_transitions_chamber ON prior_transitions (chamber_id, verdict_at DESC);
+CREATE INDEX IF NOT EXISTS idx_prior_transitions_source ON prior_transitions (source);
+-- 자연키 유일성 — 재주입이 새 행을 만들지 못하게 DB 가 막는다
+CREATE UNIQUE INDEX IF NOT EXISTS uq_prior_transitions_ref ON prior_transitions (source_ref);
+
+-- 19. 프라이어 마커 버전 (개정 이력) ---------------------------------------------
+--   마커 = "무슨 채널로 레벨을 추정하나". v1 = C17 단독(앵커 −6.96), 개정 후보 = C17+C11.
+--   개정은 **자동 금지 · 승인 경유**(제안 카드 → approval_records) — 물리 미개입이라
+--   correction 은 발행하지 않고, 롤백은 직전 버전 재활성화다.
+CREATE TABLE IF NOT EXISTS prior_markers (
+    version         VARCHAR(16)  PRIMARY KEY,          -- v1, v2 ...
+    channels        JSONB        NOT NULL,             -- ["C17"] | ["C17","C11_wf_min"]
+    coefs           JSONB        NOT NULL,             -- {"C17": -6.96, "intercept": 0}
+    fitted_n        INTEGER      NOT NULL DEFAULT 0,   -- 적합에 쓴 원장 건수
+    err_pct         DOUBLE PRECISION,                  -- 적합 시점 원장 평균 오차
+    is_active       BOOLEAN      NOT NULL DEFAULT FALSE,
+    approval_id     VARCHAR(48),                       -- 개정 승인 기록 (헌법 1-1)
+    changelog_ref   TEXT,                              -- models/CHANGELOG.md 항목
+    note            TEXT,
+    created_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    activated_at    TIMESTAMPTZ
+);
+-- 활성 마커는 항상 1개 (부분 유니크 — 두 마커가 동시에 활성이면 추정이 갈린다)
+CREATE UNIQUE INDEX IF NOT EXISTS uq_prior_markers_active ON prior_markers (is_active) WHERE is_active;
+
+-- v1 시드 — F17 검증분 (Qual 기준 캘리브레이션 앵커). 전체평균 기준은 계통 편향 −17%로 기각됨.
+INSERT INTO prior_markers (version, channels, coefs, fitted_n, is_active, note, activated_at)
+VALUES ('v1', '["C17"]'::jsonb, '{"C17": -6.96, "intercept": 0}'::jsonb, 1, TRUE,
+        'F17 전이 앵커 기울기 (관측 전이 1건 · 인샘플) — 사이클_정의_v1 결정 9 ⓐ', NOW())
+ON CONFLICT (version) DO NOTHING;

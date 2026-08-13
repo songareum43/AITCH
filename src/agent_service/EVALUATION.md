@@ -87,12 +87,14 @@ python -m src.agent_service.analyze_quality --tag <라운드명>     # 가역성
 ```powershell
 # ⚠️ 반드시 사용자 인터랙티브 터미널에서 (foreground). 백그라운드/detached 금지 — 아래 §5.
 cd C:\Users\Dell3571\Documents\final\AITCH-agent_service
-.\src\agent_service\scripts\run_round.ps1 -Tag <라운드명>          # 스팟 기본, 끝나면 자동 destroy
+.\src\agent_service\scripts\run_round.ps1 -Tag <라운드명>          # 온디맨드 기본, 끝나면 자동 destroy
+.\src\agent_service\scripts\run_round.ps1 -Tag <라운드명> -Spot        # 스팟 (비용 우선 · 회수 시 라운드 무효)
 .\src\agent_service\scripts\run_round.ps1 -Tag <라운드명> -KeepServer  # 연속 측정 (요금 주의)
 ```
 - 부팅 ~20분(35B AWQ 적재+CUDA 컴파일) + 측정 ~10분. BootTimeout 1800초.
 - 진행 관찰(딴 창): `Get-Content .\src\agent_service\notes\eval\supervisor_results_<tag>.jsonl -Wait -Tail 3`
-- ⚠️ **G 온디맨드 쿼터 0** → 기본 스팟만. `-OnDemand`는 증설 승인 후.
+- ✅ **G 온디맨드 쿼터 증설 승인 완료**(2026-07-22, `L-DB2E81BA` = 8 vCPU) → **기본이 온디맨드**로 바뀌었다(2026-07-31).
+  4 vCPU 인스턴스 기준 **동시 1대**까지 — 남이 띄워둔 게 있으면 `VcpuLimitExceeded`.
 - ⚠️ **destroy가 boot timeout으로 스킵되면 인스턴스가 남는다** — 수동 회수:
   `cd src\agent_service\infra\llm-ec2-experiment; terraform destroy -auto-approve`
 

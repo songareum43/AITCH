@@ -27,6 +27,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # --- 공통 enum/리터럴 (계약 문구 기준) ------------------------------------------
 Severity = Literal["INFO", "WARNING", "CRITICAL"]
+
+# 계약 §3 명문값 — Context Score 게이트 하한(B7). params `spc.context_score_agent_min` 과
+# **같은 값이어야 한다**. 여기 상수로 둔 이유는 `AlertModel.agent_gate_open` docstring 참조
+# (스키마 계층이 config 를 임포트하지 않기 위함 — 계약은 런타임 설정과 무관해야 한다).
+CONTRACT_AGENT_GATE_MIN = 31
 Window = Literal["transient", "settled"]  # C42=1(과도) / 정착 — Window 축 (v4.4)
 
 CHAMBER_ID_PATTERN = r"^SIM_CH_[1-4]$"  # 가상 챔버 4개 (E1 — 2026-07-20 6→4, 장비 1대=4PM 멘토 확정). E14 = deprecated
@@ -74,6 +79,17 @@ class Tttm(BaseModel):
     reference_suspect: bool = Field(
         ..., description="true = 다수 챔버 동시 이탈 → 참조/공통 원인 의심 (역방향 룰)"
     )
+    # [B #113 · 2026-08-06 접수] 역방향 룰이 실제로 발동한 공통이동 센서 C코드 목록.
+    #   ⚠️ **required 로 올리지 말 것** — 이 모델은 나머지 5필드가 전부 required 라
+    #   여기에 required 를 하나 더 얹으면 tttm 을 5필드로 만드는 `generate_fixtures.py` 가
+    #   먼저 깨지고, 그러면 평가 라운드가 통째로 멈춘다. 선례 = `sensor_name`
+    #   (계약엔 有·publisher 발행엔 無 → optional 관용 처리).
+    #   `top_gap_sensor`(worst·경로② 진단용)와는 **별개 채널**이다 — B 가 decouple 하면서
+    #   worst=C62 인데 공통이동은 C17 인 masking 을 풀었다(계약 §3).
+    suspect_sensors: list[str] = Field(
+        default_factory=list,
+        description="역방향 룰 발동 센서 C코드 목록 (공통이동 없으면 []). B가 dedup·정렬해 보낸다",
+    )
 
 
 class SuspectWindow(BaseModel):
@@ -84,6 +100,18 @@ class SuspectWindow(BaseModel):
     start_wafer: str
     end_wafer: str
     basis: str
+    # [B 확정 2026-07-28 — `B4-1_계약필드_반영요청_C_v1`] B4-1 Step5 publisher 발행 확정.
+    #   끝점만으로는 구간 내부를 채울 수 없다: wafer 번호 결손률 62.4%(실측 — `disposition.endpoints_only`)
+    #   라 연번 전개하면 없는 wafer 가 목록의 다수가 된다. 이 필드는 연번을 채운 값이 아니라
+    #   **Nelson 엔진이 위반 판정에 실제로 쓴 룰 창의 wafer 목록**이므로(`_make_violation` 의
+    #   `[bp.wafer_id for bp in win]`) 결손률과 무관하다. 이름은 `qual_snapshots.wafer_ids`(QUAL 5장)·
+    #   `tttm_window_wafers`(개수)와 혼동을 피해 `member_wafers` 로 정했다.
+    #   정렬 규약: B 가 여러 위반 창의 **합집합 · dedup · numeric 정렬**까지 마쳐 보낸다
+    #   (C `_by_number` 와 동일 — 문자열 정렬 시 `C64_1001 < C64_995` 로 시각이 역전되는 것을 양측 방어).
+    #   미도착 시 `endpoints_only` 폴백이 그대로 동작한다.
+    member_wafers: Optional[list[str]] = Field(
+        default=None, description="구간 내 실재 wafer 목록(번호순·끝점 포함) — B 발행, 미도착 시 폴백"
+    )
 
 
 class SpcFlag(BaseModel):
@@ -108,6 +136,13 @@ class PredictionContext(BaseModel):
     predicted_c65: float
     shap_top3: list[str] = Field(..., description="SHAP 상위 3 센서 C코드")
     spc_flags: list[SpcFlag] = Field(default_factory=list)
+    # [B 확정 2026-07-28 — `B4-1_계약필드_반영요청_C_v1`] wafer 처분 이중 확인의 두 번째 축.
+    #   눈금: A 의 `ae_score` 를 ECDF 캘리브레이션한 [0,1] 값. `0.2 = VAL P98.5 = Qual 임계`로
+    #   `qual.pass_ae_max`·`ct.ae_anomaly_threshold` 와 **같은 눈금**이라 config 임계와 직접 비교된다.
+    #   미제공(None)이면 `decide_wafer` 가 SCRAP 을 내지 않는다 — 값 유무가 아니라 임계 비교로 판정.
+    anomaly_score: Optional[float] = Field(
+        default=None, description="이상 스코어 [0,1] — ae_score ECDF 캘리브레이션. 미제공 시 None"
+    )
 
 
 class AlertModel(BaseModel):
@@ -125,6 +160,7 @@ class AlertModel(BaseModel):
     violations: list[Violation] = Field(..., min_length=1, description="위반 1건 이상")
     tttm: Tttm
     context_score: int = Field(
+        # 0~100 은 점수의 **정의역**(계약 §3)이라 params 대상이 아니다 — 튜닝 대상은 임계(B7)뿐.
         ..., ge=0, le=100,
         description="0~100. < 31 이면 Agent 미가동(기록만) — B7. 변경 금지 필드",
     )
@@ -140,10 +176,18 @@ class AlertModel(BaseModel):
     # --- 파생 헬퍼 (게이트·라우팅 편의) ---
     @property
     def agent_gate_open(self) -> bool:
-        """Context Score 게이트 — B7(>=31) 미만은 Agent 미가동(기록만)."""
-        # 임계값은 config(params.yaml agent.fast_slow_cutoff / spc.context_score_agent_min)에서
-        # 주입받는 것이 정본. 여기서는 계약 명문(31)을 헬퍼 기본값으로만 둔다.
-        return self.context_score >= 31
+        """Context Score 게이트 — B7(>=31) 미만은 Agent 미가동(기록만).
+
+        ⚠️ **운영 판정은 이 property 가 아니다.** 실제 게이트는 `pipeline.gate_open(alert,
+        settings)` 이 params `spc.context_score_agent_min` 으로 한다. 이 헬퍼는 계약 명문값을
+        스키마 안에서 확인하는 편의용이고, 현재 사용처는 `test_alert_schema` 2건뿐이다.
+
+        params 를 참조하지 않는 이유: 스키마 계층이 config 를 임포트하면 계약 모델이 런타임
+        설정에 묶인다(계약은 설정과 무관해야 한다). 대신 값을 상수로 꺼내 근거를 명시했다.
+        ⚠️ `spc.context_score_agent_min` 을 바꾸면 이 상수도 같이 고쳐야 한다 — 갈라질 수 있는
+        자리이므로, 헬퍼가 계속 안 쓰이면 삭제하는 편이 낫다(후속 판단).
+        """
+        return self.context_score >= CONTRACT_AGENT_GATE_MIN
 
     @property
     def max_severity(self) -> Severity:

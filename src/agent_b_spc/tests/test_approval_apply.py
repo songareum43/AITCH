@@ -6,6 +6,7 @@ status PROPOSED→APPROVED_APPLIED 전이. 실 DB(skipif) + TEST_CH_* INSERT→r
 """
 from __future__ import annotations
 
+import logging
 import os
 
 import pytest
@@ -176,6 +177,27 @@ def test_non_proposed_status_noop(status):
             _seed_proposed(conn, "LIM-T-0001", center_after=106.0, status=status)
             aa.apply_approved(conn, "LIM-T-0001")
             assert len(_cl(conn)) == 1                                    # 관리선 불변
+        finally:
+            trans.rollback()
+
+
+def test_superseded_approval_logs_distinctly(caplog):
+    """SUPERSEDED 행 승인 → no-op(관리선 불변)이되 '멱등 재전달'과 다른 문장으로 로그 (C 리뷰 #111 §2).
+
+    신규 재수립 제안에 밀려 정당하게 미적용된 사건("승인 났는데 왜 미적용?")을, 무해한 중복
+    재전달과 감사에서 구분하기 위함. 동작(False·관리선 불변)은 기존 no-op과 동일 — 로그 문장만 분기.
+    """
+    engine = make_engine()
+    with engine.connect() as conn:
+        trans = conn.begin()
+        try:
+            _seed_initial(conn)
+            _seed_proposed(conn, "LIM-T-0001", center_after=106.0, status="SUPERSEDED")
+            with caplog.at_level(logging.INFO, logger="src.agent_b_spc.approval_apply"):
+                assert aa.apply_approved(conn, "LIM-T-0001") is False     # 미적용
+            assert len(_cl(conn)) == 1                                    # 관리선 불변
+            assert "SUPERSEDED" in caplog.text and "되돌림 차단" in caplog.text   # 구분 문장
+            assert "멱등 재전달" not in caplog.text                        # 멱등 케이스로 안 샘
         finally:
             trans.rollback()
 

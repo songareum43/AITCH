@@ -54,6 +54,21 @@ def test_out_of_order_timestamp_dropped():
     assert eng.feed(_pt(3.5, ts="2026-07-13T09:00:00.000Z")) == []
 
 
+def test_ts_reversal_drops_counted():
+    """역전 드롭을 `stats`로 계측한다 — 로그만으로는 관측이 인코딩·grep에 좌우된다(헌법 7장).
+
+    실측 사례: producer 2개 → 파티션 도착 순서 역전 → 전량 드롭인데, 신호가 한글 WARNING
+    하나뿐이라 grep 실패 시 "조용히 멈춘 것"으로 보였다(원인 규명 40분). 숫자로 노출한다.
+    """
+    eng = NelsonEngine(limits=LIMITS, whitelist=WL)
+    assert eng.stats["ts_reversal_drops"] == 0
+    eng.feed(_pt(0.0, ts="2026-07-13T10:00:00.000Z"))
+    assert eng.stats["ts_reversal_drops"] == 0              # 정상 진행분은 안 센다
+    eng.feed(_pt(3.5, ts="2026-07-13T09:00:00.000Z"))       # 역전 → 드롭
+    eng.feed(_pt(3.5, ts="2026-07-13T08:00:00.000Z"))       # 역전 → 드롭
+    assert eng.stats["ts_reversal_drops"] == 2
+
+
 def test_malformed_timestamp_skipped():
     eng = NelsonEngine(limits=LIMITS, whitelist=WL)
     assert eng.feed(_pt(3.5, ts="not-a-timestamp")) == []   # 크래시 없이 스킵
@@ -110,6 +125,22 @@ def test_description_carries_run_range():
     out = _feed_seq(eng, [1, 2, 3, 4, 5, 6])          # N3 6점 단조↑
     v = next(x for x in out if x["rule_id"] == "N3")
     assert ".." in v["description"] and "W0" in v["description"]   # 예: "N3: 6점 창 (W0..W5)"
+
+
+def test_violation_carries_member_wafers():
+    """member_wafers = 룰 창의 wafer_id 목록(시간순·창 크기만큼) — B4-1 suspect_window 합집합 소스(Q2 룰창)."""
+    eng = NelsonEngine(limits=LIMITS, whitelist=WL)
+    out = _feed_seq(eng, [1, 2, 3, 4, 5, 6])          # N3 6점 창 → W0..W5
+    v = next(x for x in out if x["rule_id"] == "N3")
+    assert v["member_wafers"] == ["W0", "W1", "W2", "W3", "W4", "W5"]   # 창 크기 6·시간순
+
+
+def test_member_wafers_scoped_to_rule_window():
+    """룰마다 창 크기가 달라 member_wafers도 그 룰 창만큼 — N1(window=1)은 최신 1장."""
+    eng = NelsonEngine(limits=LIMITS, whitelist=WL, active_rules=_N1_ONLY)
+    out = _feed_seq(eng, [3.5, 3.6])                  # N1 매점 발화, 최신=W1
+    v = next(x for x in out if x["rule_id"] == "N1")
+    assert v["member_wafers"] == ["W1"]               # N1 window=1 → 최신 1장
 
 
 def test_sigma_zero_skips_zone_rules():

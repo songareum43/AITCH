@@ -31,7 +31,9 @@ def main():
 
     model, mani = lp.load_model(a.model)
     lean, _, _ = lp.load_frozen()
-    assert mani["features_n"] == len(lean) == 85, "모델-피처 스펙 불일치"
+    if not (mani["features_n"] == len(lean) == 85):      # 명시적 예외 (리뷰 §2-2)
+        raise ValueError(
+            f"모델-피처 스펙 불일치: manifest {mani['features_n']} vs frozen {len(lean)} (기대 85)")
     pm_p = a.pm_log or lp.find_file("pm_log.json")
 
     logger.info("[1/3] 모델 %s (학습 %s, 웨이퍼 %s)",

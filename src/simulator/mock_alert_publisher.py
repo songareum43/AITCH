@@ -49,7 +49,10 @@ log = logging.getLogger("mock-alert")
 
 TOPIC_ALERT = "fdc.alert"
 SENSOR_MAP_PATH = ROOT / "config" / "sensor_map.yaml"  # 있으면 표시명 병기 (없어도 동작)
-ALERT_ID_RE = re.compile(r"^ALERT-\d{8}-[A-Z0-9]+-\d{4}$")  # 6-4 업무 ID 포맷
+ALERT_ID_RE = re.compile(r"^ALERT-\d{8}-[A-Z0-9]+-\d{4,}$")  # 6-4 업무 ID 포맷 — SEQ 는 4자리 "최소폭"
+# (A33 · 2026-08-08 실측) 실발행기 next_alert_id 는 DB max+1 채번이라 seq 가 9999 를 넘으면
+# 5자리로 발급된다 — 8/06 SIMCH1 11,311 실물 확인. `\d{4}`(정확히 4)로 두면 실데이터와 계약이
+# 어긋난다. `:04d` 는 zero-pad 최소폭일 뿐 상한이 아니다.
 
 # 모드별 페이로드 템플릿 재료 (mock 상수 — 물리값은 계약 예시 수준의 그럴듯한 값)
 SENSOR_TEMPLATES = {
@@ -94,11 +97,14 @@ class MockAlertFactory:
         self.crazy_threshold = params["spc"]["crazy_wafer"]["predicted_c65_threshold"]  # B9
         self.sensor_map = _load_sensor_map()
         # alert_id 시퀀스 — 재시작 간 충돌 방지를 위해 분 단위 시각으로 시드
+        # (A33) 구현이 `% 10000` 으로 감았었다 — 한 실행에서 1만 건을 넘기면 id 재사용
+        # (하류 그루퍼가 신규 알람을 "중복 스킵"으로 오인 = 조용한 유실). 실측상 챔버당
+        # 하루 11,311건이 실제로 나오므로 감기 제거. 실발행기(DB max+1)와 동일하게 단조 증가.
         self._seq = (int(time.time()) // 60) % 10000
 
     def _next_id(self, chamber_id: str) -> str:
-        """업무 ID 포맷 (6-4): ALERT-<YYYYMMDD>-<CHAMBER>-<SEQ>."""
-        self._seq = (self._seq + 1) % 10000
+        """업무 ID 포맷 (6-4): ALERT-<YYYYMMDD>-<CHAMBER>-<SEQ ≥ 4자리>."""
+        self._seq += 1
         date = datetime.now(timezone.utc).strftime("%Y%m%d")
         return f"ALERT-{date}-{chamber_id.replace('_', '')}-{self._seq:04d}"
 

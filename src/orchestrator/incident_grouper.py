@@ -30,6 +30,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from . import chamber_inhibit                      # RTD 자동 inhibit (헌법 1-1 예외 4)
+
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s │ %(levelname)-7s │ [grouper] %(message)s")
 log = logging.getLogger("incident-grouper")
@@ -59,6 +61,29 @@ def load_params() -> dict:
 def chamber_token(chamber_id: str) -> str:
     """incident_id용 챔버 토큰 — 언더스코어 제거 (SIM_CH_3 → SIMCH3). 계약 예시 정합."""
     return chamber_id.replace("_", "")
+
+
+def is_crazy_alert(alert: dict) -> bool:
+    """B9 crazy wafer 마커 감지 — violations[]에 rule_id='B9' 합성 위반 존재 (P6-1).
+
+    B9는 Nelson 룰이 아니라 **종류 마커**(계약 §3 — B 발행): predicted_c65>P99 또는
+    anomaly 초과 wafer 1장 스팟. sensor='C65'는 마커라 control_limits 조회 금지.
+    """
+    return any(v.get("rule_id") == "B9" for v in alert.get("violations", []) or [])
+
+
+def crazy_hold_basis(alert: dict) -> str:
+    """B9 위반에서 HOLD 근거 문자열 조립 — 걸린 arm의 값·컷을 코드로 생성 (LLM 무관).
+
+    crazy-only 저점수 알람은 agent 미가동이라 C 리포트가 없다 → system_recommendation
+    근거는 여기(코드)가 정본. description(arm 명시)+current_value/cut을 그대로 인용한다.
+    """
+    for v in alert.get("violations", []) or []:
+        if v.get("rule_id") == "B9":
+            return (f"B9 crazy: {v.get('description', 'arm 미상')} — "
+                    f"current={v.get('current_value')}, cut={v.get('control_limit_upper')} "
+                    f"[SPC B9]")
+    return "B9 crazy: 위반 상세 없음 [SPC B9]"
 
 
 def severity_rank(sev: Optional[str]) -> int:
@@ -128,14 +153,28 @@ def within_merge_gap(last_ts: datetime, alert_ts: datetime, merge_gap_sec: float
 # ===========================================================================
 # 그루퍼 — DB I/O (알람 1건 = 1 트랜잭션)
 # ===========================================================================
+#: verifying sweep 스로틀 — run 루프에서 이 간격(초)마다만 sweep 쿼리 실행 (poll은 1s)
+_SWEEP_INTERVAL_SEC = 15.0
+
+
 class IncidentGrouper:
     """fdc.alert → incidents/incident_alerts upsert."""
 
-    def __init__(self, conn, merge_gap_sec: float, initial_lifecycle: str, agent_min: int):
+    def __init__(self, conn, merge_gap_sec: float, initial_lifecycle: str, agent_min: int,
+                 verify_close_sec: Optional[float] = None,
+                 rtd_params: Optional[dict] = None):
+        """verify_close_sec: verifying 자동 종결 창(초) — None이면 sweep 비활성(테스트/구형 배선).
+
+        운영 main()은 params.incident.verify_close_sec를 명시 로드해 주입한다 (P6-1,
+        PM 결정: 무재발 시 시간 기반 자동 closed — 재발 전이는 병합 경로가 담당).
+        rtd_params: params 전체 dict (rtd.auto_inhibit 스위치 — 예외 4 회귀용). None=기본 발동.
+        """
         self.conn = conn
         self.merge_gap_sec = merge_gap_sec
         self.initial_lifecycle = initial_lifecycle
         self.agent_min = agent_min
+        self.verify_close_sec = verify_close_sec
+        self.rtd_params = rtd_params
 
     def _already_grouped(self, cur, alert_id: str) -> bool:
         """이미 편입된 alert_id면 True (Kafka 재전달 idempotency — 고아 incident 방지)."""
@@ -167,8 +206,12 @@ class IncidentGrouper:
 
     def _create_incident(self, cur, chamber_id: str, alert_ts: datetime,
                          severity: Optional[str], priority: float,
-                         start_wafer, end_wafer) -> str:
+                         start_wafer, end_wafer,
+                         incident_type: Optional[str] = None) -> str:
         """신규 incident 채번·삽입 (SEQ = 같은 날·챔버 기존 id에서 +1).
+
+        incident_type(P6-1): NULL=일반 / 'crazy_spot'=B9 신규 생성 건. 병합 편입 시엔
+        기존 type 유지 (먼저 열린 사건의 성격이 우선 — 후속 알람이 종류를 바꾸지 않음).
 
         전제: 단일 컨슈머 인스턴스. SELECT+INSERT는 트랜잭션 내지만, 다중 인스턴스면
         incident_id UNIQUE 충돌 가능 → 스케일 시 DB 시퀀스/advisory lock 전환.
@@ -181,12 +224,12 @@ class IncidentGrouper:
         cur.execute(
             """
             INSERT INTO incidents
-                (incident_id, chamber_id, lifecycle, severity_max, priority_score,
-                 suspect_window_start, suspect_window_end)
-            VALUES (%s, %s, %s, %s, %s, %s, %s)
+                (incident_id, chamber_id, lifecycle, incident_type, severity_max,
+                 priority_score, suspect_window_start, suspect_window_end)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
             """,
-            (incident_id, chamber_id, self.initial_lifecycle, severity, priority,
-             start_wafer, end_wafer),
+            (incident_id, chamber_id, self.initial_lifecycle, incident_type, severity,
+             priority, start_wafer, end_wafer),
         )
         return incident_id
 
@@ -232,10 +275,74 @@ class IncidentGrouper:
             (max_severity(cur_sev, severity), max(cur_pri or 0.0, priority), end_wafer, incident_id),
         )
 
+    def _reopen_if_verifying(self, cur, incident_id: str) -> bool:
+        """병합 대상이 verifying이면 reopened 전이 + reopen_count++ (P6-1 — B6 재발 감시).
+
+        verifying = 조치 적용 후 관측 창. 이 창에서 같은 챔버 알람이 또 오면(=병합 편입)
+        조치 효과 의심 → reopened. WHERE lifecycle='verifying' 가드로 멱등·경합 안전.
+        """
+        cur.execute(
+            """UPDATE incidents
+                  SET lifecycle = 'reopened', reopen_count = reopen_count + 1,
+                      updated_at = NOW()
+                WHERE incident_id = %s AND lifecycle = 'verifying'""",
+            (incident_id,))
+        return cur.rowcount > 0
+
+    def _hold_crazy_wafer(self, cur, incident_id: str, alert: dict) -> bool:
+        """B9 crazy wafer → wafer_dispositions **잠정** 행 INSERT (P6-1 · 처분 행 상태 전이 모델).
+
+        처분 행 생애주기 = 잠정(여기) → 확정(승인 게이트의 per_wafer — 계약 §4-B/§6):
+          · 잠정: status='HOLD' + `hold_reason`에 격리 사유·B9 arm 수치(crazy_hold_basis) 기록.
+            system_recommendation='SCRAP'은 판정 트리 STEP4와 동일한 코드 판정 후보(창작 아님).
+          · **`recommendation_basis`·`decided_*`는 채우지 않는다** — 확정(승인 per_wafer) 몫.
+            같은 컬럼을 두 작성자가 경쟁하지 않게 하는 역할 분리 (2026-07-28 설계).
+        멱등: 같은 (wafer_id, incident_id) 행 존재 시 skip (Kafka 재전달 방어).
+        """
+        wafer_id = (alert.get("prediction_context") or {}).get("wafer_id")
+        if not wafer_id:
+            log.warning(f"B9 alert에 wafer_id 없음 — HOLD 행 생략: {alert.get('alert_id')}")
+            return False
+        cur.execute("SELECT 1 FROM wafer_dispositions WHERE wafer_id = %s AND incident_id = %s",
+                    (wafer_id, incident_id))
+        if cur.fetchone() is not None:
+            return False                          # 멱등 — 이미 격리됨
+        cur.execute(
+            """INSERT INTO wafer_dispositions
+                   (wafer_id, lot_id, chamber_id, incident_id, status, hold_reason,
+                    system_recommendation)
+               VALUES (%s, %s, %s, %s, 'HOLD', %s, 'SCRAP')""",
+            (wafer_id, alert.get("lot_id"), alert.get("chamber_id"), incident_id,
+             f"B9 crazy 자동 격리(잠정 — 승인 전 투입 보류): {crazy_hold_basis(alert)}"))
+        return True
+
+    def sweep_verifying(self) -> int:
+        """verifying → closed 자동 종결 — 진입(updated_at) 후 verify_close_sec 무재발 시 (P6-1).
+
+        재발이면 병합 경로가 이미 reopened로 전이시켰으므로(=updated_at 갱신 + lifecycle 변경)
+        여기 WHERE에 안 걸린다. verify_close_sec=None(미배선)이면 no-op. 반환=닫은 건수.
+        PM 결정(2026-07-28): 시간 기반 sweep — B의 30장 관측 이벤트 연동은 후속.
+        """
+        if self.verify_close_sec is None:
+            return 0
+        with self.conn:
+            with self.conn.cursor() as cur:
+                cur.execute(
+                    """UPDATE incidents
+                          SET lifecycle = 'closed', closed_at = NOW(), updated_at = NOW()
+                        WHERE lifecycle = 'verifying'
+                          AND updated_at < NOW() - make_interval(secs => %s)""",
+                    (float(self.verify_close_sec),))
+                n = cur.rowcount
+        if n:
+            log.info(f"verifying 자동 종결: {n}건 (무재발 {self.verify_close_sec}s 경과)")
+        return n
+
     def handle_alert(self, alert: dict) -> Optional[str]:
         """알람 1건 처리 — idempotency 체크 + 병합/신규 결정 + 멤버십 + 집계 (1 트랜잭션).
 
-        반환: 편입된 incident_id (중복이면 None).
+        P6-1 추가: B9 crazy 마커 인식(신규 생성 시 incident_type='crazy_spot' + HOLD 행)
+        · verifying 병합 시 reopened 전이. 반환: 편입된 incident_id (중복이면 None).
         """
         chamber_id = alert["chamber_id"]
         alert_id = alert.get("alert_id", "?")
@@ -244,7 +351,9 @@ class IncidentGrouper:
         ctx = alert.get("context_score")
         priority = compute_priority(severity, ctx)
         sw = alert.get("suspect_window") or {}
+        crazy = is_crazy_alert(alert)
 
+        reopened = held = inhibited = False
         with self.conn:                          # 성공 시 commit / 예외 시 rollback
             with self.conn.cursor() as cur:
                 if self._already_grouped(cur, alert_id):
@@ -255,15 +364,33 @@ class IncidentGrouper:
                 if created:
                     incident_id = self._create_incident(
                         cur, chamber_id, alert_ts, severity, priority,
-                        sw.get("start_wafer"), sw.get("end_wafer"))
+                        sw.get("start_wafer"), sw.get("end_wafer"),
+                        incident_type="crazy_spot" if crazy else None)
                 self._add_membership(cur, incident_id, alert, alert_ts, severity, sw)
                 if not created:
                     self._update_aggregates(cur, incident_id, severity, priority,
                                             sw.get("end_wafer"))
+                    reopened = self._reopen_if_verifying(cur, incident_id)
+                if crazy:
+                    held = self._hold_crazy_wafer(cur, incident_id, alert)
+            # RTD 자동 inhibit 기록 (헌법 1-1 예외 4, 2026-08-06) — 같은 트랜잭션 안.
+            # 판정은 chamber_inhibit이 2단으로 한다: 사전 필터(should_inhibit — 알람 단건,
+            # DB 무관) → 본 판정(persistent_breach — 창 내 지속 이탈률, spc_violations 조회).
+            # 후자가 같은 커넥션을 쓰므로 이 트랜잭션 안에서 부르는 것이 읽기 일관성상 맞다.
+            # 판별축 근거 = docs/RTD_발동빈도_현업정합_검증_2026-08-06.md 부록(2026-08-06 심야).
+            _inh = chamber_inhibit.record_trigger(self.conn, incident_id, alert,
+                                                  params=self.rtd_params)
+        if _inh is not None:                     # 순서 규약: 기록 → 커밋(위 with 탈출) → 정지
+            chamber_inhibit.drop_signal_after_commit(_inh[0], incident_id, _inh[1], _inh[2])
+            inhibited = _inh[2]                  # 'chamber' | 'equipment' (로그 표기용)
 
         gated = "" if (ctx or 0) >= self.agent_min else f" [context<{self.agent_min} 기록만·agent 미가동]"
+        extras = ("".join([" [B9 crazy → HOLD]" if held else (" [B9 crazy]" if crazy else ""),
+                           " [verifying 재발 → reopened]" if reopened else "",
+                           (" [■ RTD 자동 inhibit — 장비 단위]" if inhibited == "equipment"
+                            else " [■ RTD 자동 inhibit — 챔버]" if inhibited else "")]))
         log.info(f"{'신규' if created else '병합'} {incident_id} ← {alert_id} "
-                 f"(chamber={chamber_id}, sev={severity}, ctx={ctx}){gated}")
+                 f"(chamber={chamber_id}, sev={severity}, ctx={ctx}){gated}{extras}")
         return incident_id
 
     def run(self, consumer) -> None:
@@ -273,10 +400,23 @@ class IncidentGrouper:
         alert_id UNIQUE로 idempotent 스킵됨. poison 메시지는 로그 후 커밋해 파티션 루프 방지
         (retry/DLQ 정교화는 후속).
         """
+        import time as _time                      # 지연 import — sweep 스로틀 시계
         consumer.subscribe([TOPIC_ALERT])
-        log.info(f"구독 시작: {TOPIC_ALERT} (그룹 {CONSUMER_GROUP}, merge_gap={self.merge_gap_sec}s)")
+        log.info(f"구독 시작: {TOPIC_ALERT} (그룹 {CONSUMER_GROUP}, merge_gap={self.merge_gap_sec}s, "
+                 f"verify_close={self.verify_close_sec}s)")
+        last_sweep = _time.monotonic()
         while not _shutdown:
             msg = consumer.poll(1.0)
+            if _time.monotonic() - last_sweep >= _SWEEP_INTERVAL_SEC:   # P6-1 — verifying 자동 종결
+                last_sweep = _time.monotonic()
+                try:
+                    self.sweep_verifying()
+                except Exception:                   # noqa: BLE001 — sweep 실패가 소비를 막지 않게
+                    log.exception("verifying sweep 실패 — 다음 주기 재시도")
+                    try:
+                        self.conn.rollback()
+                    except Exception:
+                        pass
             if msg is None:
                 continue
             if msg.error():
@@ -320,6 +460,9 @@ def main() -> None:
         raise ValueError("params.incident.merge_gap_sec 미설정 (헌법 6-1 조용한 기본값 금지)")
     initial_lifecycle = inc.get("initial_lifecycle", "open")
     agent_min = (params.get("spc", {}) or {}).get("context_score_agent_min", 31)
+    verify_close = inc.get("verify_close_sec")   # P6-1 — 없으면 sweep 비활성 (명시 경고)
+    if verify_close is None:
+        log.warning("params.incident.verify_close_sec 미설정 — verifying 자동 종결 sweep 비활성")
 
     dsn = os.getenv("DATABASE_URL")
     if not dsn:
@@ -336,7 +479,10 @@ def main() -> None:
         "auto.offset.reset": "earliest",
         "enable.auto.commit": False,   # at-least-once — DB 성공 후 수동 커밋 (fdc.alert 유실 방지, 헌법 1-2)
     })
-    grouper = IncidentGrouper(conn, float(merge_gap), initial_lifecycle, int(agent_min))
+    grouper = IncidentGrouper(conn, float(merge_gap), initial_lifecycle, int(agent_min),
+                              verify_close_sec=(float(verify_close)
+                                                if verify_close is not None else None),
+                              rtd_params=params)   # rtd.auto_inhibit 스위치 (헌법 1-1 예외 4)
     try:
         grouper.run(consumer)
     finally:

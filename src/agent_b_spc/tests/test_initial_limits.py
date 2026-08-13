@@ -17,6 +17,7 @@ def _write_cfg(tmp_path: Path, spc: dict | None = None, limit_engine: dict | Non
             "control_limit_k_sigma": 3.0,
             "rolling_window_n": 500,
             "seasoning_exclude_wafers": 10,
+            "resolution_deadband_k": 0.0,      # 기본 테스트는 dead-band 비활성(기존 산식 회귀 보존)
             **(limit_engine or {}),
         },
         "spc": {
@@ -217,6 +218,77 @@ def test_compute_group_limits_resolution_quantized(tmp_path):
     vals = np.array([1.0, 1.5, 2.0, 2.5, 3.0] * 30)
     g = il.compute_group_limits(vals, cfg)
     assert g["resolution"] == pytest.approx(0.5)
+
+
+# ── σ 재보정 방식 B (2026-08-06): center=최근 / σ=전체 표본 분리 ──────────────────
+
+def test_compute_group_limits_spread_separates_center_and_sigma(tmp_path):
+    """방식 B: μ는 values(center 표본)·σ는 spread 표본에서. 서로 다르면 분리 확인."""
+    cfg = il.LimitConfig.load(_write_cfg(tmp_path))
+    recent = np.full(500, 100.0)                                    # center 표본 = 상수(σ=0)
+    full = np.concatenate([recent, np.tile([80.0, 120.0], 250)])   # spread = 넓음(σ>0)
+    g = il.compute_group_limits(recent, cfg, spread_values=full)
+    assert g["center"] == pytest.approx(100.0)      # μ = recent(상수) 중심
+    assert g["sigma"] > 5.0                          # σ = full(넓음) — recent만이면 0
+    assert g["n_wafers"] == len(full)                # 표본 수 = spread(전체)
+    # 대조: spread=None이면 recent만 → σ=0 (기존 거동)
+    assert il.compute_group_limits(recent, cfg)["sigma"] == 0.0
+
+
+def test_compute_group_limits_spread_none_identical(tmp_path):
+    """spread_values=None이면 기존 산식과 완전 동일 (recalc 경로·회귀 0)."""
+    cfg = il.LimitConfig.load(_write_cfg(tmp_path))
+    vals = np.array(list(np.random.default_rng(7).normal(50.0, 3.0, 400)))
+    g = il.compute_group_limits(vals, cfg)                  # None
+    g2 = il.compute_group_limits(vals, cfg, spread_values=vals)  # 명시적 동일 표본
+    assert g == g2
+
+
+def test_compute_limits_center_recent_sigma_full(tmp_path):
+    """n>rolling_n 배선: center=최근창·σ=전체블록 (방식 B). 최근은 좁고 앞은 넓게."""
+    cfg = il.LimitConfig.load(_write_cfg(tmp_path, limit_engine={"rolling_window_n": 100}))
+    early = list(np.random.default_rng(1).normal(100.0, 10.0, 400))  # 앞 400 넓음(σ↑)
+    recent = [105.0] * 100                                            # 최근 100 = 상수 105
+    summ = pd.DataFrame({"C24": "C24_0", "C6": "C6_0", "C7": 4, "sensor_window": "settled",
+        "sensor_id": "C11", "C64": [f"W{i}" for i in range(500)],
+        "t0": range(500), "value": early + recent})
+    row = il.compute_limits(summ, cfg).iloc[0]
+    assert row["center"] == pytest.approx(105.0)     # 최근창 중심(현재 운영점)
+    assert row["sigma"] > 5.0                          # 전체블록 σ (최근 100만이면 0)
+    assert row["n_wafers"] == 500                      # σ 표본 = 전체블록
+
+
+# ── 분해능 dead-band (2026-08-06, PM 승인): 관리선 최소폭 ≥ k×계측분해능 ──────────────
+
+def test_resolution_deadband_widens_tight_discrete_band(tmp_path):
+    """이산 센서의 좁은 σ·분위수 밴드가 center 기준 최소 k×resolution 반폭으로 넓혀짐."""
+    cfg = il.LimitConfig.load(_write_cfg(tmp_path, limit_engine={"resolution_deadband_k": 1.0}))
+    vals = np.array([11.0] * 490 + [11.5] * 5 + [10.5] * 5)   # 분해능 0.5, σ 매우 좁음
+    g = il.compute_group_limits(vals, cfg)
+    assert g["resolution"] == pytest.approx(0.5)
+    assert g["ucl"] >= g["center"] + 0.5 - 1e-9      # σ 밴드 floor
+    assert g["lcl"] <= g["center"] - 0.5 + 1e-9
+    assert g["q_ucl"] >= 11.0 + 0.5 - 1e-9           # 분위수 밴드도 median 기준 floor
+    assert g["q_lcl"] <= 11.0 - 0.5 + 1e-9
+    assert "deadband_floored" in g["qa_flags"]        # QA 가시성 플래그(리뷰 §4 ②)
+
+
+def test_resolution_deadband_off_when_k_zero(tmp_path):
+    """k_res=0이면 dead-band 미적용 — 좁은 밴드 그대로 (기존 산식 보존)."""
+    cfg = il.LimitConfig.load(_write_cfg(tmp_path, limit_engine={"resolution_deadband_k": 0.0}))
+    vals = np.array([11.0] * 490 + [11.5] * 5 + [10.5] * 5)
+    g = il.compute_group_limits(vals, cfg)
+    assert (g["ucl"] - g["center"]) < 0.5            # floor 없으면 분해능보다 좁음
+
+
+def test_resolution_deadband_surgical_wide_band_untouched(tmp_path):
+    """밴드가 이미 분해능보다 넓으면 floor 무영향 (외과적 — 넓은 σ 그룹 안 건드림)."""
+    cfg = il.LimitConfig.load(_write_cfg(tmp_path, limit_engine={"resolution_deadband_k": 1.0}))
+    vals = np.random.default_rng(3).normal(100.0, 10.0, 500)   # 3σ≈30 >> resolution
+    g = il.compute_group_limits(vals, cfg)
+    assert g["ucl"] == pytest.approx(g["center"] + 3.0 * g["sigma"])
+    assert g["lcl"] == pytest.approx(g["center"] - 3.0 * g["sigma"])
+    assert "deadband_floored" not in g["qa_flags"]    # 넓힘 없으면 플래그 미부착
 
 
 def test_load_resolutions_key_excludes_chamber(tmp_path):

@@ -19,8 +19,8 @@ from pathlib import Path
 
 import yaml
 
-from src.agent_b_spc.config_util import _key, _section
-from src.agent_b_spc.recalc_engine import EPS, sigma_ref_of   # EPS: σ_ref 퇴화 가드(A10 :132)
+from src.common.config_util import _key, _section            # #1: config_util 이동(우리 구조) 유지
+from src.agent_b_spc.recalc_engine import EPS, sigma_ref_of   # EPS: σ_ref 퇴화 가드(A10 :132) — dev B6-3-e
 
 logger = logging.getLogger(__name__)
 
@@ -89,18 +89,23 @@ class ProvisionalConfig:
 class ProvisionalMode:
     """가한계 진입 상태머신 (순수). 부작용은 주입 seam으로 처리.
 
-    상태(챔버별): phase·post_pm_count·verdict·boundary·last_pm_count·last_wafer_id.
+    상태(챔버별): phase·post_pm_count·verdict·boundary·last_pm_count·last_wafer_id·
+    pm_detected_at(B6-3-f PM 개방 시각).
     `_phase0_center`(새-레짐 중심 버퍼)·`_provisional`(set_excluded union)은 별도 유지.
     """
 
     def __init__(self, cfg: ProvisionalConfig, *, limits: dict | None = None,
                  writer=None, reload_fn=None, tttm=None, persist=None,
-                 whitelist=None, min_center_n: int = 3) -> None:
+                 whitelist=None, min_center_n: int = 3, pm_logger=None) -> None:
         """cfg 필수. 부작용은 주입(운영은 실물, 테스트는 mock). `limits`=현행 control_limits.
 
         `min_center_n`=Phase 0 중심 버퍼 최소 표본(이하면 old_center fallback — Qual 5장 전제로
         기본 3). `writer.write_provisional(rows)`·`reload_fn()`·`tttm.set_excluded(set)`·
         `persist(chamber, state)`는 요란 진입·전이 시 호출된다(주입 계약).
+
+        `pm_logger(payload)` = B6-3-f 신규 seam. 요란 확정(Phase 0→1) 시 **1회** 호출되며
+        A(lean-85)의 `pm_log.json`에 요란 PM 1건을 기입한다(실구현 `pm_log_writer.PmLogWriter`).
+        기본 None(미주입 = no-op) — 기존 호출부·순수 테스트 하위호환.
         """
         self.cfg = cfg
         self.limits = limits or {}       # 현행 control_limits(gk → row) — _make_provisional용
@@ -108,6 +113,7 @@ class ProvisionalMode:
         self.reload_fn = reload_fn
         self.tttm = tttm
         self.persist = persist
+        self.pm_logger = pm_logger       # B6-3-f — pm_log 기입 seam (파일 I/O는 코어 밖)
         # B6-3-e 정착 판정 대상 그룹 = whitelist(준-꺼짐 배제). 미주입이면 limits 전 그룹(리뷰3#1).
         self.whitelist: set = set(whitelist) if whitelist else set(self.limits)
         self.min_center_n = min_center_n
@@ -129,18 +135,24 @@ class ProvisionalMode:
     # ── 전이 ────────────────────────────────────────────────────────
     def _new_state(self) -> dict:
         return {"phase": Phase.NORMAL, "post_pm_count": 0, "verdict": None,
-                "boundary": None, "last_pm_count": None, "last_wafer_id": None}
+                "boundary": None, "last_pm_count": None, "last_wafer_id": None,
+                "pm_detected_at": None}              # B6-3-f — PM 개방 시각(D2, 기입 date 정본)
 
-    def on_pm(self, chamber: str, pm_count: int) -> None:
+    def on_pm(self, chamber: str, pm_count: int, ts=None) -> None:
         """pm_count↑ 감지 → Phase 0 억제 진입 + 카운터·중심버퍼 초기화 (멱등).
 
         같은/과거 pm_count 재전달(at-least-once)은 무시한다 — 안 그러면 Phase 1 카운터가
         리셋돼 정착 판정이 무한 지연된다(Review1).
+
+        `ts`(선택, B6-3-f) = pm_count↑를 감지한 wafer의 `timestamp` = **PM 개방 시각**(D2).
+        요란 확정 시 pm_log `date`의 정본이라 여기서만 잡힌다(`QualVerdictConfirmed`에는
+        개방 시각 필드가 없음 — 계약 §8-B). 미전달(None)이면 writer가 fallback(§3-4).
         """
         st = self._state.setdefault(chamber, self._new_state())
         if st["last_pm_count"] is not None and pm_count <= st["last_pm_count"]:
             return                                   # 중복·과거 → 무시
         st["last_pm_count"] = pm_count
+        st["pm_detected_at"] = ts                    # B6-3-f (None 허용 — writer fallback)
         st["phase"] = Phase.PHASE_0                  # 억제 (get_phase 노출)
         st["post_pm_count"] = 0
         st["verdict"] = None
@@ -164,6 +176,7 @@ class ProvisionalMode:
             st["phase"] = Phase.NORMAL                  # provisional 미진입, 복귀
         elif verdict == "loud":
             self._enter_phase_1(chamber, st)            # Pass 3
+            self._log_pm(chamber, st)                   # B6-3-f — 광폭 적용 뒤(우선순위)
         self._do_persist(chamber)
 
     def _enter_phase_1(self, chamber: str, st: dict) -> None:
@@ -371,3 +384,25 @@ class ProvisionalMode:
         """상태 영속 주입 호출 (미주입이면 no-op — 순수 테스트)."""
         if self.persist is not None:
             self.persist(chamber, self._state[chamber])
+
+    def _log_pm(self, chamber: str, st: dict) -> None:
+        """요란 확정 → pm_log 기입 seam 호출 (B6-3-f). **실패해도 전이를 막지 않는다.**
+
+        pm_log는 A 예측 메타 피처(`days_since_last_pm`·`is_high_regime`)와 이벤트 재학습의
+        입력이라 최신성 문제지, 억제·광폭 같은 안전 경로가 아니다 → try-except로 격리하고
+        에러 로그만 남긴다(6-2 정신). 호출은 `_enter_phase_1` **뒤** — 광폭 적용이 우선순위.
+
+        멱등: `on_qual_verdict`의 phase 가드(PHASE_0만 수리)가 재전달을 이미 차단하므로
+        seam은 **챔버당 PM 사이클당 최대 1회** 호출된다. 파일 측 중복 방어는 writer의
+        멱등 키 `(chamber_id, pm_count, date)`가 담당(크래시-재전달 창 이중 방어 — date를
+        포함하는 이유는 `pm_log_writer.PmLogWriter` docstring·계약 §8-B-1 참조).
+        """
+        if self.pm_logger is None:
+            return                                   # 미주입 = no-op (순수 테스트·b63e)
+        try:
+            self.pm_logger({"chamber_id": chamber,
+                            "pm_count": st["last_pm_count"],
+                            "pm_detected_at": st["pm_detected_at"],
+                            "verdict": "loud"})
+        except Exception:                            # noqa: BLE001 — seam 격리(전이 보호)
+            logger.exception("pm_log 기입 실패 — Phase 1 진입은 유지: chamber=%s", chamber)

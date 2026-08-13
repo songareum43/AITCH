@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Severity, NotifItem } from "../mock/fdc";
 import type { LiveChamberView } from "../live/useLiveFdc";
 import { site, incidentsAll, dispositions, notifications } from "../mock/fdc";
+import { useRtd } from "../live/useRtd";
+import { useChamberStatus, chamberStatusOf } from "../live/useChamberStatus";
 
 const NOTIF_DOT: Record<NotifItem["kind"], string> = {
   incident: "var(--pink)", reopen: "var(--pink-deep)", sla: "var(--pink-deep)",
@@ -37,6 +39,8 @@ export default function Header({
   const [nOpen, setNOpen] = useState(false);
   const [nSeen, setNSeen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const rtd = useRtd();
+  const chamberStatus = useChamberStatus();   // #75 — 전 챔버 uptime 상시 표시 (멘토 제안)
   const isMac = typeof navigator !== "undefined" && navigator.userAgent.toUpperCase().includes("MAC");
 
   // Ctrl/⌘+K → 검색 포커스 (실제 단축키)
@@ -103,23 +107,63 @@ export default function Header({
         <button className="bpill">
           {site.tool} <i>▾</i>
         </button>
-        {views.map((v) => (
-          <button
-            key={v.ch.id}
-            className={"chch" + (v.ch.id === selectedId ? " sel" : "")}
-            onClick={() => { onSelect(v.ch.id); onNav("monitoring"); }}
-          >
-            <span
-              className={"dot" + (v.ch.sev === "critical" ? " crit" : "")}
-              style={{ width: 6, height: 6, background: sevDot[v.ch.sev] }}
-            />
-            {v.ch.id} <span className="sig num">{v.sigChip}</span>
-          </button>
-        ))}
+        {views.map((v) => {
+          // #75 uptime 상시 표시 + RTD inhibit 마커 (단일 소스 = /chambers/status)
+          const st = chamberStatusOf(chamberStatus, v.ch.id);
+          const inh = st?.inhibited === true;
+          return (
+            <button
+              key={v.ch.id}
+              className={"chch" + (v.ch.id === selectedId ? " sel" : "")}
+              title={st ? `uptime 24h ${st.uptime_pct.toFixed(1)}%${inh ? " · RTD 정지 중 (해제는 Requal 승인 후)" : ""}` : undefined}
+              onClick={() => { onSelect(v.ch.id); onNav("monitoring"); }}
+              style={inh ? { background: "var(--pink-soft)", color: "var(--pink-deep)" } : undefined}
+            >
+              <span
+                className={"dot" + (v.ch.sev === "critical" ? " crit" : "")}
+                style={{ width: 6, height: 6,
+                         background: inh ? "var(--pink-deep)" : sevDot[v.ch.sev],
+                         borderRadius: inh ? 1 : undefined }}
+              />
+              {/* σ·% 는 **고정폭 우측정렬** — 부호·자릿수가 바뀔 때마다 칩 폭이 널뛰면 헤더 전체가
+                  좌우로 출렁인다(실측: -1.5σ ↔ 2.9σ 전환). tabular-nums 로 숫자 폭도 고정. */}
+              {v.ch.id} <span className="sig num" style={{ display: "inline-block", minWidth: 34,
+                        textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{v.sigChip}</span>
+              {/* uptime 은 **있을 때만** 그린다 — 빈 칸을 상시 예약하면 네 칩이 다 같이 넓어진다
+                  (2026-08-11 실측·되돌림). 폭 예약은 `%`(자릿수 변동 有)에만 걸고, ■(RTD 정지)는
+                  글리프 폭만 쓴다 — 정지는 드문 상태라 그때 조금 넓어지는 건 오히려 신호다. */}
+              {st && (
+                <span className="sig num" style={{ opacity: 0.75, marginLeft: 4,
+                        display: "inline-block", textAlign: "right",
+                        minWidth: inh ? undefined : 34,
+                        fontVariantNumeric: "tabular-nums",
+                        color: inh ? "var(--pink-deep)" : st.uptime_pct < 99 ? "var(--alarm)" : undefined }}>
+                  {inh ? "■" : `${st.uptime_pct.toFixed(1)}%`}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </div>
       <div style={{ flex: 1 }} />
 
       <div className="h-right">
+        {/* RTD 3단 — 장비 정지 「제안」 (경로① suspect 연속 K · 발동 시에만 표시 · 2026-08-04) */}
+        {rtd?.proposed && (
+          <button
+            className="chch"
+            title="RTD 3단 장비 정지 제안 — 참조 오염 연속 K 도달. 자동 정지 아님, 엔지니어 판단 대상."
+            style={{ background: "var(--pink-soft)", color: "var(--pink-deep)" }}
+            onClick={() => onNav("monitoring")}
+          >
+            <span className="dot" style={{ width: 6, height: 6, background: "var(--pink)" }} />
+            RTD 정지 제안{" "}
+            <span className="sig num" style={{ color: "var(--pink-deep)" }}>
+              {rtd.lane1.max_open_run}/{rtd.lane1.k}
+            </span>
+          </button>
+        )}
+
         <div className="searchwrap">
           <div className="search">
             <svg className="ic" viewBox="0 0 24 24" style={{ width: 14, height: 14 }}>

@@ -1,0 +1,282 @@
+{
+  "gate_pass": true,
+  "gate_verdict": "PASS",
+  "gate_schema_version": 2,
+  "failed_checks": [],
+  "skipped_checks": [],
+  "checks_expected": [
+    "A1_번들_7파일_완결",
+    "A2_manifest_sha256",
+    "A3_VAL_세트_해시",
+    "A4_채널가중_정합",
+    "A5_게이트_세트_해시",
+    "A6_세트_행_실존",
+    "B1_L5_오경보율",
+    "B2_recon_RMSE",
+    "B3_calib①_VAL평균",
+    "B4_calib②_VAL_P95",
+    "B5_챔버별_L5",
+    "C1_프로브_검출률",
+    "C2_프로브_단조성",
+    "D1_B군_표본_하한",
+    "D2_앵커_간격_비율",
+    "D3_게이트_홀드아웃",
+    "D4_적합_표본_하한",
+    "E0_라벨_제공",
+    "E2_라벨_대칭"
+  ],
+  "checks": [
+    {
+      "check": "A1_번들_7파일_완결",
+      "pass": true,
+      "detail": "7/7",
+      "critical": true,
+      "skip": false
+    },
+    {
+      "check": "A2_manifest_sha256",
+      "pass": true,
+      "detail": "6/6건 일치",
+      "critical": true,
+      "skip": false
+    },
+    {
+      "check": "A3_VAL_세트_해시",
+      "pass": true,
+      "detail": "got=b5929d2f exp=b5929d2f",
+      "critical": true,
+      "skip": false
+    },
+    {
+      "check": "A5_게이트_세트_해시",
+      "pass": true,
+      "detail": "got=7d7aaa44 exp=7d7aaa44",
+      "critical": true,
+      "skip": false
+    },
+    {
+      "check": "D3_게이트_홀드아웃",
+      "pass": true,
+      "detail": "600장 (calib 미적합)",
+      "critical": false,
+      "skip": false
+    },
+    {
+      "check": "D4_적합_표본_하한",
+      "pass": true,
+      "detail": "600 ≥ 100.0 (calib·scorer 적합)",
+      "critical": false,
+      "skip": false
+    },
+    {
+      "check": "A6_세트_행_실존",
+      "pass": true,
+      "detail": "VAL 600장 + 홀드아웃 600장",
+      "critical": true,
+      "skip": false
+    },
+    {
+      "check": "B1_L5_오경보율",
+      "pass": true,
+      "detail": "0.0383 ≤ 0.04",
+      "critical": false,
+      "skip": false
+    },
+    {
+      "check": "B2_recon_RMSE",
+      "pass": true,
+      "detail": "0.2955 ≤ 1.0",
+      "critical": false,
+      "skip": false
+    },
+    {
+      "check": "B3_calib①_VAL평균",
+      "pass": true,
+      "detail": "0.0555 = 0.05±0.02",
+      "critical": false,
+      "skip": false
+    },
+    {
+      "check": "B4_calib②_VAL_P95",
+      "pass": true,
+      "detail": "0.1621 < 0.2",
+      "critical": false,
+      "skip": false
+    },
+    {
+      "check": "D1_B군_표본_하한",
+      "pass": true,
+      "detail": "600 ≥ 100.0 (min_gate_wafers, 홀드아웃)",
+      "critical": false,
+      "skip": false
+    },
+    {
+      "check": "B5_챔버별_L5",
+      "pass": true,
+      "detail": "4개 챔버 전부 ≤ 0.05 (최대 0.0467)",
+      "critical": false,
+      "skip": false
+    },
+    {
+      "check": "D2_앵커_간격_비율",
+      "pass": true,
+      "detail": "min_gap/span=0.1710 ≥ 0.01",
+      "critical": false,
+      "skip": false
+    },
+    {
+      "check": "C1_프로브_검출률",
+      "pass": true,
+      "detail": "0.8983 @ 4σ ≥ 0.875",
+      "critical": false,
+      "skip": false
+    },
+    {
+      "check": "C2_프로브_단조성",
+      "pass": true,
+      "detail": "6σ 0.9600 ≥ 1σ 0.2228",
+      "critical": false,
+      "skip": false
+    },
+    {
+      "check": "A4_채널가중_정합",
+      "pass": true,
+      "detail": "scorer.w_vec == feat_weight_vector(부록 A)",
+      "critical": true,
+      "skip": false
+    },
+    {
+      "check": "E0_라벨_제공",
+      "pass": true,
+      "detail": "정답지 미제공 — `ct2_gate_require_labels: false` 로 **명시 면제**. 이 상태에서 학습셋 오염 방어는 0이다 (K-1). 승인 브리프에 적시할 것",
+      "critical": false,
+      "skip": false
+    },
+    {
+      "check": "E2_라벨_대칭",
+      "pass": true,
+      "detail": "학습·검증 라벨 사용 일치 (injection_excluded=False)",
+      "critical": false,
+      "skip": false
+    }
+  ],
+  "metrics": {
+    "l5": 0.0383,
+    "recon_rmse": 0.2955,
+    "val_mean": 0.0555,
+    "val_p95": 0.1621,
+    "qual_threshold": 0.2,
+    "n_val": 600,
+    "scored": true,
+    "by_chamber": {
+      "SIM_CH_1": {
+        "n": 150,
+        "l5": 0.04,
+        "mean": 0.0565,
+        "p95": 0.1559
+      },
+      "SIM_CH_2": {
+        "n": 150,
+        "l5": 0.04,
+        "mean": 0.056,
+        "p95": 0.1469
+      },
+      "SIM_CH_3": {
+        "n": 150,
+        "l5": 0.0467,
+        "mean": 0.0573,
+        "p95": 0.1897
+      },
+      "SIM_CH_4": {
+        "n": 150,
+        "l5": 0.0267,
+        "mean": 0.0523,
+        "p95": 0.1379
+      }
+    },
+    "b_group_sample": "holdout"
+  },
+  "probe": {
+    "targets": [
+      "C11_s_mean",
+      "C17_s_mean",
+      "C9_s_mean",
+      "C52_s_mean",
+      "C15_s_mean",
+      "C16_s_mean",
+      "C31_s_mean",
+      "C63_s_mean",
+      "C58_s_mean",
+      "C57_s_mean"
+    ],
+    "by_sigma": {
+      "1sigma": 0.2228,
+      "2sigma": 0.4689,
+      "3sigma": 0.7846,
+      "4sigma": 0.8983,
+      "6sigma": 0.96
+    },
+    "by_channel_at_gate": {
+      "C11_s_mean": 0.9992,
+      "C17_s_mean": 0.6342,
+      "C9_s_mean": 0.9983,
+      "C52_s_mean": 0.4608,
+      "C15_s_mean": 0.9958,
+      "C16_s_mean": 0.9883,
+      "C31_s_mean": 0.9992,
+      "C63_s_mean": 0.9792,
+      "C58_s_mean": 0.9708,
+      "C57_s_mean": 0.9575
+    },
+    "note": "평가 전용 주입(불가침 2) — 학습셋 미유입·주입본 미영속"
+  },
+  "label_detection": {},
+  "bundle": "C:\\Users\\Dell3571\\Documents\\AITCH\\models\\anomaly_ae\\ae_cand_seg1pre_e4_20260806",
+  "bundle_name": "ae_cand_seg1pre_e4_20260806",
+  "data_path": "D:\\AITCH_error_back_up\\Data\\ae_repro\\ae_input_sim_postguard_full.csv",
+  "labels_path": null,
+  "val_source": "sidecar",
+  "val_device": "cpu",
+  "set_sizes": {
+    "val": 600,
+    "gate_holdout": 600
+  },
+  "input_adaptation": {
+    "schema": "merged",
+    "mapped": [],
+    "synthesized": [],
+    "notes": []
+  },
+  "gate_params": {
+    "l5_max": 0.04,
+    "recon_rmse_max": 1.0,
+    "calib_mean": 0.05,
+    "calib_mean_tol": 0.02,
+    "val_p95_max": 0.2,
+    "min_val_wafers": 100.0,
+    "min_gate_wafers": 100.0,
+    "anchor_gap_min_ratio": 0.01,
+    "probe_sigma": 4.0,
+    "probe_min_detect": 0.875,
+    "probe_sigma_grid": [
+      1.0,
+      2.0,
+      3.0,
+      4.0,
+      6.0
+    ],
+    "label_min_detect": 0.8,
+    "label_warmup_k": 20.0,
+    "label_min_wafers": 30.0,
+    "require_labels": false,
+    "chamber_l5_max": 0.05,
+    "chamber_min_wafers": 20.0,
+    "_weakened": [
+      "l5_max",
+      "probe_min_detect",
+      "require_labels"
+    ]
+  },
+  "validated_utc": "2026-08-08T12:42:10+00:00",
+  "gate_source": "ae_pipeline/validate_bundle.py (헌법 3-3 ③ ⓑ 위임 — 항목·임계 단일 소스)"
+}

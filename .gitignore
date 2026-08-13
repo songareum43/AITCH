@@ -36,6 +36,12 @@ venv.bak/
 # Environment variables
 .env
 *.env
+# ⚠️ 위 두 줄은 `.env.bak`·`.env.local` 같은 **접미 변형을 못 잡는다** (2026-08-06 실측:
+#   `.env.bak` 이 8/5 커밋에 딸려 들어가 원격까지 올라갔다). 비밀은 없었지만(키는 플레이스홀더,
+#   DB 비번은 db.py 기본값으로 이미 공개, IP 는 재기동마다 바뀜), 그 파일을 복사해 `.env` 로 쓰면
+#   **죽은 EC2 주소로 라운드를 돌리게 된다** — sync_llm_endpoint 가드가 막으려던 바로 그 사고다.
+.env.*
+!.env.example
 
 # IDE / Editor
 .vscode/
@@ -131,6 +137,8 @@ zz_ox_test/
 src/agent_a_mlops/lean85/lean85env/
 src/agent_a_mlops/lean85/models/
 src/agent_a_mlops/lean85/pm_log.json
+# B6-3-f — pm_log 원자 쓰기 tmp (write~replace 사이 크래시 시 잔존 가능)
+pm_log.json.tmp.*
 src/agent_a_mlops/lean85/core10_meta_wf.csv
 src/agent_a_mlops/lean85/v13_fdc_pool_wf_oof.csv.gz
 �鳻��_Ŭ��.html
@@ -148,3 +156,47 @@ src/agent_a_mlops/lean85/v13_fdc_pool_wf_oof.csv.gz
 
 # 실행 로그 (agent_service) — git 미추적
 /src/agent_service/logs/
+
+# 실행 로그 (B4-1 Context Score 계측) — git 미추적
+#   spc.context_score_contribution_log_path 기본값 = logs/contribution_log.jsonl.
+#   Step 6 상관분석 입력 자산이지만 wafer마다 append되는 런타임 산출물이라 커밋 대상 아님.
+/logs/
+
+scripts/_arm_brief.json
+/control/
+/sim_events_chain.jsonl
+
+# CT 조립 산출물 (학습·평가셋 CSV·창 메타) — git 미추적
+#   CT①은 **일간** 캐던스라 방치하면 연 365쌍의 대용량 CSV가 쌓인다 (조립기 산출물은
+#   재생성 가능한 파생물이고, 감사 정본은 ct_decisions + <stamp>/manifest.json 이다).
+/Data/ct1/
+PM_할일_*.md
+
+# CT 조립 산출물 (학습·평가셋 CSV·창 메타) — git 미추적
+#   CT①은 **일간** 캐던스라 방치하면 연 365쌍의 대용량 CSV가 쌓인다 (조립기 산출물은
+#   재생성 가능한 파생물이고, 감사 정본은 ct_decisions + <stamp>/manifest.json 이다).
+/Data/ct1/
+
+# 리포 **안쪽**에 만든 git worktree (2026-08-08)
+#   `git worktree add _w<PR번호>` 로 PR 별 작업 사본을 두는 관례인데, 등록된 워크트리라도
+#   리포 디렉토리 안에 있으면 `git status` 에 그냥 **untracked 디렉토리로 뜬다**.
+#   `git add -A` 한 번이면 리포 사본이 통째로 스테이징된다 (실측 8/8 — 안쪽 7개:
+#   _w80·_w99·_w100·_w121·_wdev·_wdoc·_wllm). 무시해도 `git worktree list` 로는 그대로 보인다.
+_w*/
+
+# Terraform 작업 산출물 — **레포 전역** (2026-08-09)
+#   지금까지는 terraform 디렉토리마다 자기 `.gitignore` 로만 막았는데, 그 방식은
+#   **그 디렉토리가 존재하는 브랜치에서만** 동작한다. 앱 스택을 레포 루트로 옮기며 실측:
+#   새 경로가 다른 브랜치에서는 그냥 untracked 라 `git add -A` 가 **686MB 프로바이더
+#   바이너리를 통째로 스테이징**했고, 로컬 커밋은 조용히 성공한 뒤 **GitHub 100MB 제한에
+#   막혀서야** 드러났다. 위 `_w*/` 와 같은 병이라 같은 자리에 둔다.
+**/.terraform/
+*.tfstate
+*.tfstate.*
+tfplan
+*.tfplan
+crash.log
+crash.*.log
+#   tfvars 에는 개인 IP·키페어 이름이 들어간다 — example 만 커밋한다.
+terraform.tfvars
+*.auto.tfvars

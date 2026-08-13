@@ -1,0 +1,78 @@
+{
+ "package_version": "1.0.0",
+ "ae_model_version": "z16_rev5_seg1pre_r2",
+ "ae_calib_version": "calib_v5_seg1",
+ "arch": "MLP-AE D→64→32→z16→32→64→D (GELU·LayerNorm·dropout 0.05)",
+ "score_contract": "conditioned residual Mahalanobis (단일 ae_raw, 불가침 12)",
+ "train_config": {
+  "z": 16,
+  "p": 0.05,
+  "lr": 0.001,
+  "denoise": 0.1,
+  "max_ep": 400,
+  "patience": 30
+ },
+ "seed": 42,
+ "device": "cpu",
+ "n_features": 83,
+ "set_sizes": {
+  "train": 2284,
+  "val": 600,
+  "gate": 600,
+  "dedup_removed": 1157
+ },
+ "set_hashes": {
+  "train": "75bf5e46",
+  "val": "b5929d2f",
+  "gate": "7d7aaa44"
+ },
+ "selection": {
+  "regime": null,
+  "normal_col": null,
+  "normal_value": null,
+  "explicit_wafers": true,
+  "val_frac": 0.3444,
+  "gate_holdout_frac": 0.5,
+  "split_mode": "chamber"
+ },
+ "input_adaptation": {
+  "schema": "merged",
+  "mapped": [],
+  "synthesized": [],
+  "notes": []
+ },
+ "data_path": "C:\\Users\\HP\\Downloads\\SK하이닉스\\Data\\ae_repro\\ae_input_sim_postguard_full.csv",
+ "metrics": {
+  "val_loss": 0.117007,
+  "n_epoch": 400,
+  "recon_rmse_val": 0.3421,
+  "L5_false_alarm": 0.015,
+  "val_score_mean": 0.046,
+  "val_score_p95": 0.1521,
+  "scorer_eff_rank": 29.6,
+  "scorer_cond_used": 72.615,
+  "drift_baseline_B0": 0.1045
+ },
+ "retrain_seconds": 44.1,
+ "runtime": {
+  "python": "3.14.5"
+ },
+ "note": "재학습 = 세트 교체. model/scaler/scorer/calib/drift 버전 동기(불가침 12).",
+ "artifacts": {
+  "model": "model_seed42.pt",
+  "scaler": "scaler.pkl",
+  "scorer": "scorer.npz",
+  "calib": "calib.json",
+  "drift": "drift.json",
+  "feature_spec": "feature_spec.json",
+  "manifest": "manifest.json"
+ },
+ "sha256": {
+  "model_seed42.pt": "034bf2bc628973d7ce9eb6f6c010b6527a73b851218ff62cc8e282c3cc2911ab",
+  "scaler.pkl": "22422159572a4d67a82a1438ce8f4fd7e2a2c8c6ce46e79788fb587691c0754b",
+  "scorer.npz": "cc53bc9c6694934195e85b08bde917db8b514518040d037884111d95f9733b9a",
+  "calib.json": "2d405190f4b7e087479b71939c6eb84fd4ba94c22133f48bf4e4de093e40850d",
+  "drift.json": "7cb22d748ad97e05a90411a0a4bafb69fea7e69cf65f8a0d2f965f22aa76f724",
+  "feature_spec.json": "03b584ae96fba1b08ad6fbaa941b5da777568bb95b0ab050448bdf53debb3fe6"
+ }
+}

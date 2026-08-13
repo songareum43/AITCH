@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 from pathlib import Path
 
 import numpy as np
@@ -31,6 +32,8 @@ from .model import load_model, build_scorer, Scorer
 from .calibration import apply_calibration, load_calibration
 from .drift import DriftTracker, load_drift
 from . import io_bundle
+
+log = logging.getLogger("ae.infer")   # 헌법 6-1: print() 금지 — logging 사용
 
 
 class AEModel:
@@ -69,6 +72,7 @@ class AEModel:
 
         calib = load_calibration(bundle_dir / A["calib"])
         drift_cfg = load_drift(bundle_dir / A["drift"])
+        scaler = io_bundle.load_scaler(bundle_dir / A["scaler"])
 
         mv, cv = MODEL_VERSION, CALIB_VERSION
         man_path = bundle_dir / A["manifest"]
@@ -153,8 +157,8 @@ def build_scorer_cmd(bundle_dir, data_path, regime="seg1", normal_col="C6",
     val_hash = sha1_8(val_w)
     hash_ok = (val_hash == EXPECT_HASH.get("val"))
     if verbose:
-        print(f"VAL 세트 경계 해시: {val_hash} "
-              f"({'✅ 원 지문 일치' if hash_ok else '★ 불일치 exp=' + str(EXPECT_HASH.get('val'))})")
+        log.info("VAL 세트 경계 해시: %s (%s)", val_hash,
+                 "원 지문 일치" if hash_ok else "불일치 exp=" + str(EXPECT_HASH.get("val")))
     if not hash_ok and not force:
         raise RuntimeError(
             "VAL 해시 불일치 — 원 학습셋 재현 실패. 데이터/필터를 확인하거나 --force로 진행.")
@@ -170,8 +174,8 @@ def build_scorer_cmd(bundle_dir, data_path, regime="seg1", normal_col="C6",
         io_bundle.write_manifest(bundle_dir, {k: v for k, v in man.items()
                                               if k not in ("artifacts", "sha256")})
     if verbose:
-        print(f"scorer.npz 재구성 완료 · eff_rank {scorer.eff_rank:.2f} · cond {scorer.cond_used:.1f} "
-              f"· VAL {len(val_w)}장 → {bundle_dir / A['scorer']}")
+        log.info("scorer.npz 재구성 완료 · eff_rank %.2f · cond %.1f · VAL %d장 → %s",
+                 scorer.eff_rank, scorer.cond_used, len(val_w), bundle_dir / A["scorer"])
     return scorer
 
 
@@ -185,11 +189,12 @@ def _cmd_score(args):
     res = ae.score_wafers(df, chamber_col=args.chamber_col, with_drift=not args.no_drift)
     if args.out:
         Path(args.out).write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"{len(res)}건 → {args.out}")
+        log.info("%d건 → %s", len(res), args.out)
     else:
-        print(json.dumps(res[: args.head], ensure_ascii=False, indent=2))
+        log.info("스코어링 결과(미리보기 %d/%d건):\n%s", min(args.head, len(res)), len(res),
+                 json.dumps(res[: args.head], ensure_ascii=False, indent=2))
         if len(res) > args.head:
-            print(f"... (총 {len(res)}건, --out 로 전체 저장)")
+            log.info("... (총 %d건, --out 로 전체 저장)", len(res))
 
 
 def _cmd_build_scorer(args):
@@ -203,8 +208,12 @@ def _cmd_verify(args):
     result = io_bundle.verify_bundle(args.bundle)
     allok = all(v["ok"] for v in result.values())
     for name, v in result.items():
-        print(f"  {'✅' if v['ok'] else '★'} {name}: {v['got'][:12] if v['got'] else None}")
-    print("번들 무결성:", "✅ 일치" if allok else "★ 불일치")
+        log.info("  %s %s: %s", "OK" if v["ok"] else "★", name,
+                 v["got"][:12] if v["got"] else None)
+    if allok:
+        log.info("번들 무결성: 일치")
+    else:
+        log.error("번들 무결성: 불일치 — manifest 해시와 실제 파일이 다릅니다")
 
 
 def build_argparser():
@@ -242,6 +251,10 @@ def build_argparser():
 
 
 def main(argv=None):
+    """CLI 진입점 — logging 구성 후 서브커맨드 실행 (make_drift 스타일 통일)."""
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s │ %(levelname)-7s │ [ae.infer] %(message)s")
     args = build_argparser().parse_args(argv)
     args.func(args)
 

@@ -1,0 +1,39 @@
+# 복사해서 쓴다:  copy terraform.tfvars.example terraform.tfvars
+#
+# ⚠️ terraform.tfvars 는 .gitignore 대상이다 (개인 IP·토큰이 들어간다).
+
+# ---- 🔴 앱 스택에서 받아오는 값 3개 (기본값 없음 — 없으면 apply 가 실패한다) ----
+#
+#   cd ..\app-stack
+#   terraform output -raw vpc_id
+#   terraform output -raw app_subnet_id            # 앱 노드와 같은 AZ
+#   terraform output -raw llm_security_group_id    # 8000 이 앱 SG 에서 이미 열려 있다
+#
+# 기본값을 안 두는 이유: 구 스택처럼 기본 VPC 로 조용히 폴백하면
+# "떴는데 앱이 사설 IP 로 못 붙는" 형태가 되고, 그건 apply 성공 뒤에야 드러난다.
+vpc_id             = "vpc-xxxxxxxx"
+subnet_id          = "subnet-xxxxxxxx"
+security_group_ids = ["sg-xxxxxxxx"]
+
+# ---- 서빙 ---------------------------------------------------------------------
+# 현 운영 조합. variables.tf 기본값(g5.xlarge + ollama)과 다르므로 반드시 지정한다 —
+# tfvars 없이 apply 하면 우리 실측과 다른 서버가 뜬다.
+instance_type    = "g6e.xlarge"   # L40S 48GB
+serving_engine   = "vllm"
+root_volume_size = 200
+
+# ⚠️ 12288 미만으로 내리지 말 것 — recipe 프롬프트 실측 6,327~6,805 + 출력 예약 2,048
+#    = 필요 최소 8,853. 구 8192 로 전건 폴백 사고가 3건 있었고, vLLM 400 응답에
+#    원인이 안 적혀 라운드를 다 돌린 뒤에야 드러났다 (설계 §4 ⑬).
+vllm_max_model_len = 12288
+
+# 모델 가중치가 오는 S3 버킷 (인스턴스에는 상태를 남기지 않는다)
+model_s3_bucket = "aitch-agent-service"
+
+# ---- 접근 제어 -----------------------------------------------------------------
+# 앱 노드는 SG 페어링으로 이미 붙는다. 여기 IP 는 **노트북에서 직접 재는 평가 라운드**용.
+#   (Invoke-RestMethod https://checkip.amazonaws.com).Trim()
+allowed_cidrs = ["1.2.3.4/32"]
+
+# HuggingFace 토큰(선택) — 레이트리밋·게이트 회피
+# hf_token = "hf_..."

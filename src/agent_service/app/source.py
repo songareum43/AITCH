@@ -86,20 +86,33 @@ def make_kafka_consumer():
     """
     from kafka import KafkaConsumer  # 지연 import (replay 모드는 미설치여도 됨)
 
+    # 오프셋 시작 정책 (2026-07-30 리허설 실측 — PM 대행, C 리뷰 필수):
+    #   기본 earliest = at-least-once 유지(기존 시맨틱). 단 **새 그룹**이 earliest 로 붙으면
+    #   토픽 맨 앞(7/13 픽스처 발행분 + 폭주기 수만 건)부터 알람당 ~16s 로 갈아
+    #   실시간 도달에 수십 시간이 걸린다. 데모/신규 기동은 latest 로 현재부터 시작한다.
+    #   유효값 밖이면 earliest 로 폴백 (조용한 오타가 백로그 폭주로 이어지지 않게 로그).
+    _reset = os.environ.get("AGENT_KAFKA_OFFSET_RESET", "earliest")
+    if _reset not in ("earliest", "latest"):
+        logger.warning("AGENT_KAFKA_OFFSET_RESET=%r 미지원 — earliest 폴백", _reset)
+        _reset = "earliest"
     return KafkaConsumer(
         KAFKA_TOPIC_ALERT,
         bootstrap_servers=KAFKA_BOOTSTRAP.split(","),
         group_id=KAFKA_CONSUMER_GROUP,
-        auto_offset_reset="earliest",
+        auto_offset_reset=_reset,
         enable_auto_commit=False,
         max_poll_records=1,                          # ① 처리 간격 = 한 alert (위 주석)
         max_poll_interval_ms=_MAX_POLL_INTERVAL_MS,  # ② 느린 LLM 여유
     )
 
 
-def iter_kafka_alerts(consumer, *, poll_timeout_ms: int = 1000, should_stop=lambda: False
+def iter_kafka_alerts(consumer, *, poll_timeout_ms: int, should_stop=lambda: False
                       ) -> Iterator[tuple[AlertModel, Any]]:
     """fdc.alert 을 구독하며 (파싱된 AlertModel, 원본 record) 를 방출한다.
+
+    ⚠️ `poll_timeout_ms` 는 **기본값을 두지 않는다** — 호출자가 params
+    `agent.kafka_poll_timeout_ms`(D25)에서 읽어 넘긴다 (헌법 6-1 조용한 기본값 금지).
+    구 기본값 1000 은 코드에 박힌 매직 넘버였다 (2026-07-30 이관).
 
     replay 와 달리 **원본 record 도 함께** 준다 — 호출자(run.py)가 처리 완료 후 그 오프셋을
     수동 커밋해야 하기 때문(at-least-once). 손상 메시지(JSON/스키마 실패)는 스킵+로그하되

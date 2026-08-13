@@ -111,3 +111,14 @@ class RequalOnceGuard:
             return False
         self._emitted.add(incident_id)
         return True
+
+    def emitted(self, incident_id: str) -> bool:
+        """이미 발행됐나 — **비파괴 조회** (2026-08-10 · S7 화면용).
+
+        화면이 "R9 완료"를 로컬 state 로만 알고 있어서 새로고침하면 완료된 버튼이 다시
+        [R9 재적격 실행]으로 되살아났다 (누르면 409). 이 조회로 화면이 발행측과 같은 답을
+        보게 한다 — 가드가 프로세스 수명이라 **"여기서 True = 지금 재호출하면 409"** 가
+        항상 성립한다. 게이트웨이를 재시작하면 가드와 화면이 함께 잊는다(= 재발행 가능,
+        P6-1 에서 Incident 종결 상태로 영구화될 자리).
+        """
+        return incident_id in self._emitted

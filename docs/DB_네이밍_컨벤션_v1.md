@@ -33,7 +33,9 @@ CREATE INDEX idx_limit_corrections_key           -- ⑫ 인덱스: idx_<테이�
 | 시스템이 굴리는 **흐름 상태** | 소문자 | `open → analyzing → pending → actioned → verifying → closed` |
 | 사람/판정의 **결정 결과** | 대문자 | `PENDING / APPROVED / REJECTED` · `HOLD / SCRAP / RELEASE` · `CRITICAL / WARNING / INFO` |
 
-유형 구분자(enum 아닌 분류값)는 소문자 snake: `ct1_lgbm`, `fleet_median`, `settled`
+유형 구분자(enum 아닌 분류값)는 소문자 snake: `ct1_xgb`, `fleet_median`, `settled`
+
+> `ct1_xgb` 는 구 `ct1_lgbm` 이다 — 최종 예측 모델 **XGBoost 확정**(2026-07-22, 헌법 3-3)에 따른 현행화이며, 코드 정본은 `ct1_orchestrator.CT_TYPE` 다. 값 자체를 바꾼 것이므로 **표기 규칙(소문자 snake)에는 변경이 없다**.
 
 ## 업무 ID 포맷
 

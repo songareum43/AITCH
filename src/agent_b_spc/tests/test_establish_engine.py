@@ -28,6 +28,7 @@ def _write_cfg(tmp_path: Path, spc: dict | None = None, limit_engine: dict | Non
             "rolling_window_n": 500,
             "seasoning_exclude_wafers": 10,
             "seasoning_exclude_wafers_loud": 1000,
+            "resolution_deadband_k": 0.0,
             "min_establishment_wafers": 500,
             "snapshot_min_n": 30,
             "reset_delta_max_sigma": 0.5,
@@ -400,6 +401,56 @@ def test_write_y_does_not_commit():
         left = conn.execute(text(
             "SELECT count(*) FROM y_thresholds WHERE chamber_id=:ch"), {"ch": _YCH}).scalar()
     assert left == 0
+
+
+# ── read_y_threshold (B4-1 Step5b read seam) ─────────────────────────────────
+@pytest.mark.skipif(not _ydb_available(), reason="y_thresholds 미반영/DB 미접속 — skip")
+def test_read_y_returns_active_p99():
+    """활성 행의 P99를 반환 — writer 왕복(v2 active 값)."""
+    engine = make_engine()
+    with engine.connect() as conn:
+        trans = conn.begin()
+        try:
+            ee.write_y_threshold(conn, _y(p95=1400.0, p99=1560.0))
+            ee.write_y_threshold(conn, _y(p95=1123.0, p99=1250.0))   # v2 active
+            assert ee.read_y_threshold(conn, _YCH, "C6_0") == 1250.0  # 활성만
+        finally:
+            trans.rollback()
+
+
+@pytest.mark.skipif(not _ydb_available(), reason="y_thresholds 미반영/DB 미접속 — skip")
+def test_read_y_none_when_absent_or_recipe_missing():
+    """행 없거나 recipe None → None(호출부 1572 fallback)."""
+    engine = make_engine()
+    with engine.connect() as conn:
+        trans = conn.begin()
+        try:
+            assert ee.read_y_threshold(conn, _YCH, "C6_9") is None      # 미시딩 recipe
+            assert ee.read_y_threshold(conn, _YCH, None) is None        # recipe 결측
+        finally:
+            trans.rollback()
+
+
+@pytest.mark.skipif(not _ydb_available(), reason="y_thresholds 미반영/DB 미접속 — skip")
+def test_read_y_thresholds_returns_pair():
+    """활성 행의 {p95, p99, threshold_version}을 1회 조회로 반환.
+
+    crazy=p99 · Qual/pred enrichment=p95 · threshold_version=그 컷의 출처 버전(Q2 — crazy 마커
+    `limit_version`). 재수립하면 활성 행이 v2로 교체되므로 버전도 v2가 따라와야 한다
+    (고정 센티넬이면 재수립 후 crazy 가 실제 컷과 다른 버전으로 기록됨).
+    """
+    engine = make_engine()
+    with engine.connect() as conn:
+        trans = conn.begin()
+        try:
+            ee.write_y_threshold(conn, _y(p95=1400.0, p99=1560.0))
+            ee.write_y_threshold(conn, _y(p95=1123.0, p99=1250.0))   # v2 active
+            assert ee.read_y_thresholds(conn, _YCH, "C6_0") == {
+                "p95": 1123.0, "p99": 1250.0, "threshold_version": "v2"}
+            assert ee.read_y_thresholds(conn, _YCH, "C6_9") is None   # 미시딩 recipe
+            assert ee.read_y_thresholds(conn, _YCH, None) is None     # recipe 결측
+        finally:
+            trans.rollback()
 
 
 # ── B6-3-e: settled_at 컷오프 (조기 정착) ──────────────────────────────────

@@ -10,6 +10,11 @@
   - spike       : start 시점 wafer 1장만 magnitude_sigma×std (crazy wafer 재현)
   - oscillation : ±magnitude_sigma×std 교대 (N4 유도, period_wafers 주기 — 기본 매 wafer 교대)
 
+σ 단위 원칙 (2026-07-31 개정 — PM): magnitude_sigma 의 "σ" = **그 행이 속한
+(recipe, step, C42) 구간 std** (std_lookup 주입 시). 관리선·B 판정·S1 표시와 같은 자다.
+구 전역 std 해석은 스텝 계단 센서에서 4σ 지정이 관리선 155σ 로 팽창했다 (현업 비현실 —
+노이즈 스케일 수정(2026-07-30)과 동일 원리의 잔재). std_lookup 미주입(레거시)은 전역 유지.
+
 패턴 (v1.2 — P5-3, 2026-07-20):
   - pm_reset    : 가상 PM(요란 레짐 전환) — 실측 리셋 사건(train reset, N=300 창)의 재현.
       · level_shifts_eng    : {센서: Δ공학단위} — 정착 레벨 영구 계단 (예: C17 −37.7)
@@ -44,19 +49,17 @@ PATTERNS = {"drift", "shift", "spike", "oscillation", "pm_reset"}
 DEFAULT_OSC_PERIOD = 2  # oscillation 기본 주기(wafer) — 매 wafer 교대 (N4 유도)
 
 
-def load_scenario(path: Path) -> dict:
-    """시나리오 YAML 로드 + 필수 키 검증 + 대상 필드 정규화 (실패 시 명시적 에러).
+def normalize_scenario(sc: dict, origin: str = "<dict>") -> dict:
+    """시나리오 dict 필수 키 검증 + 대상 필드 정규화 (실패 시 명시적 에러).
 
+    load_scenario(파일)와 InjectControl(파일드롭 — M3 ②)이 공유하는 단일 검증 소스.
     반환 dict에는 정규화된 `chambers`(list)·`sensors`(list)가 추가된다.
     """
-    with open(path, encoding="utf-8") as f:
-        sc = yaml.safe_load(f)
-
     # pm_reset은 공학단위 shifts 기반 — magnitude_sigma 면제 (문서 헤더 단위 원칙)
     required = REQUIRED_KEYS - ({"magnitude_sigma"} if sc.get("pattern") == "pm_reset" else set())
     missing = required - set(sc)
     if missing:
-        raise ValueError(f"시나리오 {path} 필수 키 누락: {missing}")
+        raise ValueError(f"시나리오 {origin} 필수 키 누락: {missing}")
     if sc["pattern"] not in PATTERNS:
         raise ValueError(f"지원하지 않는 pattern: {sc['pattern']} (지원: {PATTERNS})")
     if sc["pattern"] == "drift" and "duration_wafers" not in sc:
@@ -76,21 +79,32 @@ def load_scenario(path: Path) -> dict:
     else:
         sensors = sc.get("sensors") or ([sc["sensor"]] if "sensor" in sc else None)
     if not chambers:
-        raise ValueError(f"시나리오 {path}: target_chamber(s) 필수")
+        raise ValueError(f"시나리오 {origin}: target_chamber(s) 필수")
     if not sensors:
-        raise ValueError(f"시나리오 {path}: sensor(s) 필수")
+        raise ValueError(f"시나리오 {origin}: sensor(s) 필수")
     sc["chambers"] = list(chambers)
     sc["sensors"] = list(sensors)
     return sc
+
+
+def load_scenario(path: Path) -> dict:
+    """시나리오 YAML 로드 → normalize_scenario (utf-8-sig — BOM 내성, 헌법 §7 PS1 교훈)."""
+    with open(path, encoding="utf-8-sig") as f:
+        sc = yaml.safe_load(f)
+    if not isinstance(sc, dict):
+        raise ValueError(f"시나리오 {path}: YAML 최상위가 dict가 아님")
+    return normalize_scenario(sc, origin=str(path))
 
 
 class ScenarioInjector:
     """주입 상태 머신 — 챔버별 wafer 카운트 기준으로 패턴 적용."""
 
     def __init__(self, scenarios: list[dict], sensor_std: dict[str, float],
+                 *, std_lookup=None,
                  events_path: Path = Path("sim_events.jsonl")):
         self.scenarios = scenarios
         self.sensor_std = sensor_std
+        self._std_lookup = std_lookup            # (col, recipe, step, c42) → std | None (σ 단위 원칙)
         self.events_path = events_path
         self._announced: set[tuple[str, str]] = set()  # (scenario_id, chamber)
         self._c33_base: dict[tuple[str, str], float] = {}  # pm_reset C33 리베이스 기준
@@ -158,11 +172,14 @@ class ScenarioInjector:
         return 0.0
 
     def delta(self, chamber_id: str, sensor: str, chamber_wafer_index: int,
-              transient: bool = False) -> float:
+              transient: bool = False, recipe=None, step=None, c42=None) -> float:
         """이 (챔버, 센서, wafer 시점)에 더할 주입량 (전 시나리오 스택 합). 없으면 0.
 
         transient=True — 이 행이 과도 구간(stabilization_flag=1)임을 뜻한다.
         pm_reset의 ignition_shifts_eng는 과도 행에만 얹힌다 (wf_min 재현, 정착 평균 침묵 — F14).
+        recipe/step/c42 — σ 단위 원칙(모듈 도스트링): std_lookup 이 있으면 그 행의 구간 std 로
+        해석하고, 구간 std 미정의(상수 구간 등)면 **주입 생략** (perturb 노이즈와 동일 폴백 —
+        전역 std 로 떨어지지 않는다). 컨텍스트 미전달(레거시 호출)은 전역 std 유지.
         """
         total = 0.0
         for sc, k in self._active(chamber_id, chamber_wafer_index):
@@ -174,7 +191,11 @@ class ScenarioInjector:
                 if transient:
                     total += float(sc["ignition_shifts_eng"].get(sensor, 0.0))
             else:
-                total += self.pattern_delta(sc, self.sensor_std.get(sensor, 0.0), k)
+                if self._std_lookup is not None and (recipe is not None or step is not None):
+                    std = self._std_lookup(sensor, recipe=recipe, step=step, c42=c42) or 0.0
+                else:
+                    std = self.sensor_std.get(sensor, 0.0)
+                total += self.pattern_delta(sc, std, k)
         return total
 
     # ---- pm_reset 전용 훅 (P5-3) --------------------------------------------
@@ -203,3 +224,34 @@ class ScenarioInjector:
         """C65(라벨) 이동 합 — fdc.actual 발행 직전에 가산 (raw 미포함, 헌법 1-3)."""
         return sum(float(sc["y_shift"])
                    for sc, _k in self._active(chamber_id, chamber_wafer_index, pattern="pm_reset"))
+
+    # ---- 월드스테이트 개조 (M3 ② — 실행 중 주입 + 잔류 승계) ---------------------
+
+    def inject_now(self, sc: dict, at_index: int) -> dict:
+        """실행 중 주입 — start_after_wafers를 현재 챔버 순번(at_index)으로 스탬프해 장전.
+
+        상시프로세스가 도는 중 S11 클릭에 대응하는 런타임 주입. 이후 이 시나리오의 효과는
+        at_index부터 k=0으로 시작하고, **shift·drift(램프 후 유지)·pm_reset은 원복되지
+        않으므로** 컷이 바뀌어도 잔류한다 (§0-2 잔류 승계 맵 — 원복 금지가 존재 이유).
+
+        원본 dict를 복제해 장전한다 (YAML 원본 불변 — 같은 시나리오를 다른 컷/챔버에
+        재주입해도 서로 간섭하지 않음). 반환값은 장전된 사본.
+        """
+        loaded = dict(sc)
+        loaded["start_after_wafers"] = int(at_index)
+        self.scenarios.append(loaded)
+        return loaded
+
+    def active_summary(self, idx_by_chamber: dict[str, int]) -> dict[str, list[str]]:
+        """현재 월드스테이트 — 챔버별 활성(k≥0) 시나리오 id 목록 (원복 금지 가시화).
+
+        idx_by_chamber: {chamber_id: 현재 ch_wafer_index}. 컷이 진행될수록 활성 집합은
+        (잔류 패턴에 한해) 단조 증가한다 — 체인 dry-run의 잔류 승계 판정 소스.
+        """
+        out: dict[str, list[str]] = {}
+        for ch, idx in idx_by_chamber.items():
+            act = [sc["scenario_id"] for sc in self.scenarios
+                   if ch in sc["chambers"] and (idx - sc["start_after_wafers"]) >= 0]
+            if act:
+                out[ch] = act
+        return out

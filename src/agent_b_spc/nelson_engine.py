@@ -15,7 +15,7 @@ from pathlib import Path
 
 import yaml
 
-from src.agent_b_spc.config_util import _section, _key
+from src.common.config_util import _section, _key
 from src.agent_b_spc.nelson_rules import RULES, MAX_WINDOW, RuleSpec, Zones
 
 logger = logging.getLogger(__name__)
@@ -76,6 +76,9 @@ class NelsonEngine:
         self.time_gap_sec = gap * 3600
         self._state: dict[tuple, _GroupState] = {}
         self._skip_logged: set = set()          # 감시 대상 아닌 그룹 skip 로그 (그룹당 1회)
+        # 관측 계측 — 드롭은 판정에서 빠지는 데이터라 "조용한 정지"로 보인다. 로그 하나가 유일한
+        #   신호면 grep·인코딩에 관측이 좌우되므로(헌법 7장 실측: 원인 규명 40분) 숫자로 노출한다.
+        self.stats: dict[str, int] = {"ts_reversal_drops": 0}
         self._warn_missing_limits(self.whitelist)
 
     def _warn_missing_limits(self, groups: set) -> None:
@@ -140,7 +143,11 @@ class NelsonEngine:
             return []
         st = self._state.setdefault(gk, _GroupState())
         if st.last_dt is not None and dt < st.last_dt:
-            logger.warning("timestamp 역전 — 드롭: wafer=%s", point.wafer_id)
+            self.stats["ts_reversal_drops"] += 1
+            # 메시지 앞의 ASCII 토큰(`ts_reversal`)은 의도적이다 — 한글만 있으면 콘솔 인코딩이
+            #   깨진 파이프에서 grep 이 조용히 0건을 돌려준다(헌법 7장). 원인은 단정하지 않는다
+            #   (producer 중복·재전달 등 여러 갈래라 코드가 단정하면 오진을 유도한다).
+            logger.warning("ts_reversal drop — timestamp 역전 드롭: wafer=%s", point.wafer_id)
             return []
         # 리셋 판정 (설계 §4)
         if st.last_pm_count is not None and point.pm_count > st.last_pm_count:
@@ -235,4 +242,7 @@ class NelsonEngine:
             "description": f"{spec.id}: {spec.window}점 창 ({w_range})",   # run 범위 = 자기완결
             "wafer_id": latest.wafer_id, "timestamp": latest.timestamp,
             "offending": offending,
+            # B4-1 suspect_window 소스 — 이 룰 창의 wafer_id(시간순·창 크기만큼). alert 레벨
+            #   합집합·정렬은 publisher(Step5) 몫(Q1 전 위반 합집합 / Q2 룰창 기준).
+            "member_wafers": [bp.wafer_id for bp in win],
         }

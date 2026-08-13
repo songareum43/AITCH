@@ -8,7 +8,9 @@ target_chamber: SIM_CH_1
 pattern: spike
 sensor: C31
 start_after_wafers: 120
-magnitude_sigma: 6.0
+magnitude_sigma: 9.0   # 6.0 → 9.0 (2026-08-12 D-2): 예측 임계 교차 보강 — c65_effect: none 설계라
+                       # 예측을 미는 건 센서 급변뿐인데 6σ 로는 predicted_c65 최고 1,545 에 그침
+                       # (B9 임계 미달 → 데모4 HOLD 소재 불가). 시연 임계 1,540(params 시연 구성)과 세트.
 ground_truth:
   type: hard_fault
   correct_action: maintenance

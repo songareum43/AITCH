@@ -5,16 +5,22 @@
 NelsonEngine이 바로 소비 가능한 `(limits, whitelist)` 형태로 되돌아오는지, 챔버별 오프셋
 분리(shift)와 quantile(KEEP*) 그룹의 σ-존 룰 제외 계약(헌법 1-1 예외 2)이 왕복 후에도
 유지되는지를 검증한다.
+
+**격리 (TSR-0003)**: 이 파일은 `seed()`를 *실제로 커밋 실행*한다. `seed()`의 DELETE 범위는
+챔버가 아니라 `trigger_type + limit_version` **전역**이고(설계 의도 — 재생성으로 사라진
+그룹의 옛 행까지 정리), `rows` fixture는 실 CSV·실 offsets에서 만든 **라이브와 동일한 180행**
+이다. 따라서 public 스키마에서 돌리면 **운영 중인 관리선 기준선이 통째로 지워진다**(실측:
+2026-08-09 활성 0 · 컨슈머 재시작 시 탐지 전멸). 그래서 전용 스키마에 `control_limits`
+사본을 만들고 `search_path`로 그쪽만 보게 한다 — 프로덕션 코드는 스키마를 모르는 채 그대로 돈다.
+격리 기계는 `common/context_score/tests/db_schema_isolation.py`가 소유한다(같은 사고가
+`test_publisher.py`에서도 나 공용화 — 2026-08-09).
 """
 
 from __future__ import annotations
 
-import os
-
 import pandas as pd
 import pytest
-from dotenv import load_dotenv
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 
 from src.agent_b_spc.control_limits_loader import load
 from src.agent_b_spc.nelson_engine import NelsonEngine, Point
@@ -28,8 +34,7 @@ from src.agent_b_spc.seed_control_limits import (
     make_engine,
     seed,
 )
-
-_PROBE_TIMEOUT_SEC = 2  # 헌법 6-1: 매직넘버 금지 — DB 미기동 시 오래 매달리지 않게 짧게 바운드
+from src.common.context_score.tests.db_schema_isolation import db_available, isolated_schema
 
 
 def _count_initial_rows(conn, chamber_id: str | None = None) -> int:
@@ -46,32 +51,8 @@ def _count_initial_rows(conn, chamber_id: str | None = None) -> int:
     return conn.execute(text(sql), params).scalar_one()
 
 
-def _db_available() -> bool:
-    """`DATABASE_URL`로 짧은 타임아웃 접속을 시도해 통합테스트용 DB 가용 여부를 판정한다.
-
-    `make_engine`(RuntimeError로 실패)이 아니라 별도 프로브 엔진
-    (`connect_args={"connect_timeout": _PROBE_TIMEOUT_SEC}`)을 만들어 `.connect()`만
-    시도한다. `DATABASE_URL` 미설정을 포함해 어떤 예외든 즉시 False로 취급한다(skip 판정
-    용도이므로 원인 구분이 필요 없다) — localhost:5432가 미기동이어도 오래 매달리지 않는다.
-    """
-    try:
-        load_dotenv()
-        url = os.environ.get("DATABASE_URL")
-        if not url:
-            return False
-        probe = create_engine(url, connect_args={"connect_timeout": _PROBE_TIMEOUT_SEC})
-        try:
-            conn = probe.connect()
-            conn.close()
-        finally:
-            probe.dispose()
-        return True
-    except Exception:  # noqa: BLE001 — 프로브는 "접속 가능한가"만 판정, 원인 불문 skip
-        return False
-
-
 pytestmark = pytest.mark.skipif(
-    not _db_available(), reason="DATABASE_URL 미접속 — 통합테스트 skip"
+    not db_available(), reason="DATABASE_URL 미접속 — 통합테스트 skip"
 )
 
 
@@ -86,17 +67,28 @@ def rows() -> list[dict]:
 
 @pytest.fixture(scope="module")
 def engine():
-    """모듈 내 전체 테스트가 공유하는 SQLAlchemy 엔진."""
-    return make_engine()
+    """전용 스키마에 격리된 엔진 — **라이브 `public.control_limits`를 건드리지 않는다**(TSR-0003).
+
+    격리 기계는 `db_schema_isolation.isolated_schema`가 소유한다 — 사본 생성
+    (`LIKE ... INCLUDING ALL`로 부분 UNIQUE `idx_control_limits_active_one`까지 복제되어야
+    가드 계약이 실검증된다) · `search_path` 주입 · **해석 스키마 실조회 확인** · DROP CASCADE.
+
+    `engine_factory`로 운영 헬퍼 `make_engine`을 넘긴다 — `pool_pre_ping`·`connect_timeout`
+    같은 운영 설정을 그대로 태워, 테스트가 운영과 다른 커넥션 경로를 타지 않게 한다.
+    """
+    with isolated_schema(["control_limits"],
+                         engine_factory=lambda url: make_engine(database_url=url)) as eng:
+        yield eng
 
 
 @pytest.fixture
 def seeded_engine(engine, rows):
-    """`rows`를 `seed()`로 적재하고, 테스트 종료 후 이번 시딩분을 정리한다.
+    """`rows`를 `seed()`로 적재하고, 테스트 간 간섭이 없게 시딩분을 정리한다.
 
-    teardown 필수 — `seed()`는 `engine.begin()`으로 커밋하므로 공유 dev DB를 오염시킨다.
     delete 기준은 `trigger_type=TRIGGER_INITIAL`이라 테스트 도중 subset으로 재시딩해도
-    (stale 그룹 제거 케이스) 남은 행까지 통째로 정리된다.
+    (stale 그룹 제거 케이스) 남은 행까지 통째로 정리된다. **이 DELETE가 안전한 이유는
+    `engine`이 전용 스키마에 격리돼 있기 때문**이며(위 fixture), public에서 돌면 라이브
+    기준선을 지운다 — 그 사고가 TSR-0003이다.
     """
     seed(engine, rows)
     yield engine

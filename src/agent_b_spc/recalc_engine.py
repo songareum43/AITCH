@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from src.agent_b_spc.config_util import _section, _key
+from src.common.config_util import _section, _key
 from src.agent_b_spc.initial_limits import LimitConfig, compute_group_limits
 # q↔k 정합 가드·EPS는 tttm과 동일 정의 재사용 — 재정의 금지(리뷰 L7, σ_ref 역산 정합 #12)
 from src.agent_b_spc.tttm_engine import _check_q_k, EPS
@@ -30,6 +30,7 @@ CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "params.yaml"
 # DB 저장값(영문 리터럴) — 모듈 상수화(리뷰 L5). 한글(대기/자동적용…)은 문서 설명용.
 STATUS_AUTO_APPLIED = "AUTO_APPLIED"
 STATUS_PROPOSED = "PROPOSED"
+STATUS_SUPERSEDED = "SUPERSEDED"   # 같은 그룹의 옛 PROPOSED가 신규 제안에 밀려난 종결 상태(cross-path dedup)
 TRIGGER_PERIODIC = "periodic"
 
 

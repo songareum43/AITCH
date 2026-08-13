@@ -25,6 +25,7 @@ train_data.csv를 Row(3초 샘플) 단위로 리플레이하여 가상 챔버 N�
 import argparse
 import json
 import logging
+import os
 import signal
 import sys
 import time
@@ -35,12 +36,14 @@ from confluent_kafka import Producer
 
 from .chamber_replicator import ChamberReplicator
 from .message_builder import (ROOT, DEFAULT_CSV_PATH, build_message,
-                              load_params)
+                              filter_post_reset, load_params)
 from .scenario_injector import ScenarioInjector, load_scenario
+from .inject_control import InjectControl
 from .actual_publisher import ActualPublisher
 from .qual_publisher import QualPublisher
 from .recipe_applier import (CONSUMER_GROUP, TOPIC_CORRECTION, RecipeApplier,
                              poll_corrections)
+from . import single_instance
 
 logging.basicConfig(
     level=logging.INFO,
@@ -50,8 +53,22 @@ logging.basicConfig(
 log = logging.getLogger("fdc-simulator")
 
 # 경로·메시지 조립·스키마 상수는 message_builder로 이동 (P3-1 — dry_run과 공용)
-DEFAULT_BOOTSTRAP = "localhost:9092"
+# 브로커 주소 — **env 우선, 호스트 기본값 폴백** (2026-08-07, #126 C 리뷰 🔴).
+#   컨테이너에서는 `localhost:9092` 가 자기 자신을 가리켜 Kafka 에 못 붙는다. 그런데
+#   confluent_kafka producer 는 **연결 실패를 예외로 안 내고 로컬 큐에 쌓는다** — 프로세스는
+#   정상으로 뜨고 주입 로그도 찍히는데 **데이터가 한 톨도 안 흐른다**(C 실측: gateway 컨테이너
+#   에서 S11 RUN → 시뮬 자식 정상, Kafka 미도달). 오늘 만난 실패들과 같은 모양이라 env 로 뚫는다.
+#   ⚠️ 키 이름이 서비스마다 갈린다 (C 실측 · #130 compose · #136 리뷰): agent-service·spc-consumer·
+#   prediction-sink = `KAFKA_BOOTSTRAP_SERVERS` / **gateway·grouper = `KAFKA_BOOTSTRAP`**.
+#   이 코드가 실제로 도는 곳은 gateway 라 **2순위가 현행 정본**이다 — 둘 다 보는 이 폴백이라
+#   어느 키가 지워져도 하나는 남는다. 한 줄로 줄이면 컨테이너 안에서 localhost = 자기 자신이 되어
+#   이 PR 이 고친 증상(프로세스 정상·로그 정상·데이터 0)이 그대로 돌아온다.
+DEFAULT_BOOTSTRAP = (os.environ.get("KAFKA_BOOTSTRAP_SERVERS")
+                     or os.environ.get("KAFKA_BOOTSTRAP")     # gateway·grouper 정본 (+ run_stack.ps1)
+                     or "localhost:9092")
 TOPIC_RAW = "fdc.raw"
+DEFAULT_LOCK_PORT = 47651   # 단일 기동 락 전용(127.0.0.1) — 정본은 params.yaml
+                            # simulator.single_instance.port. 여기 값은 키 부재 시 폴백
 SIM_EVENTS_PATH = ROOT / "sim_events.jsonl"  # 답안지 (CWD 무관 고정 경로)
 
 
@@ -65,18 +82,33 @@ def run(args) -> None:
     label_delay = sim_cfg["label_delay"]["approx_wafers_fullscale"]     # E6
 
     log.info(f"📂 CSV 로딩: {args.csv}")
-    df = pd.read_csv(args.csv)
-    log.info(f"   → {len(df):,}행 / wafer {df['C64'].nunique():,}장")
+    df_full = pd.read_csv(args.csv)
+    log.info(f"   → {len(df_full):,}행 / wafer {df_full['C64'].nunique():,}장")
 
+    # replay seg1 필터 (2026-07-28): 발행은 리셋 후만, std·offset은 전체 유지(재현성·B 시딩 불변)
+    df = (filter_post_reset(df_full)
+          if sim_cfg.get("replay_post_reset_only", False) else df_full)
     replicator = ChamberReplicator(df, chamber_count, offset_sigma,
-                                   noise_sigma=noise_sigma)
+                                   noise_sigma=noise_sigma, stats_df=df_full)
 
     injector = None
     if args.scenario:
         scenarios = [load_scenario(Path(p)) for p in args.scenario]
-        injector = ScenarioInjector(scenarios, replicator._std,
+        injector = ScenarioInjector(scenarios, replicator._std, std_lookup=replicator.local_std,
                                     events_path=SIM_EVENTS_PATH)
         log.info("💉 시나리오 장전: " + ", ".join(s["scenario_id"] for s in scenarios))
+
+    # M3 ② 상시프로세스 라이브 주입 (파일드롭) — --scenario 없이도 빈 injector로 대기.
+    # S11 RUN이 control/inject/에 yaml을 드롭하면 다음 wafer에서 inject_now (잔류 승계 §0-2).
+    ctl = None
+    ic_cfg = sim_cfg.get("inject_control") or {}
+    if args.inject_control or ic_cfg.get("enabled", False):
+        if injector is None:
+            injector = ScenarioInjector([], replicator._std, std_lookup=replicator.local_std, events_path=SIM_EVENTS_PATH)
+        ctl = InjectControl(ROOT / ic_cfg.get("dir", "control/inject"), injector,
+                            min_interval_sec=float(ic_cfg.get("min_interval_sec", 1.0)))
+        log.info(f"🎚  라이브 주입 대기: {ctl.control_dir} "
+                 f"(min_interval={ctl.min_interval}s)")
 
     producer = Producer({
         "bootstrap.servers": args.bootstrap,
@@ -119,9 +151,60 @@ def run(args) -> None:
 
     sent_wafers = 0
     sent_rows = 0
+    idx_by_chamber: dict = {}          # M3 ② — 라이브 주입 start 스탬프 소스
+    # RTD 자동 정지 신호 (헌법 1-1 예외 4) — **쓰는 쪽과 같은 방식으로 경로를 정한다.**
+    #
+    # 🔴 왜 env 를 보는가 (2026-08-12). 신호를 쓰는 쪽은
+    #   `orchestrator/chamber_inhibit.py:41` 에서
+    #       INHIBIT_DIR = Path(os.environ.get("RTD_INHIBIT_DIR", "") or REPO_ROOT/"control"/"inhibit")
+    #   인데 읽는 쪽(여기)은 `ROOT/control/inhibit` 로 **하드코딩**돼 있었다. 지금은 둘 다
+    #   env 가 없어 우연히 같은 경로지만, **누가 `RTD_INHIBIT_DIR` 을 넣는 순간 조용히 갈라진다** —
+    #   쓰는 쪽은 "정지 성공"으로 기록하고(`chamber_inhibits` INSERT), 읽는 쪽은 파일을 못 찾아
+    #   **생산을 계속한다.** 에러가 없어 화면상 정상과 구분이 안 되고, 감사에는 "정지됨"이
+    #   남는다(사람은 멈췄다고 믿는다 — 헌법 7장 *"파일을 썼으니 조치가 적용됐다고 간주"* 계열).
+    #   실제로 2026-08-07 에 같은 형태를 겪었다(grouper 가 볼륨 없는 컨테이너 내부에 신호를
+    #   **성공적으로** 씀). 배포지가 늘수록 이 갈림의 확률만 커지므로 지금 맞춰 둔다.
+    inhibit_dir = Path(os.environ.get("RTD_INHIBIT_DIR", "") or (ROOT / "control" / "inhibit"))
+    log.info(f"RTD inhibit 감시 경로: {inhibit_dir}")   # 갈렸을 때 로그 한 줄로 잡히게
+    inhibited_state: dict = {}                      # chamber → bool (전이 로그용)
     for chamber_id, wafer, ch_wafer_idx, pm_count in replicator.stream_wafers(loop=args.loop):
         if stop["flag"] or (args.limit and sent_wafers >= args.limit):
             break
+
+        # RTD 챔버 inhibit — 신호 파일 존재 시 해당 챔버 생산 중단 (skip). 해제 = 파일 제거
+        # (requal 승인 하류 — orchestrator.chamber_inhibit.release 가 유일한 제거 주체).
+        # 다른 챔버는 계속 생산 (챔버 단위 정지 — 멘토 확정 'RP 생산 조절' 정합).
+        _inh = (inhibit_dir / f"{chamber_id}.json").exists()
+        if _inh != inhibited_state.get(chamber_id, False):
+            inhibited_state[chamber_id] = _inh
+            log.warning(f"{'■ 생산 중단' if _inh else '□ 생산 재개'} — {chamber_id} "
+                        f"(RTD inhibit {'발효' if _inh else '해제'}, idx {ch_wafer_idx})")
+        if _inh:
+            # 2026-08-10 정지 중 계측 통과 (PM) — 정지가 Qual 까지 막으면 해제가 불가능해진다.
+            #   해제는 requal 승인 하류(R9)가 유일한 제거 주체인데, R9 는 Qual 판정을 전제하고,
+            #   Qual 은 이 스트림에서 PM 경계(pm_count 증가)를 관측해야 발행된다. 여기서 통째로
+            #   continue 하면 [정지 → Qual 불가 → 판정 불가 → R9 불가 → 해제 불가] 데드락 —
+            #   8/10 자동 정지 첫 실발동에서 실측했다. 실팹 의미론도 같다: **정지된 챔버에도
+            #   계측(Qual) 웨이퍼는 흐른다** — 재가동 판정이 그 계측을 전제하므로.
+            #   그래서 생산 wafer 행·fdc.actual 발행은 계속 막고(생산 중단 유지), 아래 세 개만
+            #   통과시킨다: 주입 폴링(BM 시나리오 장전) · PM 관측(pm_bumps — 일반 경로와 동일
+            #   계산) · Qual 5장 발행. sent_wafers 도 세지 않는다 — 생산이 아니다.
+            idx_by_chamber[chamber_id] = ch_wafer_idx
+            if ctl is not None:
+                ctl.poll(idx_by_chamber)
+            if injector is not None:
+                pm_count += injector.pm_bumps(chamber_id, ch_wafer_idx)
+            for qmsg in qual_pub.on_wafer(chamber_id, wafer, ch_wafer_idx, pm_count):
+                producer.produce(topic=TOPIC_RAW,
+                                 key=chamber_id.encode("utf-8"),
+                                 value=json.dumps(qmsg, ensure_ascii=False).encode("utf-8"))
+                producer.poll(0)
+            continue
+
+        # 라이브 주입 폴링 — 드롭 파일을 현재 순번으로 장전 (효과는 이 wafer부터)
+        idx_by_chamber[chamber_id] = ch_wafer_idx
+        if ctl is not None:
+            ctl.poll(idx_by_chamber)
 
         # 가상 PM(pm_reset 시나리오) 가산 — pm_count 증가가 QualPublisher를 자동 트리거 (P5-3)
         if injector is not None:
@@ -200,11 +283,29 @@ def main():
                    help="개방 후 Qual 5장 자동 발행 비활성 (기본: 활성)")
     p.add_argument("--no-recipe-apply", action="store_true",
                    help="fdc.correction(recipe) 구독→setpoint 반영 비활성 (기본: 활성)")
+    p.add_argument("--inject-control", action="store_true",
+                   help="파일드롭 라이브 주입 강제 활성 (기본: params.yaml inject_control.enabled)")
     args = p.parse_args()
 
     if not args.csv.exists():
         log.error(f"❌ CSV 없음: {args.csv}")
         sys.exit(1)
+
+    # 중복 기동 차단 (2026-08-07) — producer 2개면 파티션 도착 순서가 뒤집혀
+    # SPC 단조성 가드가 전량 드롭하고 적재가 조용히 멎는다. 상세 = single_instance.
+    # 러너(_proc)가 아니라 producer 자신이 잠가야 CLI·게이트웨이 재시작 두 경로가 다 막힌다.
+    si_cfg = (load_params().get("simulator") or {}).get("single_instance") or {}
+    if si_cfg.get("enabled", True):
+        try:
+            single_instance.acquire(
+                port=int(si_cfg.get("port", DEFAULT_LOCK_PORT)),
+                name="시뮬레이터 producer",
+                pid_hint_path=ROOT / "control" / "simulator_producer.pid",
+            )
+        except single_instance.AlreadyRunning as e:
+            log.error(f"❌ {e}")
+            sys.exit(2)
+
     run(args)
 
 

@@ -29,6 +29,16 @@ RCP_PREFIX = "RCP"  # recipe_option
 LIM_PREFIX = "LIM"  # limit_option
 MNT_PREFIX = "MNT"  # manual_option
 INC_PREFIX = "INC"  # incident (PM 그루퍼 채번이 정본 — C 는 미주입 시 임시 채번만)
+# RLS = RTD 해제 근거 Brief (`release_briefs.report_id` — schemas/release.py · 계약 §8-D-1).
+#
+# 🔴 **`QUAL` 재사용을 폐기하고 신설한 접두다** (2026-08-09). 초안은 "재인증 축이니 QUAL,
+#    `quals.qual_id` 와는 필드명으로 구분(6-4 LIM 선례)"이었는데 **선례가 아니었다**:
+#    LIM 은 리포트와 correction 이 **같은 제안 1건**을 가리켜서 성립하는데, 이쪽은
+#    Brief 와 Qual 판정이 **완전히 다른 대상**이다(Brief 는 Qual 이 생기기 전에 만들어지고,
+#    Qual 로 이어지지 않을 수도 있다). 실제로 S7 승인 화면 한 곳에 `report_id`(Brief)·
+#    `qual_id`(Qual 판정)·`release_qual_id`(과거 해제)가 **셋 다 QUAL- 로** 떠서 로그
+#    grep 으로도 구분이 안 됐다. 헌법 6-4 에 접두 등재 + 적용 범위 명문화로 정리했다.
+RLS_PREFIX = "RLS"
 
 
 def chamber_token(chamber_id: str) -> str:
@@ -123,7 +133,14 @@ class RecipeOption(OptionReportBase):
     step: Optional[int] = None
     parameter_id: Optional[str] = Field(default=None, description="조정 손잡이 C코드 (knob_map 내)")
     parameter_name: Optional[str] = None
-    value_current: Optional[float] = None
+    value_current: Optional[float] = Field(
+        default=None, description="명목값 — 레시피에 적힌 값(누적 계산의 기준)"
+    )
+    applied_value: Optional[float] = Field(
+        default=None,
+        description="지금 장비에 실제로 걸린 값 (B TuningProposal.applied_value 승계). "
+                    "첫 스텝·escalate·온도(temp_target)에서는 None — 승인 화면 '현재값'의 정본",
+    )
     value_proposed: Optional[float] = None
     delta_pct: Optional[float] = Field(default=None, description="|delta|>3%(D6) 이면 튜닝 금지·escalate")
     shap_basis: list[dict[str, Any]] = Field(default_factory=list)
@@ -140,14 +157,17 @@ class LimitOption(OptionReportBase):
 
     option_type: Literal["limit_option"] = "limit_option"
 
-    # B(RecalcProposal)가 채번하는 재설정 건의 신원. db `limit_corrections.correction_id` 가
+    # B 가 채번하는 재설정 건의 신원. db `limit_corrections.correction_id` 가
     # VARCHAR(64) NOT NULL UNIQUE 라 이 값이 없으면 승인·적용 결과를 그 행에 못 붙인다
     # (chamber_id 와 같은 이유 — 2026-07-21 B 요청으로 추가).
     # ⚠️ LLM 이 만드는 값이 아니다 — 코드가 recalc 값을 **그대로** 주입한다(tools/limit.py).
     #    포맷은 LIM-<YYYYMMDD>-<CHAMBER>-<SEQ> (B 확인 2026-07-21)이나 C 가 검증·가공하지 않고
     #    받은 값을 그대로 싣는다(B 요청). B 미연결 구간은 null.
+    # 🔄 출처 정정 (2026-07-30): 구 주석은 `RecalcProposal` 이 채번한다고 적었으나 그 dataclass 에는
+    #    이 필드가 없다. 실제로는 `recalc_writer` 가 `limit_corrections` INSERT 시 SEQ 를 조회해
+    #    `LIM-{date}-{ch}-{seq}` 로 조립한다. 채번 주체가 B 라는 점(헌법 6-4)은 그대로다.
     correction_id: Optional[str] = Field(
-        default=None, description="B RecalcProposal.correction_id 값 그대로 (LIM-<YYYYMMDD>-<CHAMBER>-<SEQ> — B 확인 2026-07-21). C 는 가공·검증하지 않는다"
+        default=None, description="B recalc_writer 가 limit_corrections 기록 시 채번한 값 그대로 (LIM-<YYYYMMDD>-<CHAMBER>-<SEQ> — B 확인 2026-07-21). C 는 가공·검증하지 않는다"
     )
     sensor_id: Optional[str] = Field(default=None, description="C코드 센서 ID (6-4)")
     # 이 제안이 **어느 버전의 관리선을 대체하는가**. 계약 §6 `fdc.correction.limit_version` 과 동명이고
@@ -300,6 +320,8 @@ class SupervisorRecommendation(BaseModel):
     #    ADR-31 방향("수정 없이 진행, 드랍률 >10% 면 조정")대로 **먼저 강제하고 실측**한다.
     #    완화 순서(합의): 재시도 → 정규화 레이어 → 필수/선택 분리.
     evidence: list[str] = Field(
+        # 3 = 계약 v4.6 이 "근거 3층"으로 고정한 **스키마 계약값**이라 params 대상이 아니다
+        # (튜닝하면 계약 위반). 검색 건수 top_k 와는 다른 축 — 그쪽은 조절 손잡이다.
         ...,
         min_length=3,
         max_length=3,

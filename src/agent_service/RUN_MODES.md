@@ -120,6 +120,29 @@ fdc.alert ─(우리 consumer)→ 그루퍼.handle_alert ─(incident_id)→ 파
 | `app/report_writer.py` | `save_brief()` — Brief → agent_reports 적재. `fetch_bundle` 이 되읽는 컬럼과 정합, 멱등(ON CONFLICT), 무중단 |
 | `app/run.py` `run_kafka()` | 소비→그루퍼→파이프라인→적재→오프셋 수동커밋(at-least-once), SIGINT/SIGTERM graceful |
 
+### 같이 도는 폴러 2종 (consumer 루프와 **별도 데몬 스레드**)
+
+`run_kafka()` 가 기동한다. consumer 루프 안에 넣지 않는 이유가 둘 다 같다 — `poll` 이 최대
+1초 블로킹이고, **알람이 없는 구간에는 루프 본문이 아예 안 돈다.**
+
+| 폴러 | 무엇을 본다 | 주기 키 | 없으면 |
+|---|---|---|---|
+| `app/reanalysis.py` | `agent_reports.needs_reanalysis` ([재분석] 버튼) | `agent.reanalysis_poll_sec` | 버튼이 조용히 무응답 |
+| `app/release_brief.py` | 게이트웨이 `GET /chambers/status` 의 열린 inhibit (**#140**) | `agent.release_brief_poll_sec` | 챔버가 자동 정지돼도 해제 근거가 안 생긴다 |
+
+- 주기 키가 **없으면 폴러를 안 띄운다**(조용한 기본값 금지 6-1) — 대신 기동 로그에 경고.
+- 🔧 **해제 근거 Brief 가 늦게 뜨면** `config/params.yaml` 의 `agent.release_brief_poll_sec` **한 줄만**
+  내린다 (코드 무변경 · 프로세스 재기동으로 반영). 체감 지연 ≈ 그 값 + LLM 작성 약 30초라
+  기본 30 이면 정지 후 대략 1분이다. **하한은 10초** — 프론트 S1 이 같은 엔드포인트를 10초마다
+  부르고 있어 그 눈금까지는 안전하고(`frontend/src/live/useChamberStatus.ts`), 그 밑은 게이트웨이
+  쪽 `SELECT DISTINCT chamber_id FROM wafer_predictions` 부담을 프론트 이상으로 키운다.
+  더 빨라야 하면 주기가 아니라 그 쿼리를 볼 자리다.
+- 해제 근거 Brief 는 게이트웨이 주소가 필요하다: `.env` `AGENT_GATEWAY_BASE_URL`
+  (컨테이너 `http://gateway:8000` / 호스트 `http://localhost:8000`). 미설정이면 localhost 로
+  붙어 **컨테이너 안에서 조용히 연결 실패**한다 — DSN 2종과 같은 함정이다.
+- 적재처는 `release_briefs` 테이블(마이그레이션 0014). `agent_reports` 가 **아니다** —
+  `/incidents/recent` 가 그 테이블 최신 1행을 SUP 필터 없이 읽어 S3 큐를 오염시킨다.
+
 ### 실증된 것 (2026-07-24, docker + EC2 vLLM)
 - consumer 구독·파티션 배정 → alert 소비 → 그루퍼 `신규/병합 INC-` → 게이트(B7) 동작
 - `AlertModel.model_dump(mode="json")` ↔ 그루퍼 dict 키 정합 (KeyError 없음)

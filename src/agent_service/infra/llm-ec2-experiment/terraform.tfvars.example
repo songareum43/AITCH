@@ -11,8 +11,20 @@ allowed_cidrs = [
   # "5.6.7.8/32",  # 같이 붙는 사람(예: PM 테스트)
 ]
 
+# --- 현 운영 조합 (2026-07-30 현행화) ---------------------------------------
+# ⚠️ 아래 3줄이 없으면 변수 기본값(g5.xlarge + Ollama)으로 떠서 **우리 실측과 다른 서버**가 된다.
+#    agent_service 가 붙는 대상은 vLLM(:8000)이므로 이 조합을 권장한다.
+instance_type      = "g6e.xlarge"  # L40S 48GB. AWQ 4bit 35B ≈20GB + KV캐시 → 실측 40GB 사용
+serving_engine     = "vllm"        # 부팅과 동시에 vLLM 기동 (use_vllm.sh 수동 전환 불요)
+root_volume_size   = 200           # 가중치 + vLLM 이미지 여유
+
+# vllm_model         = "QuantTrio/Qwen3.6-35B-A3B-AWQ"  # 기본값. params llm.vllm_model(D9-b)과 동일해야 함
+#                                   #   FP8 은 단일 L40S 에서 KV캐시 OOM → AWQ 확정 (2026-07-20 실측)
+# vllm_max_model_len = 12288        # 기본값. ★ .env 의 AGENT_LLM_MAX_MODEL_LEN 과 **반드시 일치**
+#                                   #   어긋나면 프롬프트 예산을 오인해 재시도가 붙는다 (2026-07-29 max 43.8→27.0초)
+
 # --- 선택 (deploy.yaml D20~D22 미러) ---
-# instance_type      = "g5.xlarge"        # D20 기본(24GB, 비용우선). Qwen3-8B 임베딩+LLM 동시면만 "g6e.xlarge"(48GB)
+# instance_type      = "g5.xlarge"        # D20 기본(24GB, 비용우선). FP8 불가라 vLLM 은 AWQ 필수
 # model_quantization = "q4_k_m"           # deploy.yaml D22 (Ollama=GGUF Q4_K_M)
 # spot_max_price     = "0.60"             # 스팟 상한(USD/h). null이면 온디맨드가 상한 (g5 온디맨드≈1.0)
 # root_volume_size   = 100                 # GB

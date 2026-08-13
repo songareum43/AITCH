@@ -26,6 +26,7 @@ from src.agent_b_spc.recalc_writer import (
     _gk_params,
 )
 from src.agent_b_spc.tttm_engine import EPS   # FP 슬랙 공유 상수(1e-9) — 인라인 금지(6-1)
+from src.agent_b_spc.recalc_engine import STATUS_SUPERSEDED   # None 원인 구분(C 리뷰 #111 §2)
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,9 @@ _SELECT_PROPOSED = text(
     FOR UPDATE
     """
 )
+
+# None 원인 구분용 — PROPOSED 가드 없이 현재 status만 조회(SUPERSEDED vs 부재/이미적용, C 리뷰 #111 §2).
+_SELECT_STATUS = text("SELECT status FROM limit_corrections WHERE correction_id = :cid")
 
 # 상태 전이 — status 가드로 멱등(2회 호출 시 두 번째는 0행 매칭)
 _MARK_APPLIED = text(
@@ -88,7 +92,15 @@ def apply_approved(conn, correction_id: str) -> bool:
     # 1. PROPOSED 행 조회 (없음/이미 처리 → 멱등 no-op)
     proposed = conn.execute(_SELECT_PROPOSED, {"cid": correction_id}).mappings().first()
     if proposed is None:
-        logger.info("apply_approved: %s PROPOSED 아님/없음 — no-op(멱등)", correction_id)
+        # None 원인 구분(C 리뷰 #111 §2): SUPERSEDED(신규 제안에 밀려 승인 무효·되돌림 차단)는
+        #   의도된 정상 동작이나 "이미적용/부재(멱등 재전달)"와 다른 사건이라, 같은 문장으로 나가면
+        #   감사에서 "승인했는데 왜 미적용?"이 추적 불가. 문장만 갈라 구분(둘 다 정상 → INFO 유지).
+        status = conn.execute(_SELECT_STATUS, {"cid": correction_id}).scalar()
+        if status == STATUS_SUPERSEDED:
+            logger.info("apply_approved: %s SUPERSEDED — 신규 제안에 밀려 미적용(승인 무효·되돌림 차단)",
+                        correction_id)
+        else:
+            logger.info("apply_approved: %s PROPOSED 아님/없음 — no-op(멱등 재전달)", correction_id)
         return False
     group_key = (proposed["chamber_id"], proposed["recipe_id"], proposed["step"],
                  proposed["sensor_window"], proposed["sensor_id"])

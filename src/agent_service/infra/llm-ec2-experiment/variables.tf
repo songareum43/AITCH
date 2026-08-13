@@ -73,9 +73,22 @@ variable "expose_vllm_port" {
 
 variable "vllm_max_model_len" {
   # 모델 기본 컨텍스트가 262k라 KV 캐시가 VRAM을 잠식 → 실험은 짧게 제한(리포트 입출력엔 충분).
+  #
+  # 8192 → 12288 (2026-07-28). 구 8192 는 recipe tool 프롬프트가 못 들어가 **400 Bad Request**로
+  # 100% fallback 된 사고 3건의 원인이었다 (07-21 recipe 18/25 · 07-23 fewshot2 41/41 ·
+  # 07-28 round9 42/42 — 전부 EC2 켜고 전건 돌린 뒤 발견. 400 응답에 원인이 없어 "LLM 실패"로 보였다).
+  #   토크나이저 실측 (scripts/measure_prompt_budget.py):
+  #     limit 3,876~4,255 ✅ · maintenance 4,923~5,395 ✅ · **recipe 6,327~6,805 🔴**
+  #     필요 최소 = 6,805(프롬프트) + 2,048(출력 예약) = 8,853 → 8192 로는 불가
+  #   12288 = 여유 +3,435 토큰(프롬프트 50% 증가까지 버팀). 16384 도 가능하나 KV 캐시를 덜 먹는 쪽.
+  #   메모리: vLLM 은 gpu-memory-utilization(0.90)까지 KV 풀을 미리 채우므로 max_model_len 상향이
+  #   총 사용량을 늘리는 게 아니라 **한 시퀀스가 풀에 들어가는지**만 본다. g6e.xlarge(L40S 48GB) ·
+  #   AWQ 4bit 35B(~20GB) → KV 풀 ~23GB, concurrency 2 라 여유. OOM 이면 부팅이 실패해 즉시 드러난다.
+  #   ⚠️ 이 값을 바꾸면 `.env` 의 AGENT_LLM_MAX_MODEL_LEN 도 같이 맞춘다 —
+  #      app/llm/client.py 가 그 값으로 400 을 **사전 경고**한다.
   description = "vLLM --max-model-len. 실험용 제한값 (VRAM 여유 확보)."
   type        = number
-  default     = 8192
+  default     = 12288
 }
 
 variable "hf_token" {
@@ -87,13 +100,18 @@ variable "hf_token" {
 
 variable "use_spot" {
   description = <<-EOT
-    true(기본) = 스팟, false = 온디맨드.
+    false(기본) = 온디맨드, true = 스팟.
     스팟은 AWS가 노는 용량을 빌려주는 것이라 정가 수요가 생기면 2분 예고 후 회수된다.
-    부팅이 stateless(가중치 S3)라 평소엔 스팟이 맞지만, 중간에 끊기면 결과가 버려지는
-    평가 라운드 동안에는 온디맨드로 올린다: terraform apply -var use_spot=false
+    부팅이 stateless(가중치 S3)라 원래는 스팟을 기본으로 뒀으나, 회수로 평가 라운드가
+    통째로 무효가 되는 사고가 반복돼(2026-07-21 라운드6 · 07-30 2회) 기본을 뒤집었다.
+    비용 차이는 20분 라운드 1회 기준 약 +$0.4 로, 라운드를 다시 도는 비용보다 싸다.
+    비용이 우선인 장시간 대기용으로만: terraform apply -var use_spot=true
+
+    ※ G 온디맨드 vCPU 쿼터(L-DB2E81BA, ap-northeast-2)는 2026-07-22 증설 승인 완료(=8).
+      g5/g6e.xlarge 가 4 vCPU 이므로 동시 1대까지 뜬다(2대는 쿼터 초과).
   EOT
   type        = bool
-  default     = true
+  default     = false
 }
 
 variable "spot_max_price" {

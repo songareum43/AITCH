@@ -18,7 +18,8 @@ from datetime import datetime, timezone
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from src.agent_b_spc.recalc_engine import EPS, STATUS_AUTO_APPLIED, STATUS_PROPOSED
+from src.agent_b_spc.recalc_engine import (
+    EPS, STATUS_AUTO_APPLIED, STATUS_PROPOSED, STATUS_SUPERSEDED)
 
 logger = logging.getLogger(__name__)
 
@@ -81,11 +82,25 @@ _INSERT_CORRECTION = text(
       (correction_id, chamber_id, recipe_id, step, sensor_window, sensor_id,
        limit_version_before, limit_version_after, center_before, center_after,
        ucl_after, lcl_after, delta_pct, delta_sigma, trigger_type, settle_converged,
+       shadow_false_alarm_reduction_pct, shadow_missed_detection,
        calc_window_n, status, effective_from)
     VALUES
       (:correction_id, :ch, :rc, :st, :win, :sn, :vb, :va, :center_before, :center_after,
        :ucl_after, :lcl_after, :delta_pct, :delta_sigma, :trigger_type, :settle_converged,
+       :shadow_far, :shadow_missed,
        :calc_window_n, :status, :effective_from)
+    """
+)
+
+# 같은 그룹(chamber·recipe·step·window·sensor)의 기존 live PROPOSED를 SUPERSEDED로 종결.
+#   신규 PROPOSED INSERT 직전에 실행해 "그룹당 live PROPOSED = 1"을 보장한다(cross-path dedup).
+#   정기 리캘리는 G2(_proposed_groups)로 이미 걸러져 여기선 매칭 0(no-op) — 실효는 Phase2 재수립
+#   경로뿐(G2 없음). 옛 행은 삭제 않고 상태만 바꿔 감사 이력 보존(헌법 1-1 ⓑ).
+_SUPERSEDE_LIVE_PROPOSED = text(
+    """
+    UPDATE limit_corrections SET status = :sup
+    WHERE chamber_id = :ch AND recipe_id = :rc AND step = :st
+      AND sensor_window = :win AND sensor_id = :sn AND status = 'PROPOSED'
     """
 )
 
@@ -109,11 +124,14 @@ def _delta_pct(center_before, center_after):
     return (center_after - center_before) / center_before * 100.0
 
 
-def _insert_correction(conn, proposal, cur, status, version_after, now, settle_converged=None):
+def _insert_correction(conn, proposal, cur, status, version_after, now, settle_converged=None,
+                       shadow_far_pct=None, shadow_missed=None):
     """limit_corrections 1행 INSERT. correction_id 경합 시 SAVEPOINT 안에서 +1 재시도(H-B).
 
     `settle_converged`(B6-3-e): incident 재수립 제안의 정착이 σ-수렴(True)/상한 폴백(False)인지.
-    비-재수립 경로는 None(NULL) — 기본값이라 기존 호출부 무변경.
+    `shadow_far_pct`·`shadow_missed`(Step7b D6): 정기 리캘리 needs_approval 소급 채점 —
+    오탐 감소율(FLOAT)·미탐(SMALLINT, 미채점=NULL). settle_converged와 동형 positional-default라
+    기존 호출부(apply_auto 등)는 무변경(전부 NULL). UNKNOWN은 0.0 아닌 NULL로 저장(D4).
     """
     ch = proposal.group_key[0]
     date = now.strftime("%Y%m%d")
@@ -126,6 +144,8 @@ def _insert_correction(conn, proposal, cur, status, version_after, now, settle_c
         "delta_pct": _delta_pct(cur["center"], proposal.new_center),
         "delta_sigma": proposal.delta_sigma, "trigger_type": proposal.trigger_type,  # 결정5(B6-3-b)
         "settle_converged": settle_converged,        # B6-3-e — 미수렴 폴백 경고(NULL=비-재수립)
+        "shadow_far": shadow_far_pct,                 # Step7b D6 — 오탐 감소율(NULL=미채점/UNKNOWN)
+        "shadow_missed": shadow_missed,               # Step7b — 미탐(미채점=NULL, seam)
         "calc_window_n": proposal.n_used, "status": status, "effective_from": now,
     }
     for _ in range(_SEQ_MAX_RETRY):
@@ -177,17 +197,26 @@ def apply_auto(conn, proposal) -> None:
     # ⑤ 밴드 폭 관측 로그 (M8 — 상한 판정 없음, W7 Scorecard 실측용). 스키마 무변경.
     sigma_before = cur["sigma"]
     band_ratio = proposal.new_sigma / sigma_before if sigma_before and sigma_before > EPS else float("nan")
-    logger.info("recalc auto: %s v%s->%s center %.4g->%.4g sigma %.4g->%.4g (x%.3g) delta_sigma %.3g",
+    # ⚠️ delta_sigma 는 %s 다 (2026-08-12 수정 — 구 %.3g): `proposal.delta_sigma` 는 설계상
+    #   `float | None`(recalc_engine.py:86 — 미산정 경로에서 None). %.3g 에 None 이 오면
+    #   logging 내부 TypeError → **이 줄이 통째로 유실**된다 ("--- Logging error ---" 실측,
+    #   TSR-0006 후속). 이 줄은 헌법 1-1 예외 1(자동 리캘리)의 관측 로그라, 자동 관리선 변경이
+    #   일어날 때마다 조용히 안 보이게 되는 셈이었다 — 감사 정본(④ limit_corrections)은 별도라
+    #   기록 유실은 아니고 관측 유실. None 은 "-" 로 찍는다 (grep 가능·정직).
+    logger.info("recalc auto: %s v%s->%s center %.4g->%.4g sigma %.4g->%.4g (x%.3g) delta_sigma %s",
                 proposal.group_key, cur["limit_version"], new_version, cur["center"],
-                proposal.new_center, sigma_before, proposal.new_sigma, band_ratio, proposal.delta_sigma)
+                proposal.new_center, sigma_before, proposal.new_sigma, band_ratio,
+                "-" if proposal.delta_sigma is None else format(proposal.delta_sigma, ".3g"))
 
 
-def record_proposed(conn, proposal, settle_converged=None) -> None:
+def record_proposed(conn, proposal, settle_converged=None,
+                    shadow_far_pct=None, shadow_missed=None) -> None:
     """승인대기 케이스: limit_corrections status=PROPOSED 1행만. control_limits 불변 (M6).
 
     감사 추적(헌법 1-1 ⓑ) + 승인 게이트(B5-1)가 읽을 DB 소스. center_after 등엔 제안값을
     채우되 관리선은 승인 후에야 바뀐다. 전이(PROPOSED→APPROVED_APPLIED/REJECTED)는 B5-1.
     `settle_converged`(B6-3-e): Phase 2 재수립 제안의 정착 수렴 여부(미수렴 폴백 경고, NULL=비-재수립).
+    `shadow_far_pct`(Step7b): 정기 리캘리 소급 오탐 감소율(승인 Brief 표시·NULL=미채점/UNKNOWN).
     """
     if proposal.decision != "needs_approval":
         logger.warning("record_proposed: decision=%s (needs_approval 아님) — 쓰기 생략 %s",
@@ -198,5 +227,15 @@ def record_proposed(conn, proposal, settle_converged=None) -> None:
         logger.warning("record_proposed: 현행 행 없음 — 쓰기 생략 %s", proposal.group_key)
         return
     now = datetime.now(timezone.utc)
+    # cross-path dedup: 신규 PROPOSED를 넣기 전에 같은 그룹의 옛 live PROPOSED를 SUPERSEDED로 종결.
+    #   두 가드 통과 후(실제 INSERT가 뒤따를 때)만 실행 — supersede만 하고 insert 안 하면 그룹
+    #   PROPOSED가 0이 되어 AWAITING_PHASE2 파생(_HAS_PROPOSED_ESTABLISH)이 깨진다. 같은 tx라 원자적.
+    superseded = conn.execute(
+        _SUPERSEDE_LIVE_PROPOSED,
+        {**_gk_params(proposal.group_key), "sup": STATUS_SUPERSEDED}).rowcount
+    if superseded:
+        logger.info("record_proposed: 같은 그룹 기존 PROPOSED %d건 SUPERSEDED (신규 제안 우선): %s",
+                    superseded, proposal.group_key)
     # version_after=None — 아직 적용 안 함(control_limits 불변)
-    _insert_correction(conn, proposal, cur, STATUS_PROPOSED, None, now, settle_converged)
+    _insert_correction(conn, proposal, cur, STATUS_PROPOSED, None, now, settle_converged,
+                       shadow_far_pct, shadow_missed)

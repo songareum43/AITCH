@@ -358,6 +358,71 @@ def test_search_recipe_evidence_empty_on_qdrant_failure(monkeypatch) -> None:
     assert out == {"kb_hits": [], "cases": []}
 
 
+def test_kb_empty_counter_counts_search_failure(monkeypatch) -> None:
+    """[W16] 검색 실패로 근거가 비면 컬렉션별 카운터에 잡힌다 — 조용히 넘어가지 않는다."""
+    from src.agent_service.app import pipeline as P
+    import src.agent_service.vectordb as V
+
+    P.reset_kb_empty_counts()
+    monkeypatch.setattr(V, "get_qdrant_client", lambda: (_ for _ in ()).throw(ConnectionError("down")))
+    P._search_recipe_evidence(_alert("40_escalate_critical.json"))
+
+    counts = P.kb_empty_counts()
+    # 실패 1회로 두 컬렉션이 각각 1건 — 실패도 "근거 0장"이므로 성공·실패를 한 수로 센다.
+    assert counts == {"process_knowledge": 1, "historical_case": 1}
+    P.reset_kb_empty_counts()
+
+
+def test_kb_empty_counter_counts_successful_zero_hit(monkeypatch) -> None:
+    """[W16] **검색이 성공하고 0건**인 경우도 잡힌다 — 종전에는 아무 흔적이 없던 경로."""
+    from src.agent_service.app import pipeline as P
+    import src.agent_service.vectordb as V
+
+    P.reset_kb_empty_counts()
+    monkeypatch.setattr(V, "get_qdrant_client", lambda: object())
+    monkeypatch.setattr(V, "search_kb", lambda *a, **kw: [])          # 성공·히트 0
+    out = P._search_recipe_evidence(_alert("40_escalate_critical.json"))
+
+    assert out == {"kb_hits": [], "cases": []}                        # 흐름은 그대로(계측 전용)
+    assert P.kb_empty_counts() == {"process_knowledge": 1, "historical_case": 1}
+    P.reset_kb_empty_counts()
+
+
+def test_kb_empty_counter_counts_knob_map_loss(monkeypatch) -> None:
+    """[W16] knob_map 조회 실패도 계측 — 비면 `enforce_knob_guard` 가 통째로 비활성된다."""
+    from src.agent_service.app import pipeline as P
+    import src.agent_service.vectordb as V
+
+    P.reset_kb_empty_counts()
+    monkeypatch.setattr(V, "get_qdrant_client", lambda: (_ for _ in ()).throw(ConnectionError("down")))
+    assert P._load_knob_map() is None                                  # 흐름은 그대로(무중단 6-3)
+    assert P.kb_empty_counts() == {"knob_map": 1}
+    P.reset_kb_empty_counts()
+
+    # 조회 성공·카드 0 도 같은 결과 — 가드가 꺼지는 건 동일하다
+    monkeypatch.setattr(V, "get_qdrant_client", lambda: object())
+    monkeypatch.setattr(V, "fetch_knob_map", lambda *a, **kw: [])
+    P._load_knob_map()
+    assert P.kb_empty_counts() == {"knob_map": 1}
+    P.reset_kb_empty_counts()
+
+
+def test_kb_empty_counter_silent_when_hits_exist(monkeypatch) -> None:
+    """[W16] 근거가 있으면 카운터는 비어 있다 — 정상 경로에 잡음을 만들지 않는다."""
+    from types import SimpleNamespace
+    from src.agent_service.app import pipeline as P
+    import src.agent_service.vectordb as V
+
+    P.reset_kb_empty_counts()
+    monkeypatch.setattr(V, "get_qdrant_client", lambda: object())
+    monkeypatch.setattr(V, "search_kb",
+                        lambda *a, **kw: [SimpleNamespace(payload={"doc_id": "PK-TUNE-TEMP"})])
+    P._search_recipe_evidence(_alert("40_escalate_critical.json"))
+
+    assert P.kb_empty_counts() == {}
+    P.reset_kb_empty_counts()
+
+
 def test_recipe_payload_carries_kb_hits_and_cases() -> None:
     """[1-3] recipe.build_payload 는 주입된 kb_hits·cases 를 그대로 payload 에 싣는다."""
     from src.agent_service.app.tools import recipe as R
@@ -383,6 +448,110 @@ def test_allowed_knobs_extracts_c_codes() -> None:
     ]
     assert R.allowed_knobs(km) == {"C4", "C5", "C48", "C41"}
     assert R.allowed_knobs(None) == set()  # 재료 없음 → 빈 집합
+
+
+def test_allowed_knobs_admits_named_knob_temp_target() -> None:
+    """[2단계] 명명 손잡이 temp_target(BL8) 은 C코드가 없어도 인정 — 화이트리스트 등재.
+    옛 이름 temp_setpoint·미확정·오타는 여전히 제외(정합성만 열고 안전장치 유지)."""
+    from src.agent_service.app.tools import recipe as R
+
+    km = [
+        {"knob_param": "C1(RF_Power_Set)"},
+        {"knob_param": "temp_target"},       # 명명 손잡이 → 인정
+        {"knob_param": "temp_setpoint"},     # 옛 이름 → 여전히 제외
+        {"knob_param": "미확정"},             # 제외
+        {"knob_param": "temp_targett"},       # 오타 → 제외(정확 일치만)
+    ]
+    assert R.allowed_knobs(km) == {"C1", "temp_target"}
+
+
+def test_knob_guard_admits_temp_target_report() -> None:
+    """[2단계] parameter_id=temp_target 인 튜닝안은 강등되지 않고 통과 — 온도 튜닝 출구 개방.
+    (언제 이 출구로 보낼지 = 2026-07-26 멘토 확정 후 아래 온도 패턴 가드가 강제한다.)"""
+    from src.agent_service.app.tools import recipe as R
+
+    km = [{"knob_param": "temp_target"}, {"knob_param": "C1(RF_Power_Set)"}]
+    r = R.RecipeOption(report_id="RCP-T", confidence=0.7, rationale="r", uncertainty="u",
+                       parameter_id="temp_target", value_proposed=250.0,
+                       hypothesis="process_condition_shift")
+    assert R.enforce_knob_guard(r, km).parameter_id == "temp_target"  # 강등 안 됨
+
+
+# --- 온도 패턴 가드 (규칙4-1 · 2026-07-26 멘토 확정) ----------------------------------
+# "온도는 레짐이 아니라 가변 축" — 기본 경로는 튜닝이고, 급변·레짐 도장(C12)만 물러선다.
+# 가르는 건 센서 신원(C17)이 아니라 **패턴**이라는 §0 원칙을 온도에 적용한 것이다.
+def _temp_report(report_id: str = "RCP-T") -> "object":
+    """temp_target 튜닝안 1건 — 온도 패턴 가드 입력용."""
+    from src.agent_service.app.tools import recipe as R
+
+    return R.RecipeOption(report_id=report_id, confidence=0.7, rationale="r", uncertainty="u",
+                          parameter_id="temp_target", value_proposed=250.0, delta_pct=-1.2,
+                          expected_effect="1스텝 기대", hypothesis="process_condition_shift")
+
+
+def test_temp_pattern_guard_admits_drift_without_regime_stamp() -> None:
+    """[규칙4-1] 급변 없음 + C12 미동반 온도 추세 → temp_target 튜닝안 통과 (신규 개통 경로)."""
+    from src.agent_service.app.tools import recipe as R
+
+    alert = _alert("47_process_shift_temp_drift.json")
+    assert not R.has_shift(alert) and not R.has_regime_stamp(alert)  # 전제 확인
+    out = R.enforce_temp_pattern_guard(_temp_report(), alert)
+    assert out.parameter_id == "temp_target" and out.delta_pct == -1.2  # 무손상 통과
+    assert out.escalate_reason is None
+
+
+def test_temp_pattern_guard_demotes_when_regime_stamp_present() -> None:
+    """[규칙4-1ⓑ] C12(레짐 도장)가 SHAP 상위에 함께 있으면 온도여도 강등 → regime_signal.
+
+    기존 escalate fixture 10건(31~40)이 전부 이 모양이다 — 온도를 열어도 ④가 유지되는 근거.
+    """
+    from src.agent_service.app.tools import recipe as R
+
+    alert = _alert("40_escalate_critical.json")  # C17/N3 + shap_top3 에 C12
+    assert R.has_regime_stamp(alert)
+    out = R.enforce_temp_pattern_guard(_temp_report(), alert)
+    assert out.parameter_id is None and out.value_proposed is None and out.delta_pct is None
+    assert out.hypothesis == "regime_signal"          # 레짐 도장이 찍혔으니 원인 가설을 바꾼다
+    assert out.escalate_reason and "레짐 도장" in out.escalate_reason
+
+
+def test_temp_pattern_guard_demotes_on_shift_but_keeps_hypothesis() -> None:
+    """[규칙4-1ⓐ] 급변(N1/CRITICAL) 동반이면 온도 튜닝안 강등 — 단 hypothesis 는 손대지 않는다.
+
+    급변의 원인은 Supervisor 급변 관문이 TTTM 갭으로 가른다(헌법 1-4). 여기서 regime_signal 을
+    찍으면 트리를 ④로 밀어 ①(정비)을 가린다 — 가드는 '적용 가능 여부'만 판정한다(delta 가드와 동일).
+    """
+    from src.agent_service.app.tools import recipe as R
+
+    alert = _alert("43_edge_multi_violation.json")  # N1 CRITICAL + N3, C12 없음
+    assert R.has_shift(alert) and not R.has_regime_stamp(alert)
+    out = R.enforce_temp_pattern_guard(_temp_report(), alert)
+    assert out.parameter_id is None and out.value_proposed is None
+    assert out.hypothesis == "process_condition_shift"  # 원인 가설은 LLM 것 — 유지
+    assert out.escalate_reason and "급변" in out.escalate_reason
+
+
+def test_temp_pattern_guard_ignores_non_temp_knobs() -> None:
+    """[규칙4-1] 이 가드는 온도 축(temp_target)만 본다 — 가스·파워 튜닝안은 급변이어도 건드리지 않는다.
+
+    (급변한 가스/파워 튜닝안을 막는 건 이 가드가 아니라 Supervisor 급변 관문의 몫이다.)
+    """
+    from src.agent_service.app.tools import recipe as R
+
+    alert = _alert("43_edge_multi_violation.json")  # 급변 있음
+    gas = R.RecipeOption(report_id="RCP-G", confidence=0.7, rationale="r", uncertainty="u",
+                         parameter_id="C4", value_proposed=39.2, delta_pct=-2.0,
+                         hypothesis="process_condition_shift")
+    assert R.enforce_temp_pattern_guard(gas, alert).parameter_id == "C4"  # 무개입
+
+
+def test_has_regime_stamp_reads_violations_and_spc_flags() -> None:
+    """[규칙4-1ⓑ] 레짐 도장은 SHAP 뿐 아니라 위반 센서·spc_flags 에서도 잡는다(어디 실려도 동일)."""
+    from src.agent_service.app.tools import recipe as R
+
+    alert = _alert("45_edge_regime_signal_only.json")  # C12 가 위반 센서
+    assert R.has_regime_stamp(alert)
+    assert not R.has_regime_stamp(_alert("47_process_shift_temp_drift.json"))
 
 
 def test_knob_guard_demotes_non_knob_sensor() -> None:
@@ -449,6 +618,58 @@ def test_number_guard_passes_faithful_citation() -> None:
                        parameter_id="C4", value_proposed=39.2, delta_pct=-2.0)
     out = R.enforce_number_guard(r, tuning)
     assert out.value_proposed == 39.2 and out.escalate_reason is None  # 통과
+
+
+def test_number_guard_fills_missing_value_current_for_temp_target() -> None:
+    """[2단계] 목표 지정형(temp_target·BL8)에 value_current 가 없으면 tuning 값으로 채운다(⑤).
+
+    시뮬(`recipe_applier.py:100`)은 target 모드에서 value_current·value_proposed 를 **둘 다**
+    요구하고 없으면 조용히 스킵한다 — 승인까지 통과한 뒤 아무 일도 안 일어나는 것을 막는다.
+    """
+    from src.agent_service.app.tools import recipe as R
+
+    tuning = {"value_current": 60.5, "value_proposed": 58.2, "delta_pct": -1.2}
+    r = R.RecipeOption(report_id="RCP-T1", confidence=0.7, rationale="r", uncertainty="u",
+                       parameter_id=R.TEMP_KNOB, value_proposed=58.2, delta_pct=-1.2)  # current 누락
+    out = R.enforce_number_guard(r, tuning)
+    assert out.value_current == 60.5           # tuning 에서 채움
+    assert out.value_proposed == 58.2          # 나머지 수치는 그대로
+    assert out.escalate_reason is None         # 채웠으므로 강등하지 않는다
+
+
+def test_number_guard_demotes_temp_target_when_current_unavailable() -> None:
+    """[2단계] tuning 에도 value_current 가 없으면 목표 지정형은 강등한다(⑤) — 스킵될 안을 막는다."""
+    from src.agent_service.app.tools import recipe as R
+
+    tuning = {"value_proposed": 58.2, "delta_pct": -1.2}  # value_current 없음
+    r = R.RecipeOption(report_id="RCP-T2", confidence=0.7, rationale="r", uncertainty="u",
+                       parameter_id=R.TEMP_KNOB, value_proposed=58.2, delta_pct=-1.2)
+    out = R.enforce_number_guard(r, tuning)
+    assert out.value_proposed is None and out.delta_pct is None
+    assert out.escalate_reason and "value_current" in out.escalate_reason
+
+
+def test_number_guard_value_current_check_skips_non_target_knobs() -> None:
+    """[2단계] 증분형 손잡이(C4 등)는 value_current 가 없어도 강등하지 않는다 — delta 로 적용된다."""
+    from src.agent_service.app.tools import recipe as R
+
+    tuning = {"value_proposed": 39.2, "delta_pct": -2.0}  # value_current 없음
+    r = R.RecipeOption(report_id="RCP-T3", confidence=0.7, rationale="r", uncertainty="u",
+                       parameter_id="C4", value_proposed=39.2, delta_pct=-2.0)
+    out = R.enforce_number_guard(r, tuning)
+    assert out.value_proposed == 39.2 and out.escalate_reason is None  # 통과
+
+
+def test_number_guard_value_current_checked_before_tamper_correction() -> None:
+    """[2단계] ⑤가 ④보다 먼저 — 변조 교정이 즉시 반환하므로 뒤에 두면 value_current 검사를 건너뛴다."""
+    from src.agent_service.app.tools import recipe as R
+
+    tuning = {"value_current": 60.5, "value_proposed": 58.2, "delta_pct": -1.2}
+    r = R.RecipeOption(report_id="RCP-T4", confidence=0.7, rationale="r", uncertainty="u",
+                       parameter_id=R.TEMP_KNOB, value_proposed=57.0, delta_pct=-2.9)  # 변조 + 누락
+    out = R.enforce_number_guard(r, tuning)
+    assert out.value_current == 60.5           # ⑤가 채웠고
+    assert out.value_proposed == 58.2 and out.delta_pct == -1.2  # ④도 교정됐다
 
 
 def test_delta_guard_demotes_over_limit(monkeypatch) -> None:
@@ -531,7 +752,7 @@ def test_recipe_falls_back_when_llm_unparseable() -> None:
 def test_replay_skips_broken_and_parses_all() -> None:
     """파손 1건(BROKEN)은 스킵되고 나머지만 방출된다 (파이프라인 무중단)."""
     alerts = list(iter_replay_alerts(FIXTURES))
-    assert len(alerts) == 45  # 46건 중 파손 1건 제외 (BANDS 6→10 확장, 2026-07-21)
+    assert len(alerts) == 46  # 47건 중 파손 1건 제외 (엣지 7 — temp_drift 추가 2026-07-26)
 
 
 def test_replay_end_to_end_report_count() -> None:
@@ -579,7 +800,7 @@ RECALC_OK = {
 
 def test_limit_stub_recalc_stays_within_reset_cap() -> None:
     """B4-3 대역 스텁은 A2 상한(0.5σ) 이내 값만 낸다 — 스텁이 헌법 상한을 넘으면 안 된다."""
-    recalc = limit_tool._stub_recalc_api(_alert("28_equipment_fault_high.json"))
+    recalc = limit_tool._stub_recalc_api(_alert("28_equipment_fault_high.json"), SETTINGS)
     cap = float(SETTINGS.require("limit_engine.reset_delta_max_sigma"))
     assert recalc is not None
     assert abs(recalc["delta_sigma"]) <= cap
@@ -706,7 +927,7 @@ def test_recalc_stub_leaves_delta_pct_null() -> None:
 
     (%는 center 를 분모로 써서 center≈0 센서에서 왜곡됨: 실측 C32 는 0.3σ 가 20% 로 표시됐다.)
     """
-    recalc = limit_tool._stub_recalc_api(_alert("28_equipment_fault_high.json"))
+    recalc = limit_tool._stub_recalc_api(_alert("28_equipment_fault_high.json"), SETTINGS)
     assert recalc["delta_pct"] is None
     assert recalc["delta_sigma"] == 0.3
 
@@ -724,7 +945,7 @@ def test_limit_report_carries_sigma_not_pct() -> None:
     가드는 그 값이 recalc 와 다를 때만 교정한다. 그래서 여기선 값을 실은 대본을 쓴다.
     """
     alert = _alert("28_equipment_fault_high.json")
-    recalc = limit_tool._stub_recalc_api(alert)
+    recalc = limit_tool._stub_recalc_api(alert, SETTINGS)
     cited = json.dumps(
         {
             **json.loads(MOCK_LIMIT_JSON),
@@ -927,3 +1148,82 @@ def test_recipe_prompt_explains_measurement_to_setpoint() -> None:
 
     assert "related_sensors" in R.SYSTEM_PROMPT
     assert "측정 센서는 원래 거기 없다" in R.SYSTEM_PROMPT
+
+
+# --- W21: applied_value (승인 화면 '현재값') ------------------------------------
+# value_current(명목값)만 실으면 승인 화면이 장비 실제와 다른 값을 보여준다. B 가 주는
+# applied_value 는 **사실**이지 LLM 의 판단이 아니므로 report_id 처럼 무조건 승계한다.
+# Optional 필드라 안 채워도 에러가 안 나므로 — 값 자체를 검증한다(리포트 Optional/null 함정).
+def test_applied_value_is_carried_into_report_schema() -> None:
+    """[W21] RecipeOption 이 applied_value 를 갖고, 미지정 시 None 이다."""
+    from src.agent_service.app.tools import recipe as R
+
+    r = R.RecipeOption(report_id="RCP-AV", confidence=0.7, rationale="r", uncertainty="u",
+                       parameter_id="C4", value_current=40.0, applied_value=39.6,
+                       value_proposed=39.2, delta_pct=-2.0)
+    assert r.applied_value == 39.6
+    assert r.value_current == 40.0                      # 명목값과 **별개 필드**여야 한다
+    bare = R.RecipeOption(report_id="RCP-AV2", confidence=0.7, rationale="r", uncertainty="u")
+    assert bare.applied_value is None                   # 첫 스텝·escalate·온도 경로
+
+
+def test_applied_value_reaches_supervisor_and_approval_payload() -> None:
+    """[W21] 요약(Supervisor)·승인 jsonb 둘 다 applied_value 를 통과시킨다.
+
+    이 둘 중 하나라도 빠지면 **에러 없이** 승인 화면의 '현재값'이 명목값으로 남는다 —
+    계약 §5 중첩형 삭제 때 정량 필드가 전량 null 로 샜던 것과 같은 유형(헌법 7장).
+    """
+    from src.agent_service.app import report_writer, supervisor
+    from src.agent_service.app.tools import recipe as R
+
+    r = R.RecipeOption(report_id="RCP-AV3", confidence=0.7, rationale="r", uncertainty="u",
+                       parameter_id="C4", value_current=40.0, applied_value=39.6,
+                       value_proposed=39.2, delta_pct=-2.0)
+    assert supervisor.summarize_report(r).get("applied_value") == 39.6
+    assert "applied_value" in report_writer._QUANT_FIELDS["recipe_option"]
+
+
+def test_prompt_teaches_applied_value_and_null_case() -> None:
+    """[W21] 프롬프트가 두 값의 차이와 **null 일 때 지어내지 말 것**을 가르친다.
+
+    입력 설명만 늘리고 규칙을 안 주면 LLM 이 명목값을 그대로 '현재값'이라 쓴다.
+    """
+    from src.agent_service.app.tools import recipe as R
+
+    sp = R.SYSTEM_PROMPT
+    assert "applied_value" in sp
+    assert "명목값" in sp and "실제로 걸린 값" in sp
+    assert "지어내지 마라" in sp or "지어내지" in sp     # null 경로 가드
+
+
+# --- W22: 온도 1스텝 소진 (Incident당 1회) --------------------------------------
+def test_temp_guard_does_not_double_demote_b_escalation() -> None:
+    """[W22-ⓐ] B 가 이미 에스컬로 보낸 건(parameter_id=None)은 온도 가드가 건드리지 않는다.
+
+    B `_escalate` 는 parameter_id=None 을 준다. 우리 가드는 temp_target 한 축만 보므로
+    통과해야 한다 — 여기서 또 강등하면 escalate_reason 이 두 번 겹쳐 붙는다(중복 강등).
+    """
+    from src.agent_service.app.tools import recipe as R
+
+    r = R.RecipeOption(report_id="RCP-T2", confidence=0.4, rationale="r", uncertainty="u",
+                       parameter_id=None, value_proposed=None, delta_pct=None,
+                       escalate_reason="이번 Incident 에서 온도는 이미 1회 조정됨 — 사람 판단",
+                       hypothesis="insufficient_evidence")
+    alert = _alert("47_process_shift_temp_drift.json")   # 급변·C12 없음(기존 헬퍼 재사용)
+    out = R.enforce_temp_pattern_guard(r, alert)
+    assert out.escalate_reason == r.escalate_reason      # 사유가 덧붙지 않았다
+    assert out.hypothesis == "insufficient_evidence"     # 가설도 안 바뀐다
+
+
+def test_prompt_teaches_temp_one_step_and_reason_carryover() -> None:
+    """[W22-ⓑ] 온도 1스텝 정책과 "B 사유를 옮겨라"를 프롬프트가 가르친다.
+
+    규칙 6은 tuning==null 만 다뤘다. tuning 이 **있는데** escalate_reason 만 채워져 오는
+    경로(B `_escalate`)가 비어 있어, LLM 이 "튜닝안 없음"으로만 쓰면 왜 없는지가 사라진다.
+    """
+    from src.agent_service.app.tools import recipe as R
+
+    sp = R.SYSTEM_PROMPT
+    assert "Incident당 1스텝" in sp                       # 규칙 4-2
+    assert "escalate_reason 을 그대로 옮긴" in sp          # 규칙 6-1
+    assert "왜 없는지가 사라진다" in sp                    # 이유까지 가르친다

@@ -30,6 +30,16 @@
 > config 2키(`tttm_window_wafers`/`tttm_window_min_fill`) = `spc:`절 B 권한, **합의안 공식 등재는 PM sync 대기**.
 > D0-2 신규 1키(`wafer_idle_flush_sec`) 동일 — **[잠정값 30s]**, dry-run 웨이퍼 간격 실측 후 확정 + 합의안 등재 요청.
 
+## Recipe Tuning 엔진 (B5-4)
+
+| 파일 | 내용 | 상태 |
+|---|---|---|
+| `recipe_engine.py` | **B5-4 코어**: SHAP+위반 → 튜닝안(`compute_tuning`, 순수·total). 스코프 축소(D11 — 게인 식별 불가): **C4 축 "방향만" + 고정 정책 스텝(±`recipe_step_pct`)**, 나머지 축 `escalate_only`. `direction_sign` 상쇄·D6 누적 예산·`applied_setpoints` 역주행 방지(D10)·`applied_value` 필드(C ⓐ)·**온도 반복 정책**(명목 앵커 부재 → Incident당 1스텝, 반복이면 에스컬·새 Incident면 리셋 — `temp_tuned_this_incident`, C ⓑ) | ✅ 단위 48 |
+| `recipe_writer.py` | **B5-4 적재**: `resolve_alert_context`(spc_violations 조인 → recipe_id·step, D13) + `resolve_applied_setpoints`(D10 역주행) + `resolve_temp_tuned_this_incident`(온도 A — C가 `compute_tuning`에 주입, C ⓑ) + `record_recipe_proposed`(RCP 무패딩 채번·SEQ 재시도·NOT NULL 선검사·Incident당 PROPOSED 1행·`shap_basis`=원본). commit은 호출자 | ✅ 단위 14 + 실 DB 1 |
+| `config/recipe_knob_map.yaml` | 손잡이 맵(B 소유·데이터 사전 §0 파생) — `status:active/escalate_only`·`direction_sign`·`nominal_setpoints` 이관 | ✅ |
+
+> 설계: `specs/B5-4_Recipe정량엔진_스펙플랜.md`(v2.2). config 2키(`recipe_step_pct`·`recipe_knob_map_path`) = `spc:`절 B 권한, **합의안 등재·`docs/`·계약 doc-sync는 PM/C 크로스파트 대기**(스펙 X1·X4·X6). C 스텁(`app/tools/recipe.py`) 교체·`sensitivity` 재정의 사인오프는 **C 수행·B 리뷰**(S4).
+
 ## 초기 실력치 산출 방법 (B2-1)
 
 ```
@@ -320,6 +330,9 @@ C6_0  6824장  (2019-01-01 ~ 02-08)   생산 복귀
 - **`qual_engine.py`** — `evaluate_qual(qual_indicators, snapshot, cfg, *, chamber_id, qual_id, snapshot_id) -> QualBIndicators` + `QualConfig`(LimitConfig 합성). **σ-갭** = 정비 전 스냅샷 대비 계통 이동(2-track 집계: σ=mean/분위수=median A1′·M2, 분모 robust-σ, ≥threshold=FAIL). **N1** = 개별 점이 스냅샷 관리선 밖(Zones 2-track). σ-갭·Nelson이 `evaluable` 집합 공유(빈 pts·sref≤EPS 동일 skip — H2 대칭) · 유효 0건→UNKNOWN(거짓 PASS 금지 M4). **최종 verdict 없음**(A5-3 종합).
 - **`qual_snapshot_loader.py`** — `load_active_snapshot(conn, chamber)`: is_active 스냅샷 `sensor_stats` JSONB → `dict[gk]{center,sigma,ucl,lcl,method}`, 다중 활성 시 최신 1개. `normalize_group_key`(step=int 강제) 공유 헬퍼로 로더↔호출자 타입 divergence 구조적 차단.
 - **`seed_qual_snapshots.py`** — seg1 전체창 σ 부트스트랩(`compute_group_limits` 재사용·분위수 center=median). `shift_snapshot_row`(center·ucl·lcl 평행이동·밴드폭 보존)·`gk_str`·건강센서 8종(C11·C15·C16·C17·C31·C61·C62·C63, **C12 제외**). 챔버 전개 = chamber_offsets. 멱등(챔버별 is_active 1개).
+- **`qual_recorder.py` (B5-2b 라이브 배선)** — 주입식 5조각: `_combine_a_indicators`(A read AE·C65 취합, NULL 규칙)·`_propose_verdict`(**σ-갭+AE 주력만 트리거**, Nelson/C65 기록만, σ-갭 UNKNOWN이라도 AE>max면 FAIL)·`insert_qual`(ON CONFLICT DO NOTHING 멱등)·`update_qual_confirmed`(#4 확정 UPDATE·멱등·미매칭 no-op)·`rebase_snapshot_center`(조용 확정 시 center **평행이동**·σ/밴드폭 보존). commit=호출자.
+- **`spc_consumer.py` (B5-2b 편집)** — `_process_wafer` is_qual 분기 → `_handle_qual_wafer`(5장 수집·pm_count 키·partial→proposed NULL)·`_judge_qual`(evaluate_qual+A read → `quals` INSERT, **세션 단위 1행**)·`_confirm_qual`(QualVerdictConfirmed → 확정 UPDATE + 조용 center 리베이스, gateway가 quals 안 닫아 **B가 닫음**). `_summarize_rows` 공유 추출(정상 SPC와 산식 공유·핫패스 무회귀).
 - **config·스키마 무변경**: 기존 `qual.pass_sigma_gap_max=3.0`·`pass_nelson_violations_max=0`·`limit_engine.control_limit_k_sigma` 소비. 신규 키 0.
 - **테스트**: qual_engine 19(σ-갭13+Nelson6) · qual_snapshot_loader 7(순수3+실 DB4) · seed 9(순수6+실 DB3, seed→load→evaluate e2e 포함). 회귀 236 passed.
-- **이월(B5-1/B6-3)**: 라이브 배선(is_qual 라우팅·fdc.agent 발행) · 스냅샷 리베이스(R5) · A5-3 취합 · `qual_min_fill` 강건화 · `qual_snapshots` is_active 부분 유니크 인덱스(PM). 라이브 시딩은 chamber_offsets 6→4(PM) 선행.
+- **B5-2b로 해소**: 라이브 배선(is_qual 라우팅·수집·판정·적재) · 스냅샷 리베이스(R5, center 평행이동) · A5-3 취합(B가 `wafer_predictions` read로 대행) · 확정 루프(#4, B가 quals 닫음).
+- **이월 잔여**: `qual_min_fill` 강건화 · `qual_snapshots` is_active 부분 유니크 인덱스(PM) · **quals P6-1 컬럼 마이그레이션 `0005_quals_confirmed_verdict.sql`(PM)** · σ-갭 전용 컬럼(발표 후) · 라이브 시딩 chamber_offsets 6→4(PM) 선행.

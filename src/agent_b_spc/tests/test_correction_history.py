@@ -39,25 +39,55 @@ def _db_available() -> bool:
 
 # ── 순수 병합 로직 (DB 불필요) ────────────────────────────────────────
 
-def _sigma_row(center, sigma):
+def _sigma_row(center, sigma, ver="v1"):
     return {"center": center, "sigma": sigma, "ucl": center + K * sigma,
-            "lcl": center - K * sigma, "method": "sigma"}
+            "lcl": center - K * sigma, "method": "sigma", "limit_version": ver}
 
 
-def _quantile_row(center, ucl, lcl):
-    return {"center": center, "sigma": 1.0, "ucl": ucl, "lcl": lcl, "method": "quantile"}
+def _quantile_row(center, ucl, lcl, ver="v1"):
+    return {"center": center, "sigma": 1.0, "ucl": ucl, "lcl": lcl, "method": "quantile",
+            "limit_version": ver}
 
 
 def test_resolve_base_only_sigma():
-    """override 없음 → base(initial) 기준 center·σ."""
+    """override 없음 → base(initial) 기준 center·σ·limit_version(v1)."""
     out = ch.resolve_reset_ref(_sigma_row(100.0, 10.0), None, K)
-    assert out == {"center": 100.0, "sigma_ref": 10.0}
+    assert out == {"center": 100.0, "sigma_ref": 10.0, "limit_version": "v1"}
+
+
+# ── cum_from_initial (A-warn — v1 initial 대비 누적 표류, 비차단 경고) ──────────
+
+def test_cum_from_initial_ref_sigma():
+    """sigma method: |center − v1.center| / v1.sigma."""
+    assert ch.cum_from_initial_ref(_sigma_row(100.0, 10.0), 130.0, K) == pytest.approx(3.0)
+
+
+def test_cum_from_initial_ref_quantile_robust_sigma():
+    """quantile: σ_ref = (ucl−lcl)/2k → (118−82)/6 = 6 → (118−100)/6 = 3.0."""
+    assert ch.cum_from_initial_ref(_quantile_row(100.0, 118.0, 82.0), 118.0, K) == pytest.approx(3.0)
+
+
+def test_cum_from_initial_ref_none_base_is_none():
+    """v1 기저 부재 → None (경고 판정 불가)."""
+    assert ch.cum_from_initial_ref(None, 130.0, K) is None
+
+
+def test_cum_from_initial_ref_zero_sigma_is_none():
+    """σ_ref 붕괴(≤EPS) → None (0 분모 방지)."""
+    assert ch.cum_from_initial_ref(_sigma_row(0.0, 0.0), 5.0, K) is None
 
 
 def test_resolve_override_wins():
     """override(승인적용/qual/incident) 있으면 base를 덮어쓴다."""
     out = ch.resolve_reset_ref(_sigma_row(100.0, 10.0), _sigma_row(120.0, 8.0), K)
-    assert out == {"center": 120.0, "sigma_ref": 8.0}
+    assert out == {"center": 120.0, "sigma_ref": 8.0, "limit_version": "v1"}
+
+
+def test_resolve_reference_id_follows_chosen_row():
+    """S4 3키화 — limit_version(=σ_ref 출처·reference_id)이 선택된 행을 따라간다(D6-a)."""
+    out = ch.resolve_reset_ref(_sigma_row(100.0, 10.0, ver="v1"),
+                               _sigma_row(120.0, 8.0, ver="v3"), K)
+    assert out["limit_version"] == "v3"                # override 버전을 싣는다(활성 행 아님)
 
 
 def test_resolve_no_base_no_override_is_none():
@@ -112,7 +142,7 @@ def test_reset_ref_initial_only_returns_base():
         try:
             _cl(conn, "v1", 100.0, 10.0, "initial", True)
             out = ch.reset_ref(conn, _GK, K)
-            assert out == {"center": 100.0, "sigma_ref": 10.0}
+            assert out == {"center": 100.0, "sigma_ref": 10.0, "limit_version": "v1"}
         finally:
             trans.rollback()
 
@@ -127,7 +157,7 @@ def test_reset_ref_initial_inactive_still_found():
             _cl(conn, "v1", 100.0, 10.0, "initial", False)   # 이미 비활성
             _cl(conn, "v2", 100.9, 10.0, "periodic", True)   # periodic은 리셋 아님
             out = ch.reset_ref(conn, _GK, K)
-            assert out == {"center": 100.0, "sigma_ref": 10.0}   # v1 기저 (periodic 무시)
+            assert out == {"center": 100.0, "sigma_ref": 10.0, "limit_version": "v1"}   # v1 기저 (periodic 무시)
         finally:
             trans.rollback()
 
@@ -143,7 +173,7 @@ def test_reset_ref_approved_override_wins():
             _cl(conn, "v2", 120.0, 8.0, "periodic", True)
             _lc(conn, "LIM-TEST-0001", "v2", "periodic", "APPROVED_APPLIED")
             out = ch.reset_ref(conn, _GK, K)
-            assert out == {"center": 120.0, "sigma_ref": 8.0}     # v2 덮어쓰기
+            assert out == {"center": 120.0, "sigma_ref": 8.0, "limit_version": "v2"}     # v2 덮어쓰기
         finally:
             trans.rollback()
 

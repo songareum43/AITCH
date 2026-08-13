@@ -21,7 +21,7 @@ from pathlib import Path
 
 import yaml
 
-from src.agent_b_spc.config_util import _section, _key
+from src.common.config_util import _section, _key
 from src.agent_b_spc.nelson_engine import Point   # 6필드 Point 재사용 (라이브 fan-out 공유)
 
 logger = logging.getLogger(__name__)
@@ -32,7 +32,9 @@ CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "params.yaml"
 EPS = 1e-9                       # 0 나눗셈/퇴화 관리선 가드 epsilon (감시 45 센서 center·σ는 O(0.1)+)
 MIN_FLEET_CHAMBERS = 2           # fleet median 최소 표본 (미만이면 판정 보류)
 # fdc.alert.tttm에 실리는 필드 (계약 §3). reference_id/chamber_id는 DB 전용(#7 — 헌법 2-2).
-ALERT_FIELDS = frozenset({"reference", "score", "top_gap_sensor", "gap_pct", "reference_suspect"})
+#   suspect_sensors(2026-08-05 decouple): 역방향 실제 공통이동 센서 C코드 목록 — DB+alert 둘 다.
+ALERT_FIELDS = frozenset(
+    {"reference", "score", "top_gap_sensor", "gap_pct", "reference_suspect", "suspect_sensors"})
 Q_K_TOL = 0.01                   # 분위수↔k 정합 허용오차 (#12 — σ_ref=(ucl−lcl)/2k 역산 가드)
 
 
@@ -110,9 +112,13 @@ class TTTMEngine:
         self.k_sigma = k_sigma if k_sigma is not None else cfg["k_sigma"]
         self.excluded = set(excluded)
         self._state: dict[tuple, GroupState] = {}
+        self._baseline: dict[tuple, dict] = {}          # Step7 D6-a: 레짐 수립 행 {center,sigma_ref,limit_version}
         self._fleet_median: dict[tuple, float] = {}     # fleet_key → median (Task 2)
         self._suspect_sensors: set[tuple] = set()        # 역방향 발동 fleet_key (Task 3)
         self._skip_logged: set = set()                   # 감시 대상 아닌 그룹 skip 로그 (그룹당 1회)
+        # 관측 계측 — Nelson과 동일 계약. 드롭은 판정에서 빠지는 데이터라 "조용한 정지"로 보이고,
+        #   로그 하나가 유일한 신호면 grep·인코딩에 관측이 좌우된다(헌법 7장 실측: 원인 규명 40분).
+        self.stats: dict[str, int] = {"ts_reversal_drops": 0}
         self._warn_missing_limits(self.whitelist)
 
     def _warn_missing_limits(self, groups: set) -> None:
@@ -125,12 +131,35 @@ class TTTMEngine:
         """가한계(provisional) 챔버 제외 훅 (B6-3 seam). 제외 챔버는 fleet median·역방향·score에서 빠짐."""
         self.excluded = set(chamber_ids)
 
-    def sigma_ref(self, gk: tuple) -> float:
-        """레짐 수립 행의 σ_ref. method='quantile'(KEEP*)는 분위수 밴드에서 robust σ 역산(§3-4).
+    def set_baseline(self, baseline: dict) -> None:
+        """레짐 수립 행 기준점 주입 (Step7 D6-a). `{gk: {center, sigma_ref, limit_version}}`.
 
-        σ_ref = (ucl − lcl) / (2·k_sigma) — ±k·σ 등가 분위수 밴드 가정(#12는 Task 4 assert로 보증).
-        분위수 행의 `sigma` 컬럼은 참고 통계라 판정에 못 쓴다.
+        맵에 있는 그룹은 `sigma_ref`·`center_ref`·`reference_id`가 이 값(레짐 수립 행)을 따라가
+        정기 recalc(periodic auto)·provisional에 안 흔들린다(B4-2 결정 1 — score 분모 고정).
+        맵을 비우면 전량 fallback(활성 행) = 현행 동작. Step7이 startup·리로드마다 전량 재주입한다.
         """
+        self._baseline = baseline
+
+    def center_ref(self, gk: tuple) -> float:
+        """역방향 룰 앵커 center — baseline 맵(레짐 행) 우선, 미주입이면 활성 행(fallback·D6-a)."""
+        ref = self._baseline.get(gk)
+        return ref["center"] if ref is not None else self.limits[gk]["center"]
+
+    def _reference_id(self, gk: tuple) -> str:
+        """σ_ref 출처 limit_version(=reference_id·B4-2:178) — baseline 우선, 분모와 정합(D6-a)."""
+        ref = self._baseline.get(gk)
+        return ref["limit_version"] if ref is not None else self.limits[gk]["limit_version"]
+
+    def sigma_ref(self, gk: tuple) -> float:
+        """레짐 수립 행의 σ_ref. baseline 맵(Step7 D6-a) 우선 — 미주입 시 활성 행에서 계산(fallback).
+
+        baseline은 `reset_ref`가 이미 robust σ까지 산출한 값이라 그대로 쓴다. fallback 경로에서
+        method='quantile'(KEEP*)는 분위수 밴드에서 robust σ 역산: (ucl − lcl)/(2·k_sigma) —
+        분위수 행의 `sigma` 컬럼은 참고 통계라 판정에 못 쓴다(#12는 Task 4 assert로 보증).
+        """
+        ref = self._baseline.get(gk)
+        if ref is not None:
+            return ref["sigma_ref"]
         lim = self.limits[gk]
         if lim.get("method") == "quantile":
             return (lim["ucl"] - lim["lcl"]) / (2.0 * self.k_sigma)
@@ -184,11 +213,19 @@ class TTTMEngine:
             return []
         st = self._state.setdefault(gk, GroupState(self.window))
         if st.last_dt is not None and dt < st.last_dt:
-            logger.warning("timestamp 역전 — 드롭: wafer=%s", point.wafer_id)
+            self.stats["ts_reversal_drops"] += 1
+            # ASCII 토큰(`ts_reversal`) 의도적 — 한글만이면 인코딩 깨진 파이프에서 grep 이
+            #   조용히 0건을 낸다(헌법 7장). 원인 단정 금지(producer 중복·재전달 등 다갈래).
+            logger.warning("ts_reversal drop — timestamp 역전 드롭: wafer=%s", point.wafer_id)
             return []
-        if st.last_pm_count is not None and (point.pm_count > st.last_pm_count
-                                             or point.limit_version != st.last_limit_version):
-            st.window.clear()                    # 3-C 레짐 flush (#2 None-가드 = 첫 wafer 크래시 방지)
+        # 3-C 레짐 flush (#2 None-가드 = 첫 wafer 크래시 방지). pm_count 증가는 항상 flush(새 PM=새 레짐).
+        #   limit_version 변경은 **리셋 지점(is_reset_point)일 때만** flush — 정기 리캘리(periodic auto)는
+        #   같은 운전점에서 자만 다시 잰 것이라 옛 점이 유효하다(D6-b·Nelson "같은 자리 버퍼 유지").
+        #   is_reset_point 미탑재(구 limits) 시 default True = 보수적 flush(현행 동작).
+        version_reset = (point.limit_version != st.last_limit_version
+                         and self.limits[gk].get("is_reset_point", True))
+        if st.last_pm_count is not None and (point.pm_count > st.last_pm_count or version_reset):
+            st.window.clear()
         st.last_pm_count = point.pm_count
         st.last_limit_version = point.limit_version
         st.last_dt = dt
@@ -236,10 +273,18 @@ class TTTMEngine:
         return {
             "reference": "fleet_median",                             # B2
             "score": abs(gaps[worst]),                               # §3-2 max σ-갭
-            "top_gap_sensor": worst[-1],                             # 최악 센서 (C코드)
+            "top_gap_sensor": worst[-1],                             # 최악 센서 = 경로② 진단용 (C코드)
             "gap_pct": self._gap_pct(self._state[worst].center_live, fm),
-            "reference_suspect": worst[1:] in self._suspect_sensors,  # #1 fleet_key 튜플 비교 (Task 3 채움)
-            "reference_id": self.limits[worst]["limit_version"],     # #7 DB 전용 — alert 유입 금지
+            # decouple(2026-08-05): reference_suspect를 worst(경로②) 게이팅에서 분리 — 이 챔버의
+            #   어느 센서 그룹이든 역방향 suspect면 True. reverse_rule(경로①)은 offset-불변이라
+            #   worst(C62 독점)에 묶으면 실제 공통이동(C17 등)이 masking됐다. (제안_경로1_..._20260805)
+            "reference_suspect": any(gk[1:] in self._suspect_sensors for gk in cand),
+            # 실제 역방향 발동 센서 C코드 목록 (worst와 별개 — S7 화면·RTD 진단). 없으면 [].
+            #   sorted+set: cand는 삽입순이라 비결정 → C코드 정렬. 같은 센서가 여러 step 그룹에서
+            #   발동하면 gk[-1]이 중복되나, step을 안 싣는 챔버 요약이라 중복은 표현 불가·노이즈 →
+            #   dedup(set)로 유니크 목록. 개수도 발동 그룹 수에 안 흔들려 diff 예측성 확보(PR #113 C 리뷰).
+            "suspect_sensors": sorted({gk[-1] for gk in cand if gk[1:] in self._suspect_sensors}),
+            "reference_id": self._reference_id(worst),               # #7 DB 전용·σ_ref 출처(D6-a) — alert 유입 금지
             "chamber_id": chamber_id,
         }
 
@@ -255,7 +300,7 @@ class TTTMEngine:
         up = down = 0
         for ch, center_live in members.items():
             gk = (ch,) + fk
-            z = (center_live - self.limits[gk]["center"]) / self.sigma_ref(gk)
+            z = (center_live - self.center_ref(gk)) / self.sigma_ref(gk)
             if z > self.warning:
                 up += 1
             elif z < -self.warning:

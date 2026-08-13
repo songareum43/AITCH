@@ -16,6 +16,7 @@ def test_route_topic():
     assert route_topic("ApprovalCompleted") == "fdc.agent"
     assert route_topic("Escalated") == "fdc.agent"
     assert route_topic("RejectionLearned") == "fdc.agent"
+    assert route_topic("MaintenanceApproved") == "fdc.agent"       # 정비 승인 (2026-08-12 개명 — 의도적 DEFAULT. fdc.correction 이면 회귀)
 
 
 class _FakeProducer:
