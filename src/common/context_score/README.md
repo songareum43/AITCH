@@ -161,9 +161,9 @@ DATABASE_URL=... pytest ... -q                      # pg 통합(채번 SQL·실 
 
 | 문서 | 내용 |
 | --- | --- |
-| [`Docs/B4-1_공동구현_계획서_v2.md`](Docs/B4-1_공동구현_계획서_v2.md) · [`역할분담_v1`](Docs/B4-1_공동구현_역할분담_v1.md) | A·B 공동 구현 범위와 경계 |
+| [`Docs/B4-1_공동구현_계획서_v2.md`](Docs/B4-1_공동구현_계획서_v2.md) | A·B 공동 구현 범위와 경계 |
 | [`Docs/B4-1_Step4_5_5b_통합구현계획서_v2.md`](Docs/B4-1_Step4_5_5b_통합구현계획서_v2.md) | Step4공통·5·5b 통합 계획 (구 스펙 3종의 승계처) |
-| [`Docs/spec/_archive/`](Docs/spec/_archive/) | **승계된 원본 스펙플랜 7종** — "왜 이렇게 정했지"의 답. [색인](Docs/spec/_archive/README.md) |
+| [`Docs/spec/`](Docs/spec/) | **단계별 스펙플랜 7종**(Step3-4·4공통·5·5b·6·7·7b) — "왜 이렇게 정했지"의 답. 결정은 위 통합 계획서로 승계됐고, 여기는 그 근거다 |
 | [`Docs/구조객체화_개정안_v1.md`](Docs/구조객체화_개정안_v1.md) | 위반 dict → 구조 객체 전환 검토 |
 
 ### Step6 설계 문서
@@ -180,10 +180,8 @@ DATABASE_URL=... pytest ... -q                      # pg 통합(채번 SQL·실 
 | 문서 | 내용 |
 | --- | --- |
 | [`Docs/B4-1_예측조인_레이스_crazy미탐_리허설계측_v1.md`](Docs/B4-1_예측조인_레이스_crazy미탐_리허설계측_v1.md) | 예측 조인 레이스 실측 → `prediction_join_grace_ms` 근거 |
-| [`Docs/B4-1_축구현단계_코드리뷰_보고서_v1.md`](Docs/B4-1_축구현단계_코드리뷰_보고서_v1.md) | 축 구현 코드리뷰 |
 | [`Docs/score_ae_z발행_전환_변경점검_v1.md`](Docs/score_ae_z발행_전환_변경점검_v1.md) · [`ae_v3_피처_스코어_정리`](Docs/ae_v3_피처_스코어_정리.md) | AE 축 전환 점검 |
 | [`Docs/넬슨_감시그룹_센서값_v1.md`](Docs/넬슨_감시그룹_센서값_v1.md) | 감시 그룹별 센서값 정리 |
-| [`Docs/B4-1_멘토브리핑_context_score_흐름.md`](Docs/B4-1_멘토브리핑_context_score_흐름.md) | 멘토 브리핑 — 파이프라인 흐름 |
 
 ---
 
