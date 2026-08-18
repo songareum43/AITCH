@@ -144,6 +144,47 @@ DATABASE_URL=... pytest ... -q                      # pg 통합(채번 SQL·실 
 
 ---
 
+## 문서 지도
+
+`Docs/` 와 `analysis/` 에 흩어진 산출물의 진입점. **확정된 값을 알고 싶으면 굵은 것 둘만 읽으면 된다.**
+
+### 확정·검증
+
+| 문서 | 내용 |
+| --- | --- |
+| **[`Docs/ContextScore_확정_검증경로_v1.md`](Docs/ContextScore_확정_검증경로_v1.md)** | **최종 배점·게이트를 무엇을 재서 확정했나** — 5단계 검증 경로·무효화 조건·근거 위치 |
+| [`Docs/ContextScore_요소_그룹핑_v1.md`](Docs/ContextScore_요소_그룹핑_v1.md) | 8요소(e1~e8) → 4축 그룹핑 근거 |
+| **[`analysis/step6/README.md`](analysis/step6/README.md)** | **Step6 측정 코퍼스 색인** — 결과 17건 + 하네스 위치 + 유실분 |
+| [`Docs/TTTM_이탈판정_정리_v1.md`](Docs/TTTM_이탈판정_정리_v1.md) | TTTM 두 경로(개별 outlier · 집단 이동) 판정 정리 |
+
+### 설계·구현 계획
+
+| 문서 | 내용 |
+| --- | --- |
+| [`Docs/B4-1_공동구현_계획서_v2.md`](Docs/B4-1_공동구현_계획서_v2.md) | A·B 공동 구현 범위와 경계 |
+| [`Docs/B4-1_Step4_5_5b_통합구현계획서_v2.md`](Docs/B4-1_Step4_5_5b_통합구현계획서_v2.md) | Step4공통·5·5b 통합 계획 (구 스펙 3종의 승계처) |
+| [`Docs/spec/`](Docs/spec/) | **단계별 스펙플랜 7종**(Step3-4·4공통·5·5b·6·7·7b) — "왜 이렇게 정했지"의 답. 결정은 위 통합 계획서로 승계됐고, 여기는 그 근거다 |
+| [`Docs/구조객체화_개정안_v1.md`](Docs/구조객체화_개정안_v1.md) | 위반 dict → 구조 객체 전환 검토 |
+
+### Step6 설계 문서
+
+| 문서 | 내용 |
+| --- | --- |
+| [`Docs/B4-1_Step6_검증실행계획_B_v1.md`](Docs/B4-1_Step6_검증실행계획_B_v1.md) | 측정 12건의 실행 계획 (B) |
+| [`Docs/B4-1_Step6_라벨스펙_A_v1.md`](Docs/B4-1_Step6_라벨스펙_A_v1.md) · [`P0-3_리플레이_handoff_A_v1`](Docs/B4-1_Step6_P0-3_리플레이_handoff_A_v1.md) | 라벨·리플레이 규약 (A 인계) |
+| [`Docs/B4-1_Step6_채점기_입출력_설계메모_v1.md`](Docs/B4-1_Step6_채점기_입출력_설계메모_v1.md) | 오프라인 채점기 입출력 |
+| [`Docs/B4-1_Step6_테스트케이스_카탈로그_v1.md`](Docs/B4-1_Step6_테스트케이스_카탈로그_v1.md) | 테스트케이스 카탈로그 |
+
+### 조사·리뷰
+
+| 문서 | 내용 |
+| --- | --- |
+| [`Docs/B4-1_예측조인_레이스_crazy미탐_리허설계측_v1.md`](Docs/B4-1_예측조인_레이스_crazy미탐_리허설계측_v1.md) | 예측 조인 레이스 실측 → `prediction_join_grace_ms` 근거 |
+| [`Docs/score_ae_z발행_전환_변경점검_v1.md`](Docs/score_ae_z발행_전환_변경점검_v1.md) · [`ae_v3_피처_스코어_정리`](Docs/ae_v3_피처_스코어_정리.md) | AE 축 전환 점검 |
+| [`Docs/넬슨_감시그룹_센서값_v1.md`](Docs/넬슨_감시그룹_센서값_v1.md) | 감시 그룹별 센서값 정리 |
+
+---
+
 ## 관련 — 정기 리캘리 (`agent_b_spc`)
 
 context_score와 같은 SPC 시스템의 실력치(관리 기준선) 자동 재산정 파이프라인:

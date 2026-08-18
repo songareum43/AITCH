@@ -163,18 +163,25 @@ R2R tuning 산출     1,032건
 
 ## 6. 근거 위치
 
-⚠️ **아래 ⓑ·ⓛ 은 dev 에 없다.** 본 문서의 수치는 그것들에서 왔으니, 원본을 볼 때 위치를 먼저 본다.
+*2026-08-18 갱신 — 산재해 있던 근거를 이 레포로 모으면서 위치를 전수 재확인했다.*
 
-- **ⓑ** = `feat/b4-1-step6-tuning` 브랜치에 있다 (미머지 31커밋). `git show feat/b4-1-step6-tuning:<경로>`
-- **ⓛ** = 아직 어느 브랜치에도 없는 B 로컬 산출물. 커밋되면 이 표시를 지운다.
+| 표시 | 뜻 |
+| --- | --- |
+| **✅** | 이 레포에 있다 (개인 레포 `main`) |
+| **ⓑ** | `feat/b4-1-step6-tuning` 브랜치에만 있다 — `git show feat/b4-1-step6-tuning:<경로>` |
+| **✖** | **유실** — 디스크·전 브랜치 어디에도 없다 (전수 확인) |
 
 | 내용 | 파일 | |
 | --- | --- | --- |
-| G8 탐색 원본 (§2 표의 출처) | `analysis/step6/results/G8_배점임계_후보_v1.md` | **ⓛ** |
-| 대안 4종 실험 스크립트 (§5 의 출처) | `src/agent_b_spc/analysis/ae_join_2026-08-11/` (`e2_*` · `rule_*` · `e3_zone.py` · `t1_recount.py`) | **ⓛ** |
-| 예측 축 판정 (§2 단계1 e8) | `analysis/step6/results/T21_pred_axis_v1.md` | **ⓛ** |
-| Step6 측정 원본 (T1 헛호출 · T14 결합 · G6 비용곡선 등) | `analysis/step6/results/` + 하네스 `*.py` | **ⓑ** |
-| 요소 그룹핑 — A1 근거 **갱신 필요**(§5) | `Docs/ContextScore_요소_그룹핑_v1.md` | 추적됨 |
+| Step6 측정 결과 (T1 헛호출 · T14 결합 · G6 비용곡선 등) | `analysis/step6/results/` + 색인 [`analysis/step6/README.md`](../analysis/step6/README.md) | **✅** |
+| Step6 측정 하네스 | `analysis/step6/*.py` (`scorer`·`replay`·`rescore`·`lattice` 등) | **ⓑ** |
+| 요소 그룹핑 — A1 근거 **갱신 필요**(§5) | [`Docs/ContextScore_요소_그룹핑_v1.md`](ContextScore_요소_그룹핑_v1.md) | **✅** |
+| G8 탐색 원본 (§2 단계 2 표의 출처) | `analysis/step6/results/G8_배점임계_후보_v1.md` | **✖** |
+| 예측 축 판정 (§2 단계 1 e8) | `analysis/step6/results/T21_pred_axis_v1.md` | **✖** |
+| 대안 4종 실험 스크립트 (§5 표의 출처) | `src/agent_b_spc/analysis/ae_join_2026-08-11/` (`e2_*` · `rule_*` · `e3_zone.py` · `t1_recount.py`) | **✖** |
+
+> **✖ 3건은 커밋된 적이 없어 복원 경로가 없다.** 그 수치는 §2·§5 표에 옮겨져 살아 있으나,
+> **후보 스윕 원본을 다시 열어볼 수는 없다** — 재검토가 필요하면 재측정이 유일한 길이다.
 
 **본 문서만으로 재현 가능한 것**: §1 확정값(= `config/params.yaml` · PR #176) · §3 tripwire ·
-§4 무효화 조건. 나머지 수치는 위 ⓛ 원본이 정본이다.
+§4 무효화 조건. §2·§5 의 개별 수치는 위 ✅·ⓑ 원본이 정본이고, ✖ 는 이 문서가 마지막 기록이다.

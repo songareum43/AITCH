@@ -86,5 +86,6 @@ python predict_lean85.py --model models/lean85_<stamp>_weekly --data <신규_X.c
 | REPORT | 내용 |
 |---|---|
 | `REPORT/handoff_lean85_REPORT_01_lean85_확정.md` | lean-85 확정 경위·모델 카드·정직 수치·재학습 프로토콜·한계 (2026-07-19) |
+| `REPORT/optuna_하이퍼파라미터_피처선택_리포트.md` | 4개 파이프라인 Optuna 튜닝·피처선택 결과 (선정 피처·최적 하이퍼파라미터·OOF RMSE) |
 
 상위 근거 문서: `modeling_v14/v13_v14_통합_FINAL_REPORT.md` · `modeling_v13/REPORT/modeling_v13_REPORT_12_lean_eval.md`(lean-85 정의) · `.../REPORT_13_B2prime_final.md`(재학습 판정)
