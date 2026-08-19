@@ -200,3 +200,11 @@ crash.*.log
 #   tfvars 에는 개인 IP·키페어 이름이 들어간다 — example 만 커밋한다.
 terraform.tfvars
 *.auto.tfvars
+
+# ── 외부 제공 원본 데이터·자료 (2026-08-19, public 전환 대비) ────────────
+#  SK하이닉스 제공 원본 FDC 데이터·정답 라벨·사내 교육자료는 저장소에 두지 않는다.
+#  히스토리에서도 제거했다(git filter-repo). 로컬 사본은 레포 밖에 보관할 것.
+/Data/
+/DATA/
+/references/
+/images/
